@@ -20,6 +20,7 @@ anamn search <query> [--json]
 anamn history <id> [--json]
 anamn supersede <old> --text ... [--json]
 anamn resolve <conflict> --prefer <id> [--json]
+anamn context --budget 4000 <question> [--json]
 ```
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
@@ -29,12 +30,15 @@ anamn resolve <conflict> --prefer <id> [--json]
   `--prefer <memory-id>` keeps the current version and dismisses it.
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).
+- `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
+  decay + facet boosts) within `--budget` body characters (default 4000).
+  On weak signal it abstains: exit 1, error code `abstain`.
 
-Not yet implemented: `context`, `export`/`import`, `doctor`, `setup`,
+Not yet implemented: `export`/`import`, `doctor`, `setup`,
 `sync`, `device`, `key`.
 
 ## JSON envelope (v1)
 
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
 Exit codes: 0 ok, 2 usage, 1 failure. Error codes: `missing-key`,
-`not-found`, `invalid`, `storage-error`, `io-error`.
+`not-found`, `invalid`, `storage-error`, `io-error`, `abstain`.

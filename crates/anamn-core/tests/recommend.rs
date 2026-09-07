@@ -1,0 +1,122 @@
+//! WP2 recommendation tests: relevance, budget, abstention.
+//!
+//! These fail if ranking is fake: the pack must prefer the body matching the
+//! question, never exceed the character budget, and abstain on an empty
+//! store or a tied field.
+//!
+//! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
+
+use anamn_core::recommend::{CtxError, context};
+use anamn_core::store::{Memory, NewMemory, Store, WriteResult};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn tmp_path(tag: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    std::env::temp_dir().join(format!(
+        "anamn-wp2-{}-{}-{}.db",
+        std::process::id(),
+        n,
+        tag
+    ))
+}
+
+fn cleanup(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut os = path.as_os_str().to_owned();
+        os.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(os));
+    }
+}
+
+fn remember(store: &mut Store, body: &str, facets: &[&str]) -> Memory {
+    match store
+        .remember(NewMemory {
+            body: body.to_string(),
+            facets: facets.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(mem) => mem,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    }
+}
+
+#[test]
+fn context_prefers_the_matching_body() {
+    let path = tmp_path("prefer");
+    let mut store = Store::open(&path, "wp2-key-1").expect("open");
+    remember(&mut store, "halcyon drumlin cartography atlas", &["idea"]);
+    remember(&mut store, "bramblewick lantern ledger juxtapose", &["idea"]);
+    let pack = context(&store, "where is the bramblewick ledger", 4000).expect("context");
+    assert!(!pack.items.is_empty());
+    assert_eq!(pack.items[0].memory.body, "bramblewick lantern ledger juxtapose");
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn budget_is_never_exceeded() {
+    let path = tmp_path("budget");
+    let mut store = Store::open(&path, "wp2-key-2").expect("open");
+    remember(
+        &mut store,
+        "polysemy vertex quixotic ambergris",
+        &["project"],
+    );
+    remember(
+        &mut store,
+        "polysemy and other unrelated filler words entirely",
+        &["project"],
+    );
+    let pack = context(&store, "polysemy vertex quixotic", 50).expect("context");
+    assert!(pack.used_chars <= 50, "used {} over budget 50", pack.used_chars);
+    let total: usize = pack.items.iter().map(|i| i.memory.body.chars().count()).sum();
+    assert!(total <= 50);
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn empty_store_abstains() {
+    let path = tmp_path("empty");
+    let store = Store::open(&path, "wp2-key-3").expect("open");
+    match context(&store, "anything at all here", 4000) {
+        Err(CtxError::Abstain(_)) => {}
+        other => panic!("expected abstain, got {:?}", other.map(|_| ())),
+    }
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn tied_field_abstains_on_weak_gap() {
+    let path = tmp_path("tie");
+    let mut store = Store::open(&path, "wp2-key-4").expect("open");
+    // Identical bodies: tied BM25, tied recency, tied boost -> weak gap.
+    remember(&mut store, "identical cantaloupe field report", &["idea"]);
+    remember(&mut store, "identical cantaloupe field report", &["idea"]);
+    match context(&store, "cantaloupe field", 4000) {
+        Err(CtxError::Abstain(_)) => {}
+        other => panic!("expected abstain on tie, got {:?}", other.map(|_| ())),
+    }
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn question_without_terms_abstains() {
+    let path = tmp_path("noterms");
+    let mut store = Store::open(&path, "wp2-key-5").expect("open");
+    remember(&mut store, "some body with words inside", &[]);
+    match context(&store, "is it a?", 4000) {
+        Err(CtxError::Abstain(_)) => {}
+        other => panic!("expected abstain, got {:?}", other.map(|_| ())),
+    }
+    drop(store);
+    cleanup(&path);
+}

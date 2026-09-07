@@ -2,6 +2,7 @@
 //!
 //! WP1a adds the encrypted-store spike ([`store`]); the rest lands in WP1+.
 
+pub mod recommend;
 pub mod store;
 
 /// WP0 smoke helper. Returns a static greeting so `cargo test` has

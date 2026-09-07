@@ -1,10 +1,12 @@
-//! `anamn`: local-first AI-memory CLI (WP1 domain commands).
+//! `anamn`: local-first AI-memory CLI (WP1 domain + WP2 context).
 //!
-//! Commands: `remember`, `get`, `search`, `history`, `supersede`, `resolve`.
+//! Commands: `remember`, `get`, `search`, `history`, `supersede`, `resolve`,
+//! `context`.
 //! Global `--json` prints the versioned envelope
 //! `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
-//! Exit codes: 0 ok, 2 usage (clap), 1 failure.
+//! Exit codes: 0 ok, 2 usage (clap), 1 failure (including `abstain`).
 
+use anamn_core::recommend::{self, CtxError};
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 use clap::{Parser, Subcommand};
 
@@ -60,6 +62,15 @@ enum Cmd {
         conflict: String,
         #[arg(long)]
         prefer: String,
+    },
+    /// Pack relevant memories for a question (offline BM25 + recency +
+    /// facet boosts; abstains on weak signal).
+    Context {
+        /// Maximum characters of packed body text.
+        #[arg(long, default_value_t = 4000)]
+        budget: usize,
+        /// The question (words are joined with spaces).
+        question: Vec<String>,
     },
 }
 
@@ -191,6 +202,31 @@ fn run(cli: Cli) -> Result<(), Failure> {
             emit(json, &mem, |m| {
                 format!("resolved -> {} v{}: {}", m.id, m.version, m.body)
             });
+        }
+        Cmd::Context { budget, question } => {
+            if budget == 0 {
+                return Err(Failure {
+                    code: "invalid".to_string(),
+                    message: "invalid: budget must be > 0".to_string(),
+                });
+            }
+            match recommend::context(&store, &question.join(" "), budget) {
+                Ok(pack) => emit(json, &pack, |p| {
+                    if p.items.is_empty() {
+                        return format!("no memories fit within {budget} chars");
+                    }
+                    let mut out: Vec<String> = p.items.iter().map(|i| i.memory.body.clone()).collect();
+                    out.push(format!("---\n{}/{} chars", p.used_chars, p.budget));
+                    out.join("\n")
+                }),
+                Err(CtxError::Abstain(reason)) => {
+                    return Err(Failure {
+                        code: "abstain".to_string(),
+                        message: format!("abstain: {reason}"),
+                    });
+                }
+                Err(CtxError::Store(e)) => return Err(Failure::new(e)),
+            }
         }
     }
     Ok(())

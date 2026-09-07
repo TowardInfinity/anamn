@@ -272,16 +272,29 @@ impl Store {
     /// the whole query is retried as a quoted phrase; if that fails too,
     /// the result is empty (never a crash).
     pub fn search(&self, query: &str) -> Result<Vec<Memory>, Error> {
+        Ok(self
+            .search_ranked(query)?
+            .into_iter()
+            .map(|(mem, _)| mem)
+            .collect())
+    }
+
+    /// Like [`Store::search`], but each hit carries its FTS5 `bm25` rank
+    /// (more negative = more relevant). Exactly one FTS query per attempt.
+    pub fn search_ranked(&self, query: &str) -> Result<Vec<(Memory, f64)>, Error> {
         const SQL: &str =
             "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
-                    m.tombstone, m.valid_from, m.valid_to, m.created_at, m.updated_at
+                    m.tombstone, m.valid_from, m.valid_to, m.created_at, m.updated_at,
+                    bm25(memories_fts)
              FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
              WHERE memories_fts MATCH ?1
                AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
                AND m.tombstone = 0";
-        let run = |q: &str| -> Result<Vec<Memory>, Error> {
+        let run = |q: &str| -> Result<Vec<(Memory, f64)>, Error> {
             let mut stmt = self.conn.prepare_cached(SQL)?;
-            let rows = stmt.query_map([q], memory_from_row)?;
+            let rows = stmt.query_map([q], |row| {
+                Ok((memory_from_row(row)?, row.get::<_, f64>(11)?))
+            })?;
             rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
         };
         match run(query) {
@@ -695,7 +708,7 @@ fn normalize_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
-fn now_secs() -> i64 {
+pub(crate) fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

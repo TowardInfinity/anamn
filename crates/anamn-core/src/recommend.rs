@@ -1,0 +1,169 @@
+//! WP2 recommendation: offline context packing, no LLM, no embeddings.
+//!
+//! Pipeline (all local, one FTS query):
+//!
+//! 1. Extract searchable terms from the question (lowercased, stopwords and
+//!    short tokens dropped) and query FTS5 with `OR` semantics, fetching the
+//!    `bm25` rank per hit.
+//! 2. Score each hit: `2.0 * (-bm25) + 1.0 * recency + facet boost`, where
+//!    recency is exponential decay with a 30-day half-life on `updated_at`.
+//! 3. Abstain with an empty pack when nothing matches, when the question has
+//!    no searchable terms, or when the top two hits tie on relevance
+//!    (relative BM25 gap under 5%): recency and facet boosts order clear
+//!    winners but never rescue a tied field.
+//! 4. Pack winners in score order with first-fit under `budget` characters of
+//!    body text. The budget is never exceeded.
+
+use crate::store::{self, Memory, Store};
+
+/// FTS5 `bm25()` weight (more negative rank = more relevant).
+const W_BM25: f64 = 2.0;
+/// Recency (30-day half-life) weight.
+const W_RECENCY: f64 = 1.0;
+/// Half-life for recency decay, in seconds.
+const HALF_LIFE_SECS: f64 = 30.0 * 86_400.0;
+/// Minimum relative relevance gap `(r1 - r2) / r1` between the top two hits;
+/// below it the signal is too weak and we abstain.
+const MIN_REL_GAP: f64 = 0.05;
+
+/// Tokens too common to carry signal for MATCH queries.
+const STOPWORDS: &[&str] = &[
+    "what", "when", "where", "which", "who", "whom", "whose", "how", "why",
+    "is", "are", "was", "were", "be", "been", "do", "does", "did", "the",
+    "a", "an", "of", "to", "for", "in", "on", "and", "or", "me", "my",
+    "you", "your", "it", "tell", "about", "show", "find", "get", "with",
+];
+
+/// One packed memory with its final score.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Item {
+    #[serde(flatten)]
+    pub memory: Memory,
+    pub score: f64,
+}
+
+/// Packed context: winners in score order, within budget.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Pack {
+    pub items: Vec<Item>,
+    /// Character budget for packed bodies.
+    pub budget: usize,
+    /// Characters of body text actually packed. Always `<= budget`.
+    pub used_chars: usize,
+}
+
+/// Failure modes: abstention (empty pack, caller reports code `abstain`)
+/// or a storage error.
+#[derive(Debug)]
+pub enum CtxError {
+    Abstain(String),
+    Store(store::Error),
+}
+
+impl std::fmt::Display for CtxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CtxError::Abstain(reason) => write!(f, "abstain: {reason}"),
+            CtxError::Store(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for CtxError {}
+
+impl From<store::Error> for CtxError {
+    fn from(e: store::Error) -> Self {
+        CtxError::Store(e)
+    }
+}
+
+/// Build context for `question` within `budget` body characters.
+///
+/// One FTS query, no extra DB opens, no network.
+pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, CtxError> {
+    let Some(match_query) = match_query(question) else {
+        return Err(CtxError::Abstain("no searchable terms".to_string()));
+    };
+    let ranked = store.search_ranked(&match_query)?;
+    if ranked.is_empty() {
+        return Err(CtxError::Abstain("no matches".to_string()));
+    }
+    let now = store::now_secs();
+    let mut scored: Vec<(Memory, f64, f64)> = ranked
+        .into_iter()
+        .map(|(memory, rank)| {
+            let relevance = (-rank).max(0.0);
+            let score = W_BM25 * relevance
+                + W_RECENCY * recency(now, memory.updated_at)
+                + facet_boost(&memory.facets);
+            (memory, relevance, score)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+
+    if scored.len() >= 2 {
+        let (r1, r2) = (scored[0].1, scored[1].1);
+        if r1 <= 0.0 || (r1 - r2) / r1.max(f64::EPSILON) < MIN_REL_GAP {
+            return Err(CtxError::Abstain("weak score gap".to_string()));
+        }
+    }
+
+    // First-fit in score order: take what fits, skip what doesn't.
+    let mut items = Vec::new();
+    let mut used_chars = 0usize;
+    for (memory, _, score) in scored {
+        let len: usize = memory.body.chars().count();
+        if used_chars + len <= budget {
+            used_chars += len;
+            items.push(Item { memory, score });
+        }
+    }
+    Ok(Pack {
+        items,
+        budget,
+        used_chars,
+    })
+}
+
+/// Turn a question into an FTS5 `MATCH` string (`term OR term ...`),
+/// or `None` when nothing searchable remains.
+fn match_query(question: &str) -> Option<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for raw in question.split(|c: char| !c.is_alphanumeric()) {
+        let term = raw.to_lowercase();
+        if term.chars().count() < 3 || STOPWORDS.contains(&term.as_str()) {
+            continue;
+        }
+        // Quote each term so FTS5 syntax in input cannot break the query.
+        terms.push(format!("\"{}\"", term.replace('"', "\"\"")));
+    }
+    terms.sort();
+    terms.dedup();
+    if terms.is_empty() {
+        return None;
+    }
+    Some(terms.join(" OR "))
+}
+
+/// Exponential recency decay with a 30-day half-life. Future timestamps
+/// clamp to full freshness.
+fn recency(now: i64, updated_at: i64) -> f64 {
+    let age = (now - updated_at).max(0) as f64;
+    0.5f64.powf(age / HALF_LIFE_SECS)
+}
+
+/// Facet/importance boost: known facets carry weight, custom ones a little.
+fn facet_boost(facets: &[String]) -> f64 {
+    facets
+        .iter()
+        .map(|f| match f.as_str() {
+            "project" => 0.5,
+            "preference" => 0.4,
+            "global" => 0.3,
+            "tech" => 0.25,
+            "page" => 0.2,
+            "idea" => 0.15,
+            _ => 0.1,
+        })
+        .sum()
+}
