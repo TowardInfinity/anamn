@@ -9,3 +9,6 @@ description = "Domain, storage, and recommendation stubs for anamn (WP0 hello on
 [lib]
 name = "anamn_core"
 path = "src/lib.rs"
+
+[dependencies]
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }

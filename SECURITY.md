@@ -15,6 +15,11 @@
 - Same-user malware that can invoke `anamn` on an unlocked device is out
   of scope.
 
+## Platform notes
+
+- The Windows link is not run on this aarch64 Linux host (no Windows
+  toolchain here); Windows stays a compile+local-run target for later.
+
 ## Reporting a vulnerability
 
 Open a private security advisory on GitHub, or contact the maintainer

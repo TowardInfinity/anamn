@@ -1,6 +1,8 @@
 //! anamn-core: domain, storage (SQLCipher+FTS5), and recommendation.
 //!
-//! WP0 stub only. Real implementation lands in WP1+ (see WP1a spike gate).
+//! WP1a adds the encrypted-store spike ([`store`]); the rest lands in WP1+.
+
+pub mod store;
 
 /// WP0 smoke helper. Returns a static greeting so `cargo test` has
 /// something to assert before the domain exists.
