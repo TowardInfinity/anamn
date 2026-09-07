@@ -1,0 +1,20 @@
+-- anamn sync mailbox D1 schema (WP6). Apply locally only, e.g.
+-- `wrangler d1 execute anamn-mailbox --local --file src/schema.sql`.
+-- The mailbox holds ciphertext payloads plus metadata; device SQLite
+-- stays authoritative and plaintext never reaches this store.
+
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT UNIQUE NOT NULL,
+    device_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+-- Fail-closed Free-tier guard: daily write reservations. When the day's
+-- reserved writes plus the incoming batch exceed the budget, the push is
+-- rejected (HTTP 429) and nothing is written; the local outbox queues.
+CREATE TABLE IF NOT EXISTS quota (
+    day TEXT PRIMARY KEY,
+    writes INTEGER NOT NULL DEFAULT 0
+);

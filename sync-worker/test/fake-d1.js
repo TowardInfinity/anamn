@@ -1,0 +1,81 @@
+//! In-memory fake of the D1Database surface the Worker uses
+//! (`prepare` / `bind` / `first` / `all` / `batch`). No Cloudflare login,
+//! no network. Supports exactly the query shapes in src/index.js.
+
+export function createFakeDb(options = {}) {
+  const state = {
+    events: [],
+    byId: new Map(),
+    quota: new Map(),
+    seq: 0,
+    // Every prepare() call: used to assert the <50-statement budget.
+    statements: [],
+  };
+
+  function execSelect(stmt) {
+    const { __sql: sql, __args: args } = stmt;
+    if (sql.startsWith("SELECT writes FROM quota")) {
+      if (options.failQuota) throw new Error("fake quota outage");
+      const [day] = args;
+      return state.quota.has(day) ? { writes: state.quota.get(day) } : null;
+    }
+    if (sql.startsWith("SELECT seq, event_id")) {
+      const [since, limit] = args;
+      return state.events.filter((e) => e.seq > since).slice(0, limit);
+    }
+    throw new Error(`fake D1: unexpected query: ${sql}`);
+  }
+
+  function execWrite(stmt) {
+    const { __sql: sql, __args: args } = stmt;
+    if (sql.startsWith("INSERT OR IGNORE INTO events")) {
+      const [event_id, device_id, payload, created_at] = args;
+      if (state.byId.has(event_id)) return { success: true, meta: { changes: 0 } };
+      state.seq += 1;
+      const row = { seq: state.seq, event_id, device_id, payload, created_at };
+      state.events.push(row);
+      state.byId.set(event_id, row);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.startsWith("INSERT INTO quota")) {
+      const [day, n] = args;
+      state.quota.set(day, (state.quota.get(day) || 0) + n);
+      return { success: true, meta: { changes: 1 } };
+    }
+    throw new Error(`fake D1: unexpected write: ${sql}`);
+  }
+
+  const db = {
+    prepare(sql) {
+      state.statements.push(sql);
+      const stmt = {
+        __sql: sql,
+        __args: [],
+        bind(...args) {
+          stmt.__args = args;
+          return stmt;
+        },
+        async first() {
+          return execSelect(stmt);
+        },
+        async all() {
+          return { results: execSelect(stmt) };
+        },
+        async run() {
+          return execWrite(stmt);
+        },
+      };
+      return stmt;
+    },
+    async batch(stmts) {
+      if (options.failBatch) throw new Error("fake batch outage");
+      return stmts.map(execWrite);
+    },
+  };
+
+  return { db, state };
+}
+
+export function env(fake, syncToken = "test-token") {
+  return { DB: fake.db, SYNC_TOKEN: syncToken };
+}

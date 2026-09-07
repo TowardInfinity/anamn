@@ -1,0 +1,13 @@
+{
+  "name": "anamn-sync-mailbox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "anamn sync mailbox Worker (WP6, D1 only, local tests)",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "5.0.0"
+  }
+}

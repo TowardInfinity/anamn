@@ -1,0 +1,18 @@
+# anamn sync mailbox Worker (WP6, local-only reference).
+#
+# D1 binding ONLY: no R2, KV, Durable Objects, Workers AI, or paid features.
+# Free tier only. Deploy is manual from your own machine
+# (`wrangler d1 create ...`, fill in database_id, `wrangler deploy`);
+# this environment never logs in and never deploys.
+
+name = "anamn-sync-mailbox"
+main = "src/index.js"
+compatibility_date = "2026-09-01"
+
+# No custom domains. No routes.
+
+[[d1_databases]]
+binding = "DB"
+database_name = "anamn-mailbox"
+# Fill in after `wrangler d1 create anamn-mailbox` on your own machine.
+database_id = "REPLACE-WITH-YOUR-D1-ID"
