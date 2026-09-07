@@ -118,6 +118,7 @@ pub struct Memory {
     pub tombstone: bool,
     pub valid_from: Option<i64>,
     pub valid_to: Option<i64>,
+    pub origin: String,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -147,6 +148,26 @@ pub enum WriteResult {
     Conflict(Conflict),
 }
 
+/// One origin-device sync event (WP5 filesystem transport).
+///
+/// Events are created only by local writes ([`Store::remember`],
+/// [`Store::supersede`], promote-[`Store::resolve`]). Applying a remote
+/// event never creates another event: replicas apply, never re-upload.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SyncEvent {
+    pub event_id: String,
+    pub memory_id: String,
+    pub body: String,
+    pub facets: Vec<String>,
+    pub tags: Vec<String>,
+    pub provenance: Option<String>,
+    pub valid_from: Option<i64>,
+    pub valid_to: Option<i64>,
+    /// Device that originated the write ([`Store::device_id`]).
+    pub origin: String,
+    pub created_at: i64,
+}
+
 /// Encrypted memory store. Owns a single [`Connection`].
 pub struct Store {
     conn: Connection,
@@ -170,6 +191,7 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
         migrate_spike_schema(&conn)?;
         conn.execute_batch(SCHEMA)?;
+        ensure_memories_origin_column(&conn)?;
         // Probe read: proves the key is correct (wrong key -> error here).
         let _: i64 = conn.query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
         restrict_file_mode(path)?;
@@ -216,6 +238,7 @@ impl Store {
         let tags = normalize_tags(&m.tags);
         let now = now_secs();
         let tx = self.conn.transaction()?;
+        let origin = device_id_tx(&tx)?;
         let id = match m.id {
             Some(id) => id,
             None => ulid::Ulid::new().to_string(),
@@ -233,6 +256,19 @@ impl Store {
                     m.provenance.as_deref(),
                     m.valid_from,
                     m.valid_to,
+                    &origin,
+                    now,
+                )?;
+                insert_outbox(
+                    &tx,
+                    &id,
+                    &m.body,
+                    &facets,
+                    &tags,
+                    m.provenance.as_deref(),
+                    m.valid_from,
+                    m.valid_to,
+                    &origin,
                     now,
                 )?;
                 tx.commit()?;
@@ -260,7 +296,7 @@ impl Store {
     pub fn get(&self, id: &str) -> Result<Memory, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, body, facets, tags, provenance, version, tombstone,
-                    valid_from, valid_to, created_at, updated_at
+                    valid_from, valid_to, origin, created_at, updated_at
              FROM memories WHERE id = ?1 ORDER BY version DESC LIMIT 1",
         )?;
         stmt.query_row([id], memory_from_row)
@@ -282,7 +318,7 @@ impl Store {
     pub fn list_live(&self) -> Result<Vec<Memory>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
-                    m.tombstone, m.valid_from, m.valid_to, m.created_at, m.updated_at
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at
              FROM memories m
              WHERE m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
                AND m.tombstone = 0
@@ -310,7 +346,7 @@ impl Store {
     pub fn search_ranked(&self, query: &str) -> Result<Vec<(Memory, f64)>, Error> {
         const SQL: &str =
             "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
-                    m.tombstone, m.valid_from, m.valid_to, m.created_at, m.updated_at,
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
                     bm25(memories_fts)
              FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
              WHERE memories_fts MATCH ?1
@@ -319,7 +355,7 @@ impl Store {
         let run = |q: &str| -> Result<Vec<(Memory, f64)>, Error> {
             let mut stmt = self.conn.prepare_cached(SQL)?;
             let rows = stmt.query_map([q], |row| {
-                Ok((memory_from_row(row)?, row.get::<_, f64>(11)?))
+                Ok((memory_from_row(row)?, row.get::<_, f64>(12)?))
             })?;
             rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
         };
@@ -337,7 +373,7 @@ impl Store {
     pub fn history(&self, id: &str) -> Result<Vec<Memory>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, body, facets, tags, provenance, version, tombstone,
-                    valid_from, valid_to, created_at, updated_at
+                    valid_from, valid_to, origin, created_at, updated_at
              FROM memories WHERE id = ?1 ORDER BY version ASC",
         )?;
         let rows = stmt.query_map([id], memory_from_row)?;
@@ -385,6 +421,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let cur = current_version(&tx, id)?.ok_or_else(|| Error::NotFound(id.to_string()))?;
         let now = now_secs();
+        let origin = device_id_tx(&tx)?;
         tx.execute(
             "UPDATE memories SET tombstone = 1 WHERE id = ?1 AND version = ?2",
             rusqlite::params![id, cur.memory.version],
@@ -399,6 +436,19 @@ impl Store {
             cur.memory.provenance.as_deref(),
             cur.memory.valid_from,
             cur.memory.valid_to,
+            &origin,
+            now,
+        )?;
+        insert_outbox(
+            &tx,
+            id,
+            body,
+            &cur.memory.facets,
+            &cur.memory.tags,
+            cur.memory.provenance.as_deref(),
+            cur.memory.valid_from,
+            cur.memory.valid_to,
+            &origin,
             now,
         )?;
         // Old FTS row belongs to the replaced version: drop it.
@@ -437,6 +487,7 @@ impl Store {
             )));
         }
         let now = now_secs();
+        let origin = device_id_tx(&tx)?;
         let won = if prefer == conflict.id {
             let cur = current_version(&tx, &conflict.memory_id)?.ok_or_else(|| {
                 Error::NotFound(conflict.memory_id.clone())
@@ -455,6 +506,19 @@ impl Store {
                 conflict.provenance.as_deref(),
                 None,
                 None,
+                &origin,
+                now,
+            )?;
+            insert_outbox(
+                &tx,
+                &conflict.memory_id,
+                &conflict.body,
+                &conflict.facets,
+                &conflict.tags,
+                conflict.provenance.as_deref(),
+                None,
+                None,
+                &origin,
                 now,
             )?;
             if let Some(fts) = cur.fts_rowid {
@@ -483,6 +547,167 @@ impl Store {
         tx.commit()?;
         Ok(won)
     }
+
+    /// This device's id, minting and persisting a ULID on first use.
+    /// Stable across opens; distinct per database file.
+    pub fn device_id(&self) -> Result<String, Error> {
+        if let Some(id) = self.meta_get("device_id")? {
+            return Ok(id);
+        }
+        let id = ulid::Ulid::new().to_string();
+        self.conn.execute(
+            "INSERT INTO sync_meta(k, v) VALUES ('device_id', ?1)",
+            [&id],
+        )?;
+        Ok(id)
+    }
+
+    /// Stored sync mailbox URL (`file:///...`), if `sync on` ran.
+    pub fn sync_url(&self) -> Result<Option<String>, Error> {
+        self.meta_get("sync_url")
+    }
+
+    /// Store the sync mailbox URL (implies nothing about enabled; callers
+    /// set that separately).
+    pub fn set_sync_url(&self, url: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO sync_meta(k, v) VALUES ('sync_url', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            [url],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `sync on` is in effect (`sync off` clears it).
+    pub fn sync_enabled(&self) -> Result<bool, Error> {
+        Ok(self.meta_get("sync_enabled")?.as_deref() == Some("1"))
+    }
+
+    /// Enable or disable sync. Disabling keeps the stored URL so
+    /// `status` still shows where sync would go.
+    pub fn set_sync_enabled(&self, on: bool) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO sync_meta(k, v) VALUES ('sync_enabled', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            [if on { "1" } else { "0" }],
+        )?;
+        Ok(())
+    }
+
+    fn meta_get(&self, k: &str) -> Result<Option<String>, Error> {
+        match self.conn.query_row("SELECT v FROM sync_meta WHERE k = ?1", [k], |r| {
+            r.get::<_, String>(0)
+        }) {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(Error::Sqlite(e)),
+        }
+    }
+
+    /// Origin-device events not yet pushed, oldest first. Only local
+    /// writes land here; applied replicas never do.
+    pub fn outbox_pending(&self) -> Result<Vec<SyncEvent>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT event_id, memory_id, body, facets, tags, provenance,
+                    valid_from, valid_to, origin, created_at
+             FROM sync_outbox ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let facets_json: String = row.get(3)?;
+            let tags_json: String = row.get(4)?;
+            Ok(SyncEvent {
+                event_id: row.get(0)?,
+                memory_id: row.get(1)?,
+                body: row.get(2)?,
+                facets: serde_json::from_str(&facets_json).unwrap_or_default(),
+                tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+                provenance: row.get(5)?,
+                valid_from: row.get(6)?,
+                valid_to: row.get(7)?,
+                origin: row.get(8)?,
+                created_at: row.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
+    }
+
+    /// Apply one remote event. Returns `true` when it added a version or
+    /// a conflict, `false` when already seen, identical, or our own echo.
+    ///
+    /// Never writes to the outbox: replicas apply, never re-upload.
+    /// An event for an unknown id inserts version 1 with the origin
+    /// preserved; an event for a known id with different content records
+    /// a conflict (never a silent overwrite), like [`Store::remember`].
+    pub fn apply_remote_event(&mut self, ev: &SyncEvent) -> Result<bool, Error> {
+        if ev.event_id.trim().is_empty() || ev.memory_id.trim().is_empty() {
+            return Err(Error::Invalid("sync event needs event_id and memory_id".to_string()));
+        }
+        if ev.body.trim().is_empty() {
+            return Err(Error::Invalid("sync event body must not be empty".to_string()));
+        }
+        let tx = self.conn.transaction()?;
+        let seen: bool = tx
+            .query_row(
+                "SELECT 1 FROM sync_applied WHERE event_id = ?1",
+                [&ev.event_id],
+                |_| Ok(()),
+            )
+            .is_ok();
+        if seen {
+            return Ok(false);
+        }
+        let own = device_id_tx(&tx)?;
+        if ev.origin == own {
+            // Our own push echoed back from a shared mailbox.
+            return Ok(false);
+        }
+        let now = now_secs();
+        let changed = match current_version(&tx, &ev.memory_id)? {
+            None => {
+                insert_version(
+                    &tx,
+                    &ev.memory_id,
+                    1,
+                    &ev.body,
+                    &ev.facets,
+                    &ev.tags,
+                    ev.provenance.as_deref(),
+                    ev.valid_from,
+                    ev.valid_to,
+                    &ev.origin,
+                    now,
+                )?;
+                true
+            }
+            Some(cur) => {
+                if cur.memory.body == ev.body
+                    && cur.memory.facets == ev.facets
+                    && cur.memory.tags == ev.tags
+                {
+                    false
+                } else {
+                    insert_conflict(
+                        &tx,
+                        &ev.memory_id,
+                        None,
+                        cur.memory.version,
+                        &ev.body,
+                        &ev.facets,
+                        &ev.tags,
+                        ev.provenance.as_deref(),
+                        now,
+                    )?;
+                    true
+                }
+            }
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_applied(event_id, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![ev.event_id, now],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
 }
 
 const SCHEMA: &str = "
@@ -496,6 +721,7 @@ CREATE TABLE IF NOT EXISTS memories(
     tombstone INTEGER NOT NULL DEFAULT 0,
     valid_from INTEGER,
     valid_to INTEGER,
+    origin TEXT NOT NULL DEFAULT '',
     fts_rowid INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -516,7 +742,42 @@ CREATE TABLE IF NOT EXISTS conflicts(
     resolved_version INTEGER
 );
 CREATE INDEX IF NOT EXISTS conflicts_memory ON conflicts(memory_id, status);
+CREATE TABLE IF NOT EXISTS sync_meta(
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_outbox(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT UNIQUE NOT NULL,
+    memory_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    facets TEXT NOT NULL DEFAULT '[]',
+    tags TEXT NOT NULL DEFAULT '[]',
+    provenance TEXT,
+    valid_from INTEGER,
+    valid_to INTEGER,
+    origin TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_applied(
+    event_id TEXT PRIMARY KEY,
+    applied_at INTEGER NOT NULL
+);
 ";
+
+/// Add `memories.origin` to pre-WP5 databases (`CREATE TABLE IF NOT
+/// EXISTS` never alters an existing table). New tables already have it.
+fn ensure_memories_origin_column(conn: &Connection) -> Result<(), Error> {
+    let mut stmt = conn.prepare("PRAGMA table_info(memories)")?;
+    let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for col in cols {
+        if col? == "origin" {
+            return Ok(());
+        }
+    }
+    conn.execute("ALTER TABLE memories ADD COLUMN origin TEXT NOT NULL DEFAULT ''", [])?;
+    Ok(())
+}
 
 /// Drop the WP1a spike shape (`memories(id INTEGER PK, ...)` + content-sync
 /// FTS + triggers) when found; real WP1 tables use `(id TEXT, version)`.
@@ -551,7 +812,7 @@ struct Current {
 fn current_version(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, Error> {
     let mut stmt = tx.prepare_cached(
         "SELECT body, facets, tags, provenance, version, tombstone,
-                valid_from, valid_to, fts_rowid, created_at, updated_at
+                valid_from, valid_to, origin, fts_rowid, created_at, updated_at
          FROM memories WHERE id = ?1 ORDER BY version DESC LIMIT 1",
     )?;
     let mut rows = stmt.query([id])?;
@@ -573,10 +834,11 @@ fn current_version(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, Er
             tombstone: row.get::<_, i64>(5)? != 0,
             valid_from: row.get(6)?,
             valid_to: row.get(7)?,
-            created_at: row.get(9)?,
-            updated_at: row.get(10)?,
+            origin: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+            created_at: row.get(10)?,
+            updated_at: row.get(11)?,
         },
-        fts_rowid: row.get(8)?,
+        fts_rowid: row.get(9)?,
     }))
 }
 
@@ -591,12 +853,13 @@ fn insert_version(
     provenance: Option<&str>,
     valid_from: Option<i64>,
     valid_to: Option<i64>,
+    origin: &str,
     now: i64,
 ) -> Result<Memory, Error> {
     tx.execute(
         "INSERT INTO memories(id, version, body, facets, tags, provenance,
-                              tombstone, valid_from, valid_to, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?9)",
+                              tombstone, valid_from, valid_to, origin, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?10)",
         rusqlite::params![
             id,
             version,
@@ -606,6 +869,7 @@ fn insert_version(
             provenance,
             valid_from,
             valid_to,
+            origin,
             now,
         ],
     )?;
@@ -625,9 +889,71 @@ fn insert_version(
         tombstone: false,
         valid_from,
         valid_to,
+        origin: origin.to_string(),
         created_at: now,
         updated_at: now,
     })
+}
+
+/// Record one origin-device event in the outbox. Called only for local
+/// writes; [`Store::apply_remote_event`] never calls this, so replicas
+/// apply without ever re-uploading.
+#[allow(clippy::too_many_arguments)]
+fn insert_outbox(
+    tx: &Transaction<'_>,
+    memory_id: &str,
+    body: &str,
+    facets: &[String],
+    tags: &[String],
+    provenance: Option<&str>,
+    valid_from: Option<i64>,
+    valid_to: Option<i64>,
+    origin: &str,
+    now: i64,
+) -> Result<(), Error> {
+    let event_id = ulid::Ulid::new().to_string();
+    tx.execute(
+        "INSERT INTO sync_outbox(event_id, memory_id, body, facets, tags,
+                                 provenance, valid_from, valid_to, origin, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        rusqlite::params![
+            event_id,
+            memory_id,
+            body,
+            serde_json::to_string(facets).unwrap(),
+            serde_json::to_string(tags).unwrap(),
+            provenance,
+            valid_from,
+            valid_to,
+            origin,
+            now,
+        ],
+    )?;
+    Ok(())
+}
+
+/// This device's id, minting and persisting a ULID on first use.
+/// Stable across opens; distinct per database file.
+fn device_id_tx(tx: &Transaction<'_>) -> Result<String, Error> {
+    if let Some(id) = meta_get_tx(tx, "device_id")? {
+        return Ok(id);
+    }
+    let id = ulid::Ulid::new().to_string();
+    tx.execute(
+        "INSERT INTO sync_meta(k, v) VALUES ('device_id', ?1)",
+        [&id],
+    )?;
+    Ok(id)
+}
+
+fn meta_get_tx(tx: &Transaction<'_>, k: &str) -> Result<Option<String>, Error> {
+    match tx.query_row("SELECT v FROM sync_meta WHERE k = ?1", [k], |r| {
+        r.get::<_, String>(0)
+    }) {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(Error::Sqlite(e)),
+    }
 }
 
 fn insert_conflict(
@@ -686,8 +1012,9 @@ fn memory_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<Memory> {
         tombstone: row.get::<_, i64>(6)? != 0,
         valid_from: row.get(7)?,
         valid_to: row.get(8)?,
-        created_at: row.get(9)?,
-        updated_at: row.get(10)?,
+        origin: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
     })
 }
 

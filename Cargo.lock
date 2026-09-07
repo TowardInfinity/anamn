@@ -61,6 +61,7 @@ version = "0.1.0"
 dependencies = [
  "anamn-core",
  "anamn-mcp",
+ "anamn-sync",
  "clap",
  "serde",
  "serde_json",
@@ -89,6 +90,11 @@ dependencies = [
 [[package]]
 name = "anamn-sync"
 version = "0.1.0"
+dependencies = [
+ "anamn-core",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "anstream"

@@ -120,6 +120,28 @@ enum Cmd {
     },
     /// Run the stdio MCP server over the local store (no network).
     Mcp,
+    /// Filesystem sync: share origin-device events via a local mailbox dir.
+    Sync {
+        #[command(subcommand)]
+        action: SyncAction,
+    },
+}
+
+/// Filesystem sync actions (`anamn sync ...`).
+#[derive(Subcommand, Debug)]
+enum SyncAction {
+    /// Show sync state: device id, mailbox URL, pending outbox events.
+    Status,
+    /// Enable sync with a local mailbox dir URL like
+    /// `file:///path/to/mailbox`. Refused on Windows (`unsupported`).
+    On {
+        /// Mailbox URL, e.g. `file:///path/to/mailbox`.
+        url: String,
+    },
+    /// Disable sync (keeps the stored URL for `status`).
+    Off,
+    /// Push origin events and pull/apply remote ones now.
+    Now,
 }
 
 fn main() {
@@ -348,6 +370,73 @@ fn run(cli: Cli) -> Result<(), Failure> {
             });
         }
         Cmd::Setup { .. } => unreachable!("handled before the store opens"),
+        Cmd::Sync { action } => match action {
+            SyncAction::Status => {
+                let report = serde_json::json!({
+                    "device_id": store.device_id().map_err(Failure::new)?,
+                    "enabled": store.sync_enabled().map_err(Failure::new)?,
+                    "url": store.sync_url().map_err(Failure::new)?,
+                    "pending": store.outbox_pending().map_err(Failure::new)?.len(),
+                });
+                emit(json, &report, |r| {
+                    format!(
+                        "device: {}\nenabled: {}\nurl: {}\npending: {}",
+                        r["device_id"].as_str().unwrap_or("?"),
+                        r["enabled"],
+                        r["url"].as_str().unwrap_or("(none)"),
+                        r["pending"]
+                    )
+                });
+            }
+            SyncAction::On { url } => {
+                if !anamn_sync::sync_allowed() {
+                    return Err(Failure {
+                        code: "unsupported".to_string(),
+                        message: "unsupported: sync on is refused on Windows (local-only there)"
+                            .to_string(),
+                    });
+                }
+                let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
+                std::fs::create_dir_all(&dir).map_err(Error::from).map_err(Failure::new)?;
+                store.set_sync_url(&url).map_err(Failure::new)?;
+                store.set_sync_enabled(true).map_err(Failure::new)?;
+                let report = serde_json::json!({"enabled": true, "url": url});
+                emit(json, &report, |_| format!("sync on {url}"));
+            }
+            SyncAction::Off => {
+                store.set_sync_enabled(false).map_err(Failure::new)?;
+                let report = serde_json::json!({
+                    "enabled": false,
+                    "url": store.sync_url().map_err(Failure::new)?,
+                });
+                emit(json, &report, |_| "sync off".to_string());
+            }
+            SyncAction::Now => {
+                let url = store.sync_url().map_err(Failure::new)?;
+                let Some(url) = url else {
+                    return Err(Failure {
+                        code: "invalid".to_string(),
+                        message: "invalid: sync is not on (run: anamn sync on file:///.../mailbox)"
+                            .to_string(),
+                    });
+                };
+                if !store.sync_enabled().map_err(Failure::new)? {
+                    return Err(Failure {
+                        code: "invalid".to_string(),
+                        message: "invalid: sync is off (run: anamn sync on file:///.../mailbox)"
+                            .to_string(),
+                    });
+                }
+                let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
+                let report = anamn_sync::sync_now(&mut store, &dir).map_err(Failure::new)?;
+                emit(json, &report, |r| {
+                    format!(
+                        "sync now: pushed {} pulled {} applied {} ({})",
+                        r.pushed, r.pulled, r.applied, r.mailbox
+                    )
+                });
+            }
+        },
         Cmd::Mcp => {
             anamn_mcp::serve(&mut store, std::io::stdin().lock(), std::io::stdout())
                 .map_err(Failure::new)?;
