@@ -1,0 +1,11 @@
+[package]
+name = "anamn-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "stdio MCP stubs for anamn (WP0 hello only)"
+
+[lib]
+name = "anamn_mcp"
+path = "src/lib.rs"

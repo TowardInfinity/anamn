@@ -1,0 +1,15 @@
+[package]
+name = "anamn-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "anamn local-first AI-memory CLI (WP0 hello only)"
+
+[[bin]]
+name = "anamn"
+path = "src/main.rs"
+
+[dependencies]
+anamn-core = { path = "../anamn-core" }
+clap = { version = "4", features = ["derive"] }

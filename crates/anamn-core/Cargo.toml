@@ -1,0 +1,11 @@
+[package]
+name = "anamn-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Domain, storage, and recommendation stubs for anamn (WP0 hello only)"
+
+[lib]
+name = "anamn_core"
+path = "src/lib.rs"

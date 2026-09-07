@@ -1,0 +1,18 @@
+# Rust build output (Cargo.lock is committed: pins recorded per plan)
+/target/
+**/*.rs.bk
+*.pdb
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Secrets / local env (never commit)
+.dev.vars
+*.pem
+*.key
+.env

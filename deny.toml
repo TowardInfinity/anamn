@@ -1,0 +1,51 @@
+# cargo-deny configuration (WP0).
+#
+# v1 local-first rule: no LLM provider or embedding client crates may enter
+# the dependency tree. Local ops must work with no network and no keys.
+
+[graph]
+targets = []
+
+[advisories]
+db-path = "~/.cargo/advisory-dbs"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+ignore = []
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+highlight = "all"
+
+# Forbid LLM provider / embedding / vector-DB client crates outright.
+deny = [
+    # LLM provider clients
+    { name = "openai" },
+    { name = "async-openai" },
+    { name = "openai-api" },
+    { name = "anthropic" },
+    { name = "anthropic-api" },
+    { name = "ollama" },
+    { name = "ollama-rs" },
+    { name = "together" },
+    { name = "mistralai-client" },
+    { name = "google-generative-ai" },
+    { name = "genai" },
+    { name = "rig-core" },
+    { name = "langchain-rust" },
+    { name = "llm-chain" },
+    { name = "llm" },
+    { name = "candle-transformers" },
+    # Embedding / vector clients (v1 is BM25-only by design)
+    { name = "qdrant-client" },
+    { name = "pinecone" },
+    { name = "weaviate-community" },
+    { name = "pgvector" },
+]
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-DFS-2016", "CC0-1.0", "MPL-2.0"]
+confidence-threshold = 0.8
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

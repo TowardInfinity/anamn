@@ -1,0 +1,11 @@
+[package]
+name = "anamn-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Outbox/inbox sync stubs for anamn (WP0 hello only)"
+
+[lib]
+name = "anamn_sync"
+path = "src/lib.rs"
