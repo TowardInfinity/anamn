@@ -13,3 +13,5 @@ path = "src/main.rs"
 [dependencies]
 anamn-core = { path = "../anamn-core" }
 clap = { version = "4", features = ["derive"] }
+serde = { version = "1" }
+serde_json = "1"

@@ -1,0 +1,153 @@
+//! WP1 CLI tests: JSON envelope, exit codes, and the full
+//! remember/get/search/conflict/resolve flow against a temp DB.
+//!
+//! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test -p anamn-cli`
+//!
+//! NOTE: `cli_flow` mutates process env, so it is the only test here that
+//! touches `ANAMN_DB` / `ANAMN_TEST_KEY`.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
+}
+
+fn tmp_db() -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    std::env::temp_dir().join(format!(
+        "anamn-cli-{}-{}.db",
+        std::process::id(),
+        n
+    ))
+}
+
+fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(bin())
+        .args(args)
+        .env("ANAMN_DB", db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .output()
+        .expect("run anamn");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn envelope(stdout: &str) -> serde_json::Value {
+    serde_json::from_str(stdout).expect("stdout must be the JSON envelope")
+}
+
+#[test]
+fn cli_flow_remember_get_search_conflict_resolve() {
+    let db = tmp_db();
+    let saved_db = std::env::var("ANAMN_DB").ok();
+    let saved_key = std::env::var("ANAMN_TEST_KEY").ok();
+
+    // remember with two facets
+    let (code, out, _) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--text",
+            "cli flow wisteria quartet",
+            "--facet",
+            "project",
+            "--facet",
+            "tech",
+        ],
+    );
+    assert_eq!(code, 0, "remember must exit 0");
+    let env = envelope(&out);
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["schema"], 1);
+    let id = env["data"]["id"].as_str().expect("data.id").to_string();
+
+    // get shows both facets
+    let (code, out, _) = run(&db, &["get", "--json", &id]);
+    assert_eq!(code, 0);
+    let env = envelope(&out);
+    assert_eq!(env["data"]["facets"], serde_json::json!(["project", "tech"]));
+
+    // search finds it via FTS
+    let (code, out, _) = run(&db, &["search", "--json", "wisteria"]);
+    assert_eq!(code, 0);
+    let env = envelope(&out);
+    assert_eq!(env["data"].as_array().unwrap().len(), 1);
+
+    // second write, same id: conflict payload, still exit 0, no overwrite
+    let (code, out, _) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--id",
+            &id,
+            "--text",
+            "rival claim from cli",
+        ],
+    );
+    assert_eq!(code, 0);
+    let env = envelope(&out);
+    assert_eq!(env["data"]["status"], "conflict");
+    let conflict_id = env["data"]["conflict"]["id"]
+        .as_str()
+        .expect("conflict id")
+        .to_string();
+
+    let (code, out, _) = run(&db, &["get", "--json", &id]);
+    assert_eq!(code, 0);
+    assert_eq!(envelope(&out)["data"]["body"], "cli flow wisteria quartet");
+
+    // resolve preferring the attempt promotes it to v2
+    let (code, out, _) = run(&db, &["resolve", "--json", &conflict_id, "--prefer", &conflict_id]);
+    assert_eq!(code, 0);
+    let env = envelope(&out);
+    assert_eq!(env["data"]["version"], 2);
+    assert_eq!(env["data"]["body"], "rival claim from cli");
+
+    // history shows both versions
+    let (code, out, _) = run(&db, &["history", "--json", &id]);
+    assert_eq!(code, 0);
+    assert_eq!(envelope(&out)["data"]["versions"].as_array().unwrap().len(), 2);
+
+    // get on a missing id: exit 1 with not-found envelope
+    let (code, out, _) = run(&db, &["get", "--json", "no-such-id"]);
+    assert_eq!(code, 1);
+    let env = envelope(&out);
+    assert_eq!(env["ok"], false);
+    assert_eq!(env["schema"], 1);
+    assert_eq!(env["error"]["code"], "not-found");
+
+    // usage error: exit 2
+    let (code, _, _) = run(&db, &["remember", "--json"]);
+    assert_eq!(code, 2);
+
+    match saved_db {
+        Some(v) => std::env::set_var("ANAMN_DB", v),
+        None => std::env::remove_var("ANAMN_DB"),
+    }
+    match saved_key {
+        Some(v) => std::env::set_var("ANAMN_TEST_KEY", v),
+        None => std::env::remove_var("ANAMN_TEST_KEY"),
+    }
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn remember_help_works() {
+    let out = Command::new(bin())
+        .args(["remember", "--help"])
+        .output()
+        .expect("run anamn");
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("--text"));
+    assert!(text.contains("--facet"));
+}

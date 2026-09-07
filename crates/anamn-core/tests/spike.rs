@@ -7,7 +7,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::store::{Error, Store};
+use anamn_core::store::{Error, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -45,15 +45,29 @@ fn cleanup(path: &Path) {
     }
 }
 
+fn fresh(body: &str) -> NewMemory {
+    NewMemory {
+        body: body.to_string(),
+        ..Default::default()
+    }
+}
+
+fn created(store: &mut Store, body: &str) -> anamn_core::store::Memory {
+    match store.remember(fresh(body)).expect("remember") {
+        WriteResult::Created(mem) => mem,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    }
+}
+
 #[test]
 fn fts_match_finds_inserted_phrase() {
     let path = tmp_path("fts");
-    let store = Store::open(&path, "wp1a-fts-key").expect("open");
-    let id = store.insert(PHRASE, 1_700_000_000).expect("insert");
+    let mut store = Store::open(&path, "wp1a-fts-key").expect("open");
+    let mem = created(&mut store, PHRASE);
     let hits = store.search("zephyrmantle").expect("search");
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].0, id);
-    assert_eq!(hits[0].1, PHRASE);
+    assert_eq!(hits[0].id, mem.id);
+    assert_eq!(hits[0].body, PHRASE);
     // A token that was never stored finds nothing.
     assert!(store.search("noenttokenxyz").expect("search").is_empty());
     drop(store);
@@ -63,8 +77,8 @@ fn fts_match_finds_inserted_phrase() {
 #[test]
 fn stolen_file_has_no_plaintext_phrase() {
     let path = tmp_path("stolen");
-    let store = Store::open(&path, "wp1a-stolen-key").expect("open");
-    store.insert(PHRASE, 1_700_000_001).expect("insert");
+    let mut store = Store::open(&path, "wp1a-stolen-key").expect("open");
+    created(&mut store, PHRASE);
     drop(store); // flush/close before reading raw bytes
     let needle = PHRASE.as_bytes();
     let files = related_files(&path);
@@ -83,8 +97,8 @@ fn stolen_file_has_no_plaintext_phrase() {
 #[test]
 fn wrong_and_empty_keys_error() {
     let path = tmp_path("wrongkey");
-    let store = Store::open(&path, "wp1a-right-key").expect("open");
-    store.insert(PHRASE, 1_700_000_002).expect("insert");
+    let mut store = Store::open(&path, "wp1a-right-key").expect("open");
+    created(&mut store, PHRASE);
     drop(store);
 
     let wrong = Store::open(&path, "wp1a-WRONG-key");
@@ -122,11 +136,11 @@ fn env_key_roundtrip_and_missing() {
 
     // Present key -> full roundtrip through the env-only path.
     std::env::set_var(anamn_core::store::TEST_KEY_ENV, "wp1a-env-key");
-    let store = Store::open_with_env_key(&path).expect("env open");
-    store.insert(PHRASE, 1_700_000_003).expect("insert");
+    let mut store = Store::open_with_env_key(&path).expect("env open");
+    created(&mut store, PHRASE);
     let hits = store.search("vulpine").expect("search");
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].1, PHRASE);
+    assert_eq!(hits[0].body, PHRASE);
     drop(store);
 
     match saved {
@@ -141,8 +155,8 @@ fn env_key_roundtrip_and_missing() {
 fn db_file_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let path = tmp_path("mode");
-    let store = Store::open(&path, "wp1a-mode-key").expect("open");
-    store.insert(PHRASE, 1_700_000_004).expect("insert");
+    let mut store = Store::open(&path, "wp1a-mode-key").expect("open");
+    created(&mut store, PHRASE);
     drop(store);
     let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "db file mode must be 0600, got {:o}", mode);

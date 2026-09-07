@@ -1,23 +1,36 @@
-//! WP1a spike: encrypted store (SQLCipher) with FTS5.
+//! WP1 domain store: encrypted memories (SQLCipher) with FTS5.
 //!
-//! Minimal API, boring on purpose:
+//! Model (boring on purpose):
 //!
-//! - [`Store::open`] takes a path and a key, sets the key via
-//!   `PRAGMA key`, enables WAL + busy timeout, creates the minimum schema,
-//!   and verifies the key before returning.
+//! - Every memory has a string id (ULID), a body, a **set** of facets, optional
+//!   tags and provenance, an integer version, a tombstone flag, and nullable
+//!   `valid_from` / `valid_to`.
+//! - Rows are insert-only. The current version of an id is the row with the
+//!   highest version. [`Store::supersede`] appends a new version and marks the
+//!   old current row tombstoned (replaced), never deletes.
+//! - Two writers on the same id never silently overwrite: a write for an id
+//!   that already exists records a row in `conflicts` and leaves the current
+//!   version untouched. [`Store::resolve`] promotes or dismisses it.
+//!
+//! Plumbing:
+//!
+//! - [`Store::open`] takes a path and a key, sets the key via `PRAGMA key`,
+//!   enables WAL + busy timeout, creates the schema, and verifies the key
+//!   before returning. One `Connection` per `Store`, no per-query reopen.
 //! - Key material for tests and this VM comes from `ANAMN_TEST_KEY` only
 //!   (see [`Store::open_with_env_key`]). No passphrase file is written.
-//! - One `Connection` per `Store`. No per-query reopen.
-//!
-//! Schema minimum (enough to prove encrypted FTS):
-//! `memories(id, body, created_at)` + FTS5 index over `body`.
+//! - Hot statements use `prepare_cached`; multi-statement writes run in one
+//!   transaction.
 
 use std::path::Path;
 
-use rusqlite::{Connection, Result as SqliteResult};
+use rusqlite::{Connection, Result as SqliteResult, Transaction};
 
 /// SQLCipher key for tests and this VM. Never a default, never a file.
 pub const TEST_KEY_ENV: &str = "ANAMN_TEST_KEY";
+
+/// JSON envelope schema version (mirrors the CLI `--json` contract).
+pub const SCHEMA_VERSION: u32 = 1;
 
 /// Errors from opening or using the encrypted store.
 #[derive(Debug)]
@@ -26,6 +39,10 @@ pub enum Error {
     MissingKey,
     /// Supplied key is empty.
     EmptyKey,
+    /// Requested id / conflict does not exist.
+    NotFound(String),
+    /// Invalid payload or operation (empty body, resolved twice, bad prefer).
+    Invalid(String),
     /// SQLite/SQLCipher failure (includes wrong-key opens, which surface
     /// as `file is not a database` on first read).
     Sqlite(rusqlite::Error),
@@ -40,6 +57,8 @@ impl std::fmt::Display for Error {
                 write!(f, "missing key: set {} (test key only)", TEST_KEY_ENV)
             }
             Error::EmptyKey => write!(f, "refusing empty key"),
+            Error::NotFound(id) => write!(f, "not found: {id}"),
+            Error::Invalid(msg) => write!(f, "invalid: {msg}"),
             Error::Sqlite(e) => write!(f, "sqlite error: {e}"),
             Error::Io(e) => write!(f, "io error: {e}"),
         }
@@ -60,6 +79,70 @@ impl From<std::io::Error> for Error {
     }
 }
 
+/// Machine-readable error code for the CLI `--json` envelope.
+pub fn error_code(e: &Error) -> &'static str {
+    match e {
+        Error::MissingKey | Error::EmptyKey => "missing-key",
+        Error::NotFound(_) => "not-found",
+        Error::Invalid(_) => "invalid",
+        Error::Sqlite(_) => "storage-error",
+        Error::Io(_) => "io-error",
+    }
+}
+
+/// Payload for creating a memory. `id: None` mints a fresh ULID.
+#[derive(Debug, Clone, Default)]
+pub struct NewMemory {
+    pub id: Option<String>,
+    pub body: String,
+    pub facets: Vec<String>,
+    pub tags: Vec<String>,
+    pub provenance: Option<String>,
+    pub valid_from: Option<i64>,
+    pub valid_to: Option<i64>,
+}
+
+/// A stored memory version.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Memory {
+    pub id: String,
+    pub body: String,
+    pub facets: Vec<String>,
+    pub tags: Vec<String>,
+    pub provenance: Option<String>,
+    pub version: i64,
+    pub tombstone: bool,
+    pub valid_from: Option<i64>,
+    pub valid_to: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// A recorded write conflict: a write for an existing id that was kept out
+/// of the version chain until resolved.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Conflict {
+    pub id: String,
+    pub memory_id: String,
+    /// Version the writer based on, if it stated one (`None` = no precondition).
+    pub base_version: Option<i64>,
+    pub current_version: i64,
+    pub body: String,
+    pub facets: Vec<String>,
+    pub tags: Vec<String>,
+    pub provenance: Option<String>,
+    pub created_at: i64,
+    pub status: String,
+    pub resolved_version: Option<i64>,
+}
+
+/// Outcome of [`Store::remember`]: a fresh version, or a recorded conflict.
+#[derive(Debug)]
+pub enum WriteResult {
+    Created(Memory),
+    Conflict(Conflict),
+}
+
 /// Encrypted memory store. Owns a single [`Connection`].
 pub struct Store {
     conn: Connection,
@@ -69,8 +152,9 @@ impl Store {
     /// Open (creating if needed) the encrypted store at `path` with `key`.
     ///
     /// Applies `PRAGMA key`, WAL journal mode, and a busy timeout, ensures
-    /// the file is mode 0600, creates the minimum schema, and verifies the
-    /// key with a probe read so a wrong key fails here, not later.
+    /// the file is mode 0600, creates the schema (migrating the WP1a spike
+    /// shape if found), and verifies the key with a probe read so a wrong
+    /// key fails here, not later.
     pub fn open(path: &Path, key: &str) -> Result<Self, Error> {
         if key.is_empty() {
             return Err(Error::EmptyKey);
@@ -80,22 +164,8 @@ impl Store {
         conn.pragma_update(None, "key", key)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS memories(
-                 id INTEGER PRIMARY KEY,
-                 body TEXT NOT NULL,
-                 created_at INTEGER NOT NULL
-             );
-             CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts
-                 USING fts5(body, content='memories', content_rowid='id');
-             CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
-                 INSERT INTO memories_fts(rowid, body) VALUES (new.id, new.body);
-             END;
-             CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-                 INSERT INTO memories_fts(memories_fts, rowid, body)
-                     VALUES ('delete', old.id, old.body);
-             END;",
-        )?;
+        migrate_spike_schema(&conn)?;
+        conn.execute_batch(SCHEMA)?;
         // Probe read: proves the key is correct (wrong key -> error here).
         let _: i64 = conn.query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
         restrict_file_mode(path)?;
@@ -112,25 +182,524 @@ impl Store {
         Store::open(path, &key)
     }
 
-    /// Insert one memory body. Returns the row id.
-    pub fn insert(&self, body: &str, created_at: i64) -> Result<i64, Error> {
-        self.conn.execute(
-            "INSERT INTO memories(body, created_at) VALUES (?1, ?2)",
-            rusqlite::params![body, created_at],
-        )?;
-        Ok(self.conn.last_insert_rowid())
+    /// Default database path: `$ANAMN_DB`, else XDG data `anamn/memory.db`.
+    pub fn default_path() -> Result<std::path::PathBuf, Error> {
+        if let Ok(p) = std::env::var("ANAMN_DB") {
+            if !p.is_empty() {
+                return Ok(std::path::PathBuf::from(p));
+            }
+        }
+        let base = std::env::var("XDG_DATA_HOME").ok().map(std::path::PathBuf::from);
+        let base = base.or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        });
+        let base = base.ok_or_else(|| Error::Invalid("no home directory".to_string()))?;
+        Ok(base.join("anamn/memory.db"))
     }
 
-    /// Full-text search over memory bodies. Returns `(id, body)` pairs.
-    pub fn search(&self, query: &str) -> Result<Vec<(i64, String)>, Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT m.id, m.body FROM memories_fts f
-             JOIN memories m ON m.id = f.rowid
-             WHERE memories_fts MATCH ?1",
-        )?;
-        let rows = stmt.query_map([query], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    /// Remember a memory.
+    ///
+    /// - Fresh id (or minted ULID): inserts version 1, returns `Created`.
+    /// - Existing id: records a `Conflict` and leaves the current version
+    ///   untouched. Never silently overwrites.
+    pub fn remember(&mut self, m: NewMemory) -> Result<WriteResult, Error> {
+        if m.body.trim().is_empty() {
+            return Err(Error::Invalid("body must not be empty".to_string()));
+        }
+        let facets = normalize_facets(&m.facets);
+        let tags = normalize_tags(&m.tags);
+        let now = now_secs();
+        let tx = self.conn.transaction()?;
+        let id = match m.id {
+            Some(id) => id,
+            None => ulid::Ulid::new().to_string(),
+        };
+        let current = current_version(&tx, &id)?;
+        match current {
+            None => {
+                let mem = insert_version(
+                    &tx,
+                    &id,
+                    1,
+                    &m.body,
+                    &facets,
+                    &tags,
+                    m.provenance.as_deref(),
+                    m.valid_from,
+                    m.valid_to,
+                    now,
+                )?;
+                tx.commit()?;
+                Ok(WriteResult::Created(mem))
+            }
+            Some(cur) => {
+                let conflict = insert_conflict(
+                    &tx,
+                    &id,
+                    None,
+                    cur.memory.version,
+                    &m.body,
+                    &facets,
+                    &tags,
+                    m.provenance.as_deref(),
+                    now,
+                )?;
+                tx.commit()?;
+                Ok(WriteResult::Conflict(conflict))
+            }
+        }
     }
+
+    /// Fetch the current version of a memory.
+    pub fn get(&self, id: &str) -> Result<Memory, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, body, facets, tags, provenance, version, tombstone,
+                    valid_from, valid_to, created_at, updated_at
+             FROM memories WHERE id = ?1 ORDER BY version DESC LIMIT 1",
+        )?;
+        stmt.query_row([id], memory_from_row)
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Error::NotFound(id.to_string()),
+                other => Error::Sqlite(other),
+            })
+    }
+
+    /// Full-text search over current, non-tombstoned memory bodies.
+    ///
+    /// The raw query goes to FTS5 `MATCH` first; if it is a syntax error,
+    /// the whole query is retried as a quoted phrase; if that fails too,
+    /// the result is empty (never a crash).
+    pub fn search(&self, query: &str) -> Result<Vec<Memory>, Error> {
+        const SQL: &str =
+            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.created_at, m.updated_at
+             FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
+             WHERE memories_fts MATCH ?1
+               AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0";
+        let run = |q: &str| -> Result<Vec<Memory>, Error> {
+            let mut stmt = self.conn.prepare_cached(SQL)?;
+            let rows = stmt.query_map([q], memory_from_row)?;
+            rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+        };
+        match run(query) {
+            Ok(hits) => Ok(hits),
+            Err(Error::Sqlite(_)) => {
+                let quoted = format!("\"{}\"", query.replace('"', "\"\""));
+                run(&quoted).or(Ok(vec![]))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// All versions of a memory, oldest first (tombstoned rows included).
+    pub fn history(&self, id: &str) -> Result<Vec<Memory>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, body, facets, tags, provenance, version, tombstone,
+                    valid_from, valid_to, created_at, updated_at
+             FROM memories WHERE id = ?1 ORDER BY version ASC",
+        )?;
+        let rows = stmt.query_map([id], memory_from_row)?;
+        let out = rows.collect::<SqliteResult<Vec<_>>>()?;
+        if out.is_empty() {
+            return Err(Error::NotFound(id.to_string()));
+        }
+        Ok(out)
+    }
+
+    /// Open (unresolved) conflicts for a memory, oldest first.
+    pub fn open_conflicts(&self, memory_id: &str) -> Result<Vec<Conflict>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, memory_id, base_version, current_version, body, facets,
+                    tags, provenance, created_at, status, resolved_version
+             FROM conflicts WHERE memory_id = ?1 AND status = 'open'
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([memory_id], conflict_from_row)?;
+        Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
+    }
+
+    /// Fetch one conflict by id.
+    pub fn get_conflict(&self, id: &str) -> Result<Conflict, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, memory_id, base_version, current_version, body, facets,
+                    tags, provenance, created_at, status, resolved_version
+             FROM conflicts WHERE id = ?1",
+        )?;
+        stmt.query_row([id], conflict_from_row)
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Error::NotFound(id.to_string()),
+                other => Error::Sqlite(other),
+            })
+    }
+
+    /// Replace a memory's body with a new version.
+    ///
+    /// The old current row is kept and marked tombstoned (replaced); facets,
+    /// tags, provenance, and validity carry over.
+    pub fn supersede(&mut self, id: &str, body: &str) -> Result<Memory, Error> {
+        if body.trim().is_empty() {
+            return Err(Error::Invalid("body must not be empty".to_string()));
+        }
+        let tx = self.conn.transaction()?;
+        let cur = current_version(&tx, id)?.ok_or_else(|| Error::NotFound(id.to_string()))?;
+        let now = now_secs();
+        tx.execute(
+            "UPDATE memories SET tombstone = 1 WHERE id = ?1 AND version = ?2",
+            rusqlite::params![id, cur.memory.version],
+        )?;
+        let mem = insert_version(
+            &tx,
+            id,
+            cur.memory.version + 1,
+            body,
+            &cur.memory.facets,
+            &cur.memory.tags,
+            cur.memory.provenance.as_deref(),
+            cur.memory.valid_from,
+            cur.memory.valid_to,
+            now,
+        )?;
+        // Old FTS row belongs to the replaced version: drop it.
+        if let Some(fts) = cur.fts_rowid {
+            tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [fts])?;
+        }
+        tx.commit()?;
+        Ok(mem)
+    }
+
+    /// Resolve a conflict.
+    ///
+    /// `prefer` is either the conflict id (promote the attempted body as a
+    /// new current version) or the memory id (keep the current version and
+    /// dismiss the attempt). Anything else is `NotFound`. Returns the
+    /// version that won.
+    pub fn resolve(&mut self, conflict_id: &str, prefer: &str) -> Result<Memory, Error> {
+        let tx = self.conn.transaction()?;
+        let conflict: Conflict = tx
+            .query_row(
+                "SELECT id, memory_id, base_version, current_version, body, facets,
+                        tags, provenance, created_at, status, resolved_version
+                 FROM conflicts WHERE id = ?1",
+                [conflict_id],
+                conflict_from_row,
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    Error::NotFound(conflict_id.to_string())
+                }
+                other => Error::Sqlite(other),
+            })?;
+        if conflict.status != "open" {
+            return Err(Error::Invalid(format!(
+                "conflict {conflict_id} is already resolved"
+            )));
+        }
+        let now = now_secs();
+        let won = if prefer == conflict.id {
+            let cur = current_version(&tx, &conflict.memory_id)?.ok_or_else(|| {
+                Error::NotFound(conflict.memory_id.clone())
+            })?;
+            tx.execute(
+                "UPDATE memories SET tombstone = 1 WHERE id = ?1 AND version = ?2",
+                rusqlite::params![conflict.memory_id, cur.memory.version],
+            )?;
+            let mem = insert_version(
+                &tx,
+                &conflict.memory_id,
+                cur.memory.version + 1,
+                &conflict.body,
+                &conflict.facets,
+                &conflict.tags,
+                conflict.provenance.as_deref(),
+                None,
+                None,
+                now,
+            )?;
+            if let Some(fts) = cur.fts_rowid {
+                tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [fts])?;
+            }
+            tx.execute(
+                "UPDATE conflicts SET status = 'resolved', resolved_version = ?1
+                 WHERE id = ?2",
+                rusqlite::params![mem.version, conflict.id],
+            )?;
+            mem
+        } else if prefer == conflict.memory_id {
+            let cur = current_version(&tx, &conflict.memory_id)?.ok_or_else(|| {
+                Error::NotFound(conflict.memory_id.clone())
+            })?;
+            let mem = cur.memory;
+            tx.execute(
+                "UPDATE conflicts SET status = 'resolved', resolved_version = ?1
+                 WHERE id = ?2",
+                rusqlite::params![mem.version, conflict.id],
+            )?;
+            mem
+        } else {
+            return Err(Error::NotFound(prefer.to_string()));
+        };
+        tx.commit()?;
+        Ok(won)
+    }
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS memories(
+    id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    facets TEXT NOT NULL DEFAULT '[]',
+    tags TEXT NOT NULL DEFAULT '[]',
+    provenance TEXT,
+    tombstone INTEGER NOT NULL DEFAULT 0,
+    valid_from INTEGER,
+    valid_to INTEGER,
+    fts_rowid INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (id, version)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(body);
+CREATE TABLE IF NOT EXISTS conflicts(
+    id TEXT PRIMARY KEY,
+    memory_id TEXT NOT NULL,
+    base_version INTEGER,
+    current_version INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    facets TEXT NOT NULL DEFAULT '[]',
+    tags TEXT NOT NULL DEFAULT '[]',
+    provenance TEXT,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    resolved_version INTEGER
+);
+CREATE INDEX IF NOT EXISTS conflicts_memory ON conflicts(memory_id, status);
+";
+
+/// Drop the WP1a spike shape (`memories(id INTEGER PK, ...)` + content-sync
+/// FTS + triggers) when found; real WP1 tables use `(id TEXT, version)`.
+fn migrate_spike_schema(conn: &Connection) -> Result<(), Error> {
+    let sql: Option<String> = match conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE name = 'memories'",
+        [],
+        |r| r.get(0),
+    ) {
+        Ok(sql) => Some(sql),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(Error::Sqlite(e)),
+    };
+    if let Some(sql) = sql {
+        if sql.contains("INTEGER PRIMARY KEY") {
+            conn.execute_batch(
+                "DROP TRIGGER IF EXISTS memories_ai;
+                 DROP TRIGGER IF EXISTS memories_ad;
+                 DROP TABLE IF EXISTS memories_fts;
+                 DROP TABLE IF EXISTS memories;",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+struct Current {
+    memory: Memory,
+    fts_rowid: Option<i64>,
+}
+
+fn current_version(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, Error> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT body, facets, tags, provenance, version, tombstone,
+                valid_from, valid_to, fts_rowid, created_at, updated_at
+         FROM memories WHERE id = ?1 ORDER BY version DESC LIMIT 1",
+    )?;
+    let mut rows = stmt.query([id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let facets: Vec<String> = serde_json::from_str(&row.get::<_, String>(1)?)
+        .map_err(|e| Error::Invalid(format!("bad facets json: {e}")))?;
+    let tags: Vec<String> = serde_json::from_str(&row.get::<_, String>(2)?)
+        .map_err(|e| Error::Invalid(format!("bad tags json: {e}")))?;
+    Ok(Some(Current {
+        memory: Memory {
+            id: id.to_string(),
+            body: row.get(0)?,
+            facets,
+            tags,
+            provenance: row.get(3)?,
+            version: row.get(4)?,
+            tombstone: row.get::<_, i64>(5)? != 0,
+            valid_from: row.get(6)?,
+            valid_to: row.get(7)?,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+        },
+        fts_rowid: row.get(8)?,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_version(
+    tx: &Transaction<'_>,
+    id: &str,
+    version: i64,
+    body: &str,
+    facets: &[String],
+    tags: &[String],
+    provenance: Option<&str>,
+    valid_from: Option<i64>,
+    valid_to: Option<i64>,
+    now: i64,
+) -> Result<Memory, Error> {
+    tx.execute(
+        "INSERT INTO memories(id, version, body, facets, tags, provenance,
+                              tombstone, valid_from, valid_to, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?9)",
+        rusqlite::params![
+            id,
+            version,
+            body,
+            serde_json::to_string(facets).unwrap(),
+            serde_json::to_string(tags).unwrap(),
+            provenance,
+            valid_from,
+            valid_to,
+            now,
+        ],
+    )?;
+    tx.execute("INSERT INTO memories_fts(body) VALUES (?1)", [body])?;
+    let fts_rowid = tx.last_insert_rowid();
+    tx.execute(
+        "UPDATE memories SET fts_rowid = ?1 WHERE id = ?2 AND version = ?3",
+        rusqlite::params![fts_rowid, id, version],
+    )?;
+    Ok(Memory {
+        id: id.to_string(),
+        body: body.to_string(),
+        facets: facets.to_vec(),
+        tags: tags.to_vec(),
+        provenance: provenance.map(str::to_string),
+        version,
+        tombstone: false,
+        valid_from,
+        valid_to,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+fn insert_conflict(
+    tx: &Transaction<'_>,
+    memory_id: &str,
+    base_version: Option<i64>,
+    current_version: i64,
+    body: &str,
+    facets: &[String],
+    tags: &[String],
+    provenance: Option<&str>,
+    now: i64,
+) -> Result<Conflict, Error> {
+    let id = ulid::Ulid::new().to_string();
+    tx.execute(
+        "INSERT INTO conflicts(id, memory_id, base_version, current_version, body,
+                               facets, tags, provenance, created_at, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'open')",
+        rusqlite::params![
+            id,
+            memory_id,
+            base_version,
+            current_version,
+            body,
+            serde_json::to_string(facets).unwrap(),
+            serde_json::to_string(tags).unwrap(),
+            provenance,
+            now,
+        ],
+    )?;
+    Ok(Conflict {
+        id,
+        memory_id: memory_id.to_string(),
+        base_version,
+        current_version,
+        body: body.to_string(),
+        facets: facets.to_vec(),
+        tags: tags.to_vec(),
+        provenance: provenance.map(str::to_string),
+        created_at: now,
+        status: "open".to_string(),
+        resolved_version: None,
+    })
+}
+
+fn memory_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<Memory> {
+    let facets_json: String = row.get(2)?;
+    let tags_json: String = row.get(3)?;
+    Ok(Memory {
+        id: row.get(0)?,
+        body: row.get(1)?,
+        facets: serde_json::from_str(&facets_json).unwrap_or_default(),
+        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        provenance: row.get(4)?,
+        version: row.get(5)?,
+        tombstone: row.get::<_, i64>(6)? != 0,
+        valid_from: row.get(7)?,
+        valid_to: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
+}
+
+fn conflict_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<Conflict> {
+    let facets_json: String = row.get(5)?;
+    let tags_json: String = row.get(6)?;
+    Ok(Conflict {
+        id: row.get(0)?,
+        memory_id: row.get(1)?,
+        base_version: row.get(2)?,
+        current_version: row.get(3)?,
+        body: row.get(4)?,
+        facets: serde_json::from_str(&facets_json).unwrap_or_default(),
+        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        provenance: row.get(7)?,
+        created_at: row.get(8)?,
+        status: row.get(9)?,
+        resolved_version: row.get(10)?,
+    })
+}
+
+/// Facets are a set: lowercase, trimmed, deduped, sorted, empties dropped.
+/// Any non-empty string is allowed (known ones plus custom).
+fn normalize_facets(facets: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = facets
+        .iter()
+        .map(|f| f.trim().to_lowercase())
+        .filter(|f| !f.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Tags are trimmed, deduped, sorted, empties dropped (case preserved).
+fn normalize_tags(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = tags
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Best-effort 0600 on the database file (plus WAL/sidecar files when

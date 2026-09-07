@@ -1,0 +1,232 @@
+//! WP1 domain tests: facets, versions, conflicts, tombstones.
+//!
+//! These fail if the domain is fake: FTS must find remembered bodies, `get`
+//! must return the full facet set, a second write to the same id must leave
+//! a conflict row (never a silent overwrite), and the db file must hold no
+//! plaintext.
+//!
+//! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
+
+use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn tmp_path(tag: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    std::env::temp_dir().join(format!(
+        "anamn-wp1-{}-{}-{}.db",
+        std::process::id(),
+        n,
+        tag
+    ))
+}
+
+fn cleanup(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut os = path.as_os_str().to_owned();
+        os.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(os));
+    }
+}
+
+fn new_memory(id: Option<&str>, body: &str, facets: &[&str]) -> NewMemory {
+    NewMemory {
+        id: id.map(str::to_string),
+        body: body.to_string(),
+        facets: facets.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+fn created(store: &mut Store, m: NewMemory) -> Memory {
+    match store.remember(m).expect("remember") {
+        WriteResult::Created(mem) => mem,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    }
+}
+
+#[test]
+fn remember_then_search_finds_it_via_fts() {
+    let path = tmp_path("fts");
+    let mut store = Store::open(&path, "wp1-key-1").expect("open");
+    let mem = created(
+        &mut store,
+        new_memory(None, "bramblewick lantern ledger juxtapose", &["idea"]),
+    );
+    assert_eq!(mem.version, 1);
+    assert!(!mem.id.is_empty());
+    let hits = store.search("bramblewick").expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, mem.id);
+    assert_eq!(hits[0].body, "bramblewick lantern ledger juxtapose");
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn facets_are_a_set_and_roundtrip_through_get() {
+    let path = tmp_path("facets");
+    let mut store = Store::open(&path, "wp1-key-2").expect("open");
+    let mem = created(
+        &mut store,
+        new_memory(
+            None,
+            "facet roundtrip body indigo",
+            &["project", "tech", "project", "custom-thing"],
+        ),
+    );
+    let got = store.get(&mem.id).expect("get");
+    assert_eq!(got.facets, vec!["custom-thing", "project", "tech"]);
+    assert_eq!(got.version, 1);
+    assert!(!got.tombstone);
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn second_write_same_id_records_conflict_not_overwrite() {
+    let path = tmp_path("conflict");
+    let mut store = Store::open(&path, "wp1-key-3").expect("open");
+    let first = created(
+        &mut store,
+        new_memory(Some("mem-conflict-1"), "original claim alpha", &["project"]),
+    );
+    assert_eq!(first.version, 1);
+
+    // Second writer, same id, no version bump: must conflict.
+    match store
+        .remember(new_memory(
+            Some("mem-conflict-1"),
+            "rival claim beta",
+            &["project"],
+        ))
+        .expect("remember")
+    {
+        WriteResult::Created(_) => panic!("second write must not silently overwrite"),
+        WriteResult::Conflict(c) => {
+            assert_eq!(c.memory_id, "mem-conflict-1");
+            assert_eq!(c.current_version, 1);
+            assert_eq!(c.body, "rival claim beta");
+            assert_eq!(c.status, "open");
+        }
+    }
+
+    // Current version is untouched.
+    let got = store.get("mem-conflict-1").expect("get");
+    assert_eq!(got.body, "original claim alpha");
+    assert_eq!(got.version, 1);
+
+    // Conflict row is visible for resolution.
+    let open = store.open_conflicts("mem-conflict-1").expect("open_conflicts");
+    assert_eq!(open.len(), 1);
+
+    // Resolve by preferring the incoming attempt: new current version.
+    let won = store
+        .resolve(&open[0].id, &open[0].id)
+        .expect("resolve incoming");
+    assert_eq!(won.body, "rival claim beta");
+    assert_eq!(won.version, 2);
+    assert!(store
+        .open_conflicts("mem-conflict-1")
+        .expect("conflicts")
+        .is_empty());
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn resolve_preferring_current_keeps_body() {
+    let path = tmp_path("resolve-keep");
+    let mut store = Store::open(&path, "wp1-key-4").expect("open");
+    created(
+        &mut store,
+        new_memory(Some("mem-keep-1"), "steady claim gamma", &["global"]),
+    );
+    let conflict_id = match store
+        .remember(new_memory(Some("mem-keep-1"), "noisy claim delta", &[]))
+        .expect("remember")
+    {
+        WriteResult::Conflict(c) => c.id,
+        WriteResult::Created(_) => panic!("expected conflict"),
+    };
+    let won = store.resolve(&conflict_id, "mem-keep-1").expect("resolve");
+    assert_eq!(won.body, "steady claim gamma");
+    assert_eq!(won.version, 1);
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn supersede_bumps_version_and_history_shows_both() {
+    let path = tmp_path("supersede");
+    let mut store = Store::open(&path, "wp1-key-5").expect("open");
+    let first = created(
+        &mut store,
+        new_memory(Some("mem-sup-1"), "first draft epsilon", &["page"]),
+    );
+    let second = store.supersede("mem-sup-1", "second draft zeta").expect("supersede");
+    assert_eq!(second.version, 2);
+    assert_eq!(second.facets, first.facets);
+
+    let got = store.get("mem-sup-1").expect("get");
+    assert_eq!(got.body, "second draft zeta");
+    assert_eq!(got.version, 2);
+
+    let hist = store.history("mem-sup-1").expect("history");
+    assert_eq!(hist.len(), 2);
+    assert_eq!(hist[0].body, "first draft epsilon");
+    assert!(hist[0].tombstone);
+    assert_eq!(hist[1].body, "second draft zeta");
+    assert!(!hist[1].tombstone);
+
+    // FTS follows the current version only.
+    assert!(store.search("epsilon").expect("search").is_empty());
+    let hits = store.search("zeta").expect("search");
+    assert_eq!(hits.len(), 1);
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn stolen_file_hides_body_facets_and_provenance() {
+    let path = tmp_path("stolen");
+    let mut store = Store::open(&path, "wp1-key-6").expect("open");
+    let mut m = new_memory(
+        None,
+        "quixotic umbra vaultwarden 9d3e1a",
+        &["preference", "secret-facet-qz"],
+    );
+    m.tags = vec!["tag-sekrit-qz".to_string()];
+    m.provenance = Some("provenance-sekrit-qz".to_string());
+    created(&mut store, m);
+    drop(store);
+    let bytes = std::fs::read(&path).expect("read db bytes");
+    for needle in [
+        "quixotic umbra vaultwarden",
+        "secret-facet-qz",
+        "tag-sekrit-qz",
+        "provenance-sekrit-qz",
+    ] {
+        let n = needle.as_bytes();
+        assert!(
+            !bytes.windows(n.len()).any(|w| w == n),
+            "plaintext leaked: {needle}"
+        );
+    }
+    cleanup(&path);
+}
+
+#[test]
+fn get_missing_id_is_not_found() {
+    let path = tmp_path("missing");
+    let store = Store::open(&path, "wp1-key-7").expect("open");
+    assert!(matches!(
+        store.get("no-such-id"),
+        Err(Error::NotFound(_))
+    ));
+    drop(store);
+    cleanup(&path);
+}

@@ -1,36 +1,40 @@
 # anamn CLI reference (stable)
 
-> WP0: only `--version`, `--help`, and `--status` exist. The v1 command
-> tree below is the stable contract; unlisted commands do not exist yet.
+Key: `ANAMN_TEST_KEY` (test key only; missing/empty aborts). Database:
+`$ANAMN_DB`, else XDG data `anamn/memory.db`.
 
 ## Global
 
 ```text
 anamn --version
 anamn --help
-anamn --status        # WP0 smoke: prints core status line
+anamn --json <command>   # versioned envelope instead of human output
 ```
 
-## v1 command tree (planned, WP1+)
+## Commands (WP1)
 
 ```text
-anamn remember --text ... [--facet f]... [--json]
-anamn get <id>
-anamn search <query>
-anamn context --budget 4000 <question>
-anamn history <id>
-anamn supersede <old> --text ...
-anamn resolve <conflict> --prefer <id>
-anamn export [--plaintext --confirm]
-anamn import <path>
-anamn doctor
-anamn setup --dry-run [--claude|--codex|--opencode|--omp|--pi|--agy|--mcp]
-anamn sync status|on|off|now
-anamn device enroll-request|fingerprint
-anamn key rekey
+anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--json]
+anamn get <id> [--json]
+anamn search <query> [--json]
+anamn history <id> [--json]
+anamn supersede <old> --text ... [--json]
+anamn resolve <conflict> --prefer <id> [--json]
 ```
+
+- `remember` with a fresh id stores version 1 and prints its id. Reusing an
+  existing id never overwrites: it records a conflict and prints how to
+  resolve it (exit stays 0).
+- `resolve --prefer <conflict-id>` promotes the attempt to a new version;
+  `--prefer <memory-id>` keeps the current version and dismisses it.
+- `supersede` appends a new version carrying facets/tags over; the old row
+  is kept and marked replaced (visible in `history`).
+
+Not yet implemented: `context`, `export`/`import`, `doctor`, `setup`,
+`sync`, `device`, `key`.
 
 ## JSON envelope (v1)
 
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
-Exit codes: 0 ok, 2 usage, 1 failure.
+Exit codes: 0 ok, 2 usage, 1 failure. Error codes: `missing-key`,
+`not-found`, `invalid`, `storage-error`, `io-error`.
