@@ -21,6 +21,8 @@ anamn history <id> [--json]
 anamn supersede <old> --text ... [--json]
 anamn resolve <conflict> --prefer <id> [--json]
 anamn context --budget 4000 <question> [--json]
+anamn export [--out PATH] [--plaintext --confirm] [--json]
+anamn import <path> [--json]
 ```
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
@@ -33,9 +35,16 @@ anamn context --budget 4000 <question> [--json]
 - `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
   decay + facet boosts) within `--budget` body characters (default 4000).
   On weak signal it abstains: exit 1, error code `abstain`.
+- `export` writes live memories as an age-encrypted archive (scrypt key
+  from `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to stdout or
+  `--out`. `--json` needs `--out` (ciphertext never mixes with the
+  envelope). `export --plaintext --confirm` writes the raw JSON array
+  instead; without `--confirm` it refuses.
+- `import` reads an age archive or plaintext JSON file (auto-detected) and
+  replays entries through `remember`: existing ids become conflict rows,
+  never silent overwrites.
 
-Not yet implemented: `export`/`import`, `doctor`, `setup`,
-`sync`, `device`, `key`.
+Not yet implemented: `doctor`, `setup`, `sync`, `device`, `key`.
 
 ## JSON envelope (v1)
 

@@ -1,0 +1,153 @@
+//! WP3 portability: age-encrypted export and import.
+//!
+//! - [`export_encrypted`] serializes the live set ([`Store::list_live`]) as a
+//!   JSON array and encrypts it with age (scrypt passphrase). No external age
+//!   binary is needed; the `age` crate does it in-process.
+//! - [`export_plaintext`] returns the same JSON array unencrypted. The CLI
+//!   only writes it with `--plaintext --confirm`; without `--confirm` it
+//!   refuses.
+//! - [`import_bytes`] auto-detects age (`age-encryption.org` header) vs raw
+//!   JSON and replays each entry through [`Store::remember`], so an id that
+//!   already exists lands in the existing conflict rows — never last-write-
+//!   wins.
+//!
+//! Passphrase source on this VM and in tests: `ANAMN_TEST_KEY`.
+
+use std::io::{Read, Write};
+
+use crate::store::{Error, NewMemory, Store, TEST_KEY_ENV, WriteResult};
+
+/// age file header; also the plaintext-vs-encrypted detector.
+const AGE_MAGIC: &[u8] = b"age-encryption.org";
+
+/// One exported live memory.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExportedMemory {
+    pub id: String,
+    pub body: String,
+    pub facets: Vec<String>,
+    pub tags: Vec<String>,
+    pub provenance: Option<String>,
+    pub valid_from: Option<i64>,
+    pub valid_to: Option<i64>,
+}
+
+/// Import outcome.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ImportReport {
+    pub imported: usize,
+    pub conflicts: usize,
+}
+
+/// Read the export passphrase from `ANAMN_TEST_KEY`. Missing/empty aborts.
+pub fn export_passphrase() -> Result<String, Error> {
+    let key = std::env::var(TEST_KEY_ENV).map_err(|_| Error::MissingKey)?;
+    if key.is_empty() {
+        return Err(Error::MissingKey);
+    }
+    Ok(key)
+}
+
+/// Live memories as an export payload.
+pub fn export_live(store: &Store) -> Result<Vec<ExportedMemory>, Error> {
+    store.list_live().map(|all| {
+        all.into_iter()
+            .map(|m| ExportedMemory {
+                id: m.id,
+                body: m.body,
+                facets: m.facets,
+                tags: m.tags,
+                provenance: m.provenance,
+                valid_from: m.valid_from,
+                valid_to: m.valid_to,
+            })
+            .collect()
+    })
+}
+
+/// Unencrypted JSON array of the live set. The CLI gates this behind
+/// `--plaintext --confirm`.
+pub fn export_plaintext(store: &Store) -> Result<String, Error> {
+    let live = export_live(store)?;
+    serde_json::to_string_pretty(&live)
+        .map_err(|e| Error::Invalid(format!("cannot encode export: {e}")))
+}
+
+/// Age-encrypted export of the live set (scrypt passphrase).
+pub fn export_encrypted(store: &Store, passphrase: &str) -> Result<Vec<u8>, Error> {
+    if passphrase.is_empty() {
+        return Err(Error::EmptyKey);
+    }
+    let json = export_plaintext(store)?;
+    let recipient = age::scrypt::Recipient::new(passphrase.to_owned().into());
+    let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+        .map_err(|e| Error::Crypto(format!("cannot init age encryptor: {e}")))?;
+    let mut out = Vec::new();
+    let mut writer = encryptor
+        .wrap_output(&mut out)
+        .map_err(|e| Error::Crypto(format!("cannot start age encryption: {e}")))?;
+    writer
+        .write_all(json.as_bytes())
+        .map_err(|e| Error::Crypto(format!("cannot encrypt export: {e}")))?;
+    writer
+        .finish()
+        .map_err(|e| Error::Crypto(format!("cannot finish age encryption: {e}")))?;
+    Ok(out)
+}
+
+/// Decrypt an age-encrypted export. Wrong passphrase (or non-age input)
+/// errors; never yields partial plaintext.
+pub fn decrypt_export(bytes: &[u8], passphrase: &str) -> Result<String, Error> {
+    if passphrase.is_empty() {
+        return Err(Error::EmptyKey);
+    }
+    let decryptor = age::Decryptor::new(bytes)
+        .map_err(|e| Error::Crypto(format!("not an age file or corrupt: {e}")))?;
+    let identity = age::scrypt::Identity::new(passphrase.to_owned().into());
+    let mut reader = decryptor
+        .decrypt(std::iter::once(&identity as &dyn age::Identity))
+        .map_err(|e| Error::Crypto(format!("cannot decrypt export (wrong key?): {e}")))?;
+    let mut plaintext = String::new();
+    reader
+        .read_to_string(&mut plaintext)
+        .map_err(|e| Error::Crypto(format!("cannot read decrypted export: {e}")))?;
+    Ok(plaintext)
+}
+
+/// Import age-encrypted or raw-JSON export bytes. Entries replay through
+/// `remember`, so existing ids become conflict rows, not overwrites.
+pub fn import_bytes(store: &mut Store, bytes: &[u8], passphrase: &str) -> Result<ImportReport, Error> {
+    let json = if bytes.starts_with(AGE_MAGIC) {
+        decrypt_export(bytes, passphrase)?
+    } else {
+        std::str::from_utf8(bytes)
+            .map_err(|e| Error::Invalid(format!("export is not UTF-8 JSON: {e}")))?
+            .to_string()
+    };
+    import_json(store, &json)
+}
+
+/// Import a plaintext JSON export array.
+pub fn import_json(store: &mut Store, json: &str) -> Result<ImportReport, Error> {
+    let entries: Vec<ExportedMemory> = serde_json::from_str(json)
+        .map_err(|e| Error::Invalid(format!("cannot parse export JSON: {e}")))?;
+    let mut report = ImportReport {
+        imported: 0,
+        conflicts: 0,
+    };
+    for e in entries {
+        match store.remember(NewMemory {
+            id: Some(e.id),
+            body: e.body,
+            facets: e.facets,
+            tags: e.tags,
+            provenance: e.provenance,
+            valid_from: e.valid_from,
+            valid_to: e.valid_to,
+        })? {
+            WriteResult::Created(_) => report.imported += 1,
+            WriteResult::Conflict(_) => report.conflicts += 1,
+        }
+    }
+    Ok(report)
+}

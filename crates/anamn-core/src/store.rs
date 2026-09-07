@@ -46,6 +46,8 @@ pub enum Error {
     /// SQLite/SQLCipher failure (includes wrong-key opens, which surface
     /// as `file is not a database` on first read).
     Sqlite(rusqlite::Error),
+    /// Export encryption / decryption failure (age).
+    Crypto(String),
     /// Filesystem failure (permissions, temp paths, ...).
     Io(std::io::Error),
 }
@@ -59,6 +61,7 @@ impl std::fmt::Display for Error {
             Error::EmptyKey => write!(f, "refusing empty key"),
             Error::NotFound(id) => write!(f, "not found: {id}"),
             Error::Invalid(msg) => write!(f, "invalid: {msg}"),
+            Error::Crypto(msg) => write!(f, "crypto error: {msg}"),
             Error::Sqlite(e) => write!(f, "sqlite error: {e}"),
             Error::Io(e) => write!(f, "io error: {e}"),
         }
@@ -85,6 +88,7 @@ pub fn error_code(e: &Error) -> &'static str {
         Error::MissingKey | Error::EmptyKey => "missing-key",
         Error::NotFound(_) => "not-found",
         Error::Invalid(_) => "invalid",
+        Error::Crypto(_) => "crypto-error",
         Error::Sqlite(_) => "storage-error",
         Error::Io(_) => "io-error",
     }
@@ -264,6 +268,21 @@ impl Store {
                 rusqlite::Error::QueryReturnedNoRows => Error::NotFound(id.to_string()),
                 other => Error::Sqlite(other),
             })
+    }
+
+    /// All current, non-tombstoned memories ordered by id. This is the
+    /// export set: live data only, no replaced versions.
+    pub fn list_live(&self) -> Result<Vec<Memory>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.created_at, m.updated_at
+             FROM memories m
+             WHERE m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0
+             ORDER BY m.id ASC",
+        )?;
+        let rows = stmt.query_map([], memory_from_row)?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
     }
 
     /// Full-text search over current, non-tombstoned memory bodies.

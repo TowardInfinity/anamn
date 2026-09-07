@@ -1,11 +1,12 @@
-//! `anamn`: local-first AI-memory CLI (WP1 domain + WP2 context).
+//! `anamn`: local-first AI-memory CLI (WP1 domain + WP2 context + WP3 portability).
 //!
 //! Commands: `remember`, `get`, `search`, `history`, `supersede`, `resolve`,
-//! `context`.
+//! `context`, `export`, `import`.
 //! Global `--json` prints the versioned envelope
 //! `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
 //! Exit codes: 0 ok, 2 usage (clap), 1 failure (including `abstain`).
 
+use anamn_core::portable::{self, export_passphrase};
 use anamn_core::recommend::{self, CtxError};
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 use clap::{Parser, Subcommand};
@@ -71,6 +72,22 @@ enum Cmd {
         budget: usize,
         /// The question (words are joined with spaces).
         question: Vec<String>,
+    },
+    /// Export live memories as an age-encrypted archive (stdout or --out).
+    Export {
+        /// Write to PATH instead of stdout.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Write the raw JSON array instead of the encrypted archive.
+        #[arg(long)]
+        plaintext: bool,
+        /// Required acknowledgement for --plaintext (refused without it).
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Import an export file (age-encrypted or plaintext JSON).
+    Import {
+        path: std::path::PathBuf,
     },
 }
 
@@ -201,6 +218,75 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let mem = store.resolve(&conflict, &prefer).map_err(Failure::new)?;
             emit(json, &mem, |m| {
                 format!("resolved -> {} v{}: {}", m.id, m.version, m.body)
+            });
+        }
+        Cmd::Export { out, plaintext, confirm } => {
+            if plaintext {
+                if !confirm {
+                    return Err(Failure {
+                        code: "invalid".to_string(),
+                        message: "invalid: refusing plaintext export without --confirm".to_string(),
+                    });
+                }
+                let text = portable::export_plaintext(&store).map_err(Failure::new)?;
+                match out {
+                    Some(path) => {
+                        std::fs::write(&path, text.as_bytes())
+                            .map_err(Error::from)
+                            .map_err(Failure::new)?;
+                        emit(
+                            json,
+                            &serde_json::json!({"format": "plaintext", "out": path}),
+                            |_| format!("exported plaintext to {}", path.display()),
+                        );
+                    }
+                    // Raw array to stdout; already machine-readable, so
+                    // --json adds nothing here.
+                    None => println!("{text}"),
+                }
+            } else {
+                let passphrase = export_passphrase().map_err(Failure::new)?;
+                let bytes = portable::export_encrypted(&store, &passphrase).map_err(Failure::new)?;
+                match out {
+                    Some(path) => {
+                        let n = bytes.len();
+                        std::fs::write(&path, &bytes)
+                            .map_err(Error::from)
+                            .map_err(Failure::new)?;
+                        emit(
+                            json,
+                            &serde_json::json!({"format": "age", "bytes": n, "out": path}),
+                            |_| {
+                                format!(
+                                    "exported age archive ({} bytes) to {}",
+                                    n,
+                                    path.display()
+                                )
+                            },
+                        );
+                    }
+                    None => {
+                        if json {
+                            return Err(Failure {
+                                code: "invalid".to_string(),
+                                message: "invalid: --json needs --out for encrypted export"
+                                    .to_string(),
+                            });
+                        }
+                        std::io::Write::write_all(&mut std::io::stdout(), &bytes)
+                            .map_err(Error::from)
+                            .map_err(Failure::new)?;
+                    }
+                }
+            }
+        }
+        Cmd::Import { path } => {
+            let bytes = std::fs::read(&path).map_err(Error::from).map_err(Failure::new)?;
+            // Plaintext imports need no key; age imports use ANAMN_TEST_KEY.
+            let passphrase = std::env::var("ANAMN_TEST_KEY").unwrap_or_default();
+            let report = portable::import_bytes(&mut store, &bytes, &passphrase).map_err(Failure::new)?;
+            emit(json, &report, |r| {
+                format!("imported {}, conflicts {}", r.imported, r.conflicts)
             });
         }
         Cmd::Context { budget, question } => {

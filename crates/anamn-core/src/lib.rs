@@ -2,6 +2,7 @@
 //!
 //! WP1a adds the encrypted-store spike ([`store`]); the rest lands in WP1+.
 
+pub mod portable;
 pub mod recommend;
 pub mod store;
 
