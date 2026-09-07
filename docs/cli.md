@@ -23,6 +23,9 @@ anamn resolve <conflict> --prefer <id> [--json]
 anamn context --budget 4000 <question> [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn import <path> [--json]
+anamn doctor [--json]
+anamn setup --dry-run [--claude|--codex|--opencode|--omp|--pi|--agy|--mcp]
+anamn mcp
 ```
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
@@ -44,7 +47,11 @@ anamn import <path> [--json]
   replays entries through `remember`: existing ids become conflict rows,
   never silent overwrites.
 
-Not yet implemented: `doctor`, `setup`, `sync`, `device`, `key`.
+- `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key).
+- `setup --dry-run` prints a hook snippet and writes nothing.
+- `mcp` is a stdio MCP server (`remember`/`get`/`search`/`context`).
+
+Not yet implemented: `sync`, `device`, `key`.
 
 ## JSON envelope (v1)
 

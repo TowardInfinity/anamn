@@ -1,11 +1,9 @@
-# anamn MCP setup (stable)
+# anamn MCP
 
-> WP0: stub crate only. The stdio MCP server lands in WP5 and wraps the
-> same core functions as the CLI.
+`anamn mcp` — newline-delimited JSON-RPC 2.0 on stdio. Tools: `remember`, `get`, `search`, `context`. Same encrypted store as the CLI. No network.
 
-- Transport: stdio.
-- Versioned JSON envelope, same as `--json`: `{ "ok", "schema": 1, ... }`.
-- No network and no LLM/embedding keys required for local operations.
+```json
+{ "mcpServers": { "anamn": { "command": "anamn", "args": ["mcp"] } } }
+```
 
-Setup helpers (`anamn setup --dry-run`) land in WP5; `--dry-run` writes
-nothing.
+`anamn setup --dry-run --mcp` prints this snippet and writes nothing.

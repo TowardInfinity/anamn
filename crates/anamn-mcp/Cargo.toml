@@ -4,8 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "stdio MCP stubs for anamn (WP0 hello only)"
+description = "stdio MCP server for anamn (tools over the local store)"
 
 [lib]
 name = "anamn_mcp"
 path = "src/lib.rs"
+
+[dependencies]
+anamn-core = { path = "../anamn-core" }
+serde = { version = "1" }
+serde_json = "1"

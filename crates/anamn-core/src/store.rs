@@ -270,6 +270,13 @@ impl Store {
             })
     }
 
+    /// Current journal mode (expected `wal`). Cheap probe for `doctor`.
+    pub fn journal_mode(&self) -> Result<String, Error> {
+        self.conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .map_err(Error::from)
+    }
+
     /// All current, non-tombstoned memories ordered by id. This is the
     /// export set: live data only, no replaced versions.
     pub fn list_live(&self) -> Result<Vec<Memory>, Error> {

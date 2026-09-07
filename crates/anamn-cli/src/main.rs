@@ -89,6 +89,37 @@ enum Cmd {
     Import {
         path: std::path::PathBuf,
     },
+    /// Check the local store and report status (never prints the key).
+    Doctor,
+    /// Print harness setup snippets. Never writes files (only --dry-run).
+    Setup {
+        /// Print snippets to stdout and write nothing (required).
+        #[arg(long)]
+        dry_run: bool,
+        /// Claude Code settings snippet.
+        #[arg(long)]
+        claude: bool,
+        /// Codex config snippet.
+        #[arg(long)]
+        codex: bool,
+        /// opencode config snippet.
+        #[arg(long)]
+        opencode: bool,
+        /// Generic MCP-stdio snippet labelled for omp.
+        #[arg(long)]
+        omp: bool,
+        /// Generic MCP-stdio snippet labelled for pi.
+        #[arg(long)]
+        pi: bool,
+        /// Generic MCP-stdio snippet labelled for agy.
+        #[arg(long)]
+        agy: bool,
+        /// Generic MCP client snippet.
+        #[arg(long)]
+        mcp: bool,
+    },
+    /// Run the stdio MCP server over the local store (no network).
+    Mcp,
 }
 
 fn main() {
@@ -127,6 +158,24 @@ impl Failure {
 }
 
 fn run(cli: Cli) -> Result<(), Failure> {
+    // `setup` never touches the store (and never the filesystem): handle it
+    // before any db open so --dry-run provably writes nothing.
+    if let Cmd::Setup { dry_run, claude, codex, opencode, omp, pi, agy, mcp } = &cli.cmd {
+        if !dry_run {
+            return Err(Failure {
+                code: "invalid".to_string(),
+                message: "invalid: setup only supports --dry-run (it never writes files)"
+                    .to_string(),
+            });
+        }
+        let text = setup_text(*claude, *codex, *opencode, *omp, *pi, *agy, *mcp);
+        if cli.json {
+            print_json(true, &serde_json::json!({"snippets": text}));
+        } else {
+            println!("{text}");
+        }
+        return Ok(());
+    }
     let path = Store::default_path().map_err(Failure::new)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -289,6 +338,20 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 format!("imported {}, conflicts {}", r.imported, r.conflicts)
             });
         }
+        Cmd::Doctor => {
+            let report = doctor_report(&path, &store).map_err(Failure::new)?;
+            emit(json, &report, |r| {
+                format!(
+                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\nmemories_live: {}",
+                    r.db_path, r.journal_mode, r.file_mode, r.key_source, r.memories_live
+                )
+            });
+        }
+        Cmd::Setup { .. } => unreachable!("handled before the store opens"),
+        Cmd::Mcp => {
+            anamn_mcp::serve(&mut store, std::io::stdin().lock(), std::io::stdout())
+                .map_err(Failure::new)?;
+        }
         Cmd::Context { budget, question } => {
             if budget == 0 {
                 return Err(Failure {
@@ -318,8 +381,85 @@ fn run(cli: Cli) -> Result<(), Failure> {
     Ok(())
 }
 
-fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {
-    if json {
+/// `doctor` report. The key source is the env var *name* only: the key
+/// material itself never appears here.
+#[derive(serde::Serialize)]
+struct DoctorReport {
+    db_path: String,
+    journal_mode: String,
+    file_mode: String,
+    key_source: String,
+    memories_live: usize,
+}
+
+fn doctor_report(path: &std::path::Path, store: &Store) -> Result<DoctorReport, Error> {
+    #[cfg(unix)]
+    let file_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        format!("{:o}", std::fs::metadata(path)?.permissions().mode() & 0o777)
+    };
+    #[cfg(not(unix))]
+    let file_mode = "n/a".to_string();
+    Ok(DoctorReport {
+        db_path: path.display().to_string(),
+        journal_mode: store.journal_mode()?,
+        file_mode,
+        key_source: anamn_core::store::TEST_KEY_ENV.to_string(),
+        memories_live: store.list_live()?.len(),
+    })
+}
+
+/// Harness setup snippets. Pure strings: `setup` prints them and writes
+/// nothing. `mcp` is the generic MCP-stdio stanza; the others target a
+/// harness config file named in the header (adapt paths as needed).
+fn setup_text(
+    claude: bool,
+    codex: bool,
+    opencode: bool,
+    omp: bool,
+    pi: bool,
+    agy: bool,
+    mcp: bool,
+) -> String {
+    const MCP_GENERIC: &str = "# generic MCP client: add to your MCP config file\n\
+        {\n  \"mcpServers\": {\n    \"anamn\": { \"command\": \"anamn\", \"args\": [\"mcp\"] }\n  }\n}";
+    const CLAUDE: &str = "# target: .claude/settings.json\n\
+        {\n  \"mcpServers\": {\n    \"anamn\": { \"command\": \"anamn\", \"args\": [\"mcp\"] }\n  }\n}\n\
+        # optional session hook: anamn context --budget 4000 \"$PROMPT\"";
+    const CODEX: &str = "# target: ~/.codex/config.toml\n\
+        [mcp_servers.anamn]\ncommand = \"anamn\"\nargs = [\"mcp\"]";
+    const OPENCODE: &str = "# target: opencode.json\n\
+        {\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \
+        \"mcp\": {\n    \"anamn\": { \"type\": \"local\", \"command\": [\"anamn\", \"mcp\"], \"enabled\": true }\n  }\n}";
+    const OMP: &str = "# omp: generic MCP-stdio stanza, adapt to your omp config\n\
+        { \"command\": \"anamn\", \"args\": [\"mcp\"] }";
+    const PI: &str = "# pi: generic MCP-stdio stanza, adapt to your pi config\n\
+        { \"command\": \"anamn\", \"args\": [\"mcp\"] }";
+    const AGY: &str = "# agy: generic MCP-stdio stanza, adapt to your agy config\n\
+        { \"command\": \"anamn\", \"args\": [\"mcp\"] }";
+    const HOOK: &str = "# capture hook (any shell): anamn remember --text \"...\" --facet global";
+
+    let selected = [
+        (claude, "claude", CLAUDE),
+        (codex, "codex", CODEX),
+        (opencode, "opencode", OPENCODE),
+        (omp, "omp", OMP),
+        (pi, "pi", PI),
+        (agy, "agy", AGY),
+        (mcp, "mcp", MCP_GENERIC),
+    ];
+    let any = selected.iter().any(|(on, _, _)| *on);
+    let mut out = Vec::new();
+    for (on, name, body) in selected {
+        if on || !any {
+            out.push(format!("## {name}\n{body}"));
+        }
+    }
+    out.push(HOOK.to_string());
+    out.join("\n\n")
+}
+
+fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {    if json {
         print_json(true, data);
     } else {
         println!("{}", human(data));
