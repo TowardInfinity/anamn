@@ -5,29 +5,20 @@ embedding keys**. Memory lives in an encrypted local store (SQLCipher);
 optional sync goes through a user-self-hosted Cloudflare Free Worker + D1
 opaque mailbox.
 
-> WP0 status: workspace skeleton only (`cargo test` hello/smoke). The full
-> CLI tree (`remember` / `search` / `context` / ...) lands in WP1+.
+Binaries: [v0.1.0](https://github.com/TowardInfinity/anamn/releases/tag/v0.1.0)
+(linux-aarch64, darwin-aarch64, windows-x86_64). Windows `sync on` is refused.
 
-## Install (from source)
-
-```sh
-cargo build -p anamn-cli
-./target/debug/anamn --version
-```
-
-## Install (release tarball)
+## Build / test
 
 ```sh
-scripts/package-unix.sh   # writes dist/anamn-<os>-<arch>.tar.gz
+export ANAMN_TEST_KEY=test-key-wp1a
+make ci          # cargo test + --version
+make linux       # dist tarball
+make windows     # mingw zip (optional)
 ```
 
-## Use (WP0)
-
-```sh
-cargo run -p anamn-cli -- --version
-cargo run -p anamn-cli -- --status
-cargo test
-```
+GitHub Actions (private Free): one `ubuntu-latest` job, 12 min cap, no
+Windows/macOS runners, no artifacts.
 
 ## Layout
 

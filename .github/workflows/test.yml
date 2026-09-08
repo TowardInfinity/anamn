@@ -1,0 +1,31 @@
+# GitHub Free private: 2000 min/month. Linux minutes 1x; Windows 2x; macOS 10x.
+# One ubuntu job only. No artifacts. No matrix. No wrangler.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      ANAMN_TEST_KEY: test-key-wp1a
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: make ci
+        run: make ci
