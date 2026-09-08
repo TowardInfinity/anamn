@@ -114,6 +114,45 @@ pub fn decrypt_export(bytes: &[u8], passphrase: &str) -> Result<String, Error> {
     Ok(plaintext)
 }
 
+/// Age-encrypt arbitrary bytes with a scrypt passphrase.
+pub fn encrypt_blob(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, Error> {
+    if passphrase.is_empty() {
+        return Err(Error::EmptyKey);
+    }
+    let recipient = age::scrypt::Recipient::new(passphrase.to_owned().into());
+    let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+        .map_err(|e| Error::Crypto(format!("cannot init age encryptor: {e}")))?;
+    let mut out = Vec::new();
+    let mut writer = encryptor
+        .wrap_output(&mut out)
+        .map_err(|e| Error::Crypto(format!("cannot start age encryption: {e}")))?;
+    writer
+        .write_all(plaintext)
+        .map_err(|e| Error::Crypto(format!("cannot encrypt blob: {e}")))?;
+    writer
+        .finish()
+        .map_err(|e| Error::Crypto(format!("cannot finish age encryption: {e}")))?;
+    Ok(out)
+}
+
+/// Decrypt an age blob. Wrong passphrase errors; never partial plaintext.
+pub fn decrypt_blob(bytes: &[u8], passphrase: &str) -> Result<Vec<u8>, Error> {
+    if passphrase.is_empty() {
+        return Err(Error::EmptyKey);
+    }
+    let decryptor = age::Decryptor::new(bytes)
+        .map_err(|e| Error::Crypto(format!("not an age file or corrupt: {e}")))?;
+    let identity = age::scrypt::Identity::new(passphrase.to_owned().into());
+    let mut reader = decryptor
+        .decrypt(std::iter::once(&identity as &dyn age::Identity))
+        .map_err(|e| Error::Crypto(format!("cannot decrypt blob (wrong key?): {e}")))?;
+    let mut plaintext = Vec::new();
+    reader
+        .read_to_end(&mut plaintext)
+        .map_err(|e| Error::Crypto(format!("cannot read decrypted blob: {e}")))?;
+    Ok(plaintext)
+}
+
 /// Import age-encrypted or raw-JSON export bytes. Entries replay through
 /// `remember`, so existing ids become conflict rows, not overwrites.
 pub fn import_bytes(store: &mut Store, bytes: &[u8], passphrase: &str) -> Result<ImportReport, Error> {

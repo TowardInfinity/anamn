@@ -169,6 +169,13 @@ pub struct SyncEvent {
     /// Device that originated the write ([`Store::device_id`]).
     pub origin: String,
     pub created_at: i64,
+    /// `create` (default) or `supersede`. Missing in old mailbox files.
+    #[serde(default = "default_sync_op")]
+    pub op: String,
+}
+
+fn default_sync_op() -> String {
+    "create".to_string()
 }
 
 /// Encrypted memory store. Owns a single [`Connection`].
@@ -195,6 +202,7 @@ impl Store {
         migrate_spike_schema(&conn)?;
         conn.execute_batch(SCHEMA)?;
         ensure_memories_origin_column(&conn)?;
+        ensure_outbox_op_column(&conn)?;
         // Probe read: proves the key is correct (wrong key -> error here).
         let _: i64 = conn.query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
         restrict_file_mode(path)?;
@@ -287,6 +295,7 @@ impl Store {
                     m.valid_to,
                     &origin,
                     now,
+                    "create",
                 )?;
                 tx.commit()?;
                 Ok(WriteResult::Created(mem))
@@ -467,6 +476,7 @@ impl Store {
             cur.memory.valid_to,
             &origin,
             now,
+            "supersede",
         )?;
         // Old FTS row belongs to the replaced version: drop it.
         if let Some(fts) = cur.fts_rowid {
@@ -537,6 +547,7 @@ impl Store {
                 None,
                 &origin,
                 now,
+                "supersede",
             )?;
             if let Some(fts) = cur.fts_rowid {
                 tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [fts])?;
@@ -611,6 +622,52 @@ impl Store {
         Ok(())
     }
 
+    /// Bearer token the Worker checks. Stored inside the encrypted DB.
+    pub fn mailbox_token(&self) -> Result<Option<String>, Error> {
+        self.meta_get("mailbox_token")
+    }
+
+    /// Payload encryption key. Worker never sees this.
+    pub fn mailbox_key(&self) -> Result<Option<String>, Error> {
+        self.meta_get("mailbox_key")
+    }
+
+    /// Persist mailbox Bearer token and payload key.
+    pub fn set_mailbox_creds(&self, token: &str, key: &str) -> Result<(), Error> {
+        if token.is_empty() || key.is_empty() {
+            return Err(Error::EmptyKey);
+        }
+        self.conn.execute(
+            "INSERT INTO sync_meta(k, v) VALUES ('mailbox_token', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            [token],
+        )?;
+        self.conn.execute(
+            "INSERT INTO sync_meta(k, v) VALUES ('mailbox_key', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            [key],
+        )?;
+        Ok(())
+    }
+
+    /// Last pulled Worker sequence (0 if never pulled).
+    pub fn pull_seq(&self) -> Result<i64, Error> {
+        Ok(self
+            .meta_get("pull_seq")?
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Record the highest applied Worker sequence.
+    pub fn set_pull_seq(&self, seq: i64) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO sync_meta(k, v) VALUES ('pull_seq', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            [seq.to_string()],
+        )?;
+        Ok(())
+    }
+
     fn meta_get(&self, k: &str) -> Result<Option<String>, Error> {
         match self.conn.query_row("SELECT v FROM sync_meta WHERE k = ?1", [k], |r| {
             r.get::<_, String>(0)
@@ -626,7 +683,7 @@ impl Store {
     pub fn outbox_pending(&self) -> Result<Vec<SyncEvent>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT event_id, memory_id, body, facets, tags, provenance,
-                    valid_from, valid_to, origin, created_at
+                    valid_from, valid_to, origin, created_at, op
              FROM sync_outbox ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -643,6 +700,7 @@ impl Store {
                 valid_to: row.get(7)?,
                 origin: row.get(8)?,
                 created_at: row.get(9)?,
+                op: row.get(10)?,
             })
         })?;
         Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
@@ -654,6 +712,18 @@ impl Store {
     pub fn clear_outbox(&self) -> Result<(), Error> {
         self.conn.execute("DELETE FROM sync_outbox", [])?;
         Ok(())
+    }
+
+    /// Delete only the named outbox rows after a successful push.
+    /// Concurrent local writes with other event ids stay queued.
+    pub fn ack_outbox(&mut self, event_ids: &[String]) -> Result<usize, Error> {
+        let tx = self.conn.transaction()?;
+        let mut n = 0usize;
+        for id in event_ids {
+            n += tx.execute("DELETE FROM sync_outbox WHERE event_id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(n)
     }
 
     /// Apply one remote event. Returns `true` when it added a version or
@@ -705,7 +775,29 @@ impl Store {
                 true
             }
             Some(cur) => {
-                if cur.memory.body == ev.body
+                if ev.op == "supersede" {
+                    tx.execute(
+                        "UPDATE memories SET tombstone = 1 WHERE id = ?1 AND version = ?2",
+                        rusqlite::params![ev.memory_id, cur.memory.version],
+                    )?;
+                    insert_version(
+                        &tx,
+                        &ev.memory_id,
+                        cur.memory.version + 1,
+                        &ev.body,
+                        &ev.facets,
+                        &ev.tags,
+                        ev.provenance.as_deref(),
+                        ev.valid_from,
+                        ev.valid_to,
+                        &ev.origin,
+                        now,
+                    )?;
+                    if let Some(fts) = cur.fts_rowid {
+                        tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [fts])?;
+                    }
+                    true
+                } else if cur.memory.body == ev.body
                     && cur.memory.facets == ev.facets
                     && cur.memory.tags == ev.tags
                 {
@@ -782,13 +874,31 @@ CREATE TABLE IF NOT EXISTS sync_outbox(
     valid_from INTEGER,
     valid_to INTEGER,
     origin TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    op TEXT NOT NULL DEFAULT 'create'
 );
 CREATE TABLE IF NOT EXISTS sync_applied(
     event_id TEXT PRIMARY KEY,
     applied_at INTEGER NOT NULL
 );
 ";
+
+
+/// Add `sync_outbox.op` to pre-WP6b databases.
+fn ensure_outbox_op_column(conn: &Connection) -> Result<(), Error> {
+    let mut stmt = conn.prepare("PRAGMA table_info(sync_outbox)")?;
+    let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for col in cols {
+        if col? == "op" {
+            return Ok(());
+        }
+    }
+    conn.execute(
+        "ALTER TABLE sync_outbox ADD COLUMN op TEXT NOT NULL DEFAULT 'create'",
+        [],
+    )?;
+    Ok(())
+}
 
 /// Add `memories.origin` to pre-WP5 databases (`CREATE TABLE IF NOT
 /// EXISTS` never alters an existing table). New tables already have it.
@@ -935,12 +1045,13 @@ fn insert_outbox(
     valid_to: Option<i64>,
     origin: &str,
     now: i64,
+    op: &str,
 ) -> Result<(), Error> {
     let event_id = ulid::Ulid::new().to_string();
     tx.execute(
         "INSERT INTO sync_outbox(event_id, memory_id, body, facets, tags,
-                                 provenance, valid_from, valid_to, origin, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                                 provenance, valid_from, valid_to, origin, created_at, op)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         rusqlite::params![
             event_id,
             memory_id,
@@ -952,6 +1063,7 @@ fn insert_outbox(
             valid_to,
             origin,
             now,
+            op,
         ],
     )?;
     Ok(())

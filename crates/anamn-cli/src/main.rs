@@ -142,6 +142,13 @@ enum SyncAction {
     Off,
     /// Push origin events and pull/apply remote ones now.
     Now,
+    /// Print a pasteable HTTPS invite (`anamn-sync:1|url|token|key`).
+    Invite,
+    /// Accept a pasteable HTTPS invite on this device.
+    Accept {
+        /// Invite string from `anamn sync invite`.
+        invite: String,
+    },
     /// Write an age-encrypted snapshot of the live set to `--out`
     /// (chunked as `<out>.000`... when over 128 KiB).
     Snapshot {
@@ -442,9 +449,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             .to_string(),
                     });
                 }
-                let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                std::fs::create_dir_all(&dir).map_err(Error::from).map_err(Failure::new)?;
-                store.set_sync_url(&url).map_err(Failure::new)?;
+                if anamn_sync::is_http_url(&url) {
+                    store.set_sync_url(&url).map_err(Failure::new)?;
+                    if let (Ok(token), Ok(key)) = (
+                        std::env::var("ANAMN_MAILBOX_TOKEN"),
+                        std::env::var("ANAMN_MAILBOX_KEY"),
+                    ) {
+                        if !token.is_empty() && !key.is_empty() {
+                            store.set_mailbox_creds(&token, &key).map_err(Failure::new)?;
+                        }
+                    }
+                } else {
+                    let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
+                    std::fs::create_dir_all(&dir).map_err(Error::from).map_err(Failure::new)?;
+                    store.set_sync_url(&url).map_err(Failure::new)?;
+                }
                 store.set_sync_enabled(true).map_err(Failure::new)?;
                 let report = serde_json::json!({"enabled": true, "url": url});
                 emit(json, &report, |_| format!("sync on {url}"));
@@ -462,25 +481,94 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 let Some(url) = url else {
                     return Err(Failure {
                         code: "invalid".to_string(),
-                        message: "invalid: sync is not on (run: anamn sync on file:///.../mailbox)"
+                        message: "invalid: sync is not on (run: anamn sync on … or sync accept)"
                             .to_string(),
                     });
                 };
                 if !store.sync_enabled().map_err(Failure::new)? {
                     return Err(Failure {
                         code: "invalid".to_string(),
-                        message: "invalid: sync is off (run: anamn sync on file:///.../mailbox)"
-                            .to_string(),
+                        message: "invalid: sync is off".to_string(),
                     });
                 }
-                let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                let report = anamn_sync::sync_now(&mut store, &dir).map_err(Failure::new)?;
-                emit(json, &report, |r| {
-                    format!(
-                        "sync now: pushed {} pulled {} applied {} ({})",
-                        r.pushed, r.pulled, r.applied, r.mailbox
-                    )
-                });
+                if anamn_sync::is_http_url(&url) {
+                    let token = store.mailbox_token().map_err(Failure::new)?.ok_or_else(|| {
+                        Failure {
+                            code: "invalid".to_string(),
+                            message: "invalid: missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)".to_string(),
+                        }
+                    })?;
+                    let key = store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
+                        Failure {
+                            code: "invalid".to_string(),
+                            message: "invalid: missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
+                        }
+                    })?;
+                    let (pushed, pulled, applied) =
+                        anamn_sync::http_sync_now(&mut store, &url, &token, &key)
+                            .map_err(Failure::new)?;
+                    let report = serde_json::json!({
+                        "pushed": pushed,
+                        "pulled": pulled,
+                        "applied": applied,
+                        "mailbox": url,
+                    });
+                    emit(json, &report, |r| {
+                        format!(
+                            "sync now: pushed {} pulled {} applied {} ({})",
+                            r["pushed"], r["pulled"], r["applied"], url
+                        )
+                    });
+                } else {
+                    let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
+                    let report = anamn_sync::sync_now(&mut store, &dir).map_err(Failure::new)?;
+                    emit(json, &report, |r| {
+                        format!(
+                            "sync now: pushed {} pulled {} applied {} ({})",
+                            r.pushed, r.pulled, r.applied, r.mailbox
+                        )
+                    });
+                }
+            }
+            SyncAction::Invite => {
+                let url = store.sync_url().map_err(Failure::new)?.ok_or_else(|| Failure {
+                    code: "invalid".to_string(),
+                    message: "invalid: set a Worker URL first (anamn sync on https://…)".to_string(),
+                })?;
+                if !anamn_sync::is_http_url(&url) {
+                    return Err(Failure {
+                        code: "invalid".to_string(),
+                        message: "invalid: invite requires an http(s) mailbox URL".to_string(),
+                    });
+                }
+                let (token, key) = match (
+                    store.mailbox_token().map_err(Failure::new)?,
+                    store.mailbox_key().map_err(Failure::new)?,
+                ) {
+                    (Some(t), Some(k)) => (t, k),
+                    _ => {
+                        let (t, k) = anamn_sync::mint_secrets();
+                        store.set_mailbox_creds(&t, &k).map_err(Failure::new)?;
+                        (t, k)
+                    }
+                };
+                let invite = anamn_sync::format_invite(&url, &token, &key);
+                let report = serde_json::json!({"invite": invite, "url": url});
+                emit(json, &report, |_| invite);
+            }
+            SyncAction::Accept { invite } => {
+                if !anamn_sync::sync_allowed() {
+                    return Err(Failure {
+                        code: "unsupported".to_string(),
+                        message: "unsupported: sync is refused on Windows".to_string(),
+                    });
+                }
+                let inv = anamn_sync::parse_invite(&invite).map_err(Failure::new)?;
+                store.set_sync_url(&inv.url).map_err(Failure::new)?;
+                store.set_mailbox_creds(&inv.token, &inv.key).map_err(Failure::new)?;
+                store.set_sync_enabled(true).map_err(Failure::new)?;
+                let report = serde_json::json!({"enabled": true, "url": inv.url});
+                emit(json, &report, |_| format!("sync accepted {}", inv.url));
             }
             SyncAction::Snapshot { out } => {
                 let passphrase = portable::export_passphrase().map_err(Failure::new)?;

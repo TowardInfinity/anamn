@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 use anamn_core::store::{Error, Store, SyncEvent};
 
+pub mod http;
+pub use http::{format_invite, http_sync_now, is_http_url, mint_secrets, parse_invite, Invite};
+
 /// WP0 smoke helper (kept for compatibility).
 pub fn hello() -> &'static str {
     "anamn-sync ok"
@@ -57,17 +60,19 @@ pub fn mailbox_dir_from_url(url: &str) -> Result<PathBuf, Error> {
 }
 
 /// Push this device's origin-device outbox events to the mailbox dir,
-/// one `<event_id>.json` file per event. Idempotent: re-pushing the
-/// same events rewrites identical files. Returns files written.
-pub fn push(store: &Store, dir: &Path) -> Result<usize, Error> {
+/// one `<event_id>.json` file per event. After the files are written,
+/// those event ids are acked so they are not pushed again.
+pub fn push(store: &mut Store, dir: &Path) -> Result<usize, Error> {
     std::fs::create_dir_all(dir)?;
     let pending = store.outbox_pending()?;
+    let ids: Vec<String> = pending.iter().map(|ev| ev.event_id.clone()).collect();
     for ev in &pending {
         let name = format!("{}.json", sanitize_event_id(&ev.event_id));
         let bytes = serde_json::to_vec_pretty(ev)
             .map_err(|e| Error::Invalid(format!("cannot encode sync event: {e}")))?;
         std::fs::write(dir.join(name), &bytes)?;
     }
+    store.ack_outbox(&ids)?;
     Ok(pending.len())
 }
 

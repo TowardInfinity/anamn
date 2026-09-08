@@ -47,7 +47,7 @@ fn snapshot_plus_tail_converges_third_dir() {
     let mut a = Store::open(&base.join("a.db"), KEY).expect("open A");
     let mut b = Store::open(&base.join("b.db"), KEY).expect("open B");
     remember(&mut a, body_a.clone());
-    assert_eq!(anamn_sync::push(&a, &mailbox).expect("push A"), 1);
+    assert_eq!(anamn_sync::push(&mut a, &mailbox).expect("push A"), 1);
     assert_eq!(
         anamn_sync::pull_apply(&mut b, &mailbox).expect("pull B"),
         (1, 1)
@@ -60,7 +60,7 @@ fn snapshot_plus_tail_converges_third_dir() {
     let rep = anamn_sync::write_snapshot(&bytes, &snap).expect("write snapshot");
     assert_eq!(rep.chunks, 1);
     remember(&mut a, body_b.clone());
-    assert_eq!(anamn_sync::push(&a, &mailbox).expect("push A tail"), 2);
+    assert_eq!(anamn_sync::push(&mut a, &mailbox).expect("push A tail"), 1);
 
     // Third dir catches up on the empty store: snapshot import, drop the
     // borrowed outbox rows, then apply the mailbox tail.

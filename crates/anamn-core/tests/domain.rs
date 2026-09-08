@@ -253,3 +253,34 @@ fn rekey_then_old_key_fails() {
     drop(store);
     cleanup(&path);
 }
+
+#[test]
+fn remote_supersede_appends_version_not_conflict() {
+    let path_a = tmp_path("sup-a");
+    let path_b = tmp_path("sup-b");
+    let mut a = Store::open(&path_a, "wp6b-key-a").expect("open A");
+    let mut b = Store::open(&path_b, "wp6b-key-b").expect("open B");
+    let mem = created(
+        &mut a,
+        new_memory(None, "first draft willow", &["tech"]),
+    );
+    let pending = a.outbox_pending().expect("outbox");
+    assert_eq!(pending.len(), 1);
+    assert!(b.apply_remote_event(&pending[0]).expect("apply create"));
+    a.ack_outbox(&[pending[0].event_id.clone()]).expect("ack");
+
+    a.supersede(&mem.id, "second draft willow").expect("supersede");
+    let pending = a.outbox_pending().expect("outbox after supersede");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].op, "supersede");
+    assert!(b.apply_remote_event(&pending[0]).expect("apply supersede"));
+
+    let hist = b.history(&mem.id).expect("history");
+    assert_eq!(hist.len(), 2, "B must have both versions, not a conflict");
+    assert_eq!(hist[1].body, "second draft willow");
+    assert!(b.open_conflicts(&mem.id).expect("conflicts").is_empty());
+    drop(a);
+    drop(b);
+    cleanup(&path_a);
+    cleanup(&path_b);
+}

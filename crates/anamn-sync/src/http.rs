@@ -1,0 +1,153 @@
+//! HTTPS mailbox client (WP6b). Worker sees Bearer token + ciphertext only.
+
+use anamn_core::portable::{decrypt_blob, encrypt_blob};
+use anamn_core::store::{Error, Store, SyncEvent};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+
+/// Pasteable pairing string: `anamn-sync:1|<url>|<token>|<key>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invite {
+    pub url: String,
+    pub token: String,
+    pub key: String,
+}
+
+/// True for `http://` or `https://` mailbox URLs.
+pub fn is_http_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// Mint a Bearer token and a payload key (two ULIDs each).
+pub fn mint_secrets() -> (String, String) {
+    (
+        format!("{}{}", ulid::Ulid::new(), ulid::Ulid::new()),
+        format!("{}{}", ulid::Ulid::new(), ulid::Ulid::new()),
+    )
+}
+
+/// Format an ADR-0002 invite.
+pub fn format_invite(url: &str, token: &str, key: &str) -> String {
+    format!("anamn-sync:1|{url}|{token}|{key}")
+}
+
+/// Parse an ADR-0002 invite. Rejects extra/missing fields.
+pub fn parse_invite(s: &str) -> Result<Invite, Error> {
+    let rest = s.strip_prefix("anamn-sync:1|").ok_or_else(|| {
+        Error::Invalid("invite must start with anamn-sync:1|".to_string())
+    })?;
+    let parts: Vec<&str> = rest.split('|').collect();
+    if parts.len() != 3 {
+        return Err(Error::Invalid(
+            "invite must be anamn-sync:1|<url>|<token>|<key>".to_string(),
+        ));
+    }
+    let url = parts[0].trim();
+    let token = parts[1].trim();
+    let key = parts[2].trim();
+    if !is_http_url(url) {
+        return Err(Error::Invalid("invite url must be http(s)".to_string()));
+    }
+    if token.is_empty() || key.is_empty() {
+        return Err(Error::EmptyKey);
+    }
+    Ok(Invite {
+        url: url.to_string(),
+        token: token.to_string(),
+        key: key.to_string(),
+    })
+}
+
+/// Push encrypted origin events, ack on 2xx, pull and apply since watermark.
+pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Result<(usize, usize, usize), Error> {
+    let pending = store.outbox_pending()?;
+    let ids: Vec<String> = pending.iter().map(|e| e.event_id.clone()).collect();
+    let device_id = store.device_id()?;
+    let mut events = Vec::new();
+    for ev in &pending {
+        let json = serde_json::to_vec(ev)
+            .map_err(|e| Error::Invalid(format!("cannot encode sync event: {e}")))?;
+        let cipher = encrypt_blob(&json, key)?;
+        events.push(serde_json::json!({
+            "event_id": ev.event_id,
+            "device_id": device_id,
+            "payload": B64.encode(cipher),
+        }));
+    }
+    let mut pushed = 0usize;
+    if !events.is_empty() {
+        let body = serde_json::json!({ "events": events });
+        let resp = ureq::post(&format!("{}/v1/push", url.trim_end_matches('/')))
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(body)
+            .map_err(map_ureq)?;
+        let status = resp.status();
+        if status == 429 {
+            return Err(Error::Invalid("sync-deferred: quota-exceeded".to_string()));
+        }
+        if status != 200 {
+            return Err(Error::Invalid(format!("push failed: HTTP {status}")));
+        }
+        store.ack_outbox(&ids)?;
+        pushed = ids.len();
+    }
+
+    let since = store.pull_seq()?;
+    let resp = ureq::get(&format!("{}/v1/pull", url.trim_end_matches('/')))
+        .set("Authorization", &format!("Bearer {token}"))
+        .query("since", &since.to_string())
+        .query("limit", "20")
+        .call()
+        .map_err(map_ureq)?;
+    if resp.status() != 200 {
+        return Err(Error::Invalid(format!("pull failed: HTTP {}", resp.status())));
+    }
+    let value: serde_json::Value = resp
+        .into_json()
+        .map_err(|e| Error::Invalid(format!("pull json: {e}")))?;
+    let remote = value["events"].as_array().cloned().unwrap_or_default();
+    let mut pulled = 0usize;
+    let mut applied = 0usize;
+    let mut max_seq = since;
+    for ev in remote {
+        pulled += 1;
+        if let Some(seq) = ev["seq"].as_i64() {
+            if seq > max_seq {
+                max_seq = seq;
+            }
+        }
+        let payload = ev["payload"].as_str().unwrap_or("");
+        let raw = B64
+            .decode(payload)
+            .map_err(|e| Error::Invalid(format!("payload b64: {e}")))?;
+        let plain = decrypt_blob(&raw, key)?;
+        let event: SyncEvent = serde_json::from_slice(&plain)
+            .map_err(|e| Error::Invalid(format!("payload json: {e}")))?;
+        if store.apply_remote_event(&event)? {
+            applied += 1;
+        }
+    }
+    if max_seq > since {
+        store.set_pull_seq(max_seq)?;
+    }
+    Ok((pushed, pulled, applied))
+}
+
+fn map_ureq(e: ureq::Error) -> Error {
+    Error::Invalid(format!("http: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_roundtrip() {
+        let s = format_invite("https://example.workers.dev", "tok", "keykey");
+        let inv = parse_invite(&s).unwrap();
+        assert_eq!(inv.url, "https://example.workers.dev");
+        assert_eq!(inv.token, "tok");
+        assert_eq!(inv.key, "keykey");
+        assert!(parse_invite("nope").is_err());
+        assert!(parse_invite("anamn-sync:1|file:///x|t|k").is_err());
+    }
+}

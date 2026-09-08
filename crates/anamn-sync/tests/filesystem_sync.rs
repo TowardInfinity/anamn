@@ -40,7 +40,7 @@ fn same_project_converges_from_a_to_b() {
     assert!(matches!(created, anamn_core::store::WriteResult::Created(_)));
 
     // A pushes its origin events; B pulls and applies them.
-    let pushed = anamn_sync::push(&a, &mailbox).expect("push A");
+    let pushed = anamn_sync::push(&mut a, &mailbox).expect("push A");
     assert_eq!(pushed, 1);
     let (pulled, applied) = anamn_sync::pull_apply(&mut b, &mailbox).expect("pull B");
     assert_eq!((pulled, applied), (1, 1));
@@ -54,7 +54,7 @@ fn same_project_converges_from_a_to_b() {
 
     // Replica never re-uploads: B's outbox stays empty, pushing writes nothing.
     assert!(b.outbox_pending().expect("outbox B").is_empty());
-    assert_eq!(anamn_sync::push(&b, &mailbox).expect("push B"), 0);
+    assert_eq!(anamn_sync::push(&mut b, &mailbox).expect("push B"), 0);
 
     // Re-pull is idempotent: nothing new applied.
     let (pulled, applied) = anamn_sync::pull_apply(&mut b, &mailbox).expect("re-pull B");

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Filesystem sync transport for anamn (WP5)"
+description = "Mailbox sync transport for anamn (file:// and HTTPS)"
 
 [lib]
 name = "anamn_sync"
@@ -12,5 +12,8 @@ path = "src/lib.rs"
 
 [dependencies]
 anamn-core = { path = "../anamn-core" }
+base64 = "0.21"
 serde = { version = "1" }
 serde_json = "1"
+ulid = "1"
+ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }

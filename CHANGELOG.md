@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then fails to open. Key material is never printed.
 - WP18: `anamn setup` without `--dry-run` writes CLI hook snippets to
   `anamn/hooks/setup.md` under the config dir.
+- WP6b: HTTPS mailbox client, ADR-0002 invite (`sync invite` / `sync accept`),
+  age-encrypted payloads, `ack_outbox` after 2xx, remote `supersede` as a
+  new version (not a conflict).
 
 ### Removed
 
