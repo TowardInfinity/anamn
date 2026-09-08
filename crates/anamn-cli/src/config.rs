@@ -158,7 +158,7 @@ fn preset(provider: &str) -> Result<Preset, Error> {
         "opencode-zen" => Preset {
             base_url: "https://opencode.ai/zen/v1",
             key_env: "OPENCODE_API_KEY",
-            model: "nemotron-3.5-lightning-free",
+            model: "muse-spark-1.3-contributor-free",
         },
         "openrouter" => Preset {
             base_url: "https://openrouter.ai/api/v1",

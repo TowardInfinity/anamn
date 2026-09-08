@@ -82,11 +82,12 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
 
 - `init` creates the store (idempotent). Omit `--sync` for local-only.
   `--sync` takes a Worker URL or an `anamn-sync:1|…` invite.
-- `extract` calls an LLM (OpenCode Zen / OpenRouter / Ollama / compatible)
-  then `remember`s the distilled paragraph. `remember`/`search`/`context`
-  never call it. Config: `$XDG_CONFIG_HOME/anamn/config.toml` (else
-  `~/.config/anamn/config.toml`). Keys are env vars only (`OPENCODE_API_KEY`,
-  `OPENROUTER_API_KEY`, `ANAMN_LLM_API_KEY`). Flags override env override file.
+- `extract` calls an LLM then `remember`s the distilled paragraph.
+  `remember`/`search`/`context` never call it. Config:
+  `$XDG_CONFIG_HOME/anamn/config.toml`. Keys are env vars only.
+  Zen default model is `muse-spark-1.3-contributor-free` (`/responses`).
+  OpenRouter has no default: set `--model` to a pinned `:free` slug for
+  latency, or `openrouter/free` for the pool. Flags > env > file.
 - `config-path` prints the resolved config.toml path (no secrets).
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
