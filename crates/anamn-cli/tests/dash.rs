@@ -66,6 +66,7 @@ fn dash_serves_loopback_and_refuses_public_bind() {
     let (st, body) = http_get("/health", addr);
     assert_eq!(st, 200);
     assert!(body.contains("\"loopback\":true"));
+    assert!(body.contains("X-Frame-Options: DENY"));
 
     let (st, body) = http_get("/api/memories", addr);
     assert_eq!(st, 200);
@@ -74,6 +75,14 @@ fn dash_serves_loopback_and_refuses_public_bind() {
     let (st, body) = http_get("/", addr);
     assert_eq!(st, 200);
     assert!(body.contains("dash fixture note"), "{body}");
+
+    let mut s = TcpStream::connect(addr).expect("post");
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    s.write_all(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    assert!(buf.starts_with("HTTP/1.1 405"), "{buf}");
 
     let _ = child.kill();
     let _ = child.wait();
