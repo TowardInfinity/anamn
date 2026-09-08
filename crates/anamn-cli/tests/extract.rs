@@ -18,14 +18,13 @@ fn tmp_db() -> PathBuf {
     std::env::temp_dir().join(format!("anamn-ex-{}-{}.db", std::process::id(), n))
 }
 
-fn serve_chat() -> String {
+fn serve_json(body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
         if let Ok((mut s, _)) = listener.accept() {
             let mut buf = [0u8; 8192];
             let _ = s.read(&mut buf);
-            let body = r#"{"choices":[{"message":{"content":"Prefer uv over pip in this repo"}}]}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -34,6 +33,14 @@ fn serve_chat() -> String {
         }
     });
     format!("http://{addr}")
+}
+
+fn serve_chat() -> String {
+    serve_json(r#"{"choices":[{"message":{"content":"Prefer uv over pip in this repo"}}]}"#)
+}
+
+fn serve_responses() -> String {
+    serve_json(r#"{"output_text":"Prefer uv over pip in this repo"}"#)
 }
 
 #[test]
@@ -56,6 +63,40 @@ fn extract_against_stub_remembers() {
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-extract-key")
         .env("ANAMN_LLM_API_KEY", "stub-key")
+        .output()
+        .expect("extract");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("json");
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["body"], "Prefer uv over pip in this repo");
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn extract_muse_responses_stub_remembers() {
+    let db = tmp_db();
+    let url = serve_responses();
+    let out = Command::new(bin())
+        .args([
+            "extract",
+            "--json",
+            "--provider",
+            "opencode-zen",
+            "--model",
+            "muse-spark-1.3-contributor-free",
+            "--base-url",
+            &url,
+            "--text",
+            "we should use uv not pip",
+        ])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-extract-key")
+        .env("OPENCODE_API_KEY", "stub-key")
         .output()
         .expect("extract");
     assert!(

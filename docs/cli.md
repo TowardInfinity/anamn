@@ -88,6 +88,7 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
   Zen default model is `muse-spark-1.3-contributor-free` (`/responses`).
   OpenRouter has no default: set `--model` to a pinned `:free` slug for
   latency, or `openrouter/free` for the pool. Flags > env > file.
+  Non-loopback `http://` is refused when a key is set. POST times out at 30s.
 - `config-path` prints the resolved config.toml path (no secrets).
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.

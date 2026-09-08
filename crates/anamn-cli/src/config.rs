@@ -1,5 +1,6 @@
 //! XDG config.toml. Secrets never live in the file (ADR-0005).
 
+use std::fmt;
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -7,12 +8,13 @@ use serde::Deserialize;
 use anamn_core::store::Error;
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct FileConfig {
-    #[serde(default)]
     pub extract: ExtractFile,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ExtractFile {
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -20,13 +22,25 @@ pub struct ExtractFile {
     pub api_key_env: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExtractSettings {
     pub provider: String,
     pub model: String,
     pub base_url: String,
     pub api_key: Option<String>,
     pub protocol: Protocol,
+}
+
+impl fmt::Debug for ExtractSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtractSettings")
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "…"))
+            .field("protocol", &self.protocol)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,13 +152,35 @@ pub fn resolve_extract(
         Protocol::ChatCompletions
     };
 
+    let base_url = base_url.trim_end_matches('/').to_string();
+    reject_cleartext_remote_key(&base_url, api_key.is_some())?;
+
     Ok(ExtractSettings {
         provider,
         model,
-        base_url: base_url.trim_end_matches('/').to_string(),
+        base_url,
         api_key,
         protocol,
     })
+}
+
+fn reject_cleartext_remote_key(base_url: &str, has_key: bool) -> Result<(), Error> {
+    if !has_key {
+        return Ok(());
+    }
+    let lower = base_url.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return Ok(());
+    }
+    if lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+    {
+        return Ok(());
+    }
+    Err(Error::Invalid(
+        "extract: refuse HTTP (non-loopback) when an API key is set; use https://".into(),
+    ))
 }
 
 struct Preset {
@@ -206,5 +242,36 @@ mod tests {
         std::env::set_var("XDG_CONFIG_HOME", "/no/such/anamn-config-dir-xyz");
         let cfg = load_file().expect("missing ok");
         assert!(cfg.extract.provider.is_none());
+    }
+
+    #[test]
+    fn zen_default_is_muse_responses() {
+        std::env::set_var("OPENCODE_API_KEY", "test-zen-key");
+        let s = resolve_extract(&FileConfig::default(), None, None, None).expect("zen");
+        assert_eq!(s.protocol, Protocol::Responses);
+        assert_eq!(s.model, "muse-spark-1.3-contributor-free");
+        assert_eq!(s.base_url, "https://opencode.ai/zen/v1");
+        assert!(!format!("{s:?}").contains("test-zen-key"));
+    }
+
+    #[test]
+    fn remote_http_with_key_is_rejected() {
+        std::env::set_var("ANAMN_LLM_API_KEY", "sk-live");
+        let err = resolve_extract(
+            &FileConfig::default(),
+            Some("openai-compatible".into()),
+            Some("stub".into()),
+            Some("http://evil.example/v1".into()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("https://"));
+        let ok = resolve_extract(
+            &FileConfig::default(),
+            Some("openai-compatible".into()),
+            Some("stub".into()),
+            Some("http://127.0.0.1:9/v1".into()),
+        )
+        .expect("loopback http ok");
+        assert_eq!(ok.protocol, Protocol::ChatCompletions);
     }
 }

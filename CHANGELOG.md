@@ -28,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WP19: 10k-row latency fixture exists; p95 < 50 ms **not met** on this
   aarch64 host (search ~190 ms). Test is `#[ignore]` here.
 - `anamn extract` via HTTP (Zen / OpenRouter / Ollama / compatible). Zen
-  default is `muse-spark-1.3-contributor-free`. Keys stay in env.
+  default is `muse-spark-1.3-contributor-free`. Keys stay in env. Non-loopback
+  HTTP with a key is refused; POST times out at 30s.
 
 ### Removed
 

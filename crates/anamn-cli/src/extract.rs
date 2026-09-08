@@ -73,17 +73,21 @@ fn responses(settings: &ExtractSettings, text: &str) -> Result<String, Error> {
 }
 
 fn post_json(url: &str, api_key: Option<&str>, body: serde_json::Value) -> Result<serde_json::Value, Error> {
-    let mut req = ureq::post(url).set("content-type", "application/json");
+    let mut req = ureq::post(url)
+        .timeout(std::time::Duration::from_secs(30))
+        .set("content-type", "application/json");
     if let Some(k) = api_key {
         req = req.set("Authorization", &format!("Bearer {k}"));
     }
-    let resp = req.send_json(body).map_err(|e| Error::Invalid(format!("extract-error: {e}")))?;
-    let status = resp.status();
-    let value: serde_json::Value = resp
-        .into_json()
-        .map_err(|e| Error::Invalid(format!("extract-error: bad json: {e}")))?;
-    if status < 200 || status >= 300 {
-        return Err(Error::Invalid(format!("extract-error: HTTP {status}")));
-    }
-    Ok(value)
+    let resp = match req.send_json(body) {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            let body: String = body.chars().take(512).collect();
+            return Err(Error::Invalid(format!("extract-error: HTTP {code}: {body}")));
+        }
+        Err(e) => return Err(Error::Invalid(format!("extract-error: {e}"))),
+    };
+    resp.into_json()
+        .map_err(|e| Error::Invalid(format!("extract-error: bad json: {e}")))
 }
