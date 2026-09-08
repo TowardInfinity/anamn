@@ -14,5 +14,7 @@ path = "src/main.rs"
 anamn-core = { path = "../anamn-core" }
 anamn-sync = { path = "../anamn-sync" }
 clap = { version = "4", features = ["derive"] }
-serde = { version = "1" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"
+ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }

@@ -11,6 +11,9 @@ use anamn_core::recommend::{self, CtxError};
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 use clap::{Parser, Subcommand};
 
+mod config;
+mod extract;
+
 #[derive(Parser, Debug)]
 #[command(name = "anamn", version, about = "Local-first AI-memory CLI")]
 struct Cli {
@@ -95,6 +98,19 @@ enum Cmd {
         #[arg(long)]
         sync: Option<String>,
     },
+    /// Distill text with an optional LLM. remember/search/context never call this.
+    Extract {
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        base_url: Option<String>,
+    },
+    /// Show resolved config path (never prints secrets).
+    ConfigPath,
     /// Check the local store and report status (never prints the key).
     Doctor,
     /// Rewrite SQLCipher key material (`anamn key rekey`).
@@ -236,6 +252,14 @@ fn run(cli: Cli) -> Result<(), Failure> {
         });
         emit(cli.json, &report, |r| {
             format!("wrote {}", r["written"].as_str().unwrap_or("?"))
+        });
+        return Ok(());
+    }
+    if let Cmd::ConfigPath = &cli.cmd {
+        let p = config::config_path();
+        let report = serde_json::json!({"path": p.display().to_string()});
+        emit(cli.json, &report, |r| {
+            r["path"].as_str().unwrap_or("?").to_string()
         });
         return Ok(());
     }
@@ -439,6 +463,53 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 )
             });
         }
+        Cmd::Extract {
+            text,
+            provider,
+            model,
+            base_url,
+        } => {
+            let file = config::load_file().map_err(Failure::new)?;
+            let settings = config::resolve_extract(&file, provider, model, base_url)
+                .map_err(|e| Failure {
+                    code: "extract-error".to_string(),
+                    message: e.to_string(),
+                })?;
+            let distilled = extract::distill(&settings, &text).map_err(|e| Failure {
+                code: "extract-error".to_string(),
+                message: e.to_string(),
+            })?;
+            match store
+                .remember(NewMemory {
+                    body: distilled,
+                    facets: vec!["idea".to_string()],
+                    provenance: Some(format!("extract:{}:{}", settings.provider, settings.model)),
+                    ..Default::default()
+                })
+                .map_err(Failure::new)?
+            {
+                WriteResult::Created(mem) => {
+                    let report = serde_json::json!({
+                        "id": mem.id,
+                        "body": mem.body,
+                        "provider": settings.provider,
+                        "model": settings.model,
+                    });
+                    emit(json, &report, |r| {
+                        format!(
+                            "extracted {} ({})",
+                            r["id"].as_str().unwrap_or("?"),
+                            settings.model
+                        )
+                    });
+                }
+                WriteResult::Conflict(c) => {
+                    let report = serde_json::json!({"status": "conflict", "conflict": c});
+                    emit(json, &report, |_| format!("conflict {}", c.id));
+                }
+            }
+        }
+        Cmd::ConfigPath => unreachable!("handled before the store opens"),
         Cmd::Doctor => {
             let report = doctor_report(&path, &store).map_err(Failure::new)?;
             emit(json, &report, |r| {
