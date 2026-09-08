@@ -12,8 +12,8 @@ use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 use clap::{Parser, Subcommand};
 
 mod config;
+mod dash;
 mod extract;
-
 #[derive(Parser, Debug)]
 #[command(name = "anamn", version, about = "Local-first AI-memory CLI")]
 struct Cli {
@@ -111,6 +111,15 @@ enum Cmd {
     },
     /// Show resolved config path (never prints secrets).
     ConfigPath,
+    /// Local dashboard on 127.0.0.1 only (same key as the CLI).
+    Dash {
+        /// Bind address. Only loopback: 127.0.0.1, localhost, or ::1.
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: String,
+        /// TCP port. 0 = ephemeral (tests).
+        #[arg(long, default_value_t = 7431)]
+        port: u16,
+    },
     /// Check the local store and report status (never prints the key).
     Doctor,
     /// Rewrite SQLCipher key material (`anamn key rekey`).
@@ -508,6 +517,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     emit(json, &report, |_| format!("conflict {}", c.id));
                 }
             }
+        }
+        Cmd::Dash { bind, port } => {
+            dash::serve(&store, &bind, port, json).map_err(Failure::new)?;
         }
         Cmd::ConfigPath => unreachable!("handled before the store opens"),
         Cmd::Doctor => {

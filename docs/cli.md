@@ -26,6 +26,7 @@ anamn import <path> [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract --text ... [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
+anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
 anamn doctor [--json]
 anamn key rekey [--json]
 anamn setup --dry-run [--claude|--codex|--opencode|--omp|--pi|--agy]
@@ -90,6 +91,8 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
   latency, or `openrouter/free` for the pool. Flags > env > file.
   Non-loopback `http://` is refused when a key is set. POST times out at 30s.
 - `config-path` prints the resolved config.toml path (no secrets).
+- `dash` serves a read-only UI + `/api/*` on loopback only (default
+  `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
 
