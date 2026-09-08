@@ -13,7 +13,7 @@ Binaries: [v0.1.0](https://github.com/TowardInfinity/anamn/releases/tag/v0.1.0)
 No GitHub access needed. Signed (Ed25519) and checksum-verified:
 
 ```sh
-curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-2/mirror-install.sh -o /tmp/anamn-install.sh
+curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-3/install.sh -o /tmp/anamn-install.sh
 sh /tmp/anamn-install.sh --dir ~/.local/bin
 ~/.local/bin/anamn --version
 ```
