@@ -7,8 +7,8 @@
 #   ./install.sh --build     force compile from source with cargo
 #   ./install.sh --dir DIR   install to DIR instead of ~/.local/bin
 #
-# Remote usage (pin a tag, not main):
-#   curl -fsSL https://raw.githubusercontent.com/TowardInfinity/anamn/v0.1.0/install.sh | sh
+# Remote usage needs a tagged installer (never mutable main):
+#   curl -fsSL https://raw.githubusercontent.com/TowardInfinity/anamn/<tag>/install.sh | sh
 #
 set -eu
 
@@ -48,7 +48,7 @@ while [ $# -gt 0 ]; do
       BIN_DIR="$2"; shift 2 ;;
     --version)
       case "${2:-}" in
-        ""|--*) echo "--version needs a tag argument (e.g. v0.1.0)" >&2; exit 1 ;;
+        ""|--*) echo "--version needs a tag argument (e.g. anamn-v0.1.0)" >&2; exit 1 ;;
       esac
       VERSION="$2"; shift 2 ;;
     --help|-h) show_help ;;
@@ -106,15 +106,15 @@ if [ "$BUILD" = "true" ]; then
   if command -v cargo >/dev/null 2>&1; then
     echo "Building anamn from source with cargo..."
     cargo build --release -p anamn-cli
-    cp target/release/anamn "$STAGE/anamn"
+    cp "target/release/$BINNAME" "$STAGE/$BINNAME"
   else
     echo "cargo not found; cannot build from source" >&2
     exit 1
   fi
 # Strategy 2: Use locally built target if running from checkout and binary exists
-elif [ -f "target/release/anamn" ]; then
-  echo "Using local release build (target/release/anamn)..."
-  cp "target/release/anamn" "$STAGE/anamn"
+elif [ -f "target/release/$BINNAME" ]; then
+  echo "Using local release build (target/release/$BINNAME)..."
+  cp "target/release/$BINNAME" "$STAGE/$BINNAME"
 # Strategy 3: Download prebuilt release asset (verified signature + checksum)
 else
   BASE="${ANAMN_RELEASE_BASE:-https://github.com/${SRC_REPO}/releases/download/${VERSION}}"
@@ -209,7 +209,10 @@ PUBKEY
       echo "refusing to install: unzip is required for ${ASSET}" >&2
       exit 1
     }
-    unzip -q -j "$STAGE/$ASSET" "$MEMBER" -d "$STAGE"
+    unzip -q -j "$STAGE/$ASSET" "$MEMBER" -d "$STAGE" || {
+      echo "refusing to install: cannot extract ${MEMBER} from ${ASSET}" >&2
+      exit 1
+    }
   else
     tar -xzf "$STAGE/$ASSET" -C "$STAGE" "$MEMBER"
   fi
