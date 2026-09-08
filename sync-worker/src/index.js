@@ -12,15 +12,15 @@
 //! - Quota is fail-closed: the day's reserved writes plus the incoming
 //!   batch must fit the Free-tier daily budget or the push is rejected
 //!   with 429 and NOTHING is written (local outbox queues).
-//! - Batch budget: 20 events / 128 KiB default, hard cap 50 / 256 KiB.
-//! - A default 20-event push uses 21 D1 statements (one INSERT per event
-//!   plus one quota upsert), under the 50-statement budget.
+//! - Batch budget: 20 events / 128 KiB default, hard cap 48 / 256 KiB.
+//! - A default 20-event push uses 22 D1 statements (quota SELECT + N INSERTs
+//!   + quota upsert). Hard cap 48 so N+2 never exceeds D1 Free 50 queries/invocation.
 
 // Default batch budget: 20 events or 128 KiB.
 export const DEFAULT_MAX_EVENTS = 20;
 export const DEFAULT_MAX_BYTES = 128 * 1024;
-// Hard caps: 50 events / 256 KiB, matching the stable sync contract.
-export const HARD_MAX_EVENTS = 50;
+// Hard cap: 48 events so 1 quota SELECT + N inserts + 1 quota upsert <= 50.
+export const HARD_MAX_EVENTS = 48;
 export const HARD_MAX_BYTES = 256 * 1024;
 // Conservative Free-tier daily write guard (env.QUOTA_DAILY_WRITES overrides).
 export const DEFAULT_DAILY_WRITE_BUDGET = 100_000;

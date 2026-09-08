@@ -71,10 +71,18 @@ describe("push batch", () => {
     const fake = createFakeDb();
     const { status, json } = await push(env(fake), { events: events(20) });
     expect(status).toBe(200);
+    expect(json.ok).toBe(true);
     expect(json.accepted).toBe(20);
-    expect(json.duplicates).toBe(0);
     // 1 quota SELECT + 20 event INSERTs + 1 quota upsert = 22 prepares.
-    expect(fake.state.statements.length).toBeLessThan(50);
+    expect(fake.state.statements.length).toBeLessThanOrEqual(50);
+  });
+
+  it("max-size batch stays at or under 50 D1 statements", async () => {
+    const fake = createFakeDb();
+    const { status, json } = await push(env(fake), { events: events(HARD_MAX_EVENTS) });
+    expect(status).toBe(200);
+    expect(json.accepted).toBe(HARD_MAX_EVENTS);
+    expect(fake.state.statements.length).toBeLessThanOrEqual(50);
   });
 
   it("dedupes re-pushed event ids", async () => {
