@@ -24,6 +24,8 @@ anamn context --budget 4000 <question> [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn import <path> [--json]
 anamn init [--sync URL|invite] [--json]
+anamn extract --text ... [--provider p] [--model m] [--base-url u] [--json]
+anamn config-path [--json]
 anamn doctor [--json]
 anamn key rekey [--json]
 anamn setup --dry-run [--claude|--codex|--opencode|--omp|--pi|--agy]
@@ -80,6 +82,14 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
 
 - `init` creates the store (idempotent). Omit `--sync` for local-only.
   `--sync` takes a Worker URL or an `anamn-sync:1|…` invite.
+- `extract` calls an LLM then `remember`s the distilled paragraph.
+  `remember`/`search`/`context` never call it. Config:
+  `$XDG_CONFIG_HOME/anamn/config.toml`. Keys are env vars only.
+  Zen default model is `muse-spark-1.3-contributor-free` (`/responses`).
+  OpenRouter has no default: set `--model` to a pinned `:free` slug for
+  latency, or `openrouter/free` for the pool. Flags > env > file.
+  Non-loopback `http://` is refused when a key is set. POST times out at 30s.
+- `config-path` prints the resolved config.toml path (no secrets).
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
 
@@ -90,4 +100,4 @@ Not yet implemented: `device`.
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
 Exit codes: 0 ok, 2 usage, 1 failure. Error codes: `missing-key`,
 `not-found`, `invalid`, `storage-error`, `io-error`, `abstain`,
-`unsupported` (`sync on` on Windows).
+`unsupported` (`sync on` on Windows), `extract-error`.
