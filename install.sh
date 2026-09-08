@@ -7,8 +7,8 @@
 #   ./install.sh --build     force compile from source with cargo
 #   ./install.sh --dir DIR   install to DIR instead of ~/.local/bin
 #
-# Remote usage:
-#   curl -fsSL https://raw.githubusercontent.com/TowardInfinity/anamn/main/install.sh | sh
+# Remote usage (pin a tag, not main):
+#   curl -fsSL https://raw.githubusercontent.com/TowardInfinity/anamn/v0.1.0/install.sh | sh
 #
 set -eu
 
@@ -37,12 +37,24 @@ EOF
 while [ $# -gt 0 ]; do
   case "$1" in
     --build) BUILD=true; shift ;;
-    --dir) BIN_DIR="$2"; shift 2 ;;
-    --version) VERSION="$2"; shift 2 ;;
+    --dir)
+      case "${2:-}" in
+        ""|--*) echo "--dir needs a directory argument" >&2; exit 1 ;;
+      esac
+      BIN_DIR="$2"; shift 2 ;;
+    --version)
+      case "${2:-}" in
+        ""|--*) echo "--version needs a tag argument (e.g. v0.1.0)" >&2; exit 1 ;;
+      esac
+      VERSION="$2"; shift 2 ;;
     --help|-h) show_help ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
+
+if [ "$(id -u)" = "0" ] && [ "$BIN_DIR" = "${HOME}/.local/bin" ]; then
+  echo "warning: running as root installs to /root/.local/bin; use --dir to pick a location" >&2
+fi
 
 detect_os() {
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -83,42 +95,75 @@ if [ "$BUILD" = "true" ]; then
 elif [ -f "target/release/anamn" ]; then
   echo "Using local release build (target/release/anamn)..."
   cp "target/release/anamn" "$STAGE/anamn"
-# Strategy 3: Download prebuilt release asset
+# Strategy 3: Download prebuilt release asset (verified against sha256sums.txt)
 else
   TARBALL="anamn-${OS}-${ARCH}.tar.gz"
-  URL="https://github.com/${REPO}/releases/download/${VERSION}/${TARBALL}"
+  BASE="https://github.com/${REPO}/releases/download/${VERSION}"
   echo "Downloading anamn (${OS}-${ARCH}) ${VERSION}..."
 
   DOWNLOADED=false
   # Try gh CLI first (supports private repos seamlessly)
   if command -v gh >/dev/null 2>&1; then
-    if gh release download "$VERSION" --repo "$REPO" --pattern "$TARBALL" --dir "$STAGE" 2>/dev/null; then
+    if gh release download "$VERSION" --repo "$REPO" --pattern "$TARBALL" --dir "$STAGE" 2>/dev/null \
+      && gh release download "$VERSION" --repo "$REPO" --pattern "sha256sums.txt" --dir "$STAGE" 2>/dev/null; then
       DOWNLOADED=true
     fi
   fi
 
-  # Fallback to curl/wget
+  # Fallback to curl/wget (token via config file, never argv)
   if [ "$DOWNLOADED" = "false" ]; then
     TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    CURL_CFG="$STAGE/curl.cfg"
+    if [ -n "$TOKEN" ]; then
+      printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" > "$CURL_CFG"
+      chmod 600 "$CURL_CFG"
+    fi
     if command -v curl >/dev/null 2>&1; then
       if [ -n "$TOKEN" ]; then
-        curl -fsSL -H "Authorization: Bearer $TOKEN" "$URL" -o "$STAGE/$TARBALL"
+        curl -fsSL --config "$CURL_CFG" "${BASE}/${TARBALL}" -o "$STAGE/$TARBALL"
+        curl -fsSL --config "$CURL_CFG" "${BASE}/sha256sums.txt" -o "$STAGE/sha256sums.txt"
       else
-        curl -fsSL "$URL" -o "$STAGE/$TARBALL"
+        curl -fsSL "${BASE}/${TARBALL}" -o "$STAGE/$TARBALL"
+        curl -fsSL "${BASE}/sha256sums.txt" -o "$STAGE/sha256sums.txt"
       fi
     elif command -v wget >/dev/null 2>&1; then
       if [ -n "$TOKEN" ]; then
-        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/$TARBALL" "$URL"
+        echo "warning: wget exposes the token in process args; install gh or curl instead" >&2
+        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/$TARBALL" "${BASE}/${TARBALL}"
+        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/sha256sums.txt" "${BASE}/sha256sums.txt"
       else
-        wget -qO "$STAGE/$TARBALL" "$URL"
+        wget -qO "$STAGE/$TARBALL" "${BASE}/${TARBALL}"
+        wget -qO "$STAGE/sha256sums.txt" "${BASE}/sha256sums.txt"
       fi
     else
       echo "Cannot download: install gh, curl, or wget" >&2
       exit 1
     fi
+    rm -f "$CURL_CFG"
   fi
 
-  tar -xzf "$STAGE/$TARBALL" -C "$STAGE"
+  # Verify checksum before extracting (fail closed)
+  if [ ! -f "$STAGE/sha256sums.txt" ]; then
+    echo "refusing to install: sha256sums.txt missing for ${VERSION}" >&2
+    exit 1
+  fi
+  (cd "$STAGE" && grep -F "  ${TARBALL}" sha256sums.txt > want.sha 2>/dev/null) \
+    || { echo "refusing to install: no checksum entry for ${TARBALL}" >&2; exit 1; }
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$STAGE" && sha256sum -c want.sha) || exit 1
+  elif command -v shasum >/dev/null 2>&1; then
+    (cd "$STAGE" && shasum -a 256 -c want.sha) || exit 1
+  else
+    echo "refusing to install: no sha256sum or shasum to verify ${TARBALL}" >&2
+    exit 1
+  fi
+
+  # Extract only the expected member; refuse symlinks
+  tar -xzf "$STAGE/$TARBALL" -C "$STAGE" anamn
+  if [ -L "$STAGE/anamn" ] || [ ! -f "$STAGE/anamn" ]; then
+    echo "refusing to install: unexpected anamn member in ${TARBALL}" >&2
+    exit 1
+  fi
 fi
 
 if [ ! -f "$STAGE/anamn" ]; then
