@@ -2,7 +2,6 @@
 members = [
     "crates/anamn-core",
     "crates/anamn-cli",
-    "crates/anamn-mcp",
     "crates/anamn-sync",
 ]
 resolver = "2"

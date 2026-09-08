@@ -5,7 +5,6 @@ Instructions for coding agents working in this repo.
 ## Stable contracts (do not invent others)
 
 - CLI tree and JSON envelope: see `docs/cli.md`.
-- MCP stdio contract: see `docs/mcp.md`.
 - Self-host sync rules: see `docs/sync-selfhost.md`.
 
 ## Rules
@@ -16,6 +15,6 @@ Instructions for coding agents working in this repo.
 - Device store is authoritative; sync cloud is ciphertext + metadata.
 - No plans, ADRs, transcripts, tokens, or `.dev.vars` in this repo.
   Allowed docs: `README.md`, `LICENSE`, `SECURITY.md`, `CHANGELOG.md`,
-  `docs/cli.md`, `docs/mcp.md`, `docs/sync-selfhost.md`, `AGENTS.md`.
+  `docs/cli.md`, `docs/sync-selfhost.md`, `AGENTS.md`.
 - Cloudflare: Workers Free tier only. Never Workers Paid, never R2/KV/DO/AI.
 - Verify with `cargo test` and `cargo run -p anamn-cli -- --version`.

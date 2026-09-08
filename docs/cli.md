@@ -24,8 +24,7 @@ anamn context --budget 4000 <question> [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn import <path> [--json]
 anamn doctor [--json]
-anamn setup --dry-run [--claude|--codex|--opencode|--omp|--pi|--agy|--mcp]
-anamn mcp
+anamn setup --dry-run [--claude|--codex|--opencode|--omp|--pi|--agy]
 anamn sync status [--json]
 anamn sync on <file://.../mailbox> [--json]
 anamn sync off [--json]
@@ -55,7 +54,6 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key).
 - `setup --dry-run` prints a hook snippet and writes nothing.
-- `mcp` is a stdio MCP server (`remember`/`get`/`search`/`context`).
 - `sync status` shows the device id, mailbox URL, and pending outbox events.
 - `sync on <file://.../mailbox>` enables filesystem sync with a local
   mailbox dir (created if missing). Refused on Windows: exit 1, error

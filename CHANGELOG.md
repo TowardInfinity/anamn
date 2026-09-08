@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- WP0: Cargo workspace (`anamn-core`, `anamn-cli`, `anamn-mcp`, `anamn-sync`)
+- WP0: Cargo workspace (`anamn-core`, `anamn-cli`, `anamn-sync`)
   with hello/smoke stubs; `anamn --version` binary; `deny.toml` forbidding
   LLM provider crates; docs allowlist skeleton.
+
+### Removed
+
+- WP23: stdio MCP crate, `anamn mcp`, `docs/mcp.md`, and MCP setup snippets.
+  Agents exec the CLI (`--json` / hooks).

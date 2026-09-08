@@ -28,9 +28,8 @@ cargo test
 ```text
 crates/anamn-core/     domain, storage, recommendation (WP1+)
 crates/anamn-cli/      `anamn` binary (WP1+)
-crates/anamn-mcp/      stdio MCP (WP5+)
 crates/anamn-sync/     outbox/inbox sync (WP6+)
-docs/                  CLI, MCP, self-host sync references
+docs/                  CLI and self-host sync references
 deny.toml              forbids LLM provider crates (v1 is keyless/BM25)
 ```
 

@@ -1,12 +1,11 @@
-//! WP4 agents tests: doctor report, setup --dry-run writes nothing, and an
-//! `anamn mcp` stdio smoke session.
+//! WP4/WP23 agents tests: doctor report, setup --dry-run writes nothing,
+//! and setup/help must not advertise MCP.
 //!
 //! The dry-run test redirects HOME and cwd into temp dirs and asserts the
 //! filesystem is byte-identical before and after.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -79,7 +78,7 @@ fn doctor_reports_store_without_leaking_key() {
 }
 
 #[test]
-fn setup_dry_run_prints_and_writes_nothing() {
+fn setup_dry_run_prints_cli_hooks_and_writes_nothing() {
     let home = tmp("home", "d");
     let work = tmp("work", "d");
     std::fs::create_dir_all(&home).unwrap();
@@ -91,7 +90,7 @@ fn setup_dry_run_prints_and_writes_nothing() {
 
     let mut cmd = Command::new(bin());
     let out = cmd
-        .args(["setup", "--dry-run", "--claude", "--mcp"])
+        .args(["setup", "--dry-run", "--claude"])
         .env("HOME", &home_s)
         .env("ANAMN_TEST_KEY", "wp4-agent-key")
         .current_dir(&work)
@@ -100,7 +99,18 @@ fn setup_dry_run_prints_and_writes_nothing() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(stdout.contains("anamn"), "snippet must mention anamn");
-    assert!(stdout.contains("mcp"), "snippet must mention mcp");
+    assert!(
+        stdout.contains("context"),
+        "snippet must tell harnesses to exec anamn context"
+    );
+    assert!(
+        !stdout.contains("mcpServers"),
+        "setup must not print MCP server config"
+    );
+    assert!(
+        !stdout.contains("anamn mcp"),
+        "setup must not tell harnesses to run anamn mcp"
+    );
 
     assert_eq!(snapshot(&home), before_home, "HOME must be unchanged");
     assert_eq!(snapshot(&work), before_work, "workdir must be unchanged");
@@ -110,7 +120,7 @@ fn setup_dry_run_prints_and_writes_nothing() {
     );
 
     // Without --dry-run: refuse, exit 1.
-    let (code, _, stderr) = run(&tmp("x", "db"), &["setup", "--mcp"], &[]);
+    let (code, _, stderr) = run(&tmp("x", "db"), &["setup", "--claude"], &[]);
     assert_eq!(code, 1);
     assert!(stderr.contains("--dry-run"));
 
@@ -119,38 +129,15 @@ fn setup_dry_run_prints_and_writes_nothing() {
 }
 
 #[test]
-fn mcp_stdio_smoke_over_real_binary() {
-    let db = tmp("mcp", "db");
-    let (code, _, _) = run(&db, &["remember", "--text", "mcp smoke signal harbor"], &[]);
-    assert_eq!(code, 0);
-
-    let mut child = Command::new(bin())
-        .args(["mcp"])
-        .env("ANAMN_DB", &db)
-        .env("ANAMN_TEST_KEY", "wp4-agent-key")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn anamn mcp");
-    let session = concat!(
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"search\",\"arguments\":{\"query\":\"harbor\"}}}\n",
-    );
-    child.stdin.take().unwrap().write_all(session.as_bytes()).unwrap();
-    let out = child.wait_with_output().expect("wait");
+fn help_does_not_advertise_mcp() {
+    let out = Command::new(bin())
+        .arg("--help")
+        .output()
+        .expect("anamn --help");
     assert!(out.status.success());
-    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| serde_json::from_str(l).expect("response line"))
-        .collect();
-    assert_eq!(lines.len(), 3, "notification gets no reply");
-    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "anamn-mcp");
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 4);
-    let text = lines[2]["result"]["content"][0]["text"].as_str().unwrap();
-    let hits: serde_json::Value = serde_json::from_str(text).unwrap();
-    assert_eq!(hits.as_array().unwrap().len(), 1);
-
-    let _ = std::fs::remove_file(&db);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.lines().any(|l| l.split_whitespace().next() == Some("mcp")),
+        "anamn --help must not list an mcp subcommand:\n{stdout}"
+    );
 }

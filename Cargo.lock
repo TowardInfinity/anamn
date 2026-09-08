@@ -60,7 +60,6 @@ name = "anamn-cli"
 version = "0.1.0"
 dependencies = [
  "anamn-core",
- "anamn-mcp",
  "anamn-sync",
  "clap",
  "serde",
@@ -76,15 +75,6 @@ dependencies = [
  "serde",
  "serde_json",
  "ulid",
-]
-
-[[package]]
-name = "anamn-mcp"
-version = "0.1.0"
-dependencies = [
- "anamn-core",
- "serde",
- "serde_json",
 ]
 
 [[package]]

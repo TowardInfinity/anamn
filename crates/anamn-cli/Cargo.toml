@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 anamn-core = { path = "../anamn-core" }
-anamn-mcp = { path = "../anamn-mcp" }
 anamn-sync = { path = "../anamn-sync" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1" }

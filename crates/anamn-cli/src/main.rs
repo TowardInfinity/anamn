@@ -105,21 +105,16 @@ enum Cmd {
         /// opencode config snippet.
         #[arg(long)]
         opencode: bool,
-        /// Generic MCP-stdio snippet labelled for omp.
+        /// Shell snippet labelled for omp.
         #[arg(long)]
         omp: bool,
-        /// Generic MCP-stdio snippet labelled for pi.
+        /// Shell snippet labelled for pi.
         #[arg(long)]
         pi: bool,
-        /// Generic MCP-stdio snippet labelled for agy.
+        /// Shell snippet labelled for agy.
         #[arg(long)]
         agy: bool,
-        /// Generic MCP client snippet.
-        #[arg(long)]
-        mcp: bool,
     },
-    /// Run the stdio MCP server over the local store (no network).
-    Mcp,
     /// Filesystem sync: share origin-device events via a local mailbox dir.
     Sync {
         #[command(subcommand)]
@@ -200,7 +195,7 @@ impl Failure {
 fn run(cli: Cli) -> Result<(), Failure> {
     // `setup` never touches the store (and never the filesystem): handle it
     // before any db open so --dry-run provably writes nothing.
-    if let Cmd::Setup { dry_run, claude, codex, opencode, omp, pi, agy, mcp } = &cli.cmd {
+    if let Cmd::Setup { dry_run, claude, codex, opencode, omp, pi, agy } = &cli.cmd {
         if !dry_run {
             return Err(Failure {
                 code: "invalid".to_string(),
@@ -208,7 +203,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .to_string(),
             });
         }
-        let text = setup_text(*claude, *codex, *opencode, *omp, *pi, *agy, *mcp);
+        let text = setup_text(*claude, *codex, *opencode, *omp, *pi, *agy);
         if cli.json {
             print_json(true, &serde_json::json!({"snippets": text}));
         } else {
@@ -511,10 +506,6 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
         },
-        Cmd::Mcp => {
-            anamn_mcp::serve(&mut store, std::io::stdin().lock(), std::io::stdout())
-                .map_err(Failure::new)?;
-        }
         Cmd::Context { budget, question } => {
             if budget == 0 {
                 return Err(Failure {
@@ -573,8 +564,7 @@ fn doctor_report(path: &std::path::Path, store: &Store) -> Result<DoctorReport, 
 }
 
 /// Harness setup snippets. Pure strings: `setup` prints them and writes
-/// nothing. `mcp` is the generic MCP-stdio stanza; the others target a
-/// harness config file named in the header (adapt paths as needed).
+/// nothing. Each harness shells out to `anamn --json` / `anamn remember`.
 fn setup_text(
     claude: bool,
     codex: bool,
@@ -582,25 +572,27 @@ fn setup_text(
     omp: bool,
     pi: bool,
     agy: bool,
-    mcp: bool,
 ) -> String {
-    const MCP_GENERIC: &str = "# generic MCP client: add to your MCP config file\n\
-        {\n  \"mcpServers\": {\n    \"anamn\": { \"command\": \"anamn\", \"args\": [\"mcp\"] }\n  }\n}";
-    const CLAUDE: &str = "# target: .claude/settings.json\n\
-        {\n  \"mcpServers\": {\n    \"anamn\": { \"command\": \"anamn\", \"args\": [\"mcp\"] }\n  }\n}\n\
-        # optional session hook: anamn context --budget 4000 \"$PROMPT\"";
-    const CODEX: &str = "# target: ~/.codex/config.toml\n\
-        [mcp_servers.anamn]\ncommand = \"anamn\"\nargs = [\"mcp\"]";
-    const OPENCODE: &str = "# target: opencode.json\n\
-        {\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \
-        \"mcp\": {\n    \"anamn\": { \"type\": \"local\", \"command\": [\"anamn\", \"mcp\"], \"enabled\": true }\n  }\n}";
-    const OMP: &str = "# omp: generic MCP-stdio stanza, adapt to your omp config\n\
-        { \"command\": \"anamn\", \"args\": [\"mcp\"] }";
-    const PI: &str = "# pi: generic MCP-stdio stanza, adapt to your pi config\n\
-        { \"command\": \"anamn\", \"args\": [\"mcp\"] }";
-    const AGY: &str = "# agy: generic MCP-stdio stanza, adapt to your agy config\n\
-        { \"command\": \"anamn\", \"args\": [\"mcp\"] }";
-    const HOOK: &str = "# capture hook (any shell): anamn remember --text \"...\" --facet global";
+    const CLAUDE: &str = "# target: .claude/settings.json SessionStart / UserPromptSubmit\n\
+        #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
+        # CLAUDE.md: durable fact → anamn remember --text \"…\" --facet project";
+    const CODEX: &str = "# target: ~/.codex/AGENTS.md and repo AGENTS.md\n\
+        # Before planning: anamn --json context --budget 2000 -- \"<task>\"\n\
+        # Durable decision: anamn remember --text \"…\" --facet project";
+    const OPENCODE: &str = "# target: opencode.json hooks or AGENTS.md\n\
+        #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
+        #   anamn remember --text \"…\" --facet project";
+    const OMP: &str = "# omp: shell out to the CLI (no MCP)\n\
+        #   anamn --json context --budget 2000 -- \"<task>\"\n\
+        #   anamn remember --text \"…\" --facet project";
+    const PI: &str = "# pi: shell out to the CLI (no MCP)\n\
+        #   anamn --json context --budget 2000 -- \"<task>\"\n\
+        #   anamn remember --text \"…\" --facet project";
+    const AGY: &str = "# agy: shell out to the CLI (no MCP)\n\
+        #   anamn --json context --budget 2000 -- \"<task>\"\n\
+        #   anamn remember --text \"…\" --facet project";
+    const HOOK: &str = "# capture hook (any shell, explicit only — do not auto-remember on Stop):\n\
+        anamn remember --text \"...\" --facet global";
 
     let selected = [
         (claude, "claude", CLAUDE),
@@ -609,7 +601,6 @@ fn setup_text(
         (omp, "omp", OMP),
         (pi, "pi", PI),
         (agy, "agy", AGY),
-        (mcp, "mcp", MCP_GENERIC),
     ];
     let any = selected.iter().any(|(on, _, _)| *on);
     let mut out = Vec::new();
