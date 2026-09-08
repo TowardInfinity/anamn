@@ -105,7 +105,8 @@ else
   # Try gh CLI first (supports private repos seamlessly)
   if command -v gh >/dev/null 2>&1; then
     if gh release download "$VERSION" --repo "$REPO" --pattern "$TARBALL" --dir "$STAGE" 2>/dev/null \
-      && gh release download "$VERSION" --repo "$REPO" --pattern "sha256sums.txt" --dir "$STAGE" 2>/dev/null; then
+      && gh release download "$VERSION" --repo "$REPO" --pattern "sha256sums.txt" --dir "$STAGE" 2>/dev/null \
+      && gh release download "$VERSION" --repo "$REPO" --pattern "sha256sums.txt.sig" --dir "$STAGE" 2>/dev/null; then
       DOWNLOADED=true
     fi
   fi
@@ -122,18 +123,22 @@ else
       if [ -n "$TOKEN" ]; then
         curl -fsSL --config "$CURL_CFG" "${BASE}/${TARBALL}" -o "$STAGE/$TARBALL"
         curl -fsSL --config "$CURL_CFG" "${BASE}/sha256sums.txt" -o "$STAGE/sha256sums.txt"
+        curl -fsSL --config "$CURL_CFG" "${BASE}/sha256sums.txt.sig" -o "$STAGE/sha256sums.txt.sig"
       else
         curl -fsSL "${BASE}/${TARBALL}" -o "$STAGE/$TARBALL"
         curl -fsSL "${BASE}/sha256sums.txt" -o "$STAGE/sha256sums.txt"
+        curl -fsSL "${BASE}/sha256sums.txt.sig" -o "$STAGE/sha256sums.txt.sig"
       fi
     elif command -v wget >/dev/null 2>&1; then
       if [ -n "$TOKEN" ]; then
         echo "warning: wget exposes the token in process args; install gh or curl instead" >&2
         wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/$TARBALL" "${BASE}/${TARBALL}"
         wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/sha256sums.txt" "${BASE}/sha256sums.txt"
+        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/sha256sums.txt.sig" "${BASE}/sha256sums.txt.sig"
       else
         wget -qO "$STAGE/$TARBALL" "${BASE}/${TARBALL}"
         wget -qO "$STAGE/sha256sums.txt" "${BASE}/sha256sums.txt"
+        wget -qO "$STAGE/sha256sums.txt.sig" "${BASE}/sha256sums.txt.sig"
       fi
     else
       echo "Cannot download: install gh, curl, or wget" >&2
@@ -141,6 +146,28 @@ else
     fi
     rm -f "$CURL_CFG"
   fi
+
+  # Verify release signature (Ed25519, fail closed). The public key below is
+  # the trust root; it must match keys/release.pub in the tagged repo.
+  if [ ! -f "$STAGE/sha256sums.txt.sig" ]; then
+    echo "refusing to install: sha256sums.txt.sig missing for ${VERSION}" >&2
+    exit 1
+  fi
+  cat > "$STAGE/release.pub" <<'PUBKEY'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAD5JPlscDfk5h74lK8Ocw/oMAWJqrEqwLEvJMsPaW9UI=
+-----END PUBLIC KEY-----
+PUBKEY
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "refusing to install: openssl is required to verify the release signature" >&2
+    exit 1
+  fi
+  if ! openssl pkeyutl -verify -pubin -inkey "$STAGE/release.pub" \
+    -sigfile "$STAGE/sha256sums.txt.sig" -in "$STAGE/sha256sums.txt" -rawin >/dev/null 2>&1; then
+    echo "refusing to install: bad release signature for ${VERSION}" >&2
+    exit 1
+  fi
+  echo "Release signature verified."
 
   # Verify checksum before extracting (fail closed)
   if [ ! -f "$STAGE/sha256sums.txt" ]; then
