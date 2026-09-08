@@ -11,10 +11,10 @@ Instructions for coding agents working in this repo.
 
 - Local-first: all local ops work offline with no LLM/embedding keys.
   Never add a provider client crate — `deny.toml` bans them and CI
-  (local `cargo test` for now) must stay green.
+  (`make ci` / GitHub Actions ubuntu-only) must stay green.
 - Device store is authoritative; sync cloud is ciphertext + metadata.
 - No plans, ADRs, transcripts, tokens, or `.dev.vars` in this repo.
   Allowed docs: `README.md`, `LICENSE`, `SECURITY.md`, `CHANGELOG.md`,
   `docs/cli.md`, `docs/sync-selfhost.md`, `AGENTS.md`.
 - Cloudflare: Workers Free tier only. Never Workers Paid, never R2/KV/DO/AI.
-- Verify with `cargo test` and `cargo run -p anamn-cli -- --version`.
+- Verify with `make ci` (`cargo test` + `anamn --version`).

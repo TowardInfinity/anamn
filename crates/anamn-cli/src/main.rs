@@ -448,6 +448,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     store.set_mailbox_creds(&inv.token, &inv.key).map_err(Failure::new)?;
                     store.set_sync_enabled(true).map_err(Failure::new)?;
                 } else if anamn_sync::is_http_url(&s) {
+                    if !anamn_sync::tls_or_loopback(&s) {
+                        return Err(Failure {
+                            code: "invalid".to_string(),
+                            message: "invalid: refuse HTTP (non-loopback); use https://".to_string(),
+                        });
+                    }
                     store.set_sync_url(&s).map_err(Failure::new)?;
                     store.set_sync_enabled(true).map_err(Failure::new)?;
                 } else {
@@ -577,6 +583,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     });
                 }
                 if anamn_sync::is_http_url(&url) {
+                    if !anamn_sync::tls_or_loopback(&url) {
+                        return Err(Failure {
+                            code: "invalid".to_string(),
+                            message: "invalid: refuse HTTP (non-loopback); use https://".to_string(),
+                        });
+                    }
                     store.set_sync_url(&url).map_err(Failure::new)?;
                     if let (Ok(token), Ok(key)) = (
                         std::env::var("ANAMN_MAILBOX_TOKEN"),

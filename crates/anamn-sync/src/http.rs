@@ -5,16 +5,49 @@ use anamn_core::store::{Error, Store, SyncEvent};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 
 /// Pasteable pairing string: `anamn-sync:1|<url>|<token>|<key>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Invite {
     pub url: String,
     pub token: String,
     pub key: String,
 }
 
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invite")
+            .field("url", &self.url)
+            .field("token", &"…")
+            .field("key", &"…")
+            .finish()
+    }
+}
+
 /// True for `http://` or `https://` mailbox URLs.
 pub fn is_http_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// `https://` always. `http://` only if the host is exactly loopback (no
+/// prefix tricks, no userinfo). Bearer tokens must not traverse cleartext
+/// to a remote host.
+pub fn tls_or_loopback(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    if rest.contains('@') {
+        return false;
+    }
+    let hostport = rest.split('/').next().unwrap_or("");
+    let host = if let Some(inner) = hostport.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
 /// Mint a Bearer token and a payload key (two ULIDs each).
@@ -47,6 +80,11 @@ pub fn parse_invite(s: &str) -> Result<Invite, Error> {
     if !is_http_url(url) {
         return Err(Error::Invalid("invite url must be http(s)".to_string()));
     }
+    if !tls_or_loopback(url) {
+        return Err(Error::Invalid(
+            "invite: refuse HTTP (non-loopback); use https://".to_string(),
+        ));
+    }
     if token.is_empty() || key.is_empty() {
         return Err(Error::EmptyKey);
     }
@@ -59,6 +97,11 @@ pub fn parse_invite(s: &str) -> Result<Invite, Error> {
 
 /// Push encrypted origin events, ack on 2xx, pull and apply since watermark.
 pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Result<(usize, usize, usize), Error> {
+    if !tls_or_loopback(url) {
+        return Err(Error::Invalid(
+            "sync: refuse HTTP (non-loopback); use https://".to_string(),
+        ));
+    }
     let pending = store.outbox_pending()?;
     let ids: Vec<String> = pending.iter().map(|e| e.event_id.clone()).collect();
     let device_id = store.device_id()?;
@@ -147,7 +190,10 @@ mod tests {
         assert_eq!(inv.url, "https://example.workers.dev");
         assert_eq!(inv.token, "tok");
         assert_eq!(inv.key, "keykey");
+        assert!(!format!("{inv:?}").contains("keykey"));
         assert!(parse_invite("nope").is_err());
         assert!(parse_invite("anamn-sync:1|file:///x|t|k").is_err());
+        assert!(parse_invite("anamn-sync:1|http://evil.example|t|k").is_err());
+        assert!(parse_invite("anamn-sync:1|http://127.0.0.1:9|t|k").is_ok());
     }
 }

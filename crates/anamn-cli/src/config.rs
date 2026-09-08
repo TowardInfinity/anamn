@@ -168,14 +168,7 @@ fn reject_cleartext_remote_key(base_url: &str, has_key: bool) -> Result<(), Erro
     if !has_key {
         return Ok(());
     }
-    let lower = base_url.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return Ok(());
-    }
-    if lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost")
-        || lower.starts_with("http://[::1]")
-    {
+    if anamn_sync::tls_or_loopback(base_url) {
         return Ok(());
     }
     Err(Error::Invalid(
@@ -265,6 +258,14 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("https://"));
+        let prefix = resolve_extract(
+            &FileConfig::default(),
+            Some("openai-compatible".into()),
+            Some("stub".into()),
+            Some("http://127.0.0.1.evil.com/v1".into()),
+        )
+        .unwrap_err();
+        assert!(prefix.to_string().contains("https://"));
         let ok = resolve_extract(
             &FileConfig::default(),
             Some("openai-compatible".into()),
