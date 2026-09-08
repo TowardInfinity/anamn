@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `anamn extract` via HTTP (Zen / OpenRouter / Ollama / compatible). Zen
   default is `muse-spark-1.3-contributor-free`. Keys stay in env. Non-loopback
   HTTP with a key is refused; POST times out at 30s.
+- `anamn dash` on 127.0.0.1 only (read-only HTML + `/api/*`). `--bind 0.0.0.0` refused.
 
 ### Removed
 
