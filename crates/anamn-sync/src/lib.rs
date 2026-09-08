@@ -127,6 +127,70 @@ pub fn sync_now(store: &mut Store, dir: &Path) -> Result<SyncReport, Error> {
     })
 }
 
+/// Snapshot chunk size: age-encrypted snapshots bigger than this are
+/// split into raw byte chunks (`<out>.000`, `<out>.001`, ...) so no
+/// single snapshot file exceeds the default 128 KiB batch budget.
+/// Chunking is a raw byte split; concatenating the chunks in order
+/// restores the exact age file.
+pub const SNAPSHOT_CHUNK_BYTES: usize = 128 * 1024;
+
+/// Outcome of [`write_snapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SnapshotReport {
+    pub out: String,
+    pub bytes: usize,
+    pub chunks: usize,
+}
+
+/// Write age-encrypted snapshot `bytes` to `out`: a single file when it
+/// fits in [`SNAPSHOT_CHUNK_BYTES`], otherwise raw chunks named
+/// `<out>.000`, `<out>.001`, ... [`read_snapshot`] reassembles either
+/// layout from the same `out` base path.
+pub fn write_snapshot(bytes: &[u8], out: &Path) -> Result<SnapshotReport, Error> {
+    if bytes.len() <= SNAPSHOT_CHUNK_BYTES {
+        std::fs::write(out, bytes)?;
+        return Ok(SnapshotReport {
+            out: out.display().to_string(),
+            bytes: bytes.len(),
+            chunks: 1,
+        });
+    }
+    let mut chunks = 0usize;
+    for (i, part) in bytes.chunks(SNAPSHOT_CHUNK_BYTES).enumerate() {
+        std::fs::write(chunk_path(out, i), part)?;
+        chunks += 1;
+    }
+    Ok(SnapshotReport {
+        out: out.display().to_string(),
+        bytes: bytes.len(),
+        chunks,
+    })
+}
+
+/// Read a snapshot written by [`write_snapshot`]: chunks `<base>.000`,
+/// `<base>.001`, ... concatenated when the first chunk exists, else the
+/// single file at `base`.
+pub fn read_snapshot(base: &Path) -> Result<Vec<u8>, Error> {
+    if !chunk_path(base, 0).exists() {
+        return Ok(std::fs::read(base)?);
+    }
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    loop {
+        let path = chunk_path(base, i);
+        if !path.exists() {
+            break;
+        }
+        out.extend(std::fs::read(&path)?);
+        i += 1;
+    }
+    Ok(out)
+}
+
+fn chunk_path(base: &Path, i: usize) -> PathBuf {
+    PathBuf::from(format!("{}.{i:03}", base.display()))
+}
+
 /// Event ids are ULIDs, but keep filenames safe regardless.
 fn sanitize_event_id(id: &str) -> String {
     id.chars()
@@ -165,5 +229,32 @@ mod tests {
         );
         assert!(mailbox_dir_from_url("https://example.com/m").is_err());
         assert!(mailbox_dir_from_url("file://").is_err());
+    }
+
+    #[test]
+    fn snapshot_roundtrips_single_and_chunked() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamn-sync-snapunit-{}-{}.d",
+            std::process::id(),
+            "x"
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Small payload: single file.
+        let small = vec![7u8; 1024];
+        let base = dir.join("snap.age");
+        let rep = write_snapshot(&small, &base).unwrap();
+        assert_eq!(rep.chunks, 1);
+        assert!(base.exists());
+        assert_eq!(read_snapshot(&base).unwrap(), small);
+        // Large payload: raw chunks reassemble exactly.
+        let big: Vec<u8> = (0..(SNAPSHOT_CHUNK_BYTES * 2 + 13))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let base2 = dir.join("big.age");
+        let rep2 = write_snapshot(&big, &base2).unwrap();
+        assert_eq!(rep2.chunks, 3);
+        assert!(!base2.exists());
+        assert_eq!(read_snapshot(&base2).unwrap(), big);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

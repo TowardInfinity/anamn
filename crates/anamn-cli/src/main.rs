@@ -142,6 +142,24 @@ enum SyncAction {
     Off,
     /// Push origin events and pull/apply remote ones now.
     Now,
+    /// Write an age-encrypted snapshot of the live set to `--out`
+    /// (chunked as `<out>.000`... when over 128 KiB).
+    Snapshot {
+        /// Snapshot base path, e.g. `/path/to/snap.age`.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Catch up an empty store: import the snapshot at `--from`, drop
+    /// the borrowed outbox rows, then pull/apply the mailbox tail.
+    CatchUp {
+        /// Snapshot base path previously written by `sync snapshot`.
+        #[arg(long)]
+        from: std::path::PathBuf,
+        /// Mailbox URL (stored and enabled when given; else the stored
+        /// URL is used when sync is on).
+        #[arg(long)]
+        mailbox: Option<String>,
+    },
 }
 
 fn main() {
@@ -433,6 +451,62 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     format!(
                         "sync now: pushed {} pulled {} applied {} ({})",
                         r.pushed, r.pulled, r.applied, r.mailbox
+                    )
+                });
+            }
+            SyncAction::Snapshot { out } => {
+                let passphrase = portable::export_passphrase().map_err(Failure::new)?;
+                let bytes =
+                    portable::export_encrypted(&store, &passphrase).map_err(Failure::new)?;
+                let report =
+                    anamn_sync::write_snapshot(&bytes, &out).map_err(Failure::new)?;
+                emit(json, &report, |r| {
+                    format!(
+                        "snapshot {} ({} bytes, {} chunk{})",
+                        r.out,
+                        r.bytes,
+                        r.chunks,
+                        if r.chunks == 1 { "" } else { "s" }
+                    )
+                });
+            }
+            SyncAction::CatchUp { from, mailbox } => {
+                let bytes = anamn_sync::read_snapshot(&from).map_err(Failure::new)?;
+                // Snapshots are always age-encrypted; the passphrase is
+                // ANAMN_TEST_KEY like every other export on this VM.
+                let passphrase = portable::export_passphrase().map_err(Failure::new)?;
+                let import =
+                    portable::import_bytes(&mut store, &bytes, &passphrase).map_err(Failure::new)?;
+                // Snapshot contents came from elsewhere: drop the borrowed
+                // outbox rows so this device never re-uploads them.
+                store.clear_outbox().map_err(Failure::new)?;
+                if let Some(url) = mailbox {
+                    let dir =
+                        anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
+                    std::fs::create_dir_all(&dir).map_err(Error::from).map_err(Failure::new)?;
+                    store.set_sync_url(&url).map_err(Failure::new)?;
+                    store.set_sync_enabled(true).map_err(Failure::new)?;
+                }
+                // Mailbox tail: stored URL when sync is on, else nothing.
+                let (pulled, applied) =
+                    match store.sync_url().map_err(Failure::new)? {
+                        Some(url) if store.sync_enabled().map_err(Failure::new)? => {
+                            let dir = anamn_sync::mailbox_dir_from_url(&url)
+                                .map_err(Failure::new)?;
+                            anamn_sync::pull_apply(&mut store, &dir).map_err(Failure::new)?
+                        }
+                        _ => (0, 0),
+                    };
+                let report = serde_json::json!({
+                    "imported": import.imported,
+                    "conflicts": import.conflicts,
+                    "pulled": pulled,
+                    "applied": applied,
+                });
+                emit(json, &report, |_| {
+                    format!(
+                        "catch-up: imported {} conflicts {} pulled {} applied {}",
+                        import.imported, import.conflicts, pulled, applied
                     )
                 });
             }

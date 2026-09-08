@@ -30,6 +30,8 @@ anamn sync status [--json]
 anamn sync on <file://.../mailbox> [--json]
 anamn sync off [--json]
 anamn sync now [--json]
+anamn sync snapshot --out PATH [--json]
+anamn sync catch-up --from PATH [--mailbox URL] [--json]
 ```
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
@@ -63,6 +65,14 @@ anamn sync now [--json]
   files) and pulls/applies remote ones. Replicas apply without
   re-uploading: applied events never re-enter the outbox, so two devices
   sharing a mailbox converge. Needs `sync on` first, else `invalid`.
+- `sync snapshot --out PATH` writes an age-encrypted snapshot of the live
+  set (same ciphertext as `export --out`). Over 128 KiB it chunks into raw
+  `<out>.000`, `<out>.001`, ... files that concatenate back exactly.
+- `sync catch-up --from PATH [--mailbox URL]` imports a snapshot into
+  (typically) an empty store, drops the borrowed outbox rows so the new
+  device never re-uploads them, then pulls/applies the mailbox tail
+  (`--mailbox` is stored and enabled when given, else the stored URL is
+  used when sync is on).
 
 Not yet implemented: `device`, `key`.
 

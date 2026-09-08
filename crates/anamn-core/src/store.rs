@@ -631,6 +631,14 @@ impl Store {
         Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
     }
 
+    /// Drop all outbox rows. Used by `sync catch-up`: snapshot contents
+    /// came from elsewhere, so the catching-up device must not claim
+    /// origin and re-upload them. Later local writes queue normally.
+    pub fn clear_outbox(&self) -> Result<(), Error> {
+        self.conn.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    }
+
     /// Apply one remote event. Returns `true` when it added a version or
     /// a conflict, `false` when already seen, identical, or our own echo.
     ///
