@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/package-windows.sh` cross-builds `dist/anamn-windows-x86_64.zip` (mingw gnu).
 - `Makefile`: `make ci` / `make linux` / `make windows`. GitHub Actions is one
   ubuntu job (Free 2000 min/month; no macOS/Windows runners).
+- Extract/sync refuse remote `http://` (prefix bypasses like `127.0.0.1.evil.com`
+  closed). Search returns at most 50 FTS hits (`ORDER BY bm25`). Dash lists 100.
 - WP15: `anamn key rekey` rewrites SQLCipher under `ANAMN_REKEY`; old key
   then fails to open. Key material is never printed.
 - WP18: `anamn setup` without `--dry-run` writes CLI hook snippets to

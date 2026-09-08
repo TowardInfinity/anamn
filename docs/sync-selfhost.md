@@ -9,7 +9,7 @@ queues); never upgrade to Paid to fix a miss.
 1. Deploy `sync-worker/` yourself (`wrangler d1 create`, `wrangler deploy`).
    Default hostname is `*.workers.dev`. No custom domain. Not `memory.toin.in`.
 2. On device A: `anamn sync on https://<you>.workers.dev`
-3. `anamn sync invite` prints:
+   (`http://` is refused except exact loopback).
 
    ```text
    anamn-sync:1|<url>|<MAILBOX_TOKEN>|<MAILBOX_KEY>

@@ -377,7 +377,9 @@ impl Store {
              FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
              WHERE memories_fts MATCH ?1
                AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
-               AND m.tombstone = 0";
+               AND m.tombstone = 0
+             ORDER BY bm25(memories_fts)
+             LIMIT 50";
         let run = |q: &str| -> Result<Vec<(Memory, f64)>, Error> {
             let mut stmt = self.conn.prepare_cached(SQL)?;
             let rows = stmt.query_map([q], |row| {

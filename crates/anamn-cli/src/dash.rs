@@ -98,7 +98,7 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
             );
         }
         "/api/memories" => {
-            let items = store.list_live()?;
+            let items: Vec<_> = store.list_live()?.into_iter().take(100).collect();
             let _ = write_res(
                 stream,
                 "200 OK",
@@ -109,7 +109,7 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
         "/api/search" => {
             let q = query_param(&target, "q").unwrap_or_default();
             let items = if q.trim().is_empty() {
-                store.list_live()?
+                store.list_live()?.into_iter().take(100).collect()
             } else {
                 store.search(&q)?
             };
@@ -149,7 +149,7 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
 
 fn page(store: &Store, q: &str) -> Result<String, Error> {
     let items: Vec<Memory> = if q.trim().is_empty() {
-        store.list_live()?
+        store.list_live()?.into_iter().take(100).collect()
     } else {
         store.search(q)?
     };
