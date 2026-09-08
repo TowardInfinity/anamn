@@ -8,6 +8,16 @@ opaque mailbox.
 Binaries: [v0.1.0](https://github.com/TowardInfinity/anamn/releases/tag/v0.1.0)
 (linux-aarch64, darwin-aarch64, windows-x86_64). Windows `sync on` is refused.
 
+## Install
+
+```sh
+# From this repo:
+make install
+
+# Or standalone installer:
+./install.sh
+```
+
 ## Build / test
 
 ```sh
