@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WP0: Cargo workspace (`anamn-core`, `anamn-cli`, `anamn-sync`)
   with hello/smoke stubs; `anamn --version` binary; `deny.toml` forbidding
   LLM provider crates; docs allowlist skeleton.
+- WP12: `scripts/package-unix.sh` builds the release `anamn` tarball
+  (`dist/anamn-<os>-<arch>.tar.gz`).
+- WP15: `anamn key rekey` rewrites SQLCipher under `ANAMN_REKEY`; old key
+  then fails to open. Key material is never printed.
 
 ### Removed
 

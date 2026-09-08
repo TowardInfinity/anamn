@@ -91,6 +91,11 @@ enum Cmd {
     },
     /// Check the local store and report status (never prints the key).
     Doctor,
+    /// Rewrite SQLCipher key material (`anamn key rekey`).
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
     /// Print harness setup snippets. Never writes files (only --dry-run).
     Setup {
         /// Print snippets to stdout and write nothing (required).
@@ -155,6 +160,13 @@ enum SyncAction {
         #[arg(long)]
         mailbox: Option<String>,
     },
+}
+
+/// Key material actions (`anamn key ...`).
+#[derive(Subcommand, Debug)]
+enum KeyAction {
+    /// Rewrite the SQLCipher file under `ANAMN_REKEY`. Old key must then fail.
+    Rekey,
 }
 
 fn main() {
@@ -381,6 +393,24 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     r.db_path, r.journal_mode, r.file_mode, r.key_source, r.memories_live
                 )
             });
+        }
+        Cmd::Key { action: KeyAction::Rekey } => {
+            let new_key = std::env::var(store::REKEY_ENV).map_err(|_| Failure {
+                code: "missing-key".to_string(),
+                message: format!("missing key: set {} (never printed)", store::REKEY_ENV),
+            })?;
+            if new_key.is_empty() {
+                return Err(Failure {
+                    code: "missing-key".to_string(),
+                    message: "refusing empty key".to_string(),
+                });
+            }
+            store.rekey(&new_key).map_err(Failure::new)?;
+            let report = serde_json::json!({
+                "rekeyed": true,
+                "key_source": store::REKEY_ENV,
+            });
+            emit(json, &report, |_| "rekeyed".to_string());
         }
         Cmd::Setup { .. } => unreachable!("handled before the store opens"),
         Cmd::Sync { action } => match action {

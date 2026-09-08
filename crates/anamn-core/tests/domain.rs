@@ -230,3 +230,26 @@ fn get_missing_id_is_not_found() {
     drop(store);
     cleanup(&path);
 }
+
+#[test]
+fn rekey_then_old_key_fails() {
+    let path = tmp_path("rekey");
+    let mut store = Store::open(&path, "wp15-old-key").expect("open");
+    created(
+        &mut store,
+        new_memory(None, "rekey probe nimbus orchard", &["tech"]),
+    );
+    store.rekey("wp15-new-key").expect("rekey");
+    drop(store);
+
+    assert!(
+        Store::open(&path, "wp15-old-key").is_err(),
+        "old key must fail after rekey"
+    );
+    let store = Store::open(&path, "wp15-new-key").expect("open with new key");
+    let hits = store.search("nimbus").expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].body, "rekey probe nimbus orchard");
+    drop(store);
+    cleanup(&path);
+}

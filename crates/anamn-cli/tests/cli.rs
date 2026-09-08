@@ -151,3 +151,39 @@ fn remember_help_works() {
     assert!(text.contains("--text"));
     assert!(text.contains("--facet"));
 }
+
+#[test]
+fn key_rekey_then_old_key_fails() {
+    let db = tmp_db();
+    let (code, _, _) = run(&db, &["remember", "--text", "rekey cli magma lantern"]);
+    assert_eq!(code, 0);
+
+    let out = Command::new(bin())
+        .args(["key", "rekey", "--json"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env("ANAMN_REKEY", "wp1-cli-new")
+        .output()
+        .expect("key rekey");
+    assert!(out.status.success(), "rekey stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!stdout.contains("wp1-cli-new"), "must never print the new key");
+    let env = envelope(&stdout);
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["rekeyed"], true);
+
+    let (code, _, _) = run(&db, &["search", "--json", "magma"]);
+    assert_ne!(code, 0, "old ANAMN_TEST_KEY must fail after rekey");
+
+    let out = Command::new(bin())
+        .args(["search", "--json", "magma"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-new")
+        .output()
+        .expect("search with new key");
+    assert!(out.status.success());
+    let env = envelope(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"].as_array().unwrap().len(), 1);
+    let _ = std::fs::remove_file(&db);
+}

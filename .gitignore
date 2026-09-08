@@ -1,5 +1,6 @@
 # Rust build output (Cargo.lock is committed: pins recorded per plan)
 /target/
+/dist/
 **/*.rs.bk
 *.pdb
 

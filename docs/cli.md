@@ -24,6 +24,7 @@ anamn context --budget 4000 <question> [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn import <path> [--json]
 anamn doctor [--json]
+anamn key rekey [--json]
 anamn setup --dry-run [--claude|--codex|--opencode|--omp|--pi|--agy]
 anamn sync status [--json]
 anamn sync on <file://.../mailbox> [--json]
@@ -72,7 +73,10 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
   (`--mailbox` is stored and enabled when given, else the stored URL is
   used when sync is on).
 
-Not yet implemented: `device`, `key`.
+- `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
+  After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
+
+Not yet implemented: `device`.
 
 ## JSON envelope (v1)
 

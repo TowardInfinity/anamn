@@ -29,6 +29,9 @@ use rusqlite::{Connection, Result as SqliteResult, Transaction};
 /// SQLCipher key for tests and this VM. Never a default, never a file.
 pub const TEST_KEY_ENV: &str = "ANAMN_TEST_KEY";
 
+/// New SQLCipher key for [`Store::rekey`]. Never printed.
+pub const REKEY_ENV: &str = "ANAMN_REKEY";
+
 /// JSON envelope schema version (mirrors the CLI `--json` contract).
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -206,6 +209,20 @@ impl Store {
             return Err(Error::MissingKey);
         }
         Store::open(path, &key)
+    }
+
+    /// Rewrite the SQLCipher file under `new_key`. Verify with a probe
+    /// read before returning. The old key must fail to open afterwards.
+    pub fn rekey(&mut self, new_key: &str) -> Result<(), Error> {
+        if new_key.is_empty() {
+            return Err(Error::EmptyKey);
+        }
+        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.conn.pragma_update(None, "rekey", new_key)?;
+        let _: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
+        Ok(())
     }
 
     /// Default database path: `$ANAMN_DB`, else XDG data `anamn/memory.db`.

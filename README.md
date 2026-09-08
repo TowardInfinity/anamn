@@ -15,6 +15,12 @@ cargo build -p anamn-cli
 ./target/debug/anamn --version
 ```
 
+## Install (release tarball)
+
+```sh
+scripts/package-unix.sh   # writes dist/anamn-<os>-<arch>.tar.gz
+```
+
 ## Use (WP0)
 
 ```sh
