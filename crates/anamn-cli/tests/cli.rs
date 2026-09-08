@@ -212,3 +212,35 @@ fn sync_accept_stores_https_invite() {
     assert_eq!(env["data"]["enabled"], true);
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn init_without_sync_stays_local() {
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["init", "--json"]);
+    assert_eq!(code, 0, "init must exit 0");
+    let env = envelope(&out);
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["sync_enabled"], false);
+    assert!(env["data"]["device_id"].as_str().unwrap().len() > 8);
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn init_with_invite_enables_sync() {
+    let db = tmp_db();
+    let invite = "anamn-sync:1|https://anamn-mailbox.example.workers.dev|tokentoken|payloadkey";
+    let out = Command::new(bin())
+        .args(["init", "--sync", invite, "--json"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .output()
+        .expect("init --sync");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let env = envelope(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(env["data"]["sync_enabled"], true);
+    assert_eq!(
+        env["data"]["url"],
+        "https://anamn-mailbox.example.workers.dev"
+    );
+    let _ = std::fs::remove_file(&db);
+}

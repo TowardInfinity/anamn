@@ -22,6 +22,9 @@ export const DEFAULT_MAX_BYTES = 128 * 1024;
 // Hard cap: 48 events so 1 quota SELECT + N inserts + 1 quota upsert <= 50.
 export const HARD_MAX_EVENTS = 48;
 export const HARD_MAX_BYTES = 256 * 1024;
+// Mailbox retention: prune oldest prefix when over 50k events (P6a).
+export const MAILBOX_MAX_EVENTS = 50_000;
+export const MAILBOX_KEEP_EVENTS = 40_000;
 // Conservative Free-tier daily write guard (env.QUOTA_DAILY_WRITES overrides).
 export const DEFAULT_DAILY_WRITE_BUDGET = 100_000;
 
@@ -45,6 +48,9 @@ export default {
     }
     if (request.method === "GET" && url.pathname === "/v1/pull") {
       return handlePull(url, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/gc") {
+      return handleGc(env);
     }
     return json(404, err("not-found", "unknown route"));
   },
@@ -163,6 +169,34 @@ async function handlePull(url, env) {
     return json(200, { ok: true, events: res.results || [] });
   } catch (e) {
     return json(500, err("storage-error", `pull failed: ${e && e.message}`));
+  }
+}
+
+async function handleGc(env) {
+  const cap = Number(env.MAILBOX_MAX_EVENTS || MAILBOX_MAX_EVENTS);
+  const keep = Number(env.MAILBOX_KEEP_EVENTS || MAILBOX_KEEP_EVENTS);
+  let row;
+  try {
+    row = await env.DB.prepare(
+      "SELECT COUNT(*) AS n, MAX(seq) AS max_seq FROM events",
+    ).first();
+  } catch (e) {
+    return json(500, err("storage-error", `gc count failed: ${e && e.message}`));
+  }
+  const n = row && row.n ? Number(row.n) : 0;
+  const maxSeq = row && row.max_seq ? Number(row.max_seq) : 0;
+  if (n <= cap || maxSeq === 0) {
+    return json(200, { ok: true, pruned: 0, kept: n });
+  }
+  const cutoff = maxSeq - keep;
+  try {
+    const res = await env.DB.prepare("DELETE FROM events WHERE seq <= ?")
+      .bind(cutoff)
+      .run();
+    const pruned = (res && res.meta && res.meta.changes) || 0;
+    return json(200, { ok: true, pruned, kept: n - pruned });
+  } catch (e) {
+    return json(500, err("storage-error", `gc delete failed: ${e && e.message}`));
   }
 }
 

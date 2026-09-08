@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WP6b: HTTPS mailbox client, ADR-0002 invite (`sync invite` / `sync accept`),
   age-encrypted payloads, `ack_outbox` after 2xx, remote `supersede` as a
   new version (not a conflict).
+- WP17: `anamn init [--sync URL|invite]` creates the store; omit `--sync`
+  for local-only.
+- WP6c: Worker `POST /v1/gc` prefix-prunes oldest events over 50k.
+- WP22: dead HTTP mailbox and 429 leave the outbox queued.
+- WP19: 10k-row latency fixture exists; p95 < 50 ms **not met** on this
+  aarch64 host (search ~190 ms). Test is `#[ignore]` here.
 
 ### Removed
 

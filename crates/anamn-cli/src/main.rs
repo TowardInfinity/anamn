@@ -89,6 +89,12 @@ enum Cmd {
     Import {
         path: std::path::PathBuf,
     },
+    /// Create the local store. Optional --sync URL or invite; omit = local only.
+    Init {
+        /// Worker URL (`https://…`) or invite (`anamn-sync:1|…`). Skip = local.
+        #[arg(long)]
+        sync: Option<String>,
+    },
     /// Check the local store and report status (never prints the key).
     Doctor,
     /// Rewrite SQLCipher key material (`anamn key rekey`).
@@ -393,6 +399,44 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let report = portable::import_bytes(&mut store, &bytes, &passphrase).map_err(Failure::new)?;
             emit(json, &report, |r| {
                 format!("imported {}, conflicts {}", r.imported, r.conflicts)
+            });
+        }
+        Cmd::Init { sync } => {
+            if let Some(s) = sync {
+                if !anamn_sync::sync_allowed() {
+                    return Err(Failure {
+                        code: "unsupported".to_string(),
+                        message: "unsupported: sync is refused on Windows".to_string(),
+                    });
+                }
+                if s.starts_with("anamn-sync:1") {
+                    let inv = anamn_sync::parse_invite(&s).map_err(Failure::new)?;
+                    store.set_sync_url(&inv.url).map_err(Failure::new)?;
+                    store.set_mailbox_creds(&inv.token, &inv.key).map_err(Failure::new)?;
+                    store.set_sync_enabled(true).map_err(Failure::new)?;
+                } else if anamn_sync::is_http_url(&s) {
+                    store.set_sync_url(&s).map_err(Failure::new)?;
+                    store.set_sync_enabled(true).map_err(Failure::new)?;
+                } else {
+                    let dir = anamn_sync::mailbox_dir_from_url(&s).map_err(Failure::new)?;
+                    std::fs::create_dir_all(&dir).map_err(Error::from).map_err(Failure::new)?;
+                    store.set_sync_url(&s).map_err(Failure::new)?;
+                    store.set_sync_enabled(true).map_err(Failure::new)?;
+                }
+            }
+            let report = serde_json::json!({
+                "db": path.display().to_string(),
+                "device_id": store.device_id().map_err(Failure::new)?,
+                "sync_enabled": store.sync_enabled().map_err(Failure::new)?,
+                "url": store.sync_url().map_err(Failure::new)?,
+            });
+            emit(json, &report, |r| {
+                format!(
+                    "init {}\ndevice: {}\nsync: {}",
+                    r["db"].as_str().unwrap_or("?"),
+                    r["device_id"].as_str().unwrap_or("?"),
+                    if r["sync_enabled"] == true { "on" } else { "off" }
+                )
             });
         }
         Cmd::Doctor => {

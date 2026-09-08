@@ -23,6 +23,7 @@ anamn resolve <conflict> --prefer <id> [--json]
 anamn context --budget 4000 <question> [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn import <path> [--json]
+anamn init [--sync URL|invite] [--json]
 anamn doctor [--json]
 anamn key rekey [--json]
 anamn setup --dry-run [--claude|--codex|--opencode|--omp|--pi|--agy]
@@ -77,6 +78,8 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
   (`--mailbox` is stored and enabled when given, else the stored URL is
   used when sync is on).
 
+- `init` creates the store (idempotent). Omit `--sync` for local-only.
+  `--sync` takes a Worker URL or an `anamn-sync:1|…` invite.
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
 

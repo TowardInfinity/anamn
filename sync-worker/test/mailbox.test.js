@@ -151,3 +151,35 @@ describe("pull", () => {
     expect(((await rest.json()).events).map((r) => r.event_id)).toEqual(["ev-4"]);
   });
 });
+
+describe("gc prefix prune", () => {
+  it("does nothing under the cap", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    e.MAILBOX_MAX_EVENTS = 10;
+    e.MAILBOX_KEEP_EVENTS = 5;
+    await push(e, { events: events(3) });
+    const res = await worker.fetch(req("/v1/gc", { method: "POST" }), e);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.pruned).toBe(0);
+    expect(fake.state.events).toHaveLength(3);
+  });
+
+  it("deletes the oldest prefix when over cap", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    e.MAILBOX_MAX_EVENTS = 5;
+    e.MAILBOX_KEEP_EVENTS = 3;
+    await push(e, { events: events(8) });
+    const res = await worker.fetch(req("/v1/gc", { method: "POST" }), e);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.pruned).toBe(5);
+    expect(fake.state.events.map((r) => r.event_id)).toEqual([
+      "ev-5",
+      "ev-6",
+      "ev-7",
+    ]);
+  });
+});

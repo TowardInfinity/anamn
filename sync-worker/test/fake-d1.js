@@ -23,6 +23,12 @@ export function createFakeDb(options = {}) {
       const [since, limit] = args;
       return state.events.filter((e) => e.seq > since).slice(0, limit);
     }
+    if (sql.startsWith("SELECT COUNT(*) AS n")) {
+      const maxSeq = state.events.length
+        ? Math.max(...state.events.map((e) => e.seq))
+        : 0;
+      return { n: state.events.length, max_seq: maxSeq };
+    }
     throw new Error(`fake D1: unexpected query: ${sql}`);
   }
 
@@ -41,6 +47,13 @@ export function createFakeDb(options = {}) {
       const [day, n] = args;
       state.quota.set(day, (state.quota.get(day) || 0) + n);
       return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.startsWith("DELETE FROM events WHERE seq <=")) {
+      const [cutoff] = args;
+      const before = state.events.length;
+      state.events = state.events.filter((e) => e.seq > cutoff);
+      state.byId = new Map(state.events.map((e) => [e.event_id, e]));
+      return { success: true, meta: { changes: before - state.events.length } };
     }
     throw new Error(`fake D1: unexpected write: ${sql}`);
   }

@@ -27,6 +27,8 @@ Windows: `sync on` / `sync accept` are refused (`unsupported`). Use export/impor
 
 - Push: `POST /v1/push` with Bearer token and opaque base64 age payloads.
 - Pull: `GET /v1/pull?since=&limit=`
+- GC: `POST /v1/gc` prefix-prunes oldest events when the mailbox exceeds
+  50 000 rows (keeps the newest 40 000). Two D1 statements.
 - Batch: 20 events / 128 KiB default, hard cap **48** / 256 KiB.
 - Outbox rows are dropped only after a 2xx push (`ack_outbox`).
 - Cross-device `supersede` is an op, not a conflict.
