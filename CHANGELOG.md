@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`dist/anamn-<os>-<arch>.tar.gz`).
 - WP15: `anamn key rekey` rewrites SQLCipher under `ANAMN_REKEY`; old key
   then fails to open. Key material is never printed.
+- WP18: `anamn setup` without `--dry-run` writes CLI hook snippets to
+  `anamn/hooks/setup.md` under the config dir.
 
 ### Removed
 

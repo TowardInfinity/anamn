@@ -96,9 +96,9 @@ enum Cmd {
         #[command(subcommand)]
         action: KeyAction,
     },
-    /// Print harness setup snippets. Never writes files (only --dry-run).
+    /// Print or write harness setup snippets (CLI hooks, never MCP).
     Setup {
-        /// Print snippets to stdout and write nothing (required).
+        /// Print snippets to stdout and write nothing.
         #[arg(long)]
         dry_run: bool,
         /// Claude Code settings snippet.
@@ -208,19 +208,22 @@ fn run(cli: Cli) -> Result<(), Failure> {
     // `setup` never touches the store (and never the filesystem): handle it
     // before any db open so --dry-run provably writes nothing.
     if let Cmd::Setup { dry_run, claude, codex, opencode, omp, pi, agy } = &cli.cmd {
-        if !dry_run {
-            return Err(Failure {
-                code: "invalid".to_string(),
-                message: "invalid: setup only supports --dry-run (it never writes files)"
-                    .to_string(),
-            });
-        }
         let text = setup_text(*claude, *codex, *opencode, *omp, *pi, *agy);
-        if cli.json {
-            print_json(true, &serde_json::json!({"snippets": text}));
-        } else {
-            println!("{text}");
+        if *dry_run {
+            if cli.json {
+                print_json(true, &serde_json::json!({"snippets": text}));
+            } else {
+                println!("{text}");
+            }
+            return Ok(());
         }
+        let path = write_setup_hooks(&text).map_err(Failure::new)?;
+        let report = serde_json::json!({
+            "written": path.display().to_string(),
+        });
+        emit(cli.json, &report, |r| {
+            format!("wrote {}", r["written"].as_str().unwrap_or("?"))
+        });
         return Ok(());
     }
     let path = Store::default_path().map_err(Failure::new)?;
@@ -591,6 +594,22 @@ fn doctor_report(path: &std::path::Path, store: &Store) -> Result<DoctorReport, 
         key_source: anamn_core::store::TEST_KEY_ENV.to_string(),
         memories_live: store.list_live()?.len(),
     })
+}
+
+fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
+    let base = match std::env::var("XDG_CONFIG_HOME") {
+        Ok(xdg) if !xdg.is_empty() => std::path::PathBuf::from(xdg),
+        _ => {
+            let home = std::env::var("HOME")
+                .map_err(|_| Error::Invalid("no HOME directory".to_string()))?;
+            std::path::PathBuf::from(home).join(".config")
+        }
+    };
+    let dir = base.join("anamn").join("hooks");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("setup.md");
+    std::fs::write(&path, text)?;
+    Ok(path)
 }
 
 /// Harness setup snippets. Pure strings: `setup` prints them and writes

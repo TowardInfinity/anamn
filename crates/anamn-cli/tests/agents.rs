@@ -119,13 +119,28 @@ fn setup_dry_run_prints_cli_hooks_and_writes_nothing() {
         "~/.config must not be created"
     );
 
-    // Without --dry-run: refuse, exit 1.
-    let (code, _, stderr) = run(&tmp("x", "db"), &["setup", "--claude"], &[]);
-    assert_eq!(code, 1);
-    assert!(stderr.contains("--dry-run"));
-
     std::fs::remove_dir_all(&home).ok();
     std::fs::remove_dir_all(&work).ok();
+}
+
+#[test]
+fn setup_without_dry_run_writes_hooks_under_config() {
+    let home = tmp("homew", "d");
+    std::fs::create_dir_all(&home).unwrap();
+    let home_s = home.to_str().unwrap().to_string();
+    let out = Command::new(bin())
+        .args(["setup", "--claude"])
+        .env("HOME", &home_s)
+        .env("XDG_CONFIG_HOME", home.join(".config").to_str().unwrap())
+        .output()
+        .expect("run anamn");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let written = home.join(".config/anamn/hooks/setup.md");
+    let body = std::fs::read_to_string(&written).expect("hook file");
+    assert!(body.contains("context"));
+    assert!(!body.contains("mcpServers"));
+    assert!(!body.contains("anamn mcp"));
+    std::fs::remove_dir_all(&home).ok();
 }
 
 #[test]

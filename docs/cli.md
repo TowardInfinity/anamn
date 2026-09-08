@@ -54,7 +54,9 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
   never silent overwrites.
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key).
-- `setup --dry-run` prints a hook snippet and writes nothing.
+- `setup --dry-run` prints a hook snippet and writes nothing. Without
+  `--dry-run`, `setup` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
+  (else `~/.config/anamn/hooks/setup.md`). Never MCP.
 - `sync status` shows the device id, mailbox URL, and pending outbox events.
 - `sync on <file://.../mailbox>` enables filesystem sync with a local
   mailbox dir (created if missing). Refused on Windows: exit 1, error
