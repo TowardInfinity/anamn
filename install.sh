@@ -7,20 +7,24 @@
 #   ./install.sh --build     force compile from source with cargo
 #   ./install.sh --dir DIR   install to DIR instead of ~/.local/bin
 #
-# Remote usage (pin a tag, not main):
-#   curl -fsSL https://raw.githubusercontent.com/TowardInfinity/anamn/v0.1.0/install.sh | sh
+# Remote usage needs a tagged installer (never mutable main):
+#   curl -fsSL https://raw.githubusercontent.com/TowardInfinity/anamn/<tag>/install.sh | sh
 #
 set -eu
 
-REPO="TowardInfinity/anamn"
+# Public mirror (default source): TowardInfinity/dots-releases tags anamn-vX.Y.Z.
+# Private direct installs: ANAMN_SOURCE_REPO=TowardInfinity/anamn
+#   ANAMN_SUMS_FILE=sha256sums.txt ./install.sh --version v0.1.0
+SRC_REPO="${ANAMN_SOURCE_REPO:-TowardInfinity/dots-releases}"
+SUMS="${ANAMN_SUMS_FILE:-anamn-sha256sums.txt}"
 DEFAULT_BIN_DIR="${HOME}/.local/bin"
 BIN_DIR="${ANAMN_BIN_DIR:-$DEFAULT_BIN_DIR}"
 BUILD=false
-VERSION="v0.1.0"
+VERSION="anamn-v0.1.0"
 
 show_help() {
   cat <<EOF
-anamn installer
+anamn installer (public mirror by default; no GitHub access needed)
 
 Usage:
   install.sh [OPTIONS]
@@ -28,7 +32,7 @@ Usage:
 Options:
   --build         Force build from source via cargo
   --dir DIR       Install directory (default: ~/.local/bin)
-  --version TAG   Download specific release tag (default: v0.1.0)
+  --version TAG   Download specific release tag (default: anamn-v0.1.0)
   --help          Show this help
 EOF
   exit 0
@@ -44,7 +48,7 @@ while [ $# -gt 0 ]; do
       BIN_DIR="$2"; shift 2 ;;
     --version)
       case "${2:-}" in
-        ""|--*) echo "--version needs a tag argument (e.g. v0.1.0)" >&2; exit 1 ;;
+        ""|--*) echo "--version needs a tag argument (e.g. anamn-v0.1.0)" >&2; exit 1 ;;
       esac
       VERSION="$2"; shift 2 ;;
     --help|-h) show_help ;;
@@ -61,6 +65,7 @@ detect_os() {
   case "$os" in
     darwin) echo "darwin" ;;
     linux) echo "linux" ;;
+    mingw*|msys*|cygwin*) echo "windows" ;;
     *) echo "unsupported OS: $os" >&2; exit 1 ;;
   esac
 }
@@ -77,6 +82,21 @@ detect_arch() {
 OS="$(detect_os)"
 ARCH="$(detect_arch)"
 
+# Asset/member/binary per platform. Only x86_64 Windows is published.
+if [ "$OS" = "windows" ]; then
+  if [ "$ARCH" != "x86_64" ]; then
+    echo "unsupported: no Windows build for ${ARCH} (only x86_64)" >&2
+    exit 1
+  fi
+  ASSET="anamn-windows-x86_64.zip"
+  MEMBER="anamn.exe"
+  BINNAME="anamn.exe"
+else
+  ASSET="anamn-${OS}-${ARCH}.tar.gz"
+  MEMBER="anamn"
+  BINNAME="anamn"
+fi
+
 mkdir -p "$BIN_DIR"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -86,27 +106,25 @@ if [ "$BUILD" = "true" ]; then
   if command -v cargo >/dev/null 2>&1; then
     echo "Building anamn from source with cargo..."
     cargo build --release -p anamn-cli
-    cp target/release/anamn "$STAGE/anamn"
+    cp "target/release/$BINNAME" "$STAGE/$BINNAME"
   else
     echo "cargo not found; cannot build from source" >&2
     exit 1
   fi
 # Strategy 2: Use locally built target if running from checkout and binary exists
-elif [ -f "target/release/anamn" ]; then
-  echo "Using local release build (target/release/anamn)..."
-  cp "target/release/anamn" "$STAGE/anamn"
-# Strategy 3: Download prebuilt release asset (verified against sha256sums.txt)
+elif [ -f "target/release/$BINNAME" ]; then
+  echo "Using local release build (target/release/$BINNAME)..."
+  cp "target/release/$BINNAME" "$STAGE/$BINNAME"
+# Strategy 3: Download prebuilt release asset (verified signature + checksum)
 else
-  TARBALL="anamn-${OS}-${ARCH}.tar.gz"
-  BASE="https://github.com/${REPO}/releases/download/${VERSION}"
-  echo "Downloading anamn (${OS}-${ARCH}) ${VERSION}..."
-
+  BASE="${ANAMN_RELEASE_BASE:-https://github.com/${SRC_REPO}/releases/download/${VERSION}}"
+  echo "Downloading anamn (${OS}-${ARCH}) ${VERSION} from ${SRC_REPO}..."
   DOWNLOADED=false
-  # Try gh CLI first (supports private repos seamlessly)
+  # Try gh CLI first (works for public mirror and private repos)
   if command -v gh >/dev/null 2>&1; then
-    if gh release download "$VERSION" --repo "$REPO" --pattern "$TARBALL" --dir "$STAGE" 2>/dev/null \
-      && gh release download "$VERSION" --repo "$REPO" --pattern "sha256sums.txt" --dir "$STAGE" 2>/dev/null \
-      && gh release download "$VERSION" --repo "$REPO" --pattern "sha256sums.txt.sig" --dir "$STAGE" 2>/dev/null; then
+    if gh release download "$VERSION" --repo "$SRC_REPO" --pattern "$ASSET" --dir "$STAGE" 2>/dev/null \
+      && gh release download "$VERSION" --repo "$SRC_REPO" --pattern "$SUMS" --dir "$STAGE" 2>/dev/null \
+      && gh release download "$VERSION" --repo "$SRC_REPO" --pattern "${SUMS}.sig" --dir "$STAGE" 2>/dev/null; then
       DOWNLOADED=true
     fi
   fi
@@ -121,24 +139,24 @@ else
     fi
     if command -v curl >/dev/null 2>&1; then
       if [ -n "$TOKEN" ]; then
-        curl -fsSL --config "$CURL_CFG" "${BASE}/${TARBALL}" -o "$STAGE/$TARBALL"
-        curl -fsSL --config "$CURL_CFG" "${BASE}/sha256sums.txt" -o "$STAGE/sha256sums.txt"
-        curl -fsSL --config "$CURL_CFG" "${BASE}/sha256sums.txt.sig" -o "$STAGE/sha256sums.txt.sig"
+        curl -fsSL --config "$CURL_CFG" "${BASE}/${ASSET}" -o "$STAGE/$ASSET"
+        curl -fsSL --config "$CURL_CFG" "${BASE}/${SUMS}" -o "$STAGE/$SUMS"
+        curl -fsSL --config "$CURL_CFG" "${BASE}/${SUMS}.sig" -o "$STAGE/${SUMS}.sig"
       else
-        curl -fsSL "${BASE}/${TARBALL}" -o "$STAGE/$TARBALL"
-        curl -fsSL "${BASE}/sha256sums.txt" -o "$STAGE/sha256sums.txt"
-        curl -fsSL "${BASE}/sha256sums.txt.sig" -o "$STAGE/sha256sums.txt.sig"
+        curl -fsSL "${BASE}/${ASSET}" -o "$STAGE/$ASSET"
+        curl -fsSL "${BASE}/${SUMS}" -o "$STAGE/$SUMS"
+        curl -fsSL "${BASE}/${SUMS}.sig" -o "$STAGE/${SUMS}.sig"
       fi
     elif command -v wget >/dev/null 2>&1; then
       if [ -n "$TOKEN" ]; then
         echo "warning: wget exposes the token in process args; install gh or curl instead" >&2
-        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/$TARBALL" "${BASE}/${TARBALL}"
-        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/sha256sums.txt" "${BASE}/sha256sums.txt"
-        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/sha256sums.txt.sig" "${BASE}/sha256sums.txt.sig"
+        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/$ASSET" "${BASE}/${ASSET}"
+        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/$SUMS" "${BASE}/${SUMS}"
+        wget --header="Authorization: Bearer $TOKEN" -qO "$STAGE/${SUMS}.sig" "${BASE}/${SUMS}.sig"
       else
-        wget -qO "$STAGE/$TARBALL" "${BASE}/${TARBALL}"
-        wget -qO "$STAGE/sha256sums.txt" "${BASE}/sha256sums.txt"
-        wget -qO "$STAGE/sha256sums.txt.sig" "${BASE}/sha256sums.txt.sig"
+        wget -qO "$STAGE/$ASSET" "${BASE}/${ASSET}"
+        wget -qO "$STAGE/$SUMS" "${BASE}/${SUMS}"
+        wget -qO "$STAGE/${SUMS}.sig" "${BASE}/${SUMS}.sig"
       fi
     else
       echo "Cannot download: install gh, curl, or wget" >&2
@@ -149,8 +167,8 @@ else
 
   # Verify release signature (Ed25519, fail closed). The public key below is
   # the trust root; it must match keys/release.pub in the tagged repo.
-  if [ ! -f "$STAGE/sha256sums.txt.sig" ]; then
-    echo "refusing to install: sha256sums.txt.sig missing for ${VERSION}" >&2
+  if [ ! -f "$STAGE/${SUMS}.sig" ]; then
+    echo "refusing to install: ${SUMS}.sig missing for ${VERSION}" >&2
     exit 1
   fi
   cat > "$STAGE/release.pub" <<'PUBKEY'
@@ -163,45 +181,56 @@ PUBKEY
     exit 1
   fi
   if ! openssl pkeyutl -verify -pubin -inkey "$STAGE/release.pub" \
-    -sigfile "$STAGE/sha256sums.txt.sig" -in "$STAGE/sha256sums.txt" -rawin >/dev/null 2>&1; then
+    -sigfile "$STAGE/${SUMS}.sig" -in "$STAGE/$SUMS" -rawin >/dev/null 2>&1; then
     echo "refusing to install: bad release signature for ${VERSION}" >&2
     exit 1
   fi
   echo "Release signature verified."
 
   # Verify checksum before extracting (fail closed)
-  if [ ! -f "$STAGE/sha256sums.txt" ]; then
-    echo "refusing to install: sha256sums.txt missing for ${VERSION}" >&2
+  if [ ! -f "$STAGE/$SUMS" ]; then
+    echo "refusing to install: ${SUMS} missing for ${VERSION}" >&2
     exit 1
   fi
-  (cd "$STAGE" && grep -F "  ${TARBALL}" sha256sums.txt > want.sha 2>/dev/null) \
-    || { echo "refusing to install: no checksum entry for ${TARBALL}" >&2; exit 1; }
+  (cd "$STAGE" && grep -F "  ${ASSET}" "$SUMS" > want.sha 2>/dev/null) \
+    || { echo "refusing to install: no checksum entry for ${ASSET}" >&2; exit 1; }
   if command -v sha256sum >/dev/null 2>&1; then
     (cd "$STAGE" && sha256sum -c want.sha) || exit 1
   elif command -v shasum >/dev/null 2>&1; then
     (cd "$STAGE" && shasum -a 256 -c want.sha) || exit 1
   else
-    echo "refusing to install: no sha256sum or shasum to verify ${TARBALL}" >&2
+    echo "refusing to install: no sha256sum or shasum to verify ${ASSET}" >&2
     exit 1
   fi
 
   # Extract only the expected member; refuse symlinks
-  tar -xzf "$STAGE/$TARBALL" -C "$STAGE" anamn
-  if [ -L "$STAGE/anamn" ] || [ ! -f "$STAGE/anamn" ]; then
-    echo "refusing to install: unexpected anamn member in ${TARBALL}" >&2
+  if [ "$OS" = "windows" ]; then
+    command -v unzip >/dev/null 2>&1 || {
+      echo "refusing to install: unzip is required for ${ASSET}" >&2
+      exit 1
+    }
+    unzip -q -j "$STAGE/$ASSET" "$MEMBER" -d "$STAGE" || {
+      echo "refusing to install: cannot extract ${MEMBER} from ${ASSET}" >&2
+      exit 1
+    }
+  else
+    tar -xzf "$STAGE/$ASSET" -C "$STAGE" "$MEMBER"
+  fi
+  if [ -L "$STAGE/$MEMBER" ] || [ ! -f "$STAGE/$MEMBER" ]; then
+    echo "refusing to install: unexpected ${MEMBER} member in ${ASSET}" >&2
     exit 1
   fi
 fi
 
-if [ ! -f "$STAGE/anamn" ]; then
+if [ ! -f "$STAGE/$BINNAME" ]; then
   echo "Installation failed: anamn binary not found in stage" >&2
   exit 1
 fi
 
-chmod 755 "$STAGE/anamn"
-mv "$STAGE/anamn" "$BIN_DIR/anamn"
+chmod 755 "$STAGE/$BINNAME"
+mv "$STAGE/$BINNAME" "$BIN_DIR/$BINNAME"
 
-echo "Installed anamn to ${BIN_DIR}/anamn"
+echo "Installed anamn to ${BIN_DIR}/${BINNAME}"
 
 # Check PATH
 case ":$PATH:" in
@@ -216,7 +245,7 @@ case ":$PATH:" in
 esac
 
 # Smoke test
-if [ -x "$BIN_DIR/anamn" ]; then
-  INSTALLED_VER="$("$BIN_DIR/anamn" --version)"
+if [ -x "$BIN_DIR/$BINNAME" ]; then
+  INSTALLED_VER="$("$BIN_DIR/$BINNAME" --version)"
   echo "Verified: ${INSTALLED_VER}"
 fi
