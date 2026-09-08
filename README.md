@@ -10,12 +10,18 @@ Binaries: [v0.1.0](https://github.com/TowardInfinity/anamn/releases/tag/v0.1.0)
 
 ## Install
 
-```sh
-# From this repo:
-make install
+No GitHub access needed. Signed (Ed25519) and checksum-verified:
 
-# Or standalone installer:
-./install.sh
+```sh
+curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-3/install.sh -o /tmp/anamn-install.sh
+sh /tmp/anamn-install.sh --dir ~/.local/bin
+~/.local/bin/anamn --version
+```
+
+From this repo instead:
+
+```sh
+make install   # or ./install.sh [--build] [--dir DIR] [--version TAG]
 ```
 
 ## Build / test
