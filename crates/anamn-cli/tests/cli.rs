@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-
+use std::io::Write;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
@@ -208,6 +208,68 @@ fn key_rekey_then_old_key_fails() {
     let env = envelope(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(env["ok"], true);
     assert_eq!(env["data"].as_array().unwrap().len(), 1);
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn key_status_reports_env_source_without_values() {
+    let db = tmp_db();
+    let out = Command::new(bin())
+        .args(["key", "status", "--json"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .output()
+        .expect("key status");
+    assert!(out.status.success());
+    let env = envelope(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["env_present"], true);
+    assert_eq!(env["data"]["source"], serde_json::json!("env"));
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("wp1-cli-key"),
+        "status must never print the key"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn key_status_missing_without_env_or_store() {
+    let db = tmp_db();
+    let out = Command::new(bin())
+        .args(["key", "status", "--json"])
+        .env("ANAMN_DB", &db)
+        .env_remove("ANAMN_TEST_KEY")
+        .output()
+        .expect("key status");
+    // status never fails: it reports missing instead.
+    assert!(out.status.success());
+    let env = envelope(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(env["data"]["source"], serde_json::json!("missing"));
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn key_set_refuses_piped_stdin() {
+    let db = tmp_db();
+    let mut child = Command::new(bin())
+        .args(["key", "set", "--json"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("key set");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"piped-key\n")
+        .expect("write");
+    let out = child.wait_with_output().expect("wait");
+    assert!(!out.status.success());
+    let env = envelope(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(env["ok"], false);
+    assert_eq!(env["error"]["code"], serde_json::json!("invalid"));
     let _ = std::fs::remove_file(&db);
 }
 

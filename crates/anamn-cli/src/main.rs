@@ -6,6 +6,7 @@
 //! `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
 //! Exit codes: 0 ok, 2 usage (clap), 1 failure (including `abstain`).
 
+use anamn_core::keystore::SecretStore;
 use anamn_core::portable::{self, export_passphrase};
 use anamn_core::recommend::{self, CtxError};
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
@@ -221,6 +222,10 @@ enum SyncAction {
 enum KeyAction {
     /// Rewrite the SQLCipher file under `ANAMN_REKEY`. Old key must then fail.
     Rekey,
+    /// Store the database key in the OS keystore (TTY prompt, never argv).
+    Set,
+    /// Report key sources only (env vs os vs missing; never values).
+    Status,
 }
 
 fn main() {
@@ -288,13 +293,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
         });
         return Ok(());
     }
+    if let Cmd::Key { action } = &cli.cmd {
+        match action {
+            KeyAction::Set => return key_set(cli.json),
+            KeyAction::Status => return key_status(cli.json),
+            KeyAction::Rekey => {}
+        }
+    }
     let path = Store::default_path().map_err(Failure::new)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(Error::from).map_err(Failure::new)?;
         }
     }
-    let mut store = Store::open_with_env_key(&path).map_err(Failure::new)?;
+    let (mut store, key_source) =
+        Store::open_with_resolved_key(&path).map_err(Failure::new)?;
     let json = cli.json;
 
     match cli.cmd {
@@ -651,11 +664,40 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
             store.rekey(&new_key).map_err(Failure::new)?;
+            // The store was opened with the OLD key; route the NEW key to
+            // the source in use. Env-owned keys need a manual rc-file edit.
+            let stored_in = match key_source {
+                anamn_core::keystore::KeySource::Os => {
+                    anamn_core::keystore::OsStore
+                        .set_key(&new_key)
+                        .map_err(|f| match f {
+                            anamn_core::keystore::StoreFault::Denied(msg) => Failure {
+                                code: "keystore-error".to_string(),
+                                message: format!("keystore error: {msg}"),
+                            },
+                            anamn_core::keystore::StoreFault::Absent => Failure {
+                                code: "keystore-error".to_string(),
+                                message: "keystore error: no OS keystore available".to_string(),
+                            },
+                        })?;
+                    "os-keystore"
+                }
+                anamn_core::keystore::KeySource::Env => "env-var (update it yourself)",
+            };
             let report = serde_json::json!({
                 "rekeyed": true,
                 "key_source": store::REKEY_ENV,
+                "stored_in": stored_in,
             });
-            emit(json, &report, |_| "rekeyed".to_string());
+            emit(json, &report, |r| {
+                format!(
+                    "rekeyed (new key {})",
+                    r["stored_in"].as_str().unwrap_or("?")
+                )
+            });
+        }
+        Cmd::Key { action: KeyAction::Set } | Cmd::Key { action: KeyAction::Status } => {
+            unreachable!("handled before the store opens")
         }
         Cmd::Setup { .. } => unreachable!("handled before the store opens"),
         Cmd::Sync { action } => match action {
@@ -966,6 +1008,100 @@ fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
     Ok(path)
 }
 
+fn keystore_fault(f: anamn_core::keystore::StoreFault) -> Failure {
+    match f {
+        anamn_core::keystore::StoreFault::Denied(msg) => Failure {
+            code: "keystore-error".to_string(),
+            message: format!("keystore error: {msg}"),
+        },
+        anamn_core::keystore::StoreFault::Absent => Failure {
+            code: "keystore-error".to_string(),
+            message: "keystore error: no OS keystore available on this machine".to_string(),
+        },
+    }
+}
+
+/// `anamn key set`: TTY prompt (no echo, confirm), never argv.
+/// Refuses piped stdin and refuses while env shadows the store.
+/// Runs before the store opens, so it works on a fresh machine.
+fn key_set(json: bool) -> Result<(), Failure> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return Err(Failure {
+            code: "invalid".to_string(),
+            message: "invalid: refusing piped stdin for key set (type at a TTY)".to_string(),
+        });
+    }
+    if std::env::var(store::TEST_KEY_ENV)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return Err(Failure {
+            code: "invalid".to_string(),
+            message: format!(
+                "invalid: {} is set and shadows the keystore; unset it first so key set means the new key is live",
+                store::TEST_KEY_ENV
+            ),
+        });
+    }
+    let first = rpassword::prompt_password("new anamn key: ").map_err(|e| Failure {
+        code: "io-error".to_string(),
+        message: format!("io error: {e}"),
+    })?;
+    if first.is_empty() {
+        return Err(Failure {
+            code: "missing-key".to_string(),
+            message: "refusing empty key".to_string(),
+        });
+    }
+    let second = rpassword::prompt_password("confirm anamn key: ").map_err(|e| Failure {
+        code: "io-error".to_string(),
+        message: format!("io error: {e}"),
+    })?;
+    if first != second {
+        return Err(Failure {
+            code: "invalid".to_string(),
+            message: "invalid: keys do not match".to_string(),
+        });
+    }
+    anamn_core::keystore::OsStore
+        .set_key(&first)
+        .map_err(keystore_fault)?;
+    let report = serde_json::json!({"stored": true, "store": "os-keystore"});
+    emit(json, &report, |_| "key stored in OS keystore".to_string());
+    Ok(())
+}
+
+/// `anamn key status`: sources only, never values. Runs before the
+/// store opens, so it reports `missing` instead of failing.
+fn key_status(json: bool) -> Result<(), Failure> {
+    let env_present = std::env::var(store::TEST_KEY_ENV)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .is_some();
+    let os_present =
+        anamn_core::keystore::os_key_present(&anamn_core::keystore::OsStore);
+    let source = match (env_present, os_present) {
+        (true, _) => "env",
+        (false, true) => "os-keystore",
+        (false, false) => "missing",
+    };
+    let report = serde_json::json!({
+        "env_present": env_present,
+        "os_present": os_present,
+        "source": source,
+    });
+    emit(json, &report, |r| {
+        format!(
+            "key source: {} (env: {}, os-keystore: {})",
+            r["source"].as_str().unwrap_or("?"),
+            r["env_present"],
+            r["os_present"]
+        )
+    });
+    Ok(())
+}
 /// Harness setup snippets. Pure strings: `setup` prints them and writes
 /// nothing. Each harness shells out to `anamn --json` / `anamn remember`.
 fn setup_text(
