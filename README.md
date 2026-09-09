@@ -63,6 +63,69 @@ From this repo instead:
 make install   # or ./install.sh [--build] [--dir DIR] [--version TAG]
 ```
 
+## Use
+
+First run (local-only is the default; nothing leaves the machine):
+
+```sh
+anamn init
+export ANAMN_TEST_KEY="a-strong-unique-passphrase"  # trying out; see Keys
+anamn remember --text "Ada prefers morning deploys" --facet preference
+anamn search "deploys"
+```
+
+Daily memories. A memory carries a body, any number of facets, and tags
+(no `--facet` means facet `project`). Reusing an id never overwrites —
+it records a conflict you resolve explicitly:
+
+```sh
+anamn remember --text "..." --facet idea --facet tech --tag rust
+anamn get <id>
+anamn history <id>                 # every version, oldest first
+anamn supersede <id> --text "..."  # new version; old kept, tombstoned
+anamn resolve <conflict-id> --prefer <id>  # promote attempt, or keep current
+anamn context "what do we know about X?" --budget 4000  # offline pack; abstains on weak signal
+anamn export --out backup.age      # age-encrypted; --plaintext needs --confirm
+anamn import backup.age
+```
+
+Two devices, same mailbox. On device A and B, point at one shared dir
+(or a Worker URL); `sync now` pushes your writes and pulls theirs:
+
+```sh
+anamn sync on file:///shared/mailbox
+anamn sync now
+anamn sync status                  # device id, URL, pending outbox events
+```
+
+HTTPS pairing instead of a shared dir: `anamn sync invite` on A prints
+one `anamn-sync:1|…` string, `anamn sync accept` takes it on B (probed
+before it overwrites anything). A brand-new device skips the tail with
+a snapshot: `anamn sync snapshot --out snap.age` on A, then
+`anamn sync catch-up --from snap.age --mailbox <url>` on the new box.
+Windows is local-only (`sync on` refused).
+
+Keys. The DB key comes from `ANAMN_TEST_KEY` or the OS keystore
+(Keychain / Secret Service / Credential Manager); env wins when set:
+
+```sh
+anamn key status                   # sources only, never values
+anamn key set                      # TTY prompt, `*` per keystroke
+ANAMN_REKEY="new-key" anamn key rekey   # re-encrypts; old key then fails
+```
+
+Staying current. Each install method owns its updater:
+`brew upgrade anamn`, `cargo install anamn`, or `anamn update --yes`
+(script installs; `--check` only reports). `anamn doctor` shows which
+method you have plus db/key/sync health.
+
+Agents. `anamn setup --dry-run` prints hook snippets per harness;
+everything speaks `--json` (`ok`/`schema`/`data` or `error.code`).
+
+Trouble. `missing key` → set the env var or run `key set`; `file is
+not a database` → wrong key for that file; surprising version →
+`doctor`'s `install_method` tells you which install actually runs.
+
 ## Build / test
 
 ```sh
