@@ -72,3 +72,34 @@ fn same_project_converges_from_a_to_b() {
     drop(b);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A hostile mailbox (symlinked file + over-budget file) must not
+/// redirect the puller or OOM it: both are skipped, the real event
+/// still applies.
+#[cfg(unix)]
+#[test]
+fn pull_skips_symlinks_and_over_budget_files() {
+    let base = tmp_base();
+    std::fs::create_dir_all(&base).expect("temp dir");
+    let mailbox = base.join("mailbox");
+    let mut a = Store::open(&base.join("a.db"), KEY).expect("open A");
+    let mut b = Store::open(&base.join("b.db"), KEY).expect("open B");
+    a.remember(NewMemory {
+        body: format!("linkskip wisteria-{}", std::process::id()),
+        ..Default::default()
+    })
+    .expect("remember");
+    assert_eq!(anamn_sync::push(&mut a, &mailbox).expect("push"), 1);
+    // Symlink pointing outside the mailbox: must be skipped, not read.
+    let outside = base.join("outside.json");
+    std::fs::write(&outside, r#"{"trap": true}"#).expect("outside");
+    std::os::unix::fs::symlink(&outside, mailbox.join("evil.json")).expect("link");
+    // Over-budget file: skipped without reading the world.
+    let big = vec![b'x'; 300 * 1024];
+    std::fs::write(mailbox.join("big.json"), &big).expect("big");
+    let (pulled, applied) = anamn_sync::pull_apply(&mut b, &mailbox).expect("pull");
+    assert_eq!((pulled, applied), (1, 1), "only the real event counts");
+    drop(a);
+    drop(b);
+    let _ = std::fs::remove_dir_all(&base);
+}

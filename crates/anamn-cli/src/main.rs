@@ -427,7 +427,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 let text = portable::export_plaintext(&store).map_err(Failure::new)?;
                 match out {
                     Some(path) => {
-                        std::fs::write(&path, text.as_bytes())
+                        anamn_core::fs::write_private_file(&path, text.as_bytes())
                             .map_err(Error::from)
                             .map_err(Failure::new)?;
                         emit(
@@ -447,7 +447,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 match out {
                     Some(path) => {
                         let n = bytes.len();
-                        std::fs::write(&path, &bytes)
+                        anamn_core::fs::write_private_file(&path, &bytes)
                             .map_err(Error::from)
                             .map_err(Failure::new)?;
                         emit(

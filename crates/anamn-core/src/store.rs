@@ -26,6 +26,8 @@ use std::path::Path;
 
 use rusqlite::{Connection, Result as SqliteResult, Transaction};
 
+use crate::fs::write_private_file;
+
 /// SQLCipher key for tests and this VM. Never a default, never a file.
 pub const TEST_KEY_ENV: &str = "ANAMN_TEST_KEY";
 
@@ -201,6 +203,14 @@ impl Store {
     pub fn open(path: &Path, key: &str) -> Result<Self, Error> {
         if key.is_empty() {
             return Err(Error::EmptyKey);
+        }
+        // Pre-create owner-only: `Connection::open` follows the process
+        // umask (typically 0644), which left a world-readable window
+        // before the late chmod. `restrict_file_mode` below stays as
+        // belt-and-braces for WAL sidecars and pre-existing files.
+        #[cfg(unix)]
+        if !path.exists() {
+            write_private_file(path, &[])?;
         }
         let conn = Connection::open(path)?;
         // Key must be set before any other database use.

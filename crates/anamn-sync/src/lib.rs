@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use anamn_core::fs::write_private_file;
 use anamn_core::store::{Error, Store, SyncEvent};
 
 pub mod http;
@@ -50,8 +51,15 @@ pub fn sync_allowed_for(windows: bool) -> bool {
     !windows
 }
 
+/// Ingest budgets for mailbox pulls (mirrors `import_md`): a hostile
+/// mailbox dir must not OOM the puller.
+pub const MAX_MAILBOX_FILE_BYTES: u64 = 256 * 1024;
+pub const MAX_MAILBOX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Resolve a `file://` mailbox URL to a local directory path.
-/// Anything else is an `invalid` error.
+/// Anything else is an `invalid` error. An existing dir is
+/// canonicalized and must not itself be a symlink: a swapped-in link
+/// would redirect our writes or feed us outside files.
 pub fn mailbox_dir_from_url(url: &str) -> Result<PathBuf, Error> {
     let path = url
         .strip_prefix("file://")
@@ -59,7 +67,25 @@ pub fn mailbox_dir_from_url(url: &str) -> Result<PathBuf, Error> {
     if path.trim().is_empty() {
         return Err(Error::Invalid("sync url has an empty path".to_string()));
     }
-    Ok(PathBuf::from(path))
+    let path = PathBuf::from(path);
+    if path.exists() {
+        refuse_symlink(&path, "mailbox")?;
+        return path.canonicalize().map_err(Error::from);
+    }
+    Ok(path)
+}
+
+/// Refuse symlinks (files or dirs): hostile dirs use them to redirect
+/// reads/writes outside the mailbox.
+fn refuse_symlink(path: &Path, what: &str) -> Result<(), Error> {
+    let meta = std::fs::symlink_metadata(path).map_err(Error::from)?;
+    if meta.file_type().is_symlink() {
+        return Err(Error::Invalid(format!(
+            "{what} must not be a symlink: {}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Push this device's origin-device outbox events to the mailbox dir,
@@ -73,7 +99,7 @@ pub fn push(store: &mut Store, dir: &Path) -> Result<usize, Error> {
         let name = format!("{}.json", sanitize_event_id(&ev.event_id));
         let bytes = serde_json::to_vec_pretty(ev)
             .map_err(|e| Error::Invalid(format!("cannot encode sync event: {e}")))?;
-        std::fs::write(dir.join(name), &bytes)?;
+        write_private_file(&dir.join(name), &bytes)?;
     }
     store.ack_outbox(&ids)?;
     Ok(pending.len())
@@ -82,7 +108,8 @@ pub fn push(store: &mut Store, dir: &Path) -> Result<usize, Error> {
 /// Read remote events from the mailbox dir and apply them.
 /// Returns `(files_seen, applied)`: files that parsed as events vs.
 /// events that added a version or conflict (skips our own echo,
-/// already-seen, and identical events; unparsable files are ignored).
+/// already-seen, identical, symlinked, and over-budget files;
+/// unparsable files are ignored).
 pub fn pull_apply(store: &mut Store, dir: &Path) -> Result<(usize, usize), Error> {
     if !dir.exists() {
         return Ok((0, 0));
@@ -90,18 +117,37 @@ pub fn pull_apply(store: &mut Store, dir: &Path) -> Result<(usize, usize), Error
     let mut entries: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("json") {
-            entries.push(path);
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
         }
+        // Never follow a swapped-in link out of the mailbox (fail
+        // closed when metadata itself fails).
+        if std::fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        entries.push(path);
     }
     entries.sort();
     let mut seen = 0usize;
     let mut applied = 0usize;
+    let mut total: u64 = 0;
     for path in entries {
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(_) => continue,
         };
+        if bytes.len() as u64 > MAX_MAILBOX_FILE_BYTES {
+            continue;
+        }
+        total += bytes.len() as u64;
+        if total > MAX_MAILBOX_TOTAL_BYTES {
+            return Err(Error::Invalid(format!(
+                "mailbox exceeds {MAX_MAILBOX_TOTAL_BYTES} bytes"
+            )));
+        }
         let ev: SyncEvent = match serde_json::from_slice(&bytes) {
             Ok(ev) => ev,
             Err(_) => continue,
@@ -150,13 +196,33 @@ pub struct SnapshotReport {
     pub chunks: usize,
 }
 
+/// Reassembly bound: a hostile snapshot dir must not OOM the reader.
+/// Whole-DB snapshots are legitimately large, so this is generous.
+pub const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Write age-encrypted snapshot `bytes` to `out`: a single file when it
 /// fits in [`SNAPSHOT_CHUNK_BYTES`], otherwise raw chunks named
 /// `<out>.000`, `<out>.001`, ... [`read_snapshot`] reassembles either
 /// layout from the same `out` base path.
+///
+/// `out` must be a plain file name: `..` components are refused so
+/// chunks cannot escape the target dir. Switching layouts cleans up
+/// the other layout's stale files (a smaller re-snapshot must not
+/// leave chunks that corrupt the next reassembly).
 pub fn write_snapshot(bytes: &[u8], out: &Path) -> Result<SnapshotReport, Error> {
+    if out
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(Error::Invalid(format!(
+            "snapshot --out must not contain `..`: {}",
+            out.display()
+        )));
+    }
     if bytes.len() <= SNAPSHOT_CHUNK_BYTES {
-        std::fs::write(out, bytes)?;
+        write_private_file(out, bytes)?;
+        // A previous chunked layout would shadow this file on read.
+        remove_chunks_from(out, 0);
         return Ok(SnapshotReport {
             out: out.display().to_string(),
             bytes: bytes.len(),
@@ -165,8 +231,13 @@ pub fn write_snapshot(bytes: &[u8], out: &Path) -> Result<SnapshotReport, Error>
     }
     let mut chunks = 0usize;
     for (i, part) in bytes.chunks(SNAPSHOT_CHUNK_BYTES).enumerate() {
-        std::fs::write(chunk_path(out, i), part)?;
+        write_private_file(&chunk_path(out, i), part)?;
         chunks += 1;
+    }
+    // A previous larger snapshot may have left higher chunks behind.
+    remove_chunks_from(out, chunks);
+    if out.exists() {
+        let _ = std::fs::remove_file(out);
     }
     Ok(SnapshotReport {
         out: out.display().to_string(),
@@ -175,11 +246,31 @@ pub fn write_snapshot(bytes: &[u8], out: &Path) -> Result<SnapshotReport, Error>
     })
 }
 
+/// Delete `<base>.{n:03}` for n >= `from`, stopping at the first gap.
+fn remove_chunks_from(base: &Path, from: usize) {
+    for i in from..from.saturating_add(1_000_000) {
+        let path = chunk_path(base, i);
+        if !path.exists() {
+            break;
+        }
+        if std::fs::remove_file(&path).is_err() {
+            break;
+        }
+    }
+}
+
 /// Read a snapshot written by [`write_snapshot`]: chunks `<base>.000`,
 /// `<base>.001`, ... concatenated when the first chunk exists, else the
-/// single file at `base`.
+/// single file at `base`. Total size is capped at
+/// [`MAX_SNAPSHOT_BYTES`].
 pub fn read_snapshot(base: &Path) -> Result<Vec<u8>, Error> {
     if !chunk_path(base, 0).exists() {
+        let meta = std::fs::metadata(base).map_err(Error::from)?;
+        if meta.len() > MAX_SNAPSHOT_BYTES {
+            return Err(Error::Invalid(format!(
+                "snapshot exceeds {MAX_SNAPSHOT_BYTES} bytes"
+            )));
+        }
         return Ok(std::fs::read(base)?);
     }
     let mut out = Vec::new();
@@ -189,7 +280,13 @@ pub fn read_snapshot(base: &Path) -> Result<Vec<u8>, Error> {
         if !path.exists() {
             break;
         }
-        out.extend(std::fs::read(&path)?);
+        let part = std::fs::read(&path)?;
+        if out.len() as u64 + part.len() as u64 > MAX_SNAPSHOT_BYTES {
+            return Err(Error::Invalid(format!(
+                "snapshot exceeds {MAX_SNAPSHOT_BYTES} bytes"
+            )));
+        }
+        out.extend(part);
         i += 1;
     }
     Ok(out)
@@ -263,6 +360,70 @@ mod tests {
         assert_eq!(rep2.chunks, 3);
         assert!(!base2.exists());
         assert_eq!(read_snapshot(&base2).unwrap(), big);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mint_secrets_are_256bit_random() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+        let (t1, k1) = mint_secrets();
+        let (t2, k2) = mint_secrets();
+        for s in [&t1, &k1, &t2, &k2] {
+            let bytes = B64.decode(s).expect("base64url token");
+            assert_eq!(bytes.len(), 32, "each secret is 256 bits");
+        }
+        assert_ne!(t1, t2, "mints must differ");
+        assert_ne!(k1, k2, "mints must differ");
+    }
+
+    #[test]
+    fn snapshot_layout_switch_cleans_stale_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamn-sync-snapstale-{}-{}.d",
+            std::process::id(),
+            "x"
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("snap.age");
+        // Chunked first, then single: stale chunks must not shadow.
+        let big: Vec<u8> = (0..(SNAPSHOT_CHUNK_BYTES + 7))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        assert_eq!(write_snapshot(&big, &base).unwrap().chunks, 2);
+        let small = vec![9u8; 64];
+        assert_eq!(write_snapshot(&small, &base).unwrap().chunks, 1);
+        assert_eq!(read_snapshot(&base).unwrap(), small);
+        // Back to chunked: the single file must not linger.
+        assert_eq!(write_snapshot(&big, &base).unwrap().chunks, 2);
+        assert!(!base.exists());
+        assert_eq!(read_snapshot(&base).unwrap(), big);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_out_refuses_parent_dir() {
+        let evil = std::path::Path::new("/tmp/anamn-x/../evil.age");
+        let err = write_snapshot(&[1u8; 8], evil).expect_err(".. must refuse");
+        assert!(matches!(err, Error::Invalid(_)), "unexpected: {err}");
+        assert!(!std::path::Path::new("/tmp/evil.age").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_mailbox_dir_is_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamn-sync-symmail-{}-{}.d",
+            std::process::id(),
+            "x"
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let url = format!("file://{}", link.display());
+        let err = mailbox_dir_from_url(&url).expect_err("symlink must refuse");
+        assert!(matches!(err, Error::Invalid(_)), "unexpected: {err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

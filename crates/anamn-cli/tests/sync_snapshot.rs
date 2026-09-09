@@ -136,7 +136,10 @@ fn catch_up_preserves_previously_queued_local_rows() {
     assert_eq!(r.code, 0, "sync on: {}", r.stderr);
     let r = run(&db_a, &["sync", "now"]);
     assert_eq!(r.code, 0, "sync now: {}", r.stderr);
-    let r = run(&db_a, &["sync", "snapshot", "--out", snap.to_str().unwrap()]);
+    let r = run(
+        &db_a,
+        &["sync", "snapshot", "--out", snap.to_str().unwrap()],
+    );
     assert_eq!(r.code, 0, "snapshot: {}", r.stderr);
 
     // Device C queues a genuine local write BEFORE catching up.
