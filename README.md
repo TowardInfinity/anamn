@@ -10,8 +10,30 @@ Binaries: [v0.1.0](https://github.com/TowardInfinity/anamn/releases/tag/v0.1.0)
 
 ## Install
 
-One-liner (macOS/Linux, no GitHub access needed). Signed (Ed25519) and
-checksum-verified, installs to `~/.local/bin`:
+Three methods; each owns its files and its updater. They install to
+different places, so they never disturb each other — but the first
+`anamn` on PATH wins, and both the installer and `doctor` tell you
+which one that is.
+
+| Method | macOS / Linux location | Windows | Update with |
+|---|---|---|---|
+| Homebrew | Cellar (`brew --prefix`/Cellar) | n/a | `brew upgrade anamn` |
+| Script | `~/.local/bin` | `anamn.exe` via Git Bash | `anamn update --yes` |
+| Cargo | `~/.cargo/bin` | `%USERPROFILE%\.cargo\bin` | `cargo install anamn-cli` |
+
+`anamn update` refuses on brew/cargo installs (it would fight their
+updater) and `anamn doctor` reports `install_method` (`brew`, `cargo`,
+`script`, `unknown`).
+
+Homebrew (macOS/Linux):
+
+```sh
+brew tap towardinfinity/dots-releases https://github.com/TowardInfinity/dots-releases
+brew install anamn
+```
+
+One-liner script (macOS/Linux, no GitHub access needed). Signed
+(Ed25519) and checksum-verified, installs to `~/.local/bin`:
 
 ```sh
 curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-3/install.sh | sh
@@ -24,6 +46,15 @@ Windows (Git Bash — ships curl, unzip, openssl): same one-liner installs
 ```sh
 curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-3/install.sh | sh
 anamn.exe --version
+```
+
+Cargo (any OS with a Rust toolchain; builds SQLCipher from source, so
+first install takes minutes and needs a C compiler). Available once
+v0.2.0 is published to crates.io:
+
+```sh
+cargo install anamn-cli
+anamn --version
 ```
 
 From this repo instead:

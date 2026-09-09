@@ -736,8 +736,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let report = doctor_report(&path, &store, key_source.name()).map_err(Failure::new)?;
             emit(json, &report, |r| {
                 format!(
-                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\nmemories_live: {}",
-                    r.db_path, r.journal_mode, r.file_mode, r.key_source, r.memories_live
+                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}",
+                    r.db_path,
+                    r.journal_mode,
+                    r.file_mode,
+                    r.key_source,
+                    r.install_method,
+                    r.memories_live
                 )
             });
         }
@@ -1151,6 +1156,9 @@ fn doctor_report(
         journal_mode: store.journal_mode()?,
         file_mode,
         key_source: key_source.to_string(),
+        install_method: std::env::current_exe()
+            .map(|exe| update::install_method(&exe).name().to_string())
+            .unwrap_or_else(|_| "unknown".to_string()),
         memories_live: store.list_live()?.len(),
     })
 }
@@ -1163,6 +1171,7 @@ struct DoctorReport {
     journal_mode: String,
     file_mode: String,
     key_source: String,
+    install_method: String,
     memories_live: usize,
 }
 

@@ -69,7 +69,8 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   with reasons; exit is nonzero only if nothing imported. `--dry-run` writes
   nothing.
 
-- `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key).
+- `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
+  and install method (`brew`, `cargo`, `script`, `unknown`).
 - `setup --dry-run` prints a hook snippet and writes nothing. Without
   `--dry-run`, `setup` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
   (else `~/.config/anamn/hooks/setup.md`). Never MCP.
@@ -121,10 +122,10 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   (`current`, `latest`, `update_available`); applying needs `--yes`.
   Verifies the Ed25519 sums signature plus the asset checksum, extracts
   one member, smoke-tests `new --version`, then replaces the running
-  binary (Homebrew Cellar installs refuse — use `brew upgrade anamn`).
-  `--version TAG` pins a mirror tag (older-or-equal pins error out),
-  `--dir DIR` installs there instead of self-replacing. Never touches
-  the store. Env: `ANAMN_SOURCE_REPO`,
+  binary. Refuses on brew/cargo installs (`brew upgrade anamn` /
+  `cargo install anamn-cli` own those); `--dir DIR` installs there.
+  `--version TAG` pins a mirror tag (older-or-equal pins error out).
+  Never touches the store. Env: `ANAMN_SOURCE_REPO`,
   `ANAMN_RELEASE_BASE`, `ANAMN_API_BASE` (stub override), `ANAMN_SUMS_FILE`,
   `GH_TOKEN`/`GITHUB_TOKEN`.
 Not yet implemented: `device`.

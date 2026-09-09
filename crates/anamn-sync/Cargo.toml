@@ -5,13 +5,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Mailbox sync transport for anamn (file:// and HTTPS)"
+readme = "../../README.md"
+keywords = ["memory", "sync"]
+categories = ["command-line-utilities"]
 
 [lib]
 name = "anamn_sync"
 path = "src/lib.rs"
 
 [dependencies]
-anamn-core = { path = "../anamn-core" }
+anamn-core = { version = "0.1.0", path = "../anamn-core" }
 base64 = "0.21"
 getrandom = "0.2"
 serde = { version = "1" }

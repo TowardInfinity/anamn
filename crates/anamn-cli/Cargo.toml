@@ -4,15 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "anamn local-first AI-memory CLI (WP0 hello only)"
+description = "anamn local-first AI-memory CLI (encrypted memories, sync, agents)"
+readme = "../../README.md"
+keywords = ["memory", "cli", "ai", "sqlite", "sync"]
+categories = ["command-line-utilities"]
 
 [[bin]]
 name = "anamn"
 path = "src/main.rs"
 
 [dependencies]
-anamn-core = { path = "../anamn-core" }
-anamn-sync = { path = "../anamn-sync" }
+anamn-core = { version = "0.1.0", path = "../anamn-core" }
+anamn-sync = { version = "0.1.0", path = "../anamn-sync" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
