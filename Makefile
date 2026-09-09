@@ -8,7 +8,7 @@ ROOT := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 help:
 	@echo "make install  install anamn to ~/.local/bin"
 	@echo "make test     cargo test (needs ANAMN_TEST_KEY)"
-	@echo "make version  cargo run -p anamn-cli -- --version"
+	@echo "make version  cargo run -p anamn -- --version"
 	@echo "make ci       test + version (GitHub Actions)"
 	@echo "make linux    dist/anamn-<os>-<arch>.tar.gz (also: make unix)"
 	@echo "make windows  dist/anamn-windows-x86_64.zip (mingw)"
@@ -17,7 +17,7 @@ test:
 	cargo test -- --test-threads=1
 
 version:
-	cargo run -p anamn-cli -- --version
+	cargo run -p anamn -- --version
 
 ci: test version
 

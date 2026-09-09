@@ -45,6 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default is `muse-spark-1.3-contributor-free`. Keys stay in env. Non-loopback
   HTTP with a key is refused; POST times out at 30s.
 - `anamn dash` on 127.0.0.1 only (read-only HTML + `/api/*`). `--bind 0.0.0.0` refused.
+- `anamn update` self-updates from signed mirror artifacts (Ed25519 +
+  checksum, Homebrew/cargo installs deferred to their updater).
+- Install methods: brew, script (`~/.local/bin`), cargo (`cargo install anamn`);
+  `doctor` reports `install_method`.
+
+### Changed
+
+- Crate `anamn-cli` renamed to `anamn`; workspace version 0.2.0.
 
 ### Removed
 

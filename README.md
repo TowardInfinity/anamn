@@ -19,7 +19,7 @@ which one that is.
 |---|---|---|---|
 | Homebrew | Cellar (`brew --prefix`/Cellar) | n/a | `brew upgrade anamn` |
 | Script | `~/.local/bin` | `anamn.exe` via Git Bash | `anamn update --yes` |
-| Cargo | `~/.cargo/bin` | `%USERPROFILE%\.cargo\bin` | `cargo install anamn-cli` |
+| Cargo | `~/.cargo/bin` | `%USERPROFILE%\.cargo\bin` | `cargo install anamn` |
 
 `anamn update` refuses on brew/cargo installs (it would fight their
 updater) and `anamn doctor` reports `install_method` (`brew`, `cargo`,
@@ -53,7 +53,7 @@ first install takes minutes and needs a C compiler). Available once
 v0.2.0 is published to crates.io:
 
 ```sh
-cargo install anamn-cli
+cargo install anamn
 anamn --version
 ```
 
@@ -79,7 +79,7 @@ Windows/macOS runners, no artifacts.
 
 ```text
 crates/anamn-core/     domain, storage, recommendation (WP1+)
-crates/anamn-cli/      `anamn` binary (WP1+)
+crates/anamn/          `anamn` binary (WP1+)
 crates/anamn-sync/     outbox/inbox sync (WP6+)
 docs/                  CLI and self-host sync references
 deny.toml              forbids LLM provider crates (v1 is keyless/BM25)

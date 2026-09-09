@@ -107,10 +107,12 @@ pub fn run_update(opts: &UpdateOptions) -> Result<UpdateReport, Error> {
                         .to_string(),
                 ))
             }
-            InstallMethod::Cargo => return Err(Error::Invalid(
-                "update: this anamn was installed by cargo; run `cargo install anamn-cli` instead"
-                    .to_string(),
-            )),
+            InstallMethod::Cargo => {
+                return Err(Error::Invalid(
+                    "update: this anamn was installed by cargo; run `cargo install anamn` instead"
+                        .to_string(),
+                ))
+            }
             InstallMethod::Standalone => {}
         }
     }

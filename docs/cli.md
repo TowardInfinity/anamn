@@ -123,7 +123,7 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   Verifies the Ed25519 sums signature plus the asset checksum, extracts
   one member, smoke-tests `new --version`, then replaces the running
   binary. Refuses on brew/cargo installs (`brew upgrade anamn` /
-  `cargo install anamn-cli` own those); `--dir DIR` installs there.
+  `cargo install anamn` own those); `--dir DIR` installs there.
   `--version TAG` pins a mirror tag (older-or-equal pins error out).
   Never touches the store. Env: `ANAMN_SOURCE_REPO`,
   `ANAMN_RELEASE_BASE`, `ANAMN_API_BASE` (stub override), `ANAMN_SUMS_FILE`,

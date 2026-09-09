@@ -1,7 +1,7 @@
 //! WP1 CLI tests: JSON envelope, exit codes, and the full
 //! remember/get/search/conflict/resolve flow against a temp DB.
 //!
-//! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test -p anamn-cli`
+//! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test -p anamn`
 //!
 //! NOTE: `cli_flow` mutates process env, so it is the only test here that
 //! touches `ANAMN_DB` / `ANAMN_TEST_KEY`.
@@ -18,7 +18,7 @@ fn bin() -> PathBuf {
 
 fn tmp_db() -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-cli-{}-{}.db", std::process::id(), n))
+    std::env::temp_dir().join(format!("anamn-{}-{}.db", std::process::id(), n))
 }
 
 fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {

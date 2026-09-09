@@ -20,7 +20,7 @@ export CC_x86_64_pc_windows_gnu="${CC_x86_64_pc_windows_gnu:-x86_64-w64-mingw32-
 export CXX_x86_64_pc_windows_gnu="${CXX_x86_64_pc_windows_gnu:-x86_64-w64-mingw32-g++}"
 export AR_x86_64_pc_windows_gnu="${AR_x86_64_pc_windows_gnu:-x86_64-w64-mingw32-ar}"
 
-cargo build --release -p anamn-cli --target x86_64-pc-windows-gnu
+cargo build --release -p anamn --target x86_64-pc-windows-gnu
 
 mkdir -p dist
 STAGE="$(mktemp -d)"

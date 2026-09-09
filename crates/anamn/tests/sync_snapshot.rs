@@ -16,7 +16,7 @@ fn bin() -> PathBuf {
 
 fn tmp_base() -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-cli-catchup-{}-{}.d", std::process::id(), n))
+    std::env::temp_dir().join(format!("anamn-catchup-{}-{}.d", std::process::id(), n))
 }
 
 struct Child {

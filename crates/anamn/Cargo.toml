@@ -1,5 +1,5 @@
 [package]
-name = "anamn-cli"
+name = "anamn"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,8 +14,8 @@ name = "anamn"
 path = "src/main.rs"
 
 [dependencies]
-anamn-core = { version = "0.1.0", path = "../anamn-core" }
-anamn-sync = { version = "0.1.0", path = "../anamn-sync" }
+anamn-core = { version = "0.2.0", path = "../anamn-core" }
+anamn-sync = { version = "0.2.0", path = "../anamn-sync" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
