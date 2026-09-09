@@ -109,7 +109,8 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
   A failed write-back is fatal with recovery (`anamn key set`); if env
   shadows an OS key, rekey warns that the OS copy is stale.
 - `key set` stores the database key in the OS keystore (Keychain / Secret
-  Service / Credential Manager) via a no-echo TTY prompt with confirm.
+  Service / Credential Manager) via a TTY prompt with confirm; each
+  keystroke echoes `*` (length leaks, content never does).
   Refuses piped stdin and refuses while `ANAMN_TEST_KEY` is set (env would
   shadow it). Resolution order everywhere: env, then OS keystore.
 - `key status` reports key sources only (`env_present`, `os_present`,

@@ -1040,6 +1040,21 @@ fn keystore_fault(f: anamn_core::keystore::StoreFault) -> Failure {
 }
 /// Refuses piped stdin and refuses while env shadows the store.
 /// Runs before the store opens, so it works on a fresh machine.
+/// Each keystroke echoes `*` (length leaks to observers; content never
+/// does) — a deliberate trade of sudo-parity silence for typed feedback.
+fn prompt_key(label: &str) -> Result<String, Failure> {
+    rpassword::prompt_password_with_config(
+        label,
+        rpassword::ConfigBuilder::new()
+            .password_feedback_mask('*')
+            .build(),
+    )
+    .map_err(|e| Failure {
+        code: "io-error".to_string(),
+        message: format!("io error: {e}"),
+    })
+}
+
 fn key_set(json: bool) -> Result<(), Failure> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
@@ -1061,20 +1076,14 @@ fn key_set(json: bool) -> Result<(), Failure> {
             ),
         });
     }
-    let first = rpassword::prompt_password("new anamn key: ").map_err(|e| Failure {
-        code: "io-error".to_string(),
-        message: format!("io error: {e}"),
-    })?;
+    let first = prompt_key("new anamn key: ")?;
     if first.is_empty() {
         return Err(Failure {
             code: "missing-key".to_string(),
             message: "refusing empty key".to_string(),
         });
     }
-    let second = rpassword::prompt_password("confirm anamn key: ").map_err(|e| Failure {
-        code: "io-error".to_string(),
-        message: format!("io error: {e}"),
-    })?;
+    let second = prompt_key("confirm anamn key: ")?;
     if first != second {
         return Err(Failure {
             code: "invalid".to_string(),
