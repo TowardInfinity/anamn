@@ -59,9 +59,17 @@ pub const MAX_MAILBOX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_MAILBOX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Resolve a `file://` mailbox URL to a local directory path.
-/// Anything else is an `invalid` error. An existing dir is
+/// Anything else is an `invalid` error. An existing leaf dir is
 /// canonicalized and must not itself be a symlink: a swapped-in link
 /// would redirect our writes or feed us outside files.
+///
+/// Known residual (documented, not fixed): symlinks in *parent*
+/// components are not walked — refusing them would also refuse the
+/// stock macOS `/tmp` → `/private/tmp` (and `/var`) links and break
+/// every macOS mailbox under a temp dir. Likewise the resolve→use gap
+/// is TOCTOU against a local racer; closing it needs dirfd-relative
+/// plumbing. Both require a local attacker; same-user malware is
+/// outside the threat model.
 pub fn mailbox_dir_from_url(url: &str) -> Result<PathBuf, Error> {
     let path = url
         .strip_prefix("file://")
@@ -93,6 +101,10 @@ fn refuse_symlink(path: &Path, what: &str) -> Result<(), Error> {
 /// Push this device's origin-device outbox events to the mailbox dir,
 /// one `<event_id>.json` file per event. After the files are written,
 /// those event ids are acked so they are not pushed again.
+///
+/// Loud at write time: an event over [`MAX_MAILBOX_FILE_BYTES`] is a
+/// hard error (it stays queued), never written-and-acked, because the
+/// puller would skip it — acking it would stall sync silently.
 pub fn push(store: &mut Store, dir: &Path) -> Result<usize, Error> {
     std::fs::create_dir_all(dir)?;
     let pending = store.outbox_pending()?;
@@ -101,20 +113,39 @@ pub fn push(store: &mut Store, dir: &Path) -> Result<usize, Error> {
         let name = format!("{}.json", sanitize_event_id(&ev.event_id));
         let bytes = serde_json::to_vec_pretty(ev)
             .map_err(|e| Error::Invalid(format!("cannot encode sync event: {e}")))?;
+        if bytes.len() as u64 > MAX_MAILBOX_FILE_BYTES {
+            return Err(Error::Invalid(format!(
+                "sync event exceeds {MAX_MAILBOX_FILE_BYTES} bytes; shrink the memory body"
+            )));
+        }
         write_private_file(&dir.join(name), &bytes)?;
     }
     store.ack_outbox(&ids)?;
     Ok(pending.len())
 }
 
-/// Read remote events from the mailbox dir and apply them.
-/// Returns `(files_seen, applied)`: files that parsed as events vs.
-/// events that added a version or conflict (skips our own echo,
-/// already-seen, identical, symlinked, and over-budget files;
-/// unparsable files are ignored).
-pub fn pull_apply(store: &mut Store, dir: &Path) -> Result<(usize, usize), Error> {
+/// Outcome of [`pull_apply`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct PullReport {
+    pub seen: usize,
+    pub applied: usize,
+    /// Files skipped for exceeding [`MAX_MAILBOX_FILE_BYTES`]. Counted,
+    /// never silent: with the push-side guard above, a nonzero count
+    /// means a foreign or hand-planted file, and the CLI warns.
+    pub skipped_over_budget: usize,
+}
+
+/// Read remote events from the mailbox dir and apply them. Skips our
+/// own echo, already-seen, identical, symlinked, and over-budget
+/// files; unparsable files are ignored.
+pub fn pull_apply(store: &mut Store, dir: &Path) -> Result<PullReport, Error> {
+    let mut report = PullReport {
+        seen: 0,
+        applied: 0,
+        skipped_over_budget: 0,
+    };
     if !dir.exists() {
-        return Ok((0, 0));
+        return Ok(report);
     }
     let mut entries: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -133,8 +164,6 @@ pub fn pull_apply(store: &mut Store, dir: &Path) -> Result<(usize, usize), Error
         entries.push(path);
     }
     entries.sort();
-    let mut seen = 0usize;
-    let mut applied = 0usize;
     let mut total: u64 = 0;
     for path in entries {
         let bytes = match std::fs::read(&path) {
@@ -142,6 +171,7 @@ pub fn pull_apply(store: &mut Store, dir: &Path) -> Result<(usize, usize), Error
             Err(_) => continue,
         };
         if bytes.len() as u64 > MAX_MAILBOX_FILE_BYTES {
+            report.skipped_over_budget += 1;
             continue;
         }
         total += bytes.len() as u64;
@@ -154,12 +184,12 @@ pub fn pull_apply(store: &mut Store, dir: &Path) -> Result<(usize, usize), Error
             Ok(ev) => ev,
             Err(_) => continue,
         };
-        seen += 1;
+        report.seen += 1;
         if store.apply_remote_event(&ev)? {
-            applied += 1;
+            report.applied += 1;
         }
     }
-    Ok((seen, applied))
+    Ok(report)
 }
 
 /// Outcome of [`sync_now`].
@@ -168,17 +198,19 @@ pub struct SyncReport {
     pub pushed: usize,
     pub pulled: usize,
     pub applied: usize,
+    pub skipped_over_budget: usize,
     pub mailbox: String,
 }
 
 /// Push origin events, then pull and apply remote ones.
 pub fn sync_now(store: &mut Store, dir: &Path) -> Result<SyncReport, Error> {
     let pushed = push(store, dir)?;
-    let (pulled, applied) = pull_apply(store, dir)?;
+    let pull = pull_apply(store, dir)?;
     Ok(SyncReport {
         pushed,
-        pulled,
-        applied,
+        pulled: pull.seen,
+        applied: pull.applied,
+        skipped_over_budget: pull.skipped_over_budget,
         mailbox: dir.display().to_string(),
     })
 }
@@ -249,10 +281,16 @@ pub fn write_snapshot(bytes: &[u8], out: &Path) -> Result<SnapshotReport, Error>
 }
 
 /// Delete `<base>.{n:03}` for n >= `from`, stopping at the first gap.
+/// Only removes files no larger than a chunk we could have written:
+/// a bigger same-named file is the user's, not stale layout.
 fn remove_chunks_from(base: &Path, from: usize) {
     for i in from..from.saturating_add(1_000_000) {
         let path = chunk_path(base, i);
-        if !path.exists() {
+        let size = match std::fs::metadata(&path) {
+            Ok(m) => m.len(),
+            Err(_) => break,
+        };
+        if size as usize > SNAPSHOT_CHUNK_BYTES {
             break;
         }
         if std::fs::remove_file(&path).is_err() {

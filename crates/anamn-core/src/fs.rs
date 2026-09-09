@@ -16,12 +16,13 @@ pub fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Resu
             .truncate(true)
             .mode(0o600)
             .open(path)?;
-        (&f).write_all(bytes)?;
-        // `mode()` applies at creation only; a pre-existing wider file
-        // must be tightened too.
+        // Tighten BEFORE writing: `mode()` applies at creation only, so
+        // overwriting a pre-existing wider file would otherwise expose
+        // the new bytes until the post-write chmod.
         let mut perms = f.metadata()?.permissions();
         perms.set_mode(0o600);
         f.set_permissions(perms)?;
+        (&f).write_all(bytes)?;
         Ok(())
     }
     #[cfg(not(unix))]

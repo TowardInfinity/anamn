@@ -57,10 +57,8 @@ fn snapshot_plus_tail_converges_third_dir() {
     let mut b = Store::open(&base.join("b.db"), KEY).expect("open B");
     remember(&mut a, body_a.clone());
     assert_eq!(anamn_sync::push(&mut a, &mailbox).expect("push A"), 1);
-    assert_eq!(
-        anamn_sync::pull_apply(&mut b, &mailbox).expect("pull B"),
-        (1, 1)
-    );
+    let rep = anamn_sync::pull_apply(&mut b, &mailbox).expect("pull B");
+    assert_eq!((rep.seen, rep.applied, rep.skipped_over_budget), (1, 1, 0));
     assert_eq!(b.search(&token).expect("search B").len(), 1);
 
     // Snapshot A's live set (small: single chunk), then A advances the
@@ -83,9 +81,10 @@ fn snapshot_plus_tail_converges_third_dir() {
     let borrowed: Vec<String> = pending_ids(&c).difference(&before).cloned().collect();
     assert_eq!(borrowed.len(), 1, "import queues exactly the borrowed row");
     c.ack_outbox(&borrowed).expect("ack borrowed C");
-    let (pulled, applied) = anamn_sync::pull_apply(&mut c, &mailbox).expect("pull C");
-    assert_eq!(pulled, 2);
-    assert_eq!(applied, 1, "only the post-snapshot tail applies");
+    let rep = anamn_sync::pull_apply(&mut c, &mailbox).expect("pull C");
+    assert_eq!(rep.seen, 2);
+    assert_eq!(rep.applied, 1, "only the post-snapshot tail applies");
+    assert_eq!(rep.skipped_over_budget, 0);
 
     // Same project facet search matches on C; only C's genuine local
     // write stays queued for upload.
