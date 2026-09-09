@@ -9,11 +9,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn tmp_path() -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-lat-{}-{}.db",
-        std::process::id(),
-        n
-    ))
+    std::env::temp_dir().join(format!("anamn-lat-{}-{}.db", std::process::id(), n))
 }
 
 fn cleanup(path: &Path) {
@@ -73,10 +69,7 @@ fn p95_remember_search_under_50ms_at_10k() {
 
     let rp = p95_ms(&mut remember_ms);
     let sp = p95_ms(&mut search_ms);
-    assert!(
-        rp < 50,
-        "remember p95 {rp} ms (samples {remember_ms:?})"
-    );
+    assert!(rp < 50, "remember p95 {rp} ms (samples {remember_ms:?})");
     assert!(sp < 50, "search p95 {sp} ms (samples {search_ms:?})");
     drop(store);
     cleanup(&path);

@@ -29,7 +29,11 @@ fn same_project_converges_from_a_to_b() {
     let mut b = Store::open(&db_b, KEY).expect("open B");
     assert_ne!(a.device_id().unwrap(), b.device_id().unwrap());
 
-    let body = format!("sync converge wisteria-{}-{}", std::process::id(), base.display());
+    let body = format!(
+        "sync converge wisteria-{}-{}",
+        std::process::id(),
+        base.display()
+    );
     let created = a
         .remember(NewMemory {
             body: body.clone(),
@@ -37,7 +41,10 @@ fn same_project_converges_from_a_to_b() {
             ..Default::default()
         })
         .expect("remember on A");
-    assert!(matches!(created, anamn_core::store::WriteResult::Created(_)));
+    assert!(matches!(
+        created,
+        anamn_core::store::WriteResult::Created(_)
+    ));
 
     // A pushes its origin events; B pulls and applies them.
     let pushed = anamn_sync::push(&mut a, &mailbox).expect("push A");

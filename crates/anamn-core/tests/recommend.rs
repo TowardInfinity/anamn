@@ -6,7 +6,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::recommend::{CtxError, context};
+use anamn_core::recommend::{context, CtxError};
 use anamn_core::store::{Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,12 +15,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn tmp_path(tag: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-wp2-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+    std::env::temp_dir().join(format!("anamn-wp2-{}-{}-{}.db", std::process::id(), n, tag))
 }
 
 fn cleanup(path: &Path) {
@@ -51,10 +46,17 @@ fn context_prefers_the_matching_body() {
     let path = tmp_path("prefer");
     let mut store = Store::open(&path, "wp2-key-1").expect("open");
     remember(&mut store, "halcyon drumlin cartography atlas", &["idea"]);
-    remember(&mut store, "bramblewick lantern ledger juxtapose", &["idea"]);
+    remember(
+        &mut store,
+        "bramblewick lantern ledger juxtapose",
+        &["idea"],
+    );
     let pack = context(&store, "where is the bramblewick ledger", 4000).expect("context");
     assert!(!pack.items.is_empty());
-    assert_eq!(pack.items[0].memory.body, "bramblewick lantern ledger juxtapose");
+    assert_eq!(
+        pack.items[0].memory.body,
+        "bramblewick lantern ledger juxtapose"
+    );
     drop(store);
     cleanup(&path);
 }
@@ -74,8 +76,16 @@ fn budget_is_never_exceeded() {
         &["project"],
     );
     let pack = context(&store, "polysemy vertex quixotic", 50).expect("context");
-    assert!(pack.used_chars <= 50, "used {} over budget 50", pack.used_chars);
-    let total: usize = pack.items.iter().map(|i| i.memory.body.chars().count()).sum();
+    assert!(
+        pack.used_chars <= 50,
+        "used {} over budget 50",
+        pack.used_chars
+    );
+    let total: usize = pack
+        .items
+        .iter()
+        .map(|i| i.memory.body.chars().count())
+        .sum();
     assert!(total <= 50);
     drop(store);
     cleanup(&path);

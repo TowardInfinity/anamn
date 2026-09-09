@@ -6,10 +6,10 @@
 //! NOTE: `cli_flow` mutates process env, so it is the only test here that
 //! touches `ANAMN_DB` / `ANAMN_TEST_KEY`.
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::io::Write;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
@@ -18,11 +18,7 @@ fn bin() -> PathBuf {
 
 fn tmp_db() -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-cli-{}-{}.db",
-        std::process::id(),
-        n
-    ))
+    std::env::temp_dir().join(format!("anamn-cli-{}-{}.db", std::process::id(), n))
 }
 
 fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
@@ -96,7 +92,10 @@ fn cli_flow_remember_get_search_conflict_resolve() {
     let (code, out, _) = run(&db, &["get", "--json", &id]);
     assert_eq!(code, 0);
     let env = envelope(&out);
-    assert_eq!(env["data"]["facets"], serde_json::json!(["project", "tech"]));
+    assert_eq!(
+        env["data"]["facets"],
+        serde_json::json!(["project", "tech"])
+    );
 
     // search finds it via FTS
     let (code, out, _) = run(&db, &["search", "--json", "wisteria"]);
@@ -129,7 +128,10 @@ fn cli_flow_remember_get_search_conflict_resolve() {
     assert_eq!(envelope(&out)["data"]["body"], "cli flow wisteria quartet");
 
     // resolve preferring the attempt promotes it to v2
-    let (code, out, _) = run(&db, &["resolve", "--json", &conflict_id, "--prefer", &conflict_id]);
+    let (code, out, _) = run(
+        &db,
+        &["resolve", "--json", &conflict_id, "--prefer", &conflict_id],
+    );
     assert_eq!(code, 0);
     let env = envelope(&out);
     assert_eq!(env["data"]["version"], 2);
@@ -138,7 +140,10 @@ fn cli_flow_remember_get_search_conflict_resolve() {
     // history shows both versions
     let (code, out, _) = run(&db, &["history", "--json", &id]);
     assert_eq!(code, 0);
-    assert_eq!(envelope(&out)["data"]["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        envelope(&out)["data"]["versions"].as_array().unwrap().len(),
+        2
+    );
 
     // get on a missing id: exit 1 with not-found envelope
     let (code, out, _) = run(&db, &["get", "--json", "no-such-id"]);
@@ -188,9 +193,16 @@ fn key_rekey_then_old_key_fails() {
         .env("ANAMN_REKEY", "wp1-cli-new")
         .output()
         .expect("key rekey");
-    assert!(out.status.success(), "rekey stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "rekey stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(!stdout.contains("wp1-cli-new"), "must never print the new key");
+    assert!(
+        !stdout.contains("wp1-cli-new"),
+        "must never print the new key"
+    );
     let env = envelope(&stdout);
     assert_eq!(env["ok"], true);
     assert_eq!(env["data"]["rekeyed"], true);
@@ -294,7 +306,11 @@ fn sync_accept_probes_then_stores_invite() {
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
         .output()
         .expect("sync accept");
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let env = envelope(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(env["ok"], true);
     assert_eq!(env["data"]["enabled"], true);
@@ -347,7 +363,11 @@ fn init_with_invite_enables_sync() {
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
         .output()
         .expect("init --sync");
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let env = envelope(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(env["data"]["sync_enabled"], true);
     assert_eq!(

@@ -229,9 +229,10 @@ impl Store {
 
     /// Open using env → OS keystore resolution. Returns the store and
     /// where its key came from (for shadowing warnings and rekey routing).
-    pub fn open_with_resolved_key(path: &Path) -> Result<(Self, crate::keystore::KeySource), Error> {
-        let (key, source) =
-            crate::keystore::resolve_db_key(&crate::keystore::OsStore)?;
+    pub fn open_with_resolved_key(
+        path: &Path,
+    ) -> Result<(Self, crate::keystore::KeySource), Error> {
+        let (key, source) = crate::keystore::resolve_db_key(&crate::keystore::OsStore)?;
         Ok((Store::open(path, &key)?, source))
     }
 
@@ -241,7 +242,8 @@ impl Store {
         if new_key.is_empty() {
             return Err(Error::EmptyKey);
         }
-        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         self.conn.pragma_update(None, "rekey", new_key)?;
         let _: i64 = self
             .conn
@@ -256,7 +258,9 @@ impl Store {
                 return Ok(std::path::PathBuf::from(p));
             }
         }
-        let base = std::env::var("XDG_DATA_HOME").ok().map(std::path::PathBuf::from);
+        let base = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .map(std::path::PathBuf::from);
         let base = base.or_else(|| {
             std::env::var("HOME")
                 .ok()
@@ -341,11 +345,10 @@ impl Store {
                     valid_from, valid_to, origin, created_at, updated_at
              FROM memories WHERE id = ?1 ORDER BY version DESC LIMIT 1",
         )?;
-        stmt.query_row([id], memory_from_row)
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Error::NotFound(id.to_string()),
-                other => Error::Sqlite(other),
-            })
+        stmt.query_row([id], memory_from_row).map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Error::NotFound(id.to_string()),
+            other => Error::Sqlite(other),
+        })
     }
 
     /// Current journal mode (expected `wal`). Cheap probe for `doctor`.
@@ -386,8 +389,7 @@ impl Store {
     /// Like [`Store::search`], but each hit carries its FTS5 `bm25` rank
     /// (more negative = more relevant). Exactly one FTS query per attempt.
     pub fn search_ranked(&self, query: &str) -> Result<Vec<(Memory, f64)>, Error> {
-        const SQL: &str =
-            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+        const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
                     m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
                     bm25(memories_fts)
              FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
@@ -521,9 +523,7 @@ impl Store {
                 conflict_from_row,
             )
             .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    Error::NotFound(conflict_id.to_string())
-                }
+                rusqlite::Error::QueryReturnedNoRows => Error::NotFound(conflict_id.to_string()),
                 other => Error::Sqlite(other),
             })?;
         if conflict.status != "open" {
@@ -534,9 +534,8 @@ impl Store {
         let now = now_secs();
         let origin = device_id_tx(&tx)?;
         let won = if prefer == conflict.id {
-            let cur = current_version(&tx, &conflict.memory_id)?.ok_or_else(|| {
-                Error::NotFound(conflict.memory_id.clone())
-            })?;
+            let cur = current_version(&tx, &conflict.memory_id)?
+                .ok_or_else(|| Error::NotFound(conflict.memory_id.clone()))?;
             tx.execute(
                 "UPDATE memories SET tombstone = 1 WHERE id = ?1 AND version = ?2",
                 rusqlite::params![conflict.memory_id, cur.memory.version],
@@ -577,9 +576,8 @@ impl Store {
             )?;
             mem
         } else if prefer == conflict.memory_id {
-            let cur = current_version(&tx, &conflict.memory_id)?.ok_or_else(|| {
-                Error::NotFound(conflict.memory_id.clone())
-            })?;
+            let cur = current_version(&tx, &conflict.memory_id)?
+                .ok_or_else(|| Error::NotFound(conflict.memory_id.clone()))?;
             let mem = cur.memory;
             tx.execute(
                 "UPDATE conflicts SET status = 'resolved', resolved_version = ?1
@@ -602,10 +600,13 @@ impl Store {
         }
         let id = ulid::Ulid::new().to_string();
         self.conn.execute(
-            "INSERT INTO sync_meta(k, v) VALUES ('device_id', ?1)",
+            "INSERT INTO sync_meta(k, v) VALUES ('device_id', ?1)
+             ON CONFLICT(k) DO NOTHING",
             [&id],
         )?;
-        Ok(id)
+        // A concurrent first-open may have won the mint; converge on the
+        // stored row instead of failing with SQLITE_CONSTRAINT.
+        Ok(self.meta_get("device_id")?.unwrap_or(id))
     }
 
     /// Stored sync mailbox URL (`file:///...`), if `sync on` ran.
@@ -650,10 +651,11 @@ impl Store {
         self.meta_get("mailbox_key")
     }
 
-    /// Persist mailbox Bearer token and payload key.
     pub fn set_mailbox_creds(&self, token: &str, key: &str) -> Result<(), Error> {
         if token.is_empty() || key.is_empty() {
-            return Err(Error::EmptyKey);
+            return Err(Error::Invalid(
+                "mailbox token/key must not be empty".to_string(),
+            ));
         }
         self.conn.execute(
             "INSERT INTO sync_meta(k, v) VALUES ('mailbox_token', ?1)
@@ -668,12 +670,16 @@ impl Store {
         Ok(())
     }
 
-    /// Last pulled Worker sequence (0 if never pulled).
+    /// Last pulled Worker sequence (0 if never pulled). A present but
+    /// unparsable value is corruption: fail loudly instead of rewinding
+    /// to a full re-pull.
     pub fn pull_seq(&self) -> Result<i64, Error> {
-        Ok(self
-            .meta_get("pull_seq")?
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0))
+        match self.meta_get("pull_seq")? {
+            None => Ok(0),
+            Some(s) => s
+                .parse()
+                .map_err(|_| Error::Invalid(format!("bad pull_seq in sync_meta: {s:?}"))),
+        }
     }
 
     /// Record the highest applied Worker sequence.
@@ -687,9 +693,11 @@ impl Store {
     }
 
     fn meta_get(&self, k: &str) -> Result<Option<String>, Error> {
-        match self.conn.query_row("SELECT v FROM sync_meta WHERE k = ?1", [k], |r| {
-            r.get::<_, String>(0)
-        }) {
+        match self
+            .conn
+            .query_row("SELECT v FROM sync_meta WHERE k = ?1", [k], |r| {
+                r.get::<_, String>(0)
+            }) {
             Ok(v) => Ok(Some(v)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(Error::Sqlite(e)),
@@ -711,8 +719,8 @@ impl Store {
                 event_id: row.get(0)?,
                 memory_id: row.get(1)?,
                 body: row.get(2)?,
-                facets: serde_json::from_str(&facets_json).unwrap_or_default(),
-                tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+                facets: parse_json_col(&facets_json)?,
+                tags: parse_json_col(&tags_json)?,
                 provenance: row.get(5)?,
                 valid_from: row.get(6)?,
                 valid_to: row.get(7)?,
@@ -722,14 +730,6 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
-    }
-
-    /// Drop all outbox rows. Used by `sync catch-up`: snapshot contents
-    /// came from elsewhere, so the catching-up device must not claim
-    /// origin and re-upload them. Later local writes queue normally.
-    pub fn clear_outbox(&self) -> Result<(), Error> {
-        self.conn.execute("DELETE FROM sync_outbox", [])?;
-        Ok(())
     }
 
     /// Delete only the named outbox rows after a successful push.
@@ -753,10 +753,14 @@ impl Store {
     /// a conflict (never a silent overwrite), like [`Store::remember`].
     pub fn apply_remote_event(&mut self, ev: &SyncEvent) -> Result<bool, Error> {
         if ev.event_id.trim().is_empty() || ev.memory_id.trim().is_empty() {
-            return Err(Error::Invalid("sync event needs event_id and memory_id".to_string()));
+            return Err(Error::Invalid(
+                "sync event needs event_id and memory_id".to_string(),
+            ));
         }
         if ev.body.trim().is_empty() {
-            return Err(Error::Invalid("sync event body must not be empty".to_string()));
+            return Err(Error::Invalid(
+                "sync event body must not be empty".to_string(),
+            ));
         }
         let tx = self.conn.transaction()?;
         let seen: bool = tx
@@ -908,7 +912,6 @@ CREATE TABLE IF NOT EXISTS sync_applied(
 );
 ";
 
-
 /// Add `sync_outbox.op` to pre-WP6b databases.
 fn ensure_outbox_op_column(conn: &Connection) -> Result<(), Error> {
     let mut stmt = conn.prepare("PRAGMA table_info(sync_outbox)")?;
@@ -935,7 +938,10 @@ fn ensure_memories_origin_column(conn: &Connection) -> Result<(), Error> {
             return Ok(());
         }
     }
-    conn.execute("ALTER TABLE memories ADD COLUMN origin TEXT NOT NULL DEFAULT ''", [])?;
+    conn.execute(
+        "ALTER TABLE memories ADD COLUMN origin TEXT NOT NULL DEFAULT ''",
+        [],
+    )?;
     Ok(())
 }
 
@@ -1002,6 +1008,13 @@ fn current_version(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, Er
     }))
 }
 
+/// Serialize a string-list column. `serde_json` cannot fail on
+/// `Vec<String>` in practice, but library code must not panic on it:
+/// route the impossible to `Invalid` like every other encode error.
+fn encode_json_col(values: &[String], what: &str) -> Result<String, Error> {
+    serde_json::to_string(values).map_err(|e| Error::Invalid(format!("cannot encode {what}: {e}")))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_version(
     tx: &Transaction<'_>,
@@ -1016,6 +1029,8 @@ fn insert_version(
     origin: &str,
     now: i64,
 ) -> Result<Memory, Error> {
+    let facets_json = encode_json_col(facets, "facets")?;
+    let tags_json = encode_json_col(tags, "tags")?;
     tx.execute(
         "INSERT INTO memories(id, version, body, facets, tags, provenance,
                               tombstone, valid_from, valid_to, origin, created_at, updated_at)
@@ -1024,8 +1039,8 @@ fn insert_version(
             id,
             version,
             body,
-            serde_json::to_string(facets).unwrap(),
-            serde_json::to_string(tags).unwrap(),
+            facets_json,
+            tags_json,
             provenance,
             valid_from,
             valid_to,
@@ -1073,6 +1088,8 @@ fn insert_outbox(
     op: &str,
 ) -> Result<(), Error> {
     let event_id = ulid::Ulid::new().to_string();
+    let facets_json = encode_json_col(facets, "facets")?;
+    let tags_json = encode_json_col(tags, "tags")?;
     tx.execute(
         "INSERT INTO sync_outbox(event_id, memory_id, body, facets, tags,
                                  provenance, valid_from, valid_to, origin, created_at, op)
@@ -1081,8 +1098,8 @@ fn insert_outbox(
             event_id,
             memory_id,
             body,
-            serde_json::to_string(facets).unwrap(),
-            serde_json::to_string(tags).unwrap(),
+            facets_json,
+            tags_json,
             provenance,
             valid_from,
             valid_to,
@@ -1102,10 +1119,12 @@ fn device_id_tx(tx: &Transaction<'_>) -> Result<String, Error> {
     }
     let id = ulid::Ulid::new().to_string();
     tx.execute(
-        "INSERT INTO sync_meta(k, v) VALUES ('device_id', ?1)",
+        "INSERT INTO sync_meta(k, v) VALUES ('device_id', ?1)
+         ON CONFLICT(k) DO NOTHING",
         [&id],
     )?;
-    Ok(id)
+    // A concurrent first-open may have won the mint; converge on the row.
+    Ok(meta_get_tx(tx, "device_id")?.unwrap_or(id))
 }
 
 fn meta_get_tx(tx: &Transaction<'_>, k: &str) -> Result<Option<String>, Error> {
@@ -1118,6 +1137,7 @@ fn meta_get_tx(tx: &Transaction<'_>, k: &str) -> Result<Option<String>, Error> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_conflict(
     tx: &Transaction<'_>,
     memory_id: &str,
@@ -1130,6 +1150,8 @@ fn insert_conflict(
     now: i64,
 ) -> Result<Conflict, Error> {
     let id = ulid::Ulid::new().to_string();
+    let facets_json = encode_json_col(facets, "facets")?;
+    let tags_json = encode_json_col(tags, "tags")?;
     tx.execute(
         "INSERT INTO conflicts(id, memory_id, base_version, current_version, body,
                                facets, tags, provenance, created_at, status)
@@ -1140,8 +1162,8 @@ fn insert_conflict(
             base_version,
             current_version,
             body,
-            serde_json::to_string(facets).unwrap(),
-            serde_json::to_string(tags).unwrap(),
+            facets_json,
+            tags_json,
             provenance,
             now,
         ],
@@ -1161,14 +1183,23 @@ fn insert_conflict(
     })
 }
 
+/// Parse a JSON string-list column inside a row mapper. Row mappers return
+/// [`SqliteResult`], so on-disk corruption surfaces as a conversion failure
+/// (envelope `storage-error`), never a silent empty default.
+fn parse_json_col(s: &str) -> SqliteResult<Vec<String>> {
+    serde_json::from_str(s).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
 fn memory_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<Memory> {
     let facets_json: String = row.get(2)?;
     let tags_json: String = row.get(3)?;
     Ok(Memory {
         id: row.get(0)?,
         body: row.get(1)?,
-        facets: serde_json::from_str(&facets_json).unwrap_or_default(),
-        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        facets: parse_json_col(&facets_json)?,
+        tags: parse_json_col(&tags_json)?,
         provenance: row.get(4)?,
         version: row.get(5)?,
         tombstone: row.get::<_, i64>(6)? != 0,
@@ -1189,8 +1220,8 @@ fn conflict_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<Conflict> {
         base_version: row.get(2)?,
         current_version: row.get(3)?,
         body: row.get(4)?,
-        facets: serde_json::from_str(&facets_json).unwrap_or_default(),
-        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        facets: parse_json_col(&facets_json)?,
+        tags: parse_json_col(&tags_json)?,
         provenance: row.get(7)?,
         created_at: row.get(8)?,
         status: row.get(9)?,

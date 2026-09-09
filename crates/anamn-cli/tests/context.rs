@@ -46,7 +46,10 @@ fn context_flow_prefers_budget_abstains() {
     }
 
     // Relevant pack prefers the matching body.
-    let (code, out) = run(&db, &["context", "--json", "where is the bramblewick ledger"]);
+    let (code, out) = run(
+        &db,
+        &["context", "--json", "where is the bramblewick ledger"],
+    );
     assert_eq!(code, 0, "context must exit 0, got: {out}");
     let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
     assert_eq!(env["ok"], true);

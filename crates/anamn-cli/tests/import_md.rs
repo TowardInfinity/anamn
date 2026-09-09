@@ -68,13 +68,21 @@ fn import_md_ingests_skips_and_conflicts() {
         .iter()
         .map(|s| s["reason"].as_str().unwrap().to_string())
         .collect();
-    for want in ["not-markdown", "dotfile", "too-large (307200 bytes)", "empty"] {
+    for want in [
+        "not-markdown",
+        "dotfile",
+        "too-large (307200 bytes)",
+        "empty",
+    ] {
         assert!(reasons.iter().any(|r| r == want), "{reasons:?}");
     }
     #[cfg(unix)]
     assert!(reasons.iter().any(|r| r == "symlink"), "{reasons:?}");
     // Distinct dash/underscore files are distinct memories (hash ids).
-    for (word, body) in [("one", "dash collision one\n"), ("two", "underscore collision two\n")] {
+    for (word, body) in [
+        ("one", "dash collision one\n"),
+        ("two", "underscore collision two\n"),
+    ] {
         let (code, out) = run(&db, &["search", "--json", word]);
         assert_eq!(code, 0);
         let hits = envelope(&out)["data"].as_array().unwrap().clone();

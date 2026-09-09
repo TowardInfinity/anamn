@@ -16,12 +16,20 @@ fn bin() -> PathBuf {
 
 fn tmp(tag: &str, ext: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-ag-{}-{}-{}.{}", std::process::id(), n, tag, ext))
+    std::env::temp_dir().join(format!(
+        "anamn-ag-{}-{}-{}.{}",
+        std::process::id(),
+        n,
+        tag,
+        ext
+    ))
 }
 
 fn run(db: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, String, String) {
     let mut cmd = Command::new(bin());
-    cmd.args(args).env("ANAMN_DB", db).env("ANAMN_TEST_KEY", "wp4-agent-key");
+    cmd.args(args)
+        .env("ANAMN_DB", db)
+        .env("ANAMN_TEST_KEY", "wp4-agent-key");
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
@@ -38,15 +46,19 @@ fn snapshot(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let entries: Vec<_> = std::fs::read_dir(&d).map(|r| r.collect()).unwrap_or_default();
-        for e in entries {
-            if let Ok(e) = e {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if let Ok(meta) = e.metadata() {
-                    out.push(format!("{}:{}", p.strip_prefix(dir).unwrap().display(), meta.len()));
-                }
+        let entries: Vec<_> = std::fs::read_dir(&d)
+            .map(|r| r.collect())
+            .unwrap_or_default();
+        for e in entries.into_iter().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(meta) = e.metadata() {
+                out.push(format!(
+                    "{}:{}",
+                    p.strip_prefix(dir).unwrap().display(),
+                    meta.len()
+                ));
             }
         }
     }
@@ -69,7 +81,10 @@ fn doctor_reports_store_without_leaking_key() {
     assert_eq!(data["file_mode"], "600");
     assert_eq!(data["key_source"], "env");
     assert_eq!(data["memories_live"], 1);
-    assert!(data["db_path"].as_str().unwrap().ends_with("doctor.db") || !data["db_path"].as_str().unwrap().is_empty());
+    assert!(
+        data["db_path"].as_str().unwrap().ends_with("doctor.db")
+            || !data["db_path"].as_str().unwrap().is_empty()
+    );
     assert!(
         !stdout.contains("wp4-agent-key"),
         "doctor must never print the key"
@@ -134,7 +149,11 @@ fn setup_without_dry_run_writes_hooks_under_config() {
         .env("XDG_CONFIG_HOME", home.join(".config").to_str().unwrap())
         .output()
         .expect("run anamn");
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let written = home.join(".config/anamn/hooks/setup.md");
     let body = std::fs::read_to_string(&written).expect("hook file");
     assert!(body.contains("context"));
@@ -152,7 +171,9 @@ fn help_does_not_advertise_mcp() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        !stdout.lines().any(|l| l.split_whitespace().next() == Some("mcp")),
+        !stdout
+            .lines()
+            .any(|l| l.split_whitespace().next() == Some("mcp")),
         "anamn --help must not list an mcp subcommand:\n{stdout}"
     );
 }

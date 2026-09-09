@@ -7,9 +7,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::portable::{
-    decrypt_export, export_encrypted, export_plaintext, import_bytes,
-};
+use anamn_core::portable::{decrypt_export, export_encrypted, export_plaintext, import_bytes};
 use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,12 +17,7 @@ const PASS: &str = "wp3-test-passphrase";
 
 fn tmp_path(tag: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-wp3-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+    std::env::temp_dir().join(format!("anamn-wp3-{}-{}-{}.db", std::process::id(), n, tag))
 }
 
 fn cleanup(path: &Path) {
@@ -92,7 +85,10 @@ fn stolen_export_holds_no_plaintext_and_wrong_key_fails() {
         "export must be an age file"
     );
     assert!(
-        matches!(decrypt_export(&bytes, "wrong-passphrase"), Err(Error::Crypto(_))),
+        matches!(
+            decrypt_export(&bytes, "wrong-passphrase"),
+            Err(Error::Crypto(_))
+        ),
         "wrong passphrase must fail"
     );
     // Right passphrase restores the JSON with the body inside.
@@ -126,7 +122,9 @@ fn export_skips_replaced_versions() {
     let path = tmp_path("replaced");
     let mut store = Store::open(&path, "wp3-key-5").expect("open");
     let mem = remember(&mut store, "first draft apricot beacon");
-    store.supersede(&mem.id, "second draft apricot beacon").expect("supersede");
+    store
+        .supersede(&mem.id, "second draft apricot beacon")
+        .expect("supersede");
     let json = export_plaintext(&store).expect("plaintext export");
     assert!(
         !json.contains("first draft apricot beacon"),
@@ -144,10 +142,7 @@ fn export_skips_replaced_versions() {
 fn empty_passphrase_is_refused() {
     let path = tmp_path("nopass");
     let store = Store::open(&path, "wp3-key-6").expect("open");
-    assert!(matches!(
-        export_encrypted(&store, ""),
-        Err(Error::EmptyKey)
-    ));
+    assert!(matches!(export_encrypted(&store, ""), Err(Error::EmptyKey)));
     drop(store);
     cleanup(&path);
 }

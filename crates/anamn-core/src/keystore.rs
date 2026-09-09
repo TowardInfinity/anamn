@@ -70,7 +70,6 @@ impl SecretStore for OsStore {
         let entry = keyring::Entry::new(SERVICE, ACCOUNT).map_err(map_fault)?;
         entry.set_password(secret).map_err(map_fault)
     }
-
 }
 
 #[cfg(not(feature = "os-keystore"))]
@@ -134,9 +133,7 @@ pub fn os_key_state(store: &dyn SecretStore) -> OsKeyState {
         Ok(Some(pw)) if !pw.is_empty() => OsKeyState::Present,
         Ok(_) => OsKeyState::Absent,
         Err(StoreFault::Absent) => OsKeyState::Absent,
-        Err(StoreFault::Unavailable(msg)) | Err(StoreFault::Denied(msg)) => {
-            OsKeyState::Fault(msg)
-        }
+        Err(StoreFault::Unavailable(msg)) | Err(StoreFault::Denied(msg)) => OsKeyState::Fault(msg),
     }
 }
 
@@ -220,18 +217,10 @@ mod tests {
     #[test]
     fn missing_everywhere_is_missing_key() {
         without_env(|| {
-            for fault in [StoreFault::Absent] {
-                let mock = Mock::with_get(Err(fault));
-                assert!(matches!(
-                    resolve_db_key(&mock),
-                    Err(Error::MissingKey)
-                ));
-            }
+            let mock = Mock::with_get(Err(StoreFault::Absent));
+            assert!(matches!(resolve_db_key(&mock), Err(Error::MissingKey)));
             let mock = Mock::with_get(Ok(None));
-            assert!(matches!(
-                resolve_db_key(&mock),
-                Err(Error::MissingKey)
-            ));
+            assert!(matches!(resolve_db_key(&mock), Err(Error::MissingKey)));
             assert!(!os_key_present(&mock));
         });
     }
@@ -244,10 +233,7 @@ mod tests {
                 Err(Error::Keystore(msg)) => assert!(msg.contains("locked")),
                 other => panic!("expected Keystore error, got {other:?}"),
             }
-            assert!(matches!(
-                os_key_state(&mock),
-                OsKeyState::Fault(_)
-            ));
+            assert!(matches!(os_key_state(&mock), OsKeyState::Fault(_)));
         });
     }
 
@@ -255,14 +241,8 @@ mod tests {
     fn unavailable_store_degrades_with_warning() {
         without_env(|| {
             let mock = Mock::with_get(Err(StoreFault::Unavailable("no bus".to_string())));
-            assert!(matches!(
-                resolve_db_key(&mock),
-                Err(Error::MissingKey)
-            ));
-            assert!(matches!(
-                os_key_state(&mock),
-                OsKeyState::Fault(_)
-            ));
+            assert!(matches!(resolve_db_key(&mock), Err(Error::MissingKey)));
+            assert!(matches!(os_key_state(&mock), OsKeyState::Fault(_)));
             assert!(!os_key_present(&mock));
         });
     }

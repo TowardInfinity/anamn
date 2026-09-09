@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 use anamn_core::store::{Error, Store, SyncEvent};
 
 pub mod http;
-pub use http::{format_invite, http_sync_now, is_http_url, mint_secrets, parse_invite, probe_mailbox, tls_or_loopback, Invite};
+pub use http::{
+    format_invite, http_sync_now, is_http_url, mint_secrets, parse_invite, probe_mailbox,
+    tls_or_loopback, Invite,
+};
 
 /// WP0 smoke helper (kept for compatibility).
 pub fn hello() -> &'static str {
@@ -50,9 +53,9 @@ pub fn sync_allowed_for(windows: bool) -> bool {
 /// Resolve a `file://` mailbox URL to a local directory path.
 /// Anything else is an `invalid` error.
 pub fn mailbox_dir_from_url(url: &str) -> Result<PathBuf, Error> {
-    let path = url.strip_prefix("file://").ok_or_else(|| {
-        Error::Invalid(format!("sync url must be a file:// URL, got {url:?}"))
-    })?;
+    let path = url
+        .strip_prefix("file://")
+        .ok_or_else(|| Error::Invalid(format!("sync url must be a file:// URL, got {url:?}")))?;
     if path.trim().is_empty() {
         return Err(Error::Invalid("sync url has an empty path".to_string()));
     }

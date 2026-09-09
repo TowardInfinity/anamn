@@ -21,3 +21,6 @@ keyring = { version = "4", optional = true }
 [features]
 default = ["os-keystore"]
 os-keystore = ["dep:keyring"]
+
+[dev-dependencies]
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
