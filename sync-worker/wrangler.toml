@@ -14,5 +14,4 @@ compatibility_date = "2026-09-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "anamn-mailbox"
-# Fill in after `wrangler d1 create anamn-mailbox` on your own machine.
-database_id = "REPLACE-WITH-YOUR-D1-ID"
+database_id = "f03b1296-1933-463a-88b3-8f67654edfea"
