@@ -194,19 +194,26 @@ pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Re
             Ok(raw) => decrypt_blob(&raw, key).map_err(|_| ()),
             Err(()) => Err(()),
         };
-        let event: Result<SyncEvent, ()> = match plain {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| ()),
-            Err(()) => Err(()),
-        };
-        let event = match event {
-            Ok(e) => e,
+        let event: SyncEvent = match plain {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(e) => e,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            },
             Err(()) => {
                 skipped += 1;
                 continue;
             }
         };
-        if store.apply_remote_event(&event)? {
-            applied += 1;
+        match store.apply_remote_event(&event) {
+            Ok(true) => applied += 1,
+            Ok(false) => {}
+            // Invalid shape (decryptable but malformed) skips like poison;
+            // storage failures still abort — they may leave partial state.
+            Err(anamn_core::store::Error::Invalid(_)) => skipped += 1,
+            Err(e) => return Err(e),
         }
     }
     if max_seq > since {

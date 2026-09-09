@@ -589,20 +589,20 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             message: "invalid: refuse HTTP (non-loopback); use https://".to_string(),
                         });
                     }
-                    store.set_sync_url(&url).map_err(Failure::new)?;
                     let token = std::env::var("ANAMN_MAILBOX_TOKEN").ok().filter(|s| !s.is_empty());
                     let key = std::env::var("ANAMN_MAILBOX_KEY").ok().filter(|s| !s.is_empty());
-                    match (token, key) {
-                        (Some(t), Some(k)) => {
-                            store.set_mailbox_creds(&t, &k).map_err(Failure::new)?;
-                        }
-                        (None, None) => {}
+                    match (&token, &key) {
+                        (Some(_), Some(_)) | (None, None) => {}
                         _ => {
                             return Err(Failure {
                                 code: "invalid".to_string(),
                                 message: "invalid: set both ANAMN_MAILBOX_TOKEN and ANAMN_MAILBOX_KEY, or neither".to_string(),
                             });
                         }
+                    }
+                    store.set_sync_url(&url).map_err(Failure::new)?;
+                    if let (Some(t), Some(k)) = (token, key) {
+                        store.set_mailbox_creds(&t, &k).map_err(Failure::new)?;
                     }
                 } else {
                     let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;

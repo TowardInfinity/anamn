@@ -154,12 +154,15 @@ fn poison_row_is_skipped_and_watermark_advances() {
         "mailbox-key-wp22",
     )
     .expect("encrypt");
+    let misshapen = encrypt_blob(br#"{"foo":1}"#, "mailbox-key-wp22").expect("encrypt");
     let pull = serde_json::json!({
         "events": [
             {"seq": 1, "event_id": "evt-poison-1", "device_id": "device-evil",
              "payload": B64.encode(b"not age ciphertext")},
             {"seq": 2, "event_id": "evt-good-1", "device_id": "device-remote",
              "payload": B64.encode(cipher)},
+            {"seq": 3, "event_id": "evt-shape-1", "device_id": "device-evil",
+             "payload": B64.encode(misshapen)},
         ]
     })
     .to_string();
@@ -168,8 +171,8 @@ fn poison_row_is_skipped_and_watermark_advances() {
     let (pushed, pulled, applied, skipped) =
         anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
             .expect("poison must not wedge sync");
-    assert_eq!((pushed, pulled, applied, skipped), (1, 2, 1, 1));
-    assert_eq!(store.pull_seq().expect("seq"), 2);
+    assert_eq!((pushed, pulled, applied, skipped), (1, 3, 1, 2));
+    assert_eq!(store.pull_seq().expect("seq"), 3);
     assert!(
         store
             .search("poison survivor kelp")
