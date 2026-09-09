@@ -9,7 +9,8 @@
 #   upload TAG FILE...     attach files to the (draft) release
 #   sums TAG               print canonical sums for TAG's assets
 #                          (linux, windows, darwin order; fails if any missing)
-#   publish TAG            un-draft TAG (refuses unless sums+.sig attached)
+#   publish TAG            un-draft TAG (refuses unless the full set is
+#                          attached: 3 archives + sums + sig + install.sh)
 #   formula --dots DIR --tag TAG
 #                          rewrite Formula/anamn.rb from the release sums
 #   installer TAG          bump install.sh default + one-liners + README
@@ -19,7 +20,8 @@
 #   1. each OS: release.sh build -> upload asset to draft (os boxes)
 #   2. release.sh sums TAG > anamn-sha256sums.txt (any box)
 #   3. sign-release.sh [--yes] anamn-sha256sums.txt (key machine)
-#   4. release.sh upload TAG sums+.sig; release.sh publish TAG
+#   4. release.sh upload TAG sums+.sig install.sh; release.sh publish TAG
+#      (publish refuses unless all six assets are attached)
 #   5. release.sh formula ...; release.sh installer TAG (then PRs)
 set -eu
 
@@ -85,8 +87,10 @@ case "$step" in
     need gh
     TAG="${1:?publish needs TAG}"
     HAVE="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
-    echo "$HAVE" | grep -qxF "anamn-sha256sums.txt" || die "no sums file attached to $TAG"
-    echo "$HAVE" | grep -qxF "anamn-sha256sums.txt.sig" || die "no signature attached to $TAG"
+    for want in anamn-sha256sums.txt anamn-sha256sums.txt.sig install.sh \
+        anamn-linux-aarch64.tar.gz anamn-windows-x86_64.zip anamn-darwin-aarch64.tar.gz; do
+      echo "$HAVE" | grep -qxF "$want" || die "missing asset on $TAG: $want"
+    done
     gh release edit "$TAG" --draft=false --repo "$REPO"
     ;;
 
