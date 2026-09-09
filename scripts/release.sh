@@ -85,8 +85,8 @@ case "$step" in
     need gh
     TAG="${1:?publish needs TAG}"
     HAVE="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
-    echo "$HAVE" | grep -q "anamn-sha256sums.txt$" || die "no sums file attached to $TAG"
-    echo "$HAVE" | grep -q "anamn-sha256sums.txt.sig$" || die "no signature attached to $TAG"
+    echo "$HAVE" | grep -qxF "anamn-sha256sums.txt" || die "no sums file attached to $TAG"
+    echo "$HAVE" | grep -qxF "anamn-sha256sums.txt.sig" || die "no signature attached to $TAG"
     gh release edit "$TAG" --draft=false --repo "$REPO"
     ;;
 
@@ -107,7 +107,7 @@ case "$step" in
       *.*.*) ;;
       *) die "cannot parse version from $TAG" ;;
     esac
-    SUMS="$(mktemp)"; trap 'rm -f "$SUMS"' EXIT
+    SUMS="$(mktemp)"; trap 'rm -f "$SUMS" "$F.new"' EXIT
     "$0" sums "$TAG" > "$SUMS"
     LINUX_SHA="$(awk '/anamn-linux-aarch64.tar.gz$/{print $1}' "$SUMS")"
     DARWIN_SHA="$(awk '/anamn-darwin-aarch64.tar.gz$/{print $1}' "$SUMS")"
@@ -140,18 +140,24 @@ EOF
     ROOT="$(cd "$(dirname "$0")/.." && pwd)"
     OLD="$(grep -m1 '^VERSION=' "$ROOT/install.sh" | cut -d'"' -f2)"
     [ -n "$OLD" ] || die "cannot find VERSION in install.sh"
+    # OLD is regex-escaped: dots in tags must not match any char.
+    OLD_RE="$(printf '%s' "$OLD" | sed 's/[.[\*^$/]/\\&/g')"
     grep -rl "$OLD" "$ROOT/install.sh" "$ROOT/README.md" | while read -r f; do
-      sed -i.bak "s/$OLD/$TAG/g" "$f" && rm -f "$f.bak"
+      sed -i.bak "s/$OLD_RE/$TAG/g" "$f" && rm -f "$f.bak"
     done
     BINLINE="Binaries: [mirror \`$TAG\`](https://github.com/TowardInfinity/dots-releases/releases/tag/$TAG)"
     python3 - "$ROOT/README.md" "$BINLINE" <<'EOF'
 import sys
 path, binline = sys.argv[1], sys.argv[2]
 lines = open(path).read().split('\n')
+found = False
 for i, l in enumerate(lines):
     if l.startswith('Binaries:'):
         lines[i] = binline
+        found = True
         break
+if not found:
+    sys.exit('Binaries: line missing from README')
 open(path, 'w').write('\n'.join(lines))
 EOF
     echo "installer + README bumped $OLD -> $TAG (review with git diff)"
