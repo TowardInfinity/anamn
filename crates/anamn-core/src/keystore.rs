@@ -5,12 +5,11 @@
 //! SQLCipher plumbing is untouched — this only decides where the key
 //! string comes from.
 //!
-//! Error mapping (grounded on headless Linux: with no D-Bus session the
-//! store returns `NoDefaultStore`, so that variant — along with
-//! `NotSupportedByStore` and transport-level `PlatformFailure` — degrades
-//! to absent). `NoStorageAccess` (locked/denied) and malformed-store
-//! variants are loud: they mean a store exists and refused us.
-
+//! Resolution order: `ANAMN_TEST_KEY` env → OS store → `MissingKey`.
+//! The VM/headless path is unchanged (no store → env, same as before).
+//! SQLCipher plumbing is untouched — this only decides where the key
+//! string comes from. Transport-level store failures degrade to
+//! `Unavailable` (warn + absent-like); locked/denied stores are loud.
 use super::store::{Error, TEST_KEY_ENV};
 
 /// Keychain service name for all anamn entries.

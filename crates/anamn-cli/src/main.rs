@@ -1021,7 +1021,6 @@ fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
     std::fs::write(&path, text)?;
     Ok(path)
 }
-
 fn keystore_fault(f: anamn_core::keystore::StoreFault) -> Failure {
     use anamn_core::keystore::StoreFault;
     match f {
@@ -1029,7 +1028,11 @@ fn keystore_fault(f: anamn_core::keystore::StoreFault) -> Failure {
             code: "keystore-error".to_string(),
             message: format!("keystore error: {msg}"),
         },
-        StoreFault::Unavailable(_) | StoreFault::Absent => Failure {
+        StoreFault::Unavailable(msg) => Failure {
+            code: "keystore-error".to_string(),
+            message: format!("keystore error: OS keystore unreachable: {msg}"),
+        },
+        StoreFault::Absent => Failure {
             code: "keystore-error".to_string(),
             message: "keystore error: no OS keystore available on this machine".to_string(),
         },
