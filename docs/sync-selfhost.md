@@ -7,8 +7,10 @@ queues); never upgrade to Paid to fix a miss.
 ## Pairing (Linux + Mac)
 
 1. Deploy `sync-worker/` yourself (`wrangler d1 create`, `wrangler deploy`).
-   Default hostname is `*.workers.dev`. No custom domain. Not `memory.toin.in`.
-2. On device A: `anamn sync on https://<you>.workers.dev`
+   Canonical URL is `https://anamn.toin.in` (custom domain on your zone;
+   adding it disables the workers.dev route). No other custom domain.
+   Not `memory.toin.in` — ever.
+2. On device A: `anamn sync on https://anamn.toin.in`
    (`http://` is refused except exact loopback).
 
    ```text
