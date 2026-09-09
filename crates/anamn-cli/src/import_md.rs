@@ -1,0 +1,180 @@
+//! Markdown vault import. Never follows symlinks; every candidate is
+//! canonicalized and confined to its walk root before reading.
+
+use std::path::{Path, PathBuf};
+
+use anamn_core::store::Error;
+
+/// Per-file cap; larger files are skipped and counted, never fatal.
+pub const MAX_FILE_BYTES: u64 = 256 * 1024;
+/// Total budget per invocation; files past it are skipped as over-budget.
+pub const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+
+pub struct Candidate {
+    pub path: PathBuf,
+    pub display: String,
+    pub bytes: Vec<u8>,
+}
+
+pub struct Skipped {
+    pub path: String,
+    pub reason: String,
+}
+
+/// Collect readable markdown files under `inputs`. Directories walk
+/// recursively. Returns `(candidates, skipped)`.
+pub fn collect(inputs: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<Skipped>), Error> {
+    let mut files = Vec::new();
+    let mut skipped = Vec::new();
+    for input in inputs {
+        if let Ok(t) = std::fs::symlink_metadata(input) {
+            if t.file_type().is_symlink() {
+                skipped.push(Skipped {
+                    path: input.display().to_string(),
+                    reason: "symlink".to_string(),
+                });
+                continue;
+            }
+        }
+        let root = match input.canonicalize() {
+            Ok(r) => r,
+            Err(_) => {
+                skipped.push(Skipped {
+                    path: input.display().to_string(),
+                    reason: "unreadable".to_string(),
+                });
+                continue;
+            }
+        };
+        if root.is_dir() {
+            walk_dir(&root, &root, &mut files, &mut skipped);
+        } else {
+            consider_file(&root, &root, &mut files, &mut skipped);
+        }
+    }
+    Ok((files, skipped))
+}
+
+fn walk_dir(root: &Path, dir: &Path, files: &mut Vec<PathBuf>, skipped: &mut Vec<Skipped>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => {
+            skipped.push(Skipped {
+                path: dir.display().to_string(),
+                reason: "unreadable-dir".to_string(),
+            });
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ftype = match entry.file_type() {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        if ftype.is_symlink() {
+            skipped.push(Skipped {
+                path: path.display().to_string(),
+                reason: "symlink".to_string(),
+            });
+            continue;
+        }
+        if ftype.is_dir() {
+            match path.canonicalize() {
+                Ok(c) if c.starts_with(root) => walk_dir(root, &c, files, skipped),
+                _ => skipped.push(Skipped {
+                    path: path.display().to_string(),
+                    reason: "outside-root".to_string(),
+                }),
+            }
+            continue;
+        }
+        if ftype.is_file() {
+            consider_file(root, &path, files, skipped);
+        } else {
+            skipped.push(Skipped {
+                path: path.display().to_string(),
+                reason: "not-regular-file".to_string(),
+            });
+        }
+    }
+}
+
+fn consider_file(root: &Path, path: &Path, files: &mut Vec<PathBuf>, skipped: &mut Vec<Skipped>) {
+    let display = path.display().to_string();
+    if path.extension().and_then(|e| e.to_str()) != Some("md") {
+        skipped.push(Skipped {
+            path: display,
+            reason: "not-markdown".to_string(),
+        });
+        return;
+    }
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        if name.starts_with('.') {
+            skipped.push(Skipped {
+                path: display,
+                reason: "dotfile".to_string(),
+            });
+            return;
+        }
+    }
+    let canon = match path.canonicalize() {
+        Ok(c) => c,
+        Err(_) => {
+            skipped.push(Skipped {
+                path: display,
+                reason: "unreadable".to_string(),
+            });
+            return;
+        }
+    };
+    if !canon.starts_with(root) {
+        skipped.push(Skipped {
+            path: display,
+            reason: "outside-root".to_string(),
+        });
+        return;
+    }
+    files.push(canon);
+}
+
+/// Basename sanitized for provenance (`import:<name>`): no separators,
+/// no control characters (a file name cannot contain `/` or NUL by OS).
+pub fn provenance_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("note")
+        .chars()
+        .filter(|c| *c != ':' && !c.is_control())
+        .collect::<String>()
+}
+
+/// Read and validate one file against the remaining budget. Returns the
+/// candidate or the skip reason; deducts accepted bytes from `budget`.
+pub fn read_candidate(path: &Path, budget: &mut u64) -> Result<Candidate, Skipped> {
+    let display = path.display().to_string();
+    let skip = |reason: &str| Skipped {
+        path: display.clone(),
+        reason: reason.to_string(),
+    };
+    let bytes = std::fs::read(path).map_err(|_| skip("unreadable"))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(skip(&format!("too-large ({} bytes)", bytes.len())));
+    }
+    if bytes.len() as u64 > *budget {
+        return Err(skip("over-budget"));
+    }
+    if bytes.contains(&0) {
+        return Err(skip("nul-bytes"));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| skip("non-utf8"))?;
+    if text.trim().is_empty() {
+        return Err(skip("empty"));
+    }
+    *budget -= text.len() as u64;
+    Ok(Candidate {
+        path: path.to_path_buf(),
+        display,
+        bytes: text.into_bytes(),
+    })
+}

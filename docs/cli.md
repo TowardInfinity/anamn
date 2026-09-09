@@ -23,6 +23,7 @@ anamn resolve <conflict> --prefer <id> [--json]
 anamn context --budget 4000 <question> [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn import <path> [--json]
+anamn import-md <path>... [--facet f]... [--tag t]... [--dry-run] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract --text ... [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
@@ -42,7 +43,7 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
   existing id never overwrites: it records a conflict and prints how to
-  resolve it (exit stays 0).
+  resolve it (exit stays 0). No `--facet` means facet `project` (ADR-0003).
 - `resolve --prefer <conflict-id>` promotes the attempt to a new version;
   `--prefer <memory-id>` keeps the current version and dismisses it.
 - `supersede` appends a new version carrying facets/tags over; the old row
@@ -58,6 +59,12 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
 - `import` reads an age archive or plaintext JSON file (auto-detected) and
   replays entries through `remember`: existing ids become conflict rows,
   never silent overwrites.
+- `import-md` ingests `*.md` files (directories walk recursively) as memories
+  with provenance `import:<basename>` and stable per-path ids, so re-imports
+  record conflicts instead of duplicating. Symlinks are never followed;
+  dotfiles, non-UTF-8, NUL-containing, empty, and >256 KiB files are skipped
+  with reasons; exit is nonzero only if nothing imported. `--dry-run` writes
+  nothing.
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key).
 - `setup --dry-run` prints a hook snippet and writes nothing. Without

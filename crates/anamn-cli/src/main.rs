@@ -14,6 +14,8 @@ use clap::{Parser, Subcommand};
 mod config;
 mod dash;
 mod extract;
+mod import_md;
+
 #[derive(Parser, Debug)]
 #[command(name = "anamn", version, about = "Local-first AI-memory CLI")]
 struct Cli {
@@ -41,6 +43,20 @@ enum Cmd {
         /// Explicit id (advanced: reusing an existing id records a conflict).
         #[arg(long)]
         id: Option<String>,
+    },
+    /// Import markdown files as memories (symlinks never followed).
+    ImportMd {
+        /// Files or directories to import (directories walk for *.md).
+        paths: Vec<std::path::PathBuf>,
+        /// Facet (repeatable; defaults to `project` when omitted).
+        #[arg(long = "facet")]
+        facets: Vec<String>,
+        /// Tag (repeatable).
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Print what would import; write nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Fetch the current version of a memory.
     Get {
@@ -283,6 +299,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
 
     match cli.cmd {
         Cmd::Remember { text, facets, tags, id } => {
+            // ADR-0003: no explicit facet means `project`.
+            let facets = if facets.is_empty() {
+                vec!["project".to_string()]
+            } else {
+                facets
+            };
             match store
                 .remember(NewMemory {
                     id,
@@ -432,6 +454,96 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let report = portable::import_bytes(&mut store, &bytes, &passphrase).map_err(Failure::new)?;
             emit(json, &report, |r| {
                 format!("imported {}, conflicts {}", r.imported, r.conflicts)
+            });
+        }
+        Cmd::ImportMd { paths, facets, tags, dry_run } => {
+            // Facets default like remember (ADR-0003); empty stays empty
+            let (files, mut skipped) =
+                import_md::collect(&paths).map_err(Failure::new)?;
+            let any_seen = !files.is_empty() || !skipped.is_empty();
+            let mut budget = import_md::MAX_TOTAL_BYTES;
+            let mut imported: Vec<String> = Vec::new();
+            let mut conflicts = 0usize;
+            let mut bytes = 0u64;
+            for path in &files {
+                let cand = match import_md::read_candidate(path, &mut budget) {
+                    Ok(c) => c,
+                    Err(s) => {
+                        skipped.push(s);
+                        continue;
+                    }
+                };
+                bytes += cand.bytes.len() as u64;
+                if dry_run {
+                    imported.push(cand.display.clone());
+                    continue;
+                }
+                let body = String::from_utf8(cand.bytes).map_err(|e| {
+                    Failure::new(Error::Invalid(format!("import-md: {e}")))
+                })?;
+                let facets = if facets.is_empty() {
+                    vec!["project".to_string()]
+                } else {
+                    facets.clone()
+                };
+                // Stable id per source path: re-imports record conflicts
+                // instead of duplicating.
+                let id = format!(
+                    "import-{}",
+                    cand.path.to_string_lossy().chars().map(|c| {
+                        if c.is_ascii_alphanumeric() {
+                            c
+                        } else {
+                            '-'
+                        }
+                    }).collect::<String>()
+                );
+                match store
+                    .remember(NewMemory {
+                        id: Some(id),
+                        body,
+                        facets,
+                        tags: tags.clone(),
+                        provenance: Some(format!(
+                            "import:{}",
+                            import_md::provenance_name(&cand.path)
+                        )),
+                        ..Default::default()
+                    })
+                    .map_err(Failure::new)?
+                {
+                    WriteResult::Created(mem) => imported.push(mem.id),
+                    WriteResult::Conflict(c) => {
+                        conflicts += 1;
+                        imported.push(c.id);
+                    }
+                }
+            }
+            // Exit nonzero only if nothing was imported at all.
+            if !dry_run && imported.is_empty() && conflicts == 0 && any_seen {
+                return Err(Failure::new(Error::Invalid(
+                    "import-md: all files skipped".to_string(),
+                )));
+            }
+            let skipped: Vec<serde_json::Value> = skipped
+                .iter()
+                .map(|s| serde_json::json!({"path": s.path, "reason": s.reason}))
+                .collect();
+            let report = serde_json::json!({
+                "imported": imported,
+                "conflicts": conflicts,
+                "skipped": skipped,
+                "bytes": bytes,
+                "dry_run": dry_run,
+            });
+            emit(json, &report, |r| {
+                format!(
+                    "import-md: {} imported, {} conflicts, {} skipped ({} bytes)",
+                    r["imported"].as_array().map(|a| a.len()).unwrap_or(0),
+                    r["conflicts"],
+                    r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
+                    r["bytes"]
+                )
             });
         }
         Cmd::Init { sync } => {
