@@ -94,9 +94,16 @@ fn pull_skips_symlinks_and_over_budget_files() {
     let outside = base.join("outside.json");
     std::fs::write(&outside, r#"{"trap": true}"#).expect("outside");
     std::os::unix::fs::symlink(&outside, mailbox.join("evil.json")).expect("link");
-    // Over-budget file: skipped without reading the world.
-    let big = vec![b'x'; 300 * 1024];
-    std::fs::write(mailbox.join("big.json"), &big).expect("big");
+    // Over-budget file: a still-valid event padded past the per-file
+    // cap is skipped (bodies are unbounded, the cap only stops abuse).
+    let event_file = std::fs::read_dir(&mailbox)
+        .expect("readdir")
+        .map(|e| e.expect("entry").path())
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .expect("pushed event file");
+    let mut padded = std::fs::read(&event_file).expect("read event");
+    padded.extend(vec![b' '; 17 * 1024 * 1024]);
+    std::fs::write(mailbox.join("padded.json"), &padded).expect("padded");
     let (pulled, applied) = anamn_sync::pull_apply(&mut b, &mailbox).expect("pull");
     assert_eq!((pulled, applied), (1, 1), "only the real event counts");
     drop(a);

@@ -51,10 +51,12 @@ pub fn sync_allowed_for(windows: bool) -> bool {
     !windows
 }
 
-/// Ingest budgets for mailbox pulls (mirrors `import_md`): a hostile
-/// mailbox dir must not OOM the puller.
-pub const MAX_MAILBOX_FILE_BYTES: u64 = 256 * 1024;
-pub const MAX_MAILBOX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+/// Ingest budgets for mailbox pulls: a hostile mailbox dir must not OOM
+/// the puller. Deliberately roomier than `import_md` (256 KiB / 8 MiB):
+/// event files embed full memory bodies and bodies are unbounded by
+/// design, so the per-file cap only excludes the absurd.
+pub const MAX_MAILBOX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_MAILBOX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Resolve a `file://` mailbox URL to a local directory path.
 /// Anything else is an `invalid` error. An existing dir is
