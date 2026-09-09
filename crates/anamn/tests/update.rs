@@ -69,6 +69,15 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes))
 }
 
+/// Removes the dir on drop so a failing assert cannot leak 100MB+
+/// stub dirs (each embeds a full binary copy).
+struct CleanDir(PathBuf);
+impl Drop for CleanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Stub {
     base: String,
     dir: PathBuf,
@@ -198,6 +207,7 @@ fn stub(tag: &str, tamper: bool) -> Stub {
 #[test]
 fn check_reports_available_without_downloading() {
     let st = stub(TAG, false);
+    let _clean = CleanDir(st.dir.clone());
     let r = run(&st.base, &["update", "--check", "--json"]);
     assert_eq!(r.code, 0, "check: {}", r.stderr);
     let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("envelope");
@@ -210,6 +220,7 @@ fn check_reports_available_without_downloading() {
 #[test]
 fn check_reports_current_when_releases_match() {
     let st = stub("anamn-v0.2.0-0", false);
+    let _clean = CleanDir(st.dir.clone());
     let r = run(&st.base, &["update", "--check"]);
     assert_eq!(r.code, 0, "check: {}", r.stderr);
     assert!(r.stdout.contains("already current"), "got: {}", r.stdout);
@@ -219,6 +230,7 @@ fn check_reports_current_when_releases_match() {
 #[test]
 fn explicit_old_pin_errors_instead_of_noop() {
     let st = stub("anamn-v0.2.0-0", false);
+    let _clean = CleanDir(st.dir.clone());
     let r = run(
         &st.base,
         &["update", "--version", "anamn-v0.2.0-0", "--json"],
@@ -231,6 +243,7 @@ fn explicit_old_pin_errors_instead_of_noop() {
 #[test]
 fn apply_needs_yes() {
     let st = stub(TAG, false);
+    let _clean = CleanDir(st.dir.clone());
     let r = run(&st.base, &["update", "--version", TAG, "--json"]);
     assert_ne!(r.code, 0, "must refuse without --yes");
     assert!(r.stdout.contains("--yes"), "got: {}", r.stdout);
@@ -247,6 +260,7 @@ fn apply_needs_yes() {
 fn foreign_key_signed_asset_refused() {
     let st = stub(TAG, false);
     let out = tmp_base("out");
+    let (_clean_st, _clean_out) = (CleanDir(st.dir.clone()), CleanDir(out.clone()));
     let r = run(
         &st.base,
         &[
@@ -274,6 +288,7 @@ fn foreign_key_signed_asset_refused() {
 fn tampered_sums_fail_closed() {
     let st = stub(TAG, true);
     let out = tmp_base("out");
+    let (_clean_st, _clean_out) = (CleanDir(st.dir.clone()), CleanDir(out.clone()));
     let r = run(
         &st.base,
         &[
