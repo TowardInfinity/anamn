@@ -16,8 +16,9 @@ use anamn_core::store::Error;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
-/// Pinned release trust root. Must match install.sh and `keys/release.pub`.
-const RELEASE_PUB_PEM: &str = include_str!("../../../keys/release.pub");
+/// Pinned release trust root (vendored copy of the repo-root
+/// `keys/release.pub`; a test pins them byte-equal).
+const RELEASE_PUB_PEM: &str = include_str!("../keys/release.pub");
 
 /// Public mirror (no auth needed), same default as install.sh.
 const DEFAULT_REPO: &str = "TowardInfinity/dots-releases";
@@ -633,6 +634,17 @@ mod tests {
         // Guards against key-file corruption: must stay a valid key.
         assert!(trust_root(RELEASE_PUB_PEM).is_ok());
         assert!(trust_root("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----").is_err());
+    }
+
+    #[test]
+    fn vendored_key_matches_root() {
+        // The crate copy must never drift from the repo trust root.
+        // Packaged tarballs lack the root file: nothing to compare there.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../keys/release.pub");
+        let Ok(root_pem) = std::fs::read_to_string(&root) else {
+            return;
+        };
+        assert_eq!(root_pem, RELEASE_PUB_PEM);
     }
 
     #[test]
