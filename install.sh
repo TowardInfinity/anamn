@@ -104,7 +104,7 @@ fi
 if command -v anamn >/dev/null 2>&1; then
   EXISTING="$(command -v anamn)"
   case "$EXISTING" in
-    *Cellar*|*/Cellar/*)
+    *Cellar*)
       echo "warning: brew-managed anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME} and PATH order decides which runs" >&2 ;;
     */.cargo/bin/*)
       echo "warning: cargo-installed anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME} and PATH order decides which runs" >&2 ;;
