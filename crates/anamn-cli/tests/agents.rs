@@ -67,7 +67,7 @@ fn doctor_reports_store_without_leaking_key() {
     let data = &env["data"];
     assert_eq!(data["journal_mode"], "wal");
     assert_eq!(data["file_mode"], "600");
-    assert_eq!(data["key_source"], "ANAMN_TEST_KEY");
+    assert_eq!(data["key_source"], "env");
     assert_eq!(data["memories_live"], 1);
     assert!(data["db_path"].as_str().unwrap().ends_with("doctor.db") || !data["db_path"].as_str().unwrap().is_empty());
     assert!(

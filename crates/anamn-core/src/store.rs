@@ -61,7 +61,11 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::MissingKey => {
-                write!(f, "missing key: set {} (test key only)", TEST_KEY_ENV)
+                write!(
+                    f,
+                    "missing key: set {} or run `anamn key set`",
+                    TEST_KEY_ENV
+                )
             }
             Error::EmptyKey => write!(f, "refusing empty key"),
             Error::Keystore(msg) => write!(f, "keystore error: {msg}"),

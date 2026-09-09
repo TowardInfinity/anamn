@@ -106,19 +106,22 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
   If the key came from the OS keystore, the new key is written back there.
+  A failed write-back is fatal with recovery (`anamn key set`); if env
+  shadows an OS key, rekey warns that the OS copy is stale.
 - `key set` stores the database key in the OS keystore (Keychain / Secret
   Service / Credential Manager) via a no-echo TTY prompt with confirm.
   Refuses piped stdin and refuses while `ANAMN_TEST_KEY` is set (env would
   shadow it). Resolution order everywhere: env, then OS keystore.
 - `key status` reports key sources only (`env_present`, `os_present`,
-  `source`); never values.
-
+  `os_error`, `source` — `env`, `os-keystore`, `os-error`, or `missing`);
+  never values. `--no-default-features` builds env-only (no OS store).
+- `doctor` reports the resolved key source (`env` or `os-keystore`).
 Not yet implemented: `device`.
 
 ## JSON envelope (v1)
 
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
 Exit codes: 0 ok, 2 usage, 1 failure. Error codes: `missing-key`,
-`not-found`, `invalid`, `storage-error`, `io-error`, `abstain`,
-`unsupported` (`sync on` on Windows), `extract-error`, `keystore-error`
-(locked/denied/malformed OS store; never the key).
+`not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`,
+`abstain`, `unsupported` (`sync on` on Windows), `extract-error`,
+`keystore-error` (locked/denied/malformed OS store; never the key).

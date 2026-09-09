@@ -212,6 +212,16 @@ fn key_rekey_then_old_key_fails() {
 }
 
 #[test]
+fn doctor_reports_resolved_env_key_source() {
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["key_source"], serde_json::json!("env"));
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
 fn key_status_reports_env_source_without_values() {
     let db = tmp_db();
     let out = Command::new(bin())

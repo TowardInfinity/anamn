@@ -29,3 +29,5 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: make ci
         run: make ci
+      - name: env-only build (no OS keystore)
+        run: cargo check -p anamn-core --no-default-features

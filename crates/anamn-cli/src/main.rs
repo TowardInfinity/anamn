@@ -644,7 +644,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         }
         Cmd::ConfigPath => unreachable!("handled before the store opens"),
         Cmd::Doctor => {
-            let report = doctor_report(&path, &store).map_err(Failure::new)?;
+            let report = doctor_report(&path, &store, key_source.name()).map_err(Failure::new)?;
             emit(json, &report, |r| {
                 format!(
                     "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\nmemories_live: {}",
@@ -666,23 +666,32 @@ fn run(cli: Cli) -> Result<(), Failure> {
             store.rekey(&new_key).map_err(Failure::new)?;
             // The store was opened with the OLD key; route the NEW key to
             // the source in use. Env-owned keys need a manual rc-file edit.
+            // A failed OS write-back is fatal here: the DB is already under
+            // the new key, so recovery is `anamn key set` with the ANAMN_REKEY
+            // value still in the environment.
             let stored_in = match key_source {
                 anamn_core::keystore::KeySource::Os => {
                     anamn_core::keystore::OsStore
                         .set_key(&new_key)
-                        .map_err(|f| match f {
-                            anamn_core::keystore::StoreFault::Denied(msg) => Failure {
-                                code: "keystore-error".to_string(),
-                                message: format!("keystore error: {msg}"),
-                            },
-                            anamn_core::keystore::StoreFault::Absent => Failure {
-                                code: "keystore-error".to_string(),
-                                message: "keystore error: no OS keystore available".to_string(),
-                            },
-                        })?;
+                        .map_err(keystore_fault)
+                        .map_err(|mut f: Failure| {
+                            f.message.push_str(
+                                " (DB already rekeyed; recover with `anamn key set`)",
+                            );
+                            f
+                    })?;
                     "os-keystore"
                 }
-                anamn_core::keystore::KeySource::Env => "env-var (update it yourself)",
+                anamn_core::keystore::KeySource::Env => {
+                    if anamn_core::keystore::os_key_present(
+                        &anamn_core::keystore::OsStore,
+                    ) {
+                        eprintln!(
+                            "anamn: warning: OS keystore still holds the OLD key; update or remove it"
+                        );
+                    }
+                    "env-var (update it yourself)"
+                }
             };
             let report = serde_json::json!({
                 "rekeyed": true,
@@ -934,7 +943,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     )
                 });
             }
-        },
+        }
         Cmd::Context { budget, question } => {
             if budget == 0 {
                 return Err(Failure {
@@ -964,18 +973,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `doctor` report. The key source is the env var *name* only: the key
-/// material itself never appears here.
-#[derive(serde::Serialize)]
-struct DoctorReport {
-    db_path: String,
-    journal_mode: String,
-    file_mode: String,
-    key_source: String,
-    memories_live: usize,
-}
-
-fn doctor_report(path: &std::path::Path, store: &Store) -> Result<DoctorReport, Error> {
+fn doctor_report(
+    path: &std::path::Path,
+    store: &Store,
+    key_source: &str,
+) -> Result<DoctorReport, Error> {
     #[cfg(unix)]
     let file_mode = {
         use std::os::unix::fs::PermissionsExt;
@@ -987,10 +989,22 @@ fn doctor_report(path: &std::path::Path, store: &Store) -> Result<DoctorReport, 
         db_path: path.display().to_string(),
         journal_mode: store.journal_mode()?,
         file_mode,
-        key_source: anamn_core::store::TEST_KEY_ENV.to_string(),
+        key_source: key_source.to_string(),
         memories_live: store.list_live()?.len(),
     })
 }
+
+/// `doctor` report. The key source is resolved at open time: either the
+/// env var *name* or `os-keystore`. The key material never appears here.
+#[derive(serde::Serialize)]
+struct DoctorReport {
+    db_path: String,
+    journal_mode: String,
+    file_mode: String,
+    key_source: String,
+    memories_live: usize,
+}
+
 
 fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
     let base = match std::env::var("XDG_CONFIG_HOME") {
@@ -1009,19 +1023,18 @@ fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
 }
 
 fn keystore_fault(f: anamn_core::keystore::StoreFault) -> Failure {
+    use anamn_core::keystore::StoreFault;
     match f {
-        anamn_core::keystore::StoreFault::Denied(msg) => Failure {
+        StoreFault::Denied(msg) => Failure {
             code: "keystore-error".to_string(),
             message: format!("keystore error: {msg}"),
         },
-        anamn_core::keystore::StoreFault::Absent => Failure {
+        StoreFault::Unavailable(_) | StoreFault::Absent => Failure {
             code: "keystore-error".to_string(),
             message: "keystore error: no OS keystore available on this machine".to_string(),
         },
     }
 }
-
-/// `anamn key set`: TTY prompt (no echo, confirm), never argv.
 /// Refuses piped stdin and refuses while env shadows the store.
 /// Runs before the store opens, so it works on a fresh machine.
 fn key_set(json: bool) -> Result<(), Failure> {
@@ -1074,34 +1087,48 @@ fn key_set(json: bool) -> Result<(), Failure> {
 }
 
 /// `anamn key status`: sources only, never values. Runs before the
-/// store opens, so it reports `missing` instead of failing.
+/// store opens, so it reports `missing` instead of failing. A faulted
+/// store (locked/transient) surfaces as `os_error`, never as `missing`.
 fn key_status(json: bool) -> Result<(), Failure> {
+    use anamn_core::keystore::OsKeyState;
     let env_present = std::env::var(store::TEST_KEY_ENV)
         .ok()
         .filter(|s| !s.is_empty())
         .is_some();
-    let os_present =
-        anamn_core::keystore::os_key_present(&anamn_core::keystore::OsStore);
-    let source = match (env_present, os_present) {
+    let os_state =
+        anamn_core::keystore::os_key_state(&anamn_core::keystore::OsStore);
+    let (os_present, os_error) = match &os_state {
+        OsKeyState::Present => (true, None),
+        OsKeyState::Absent => (false, None),
+        OsKeyState::Fault(msg) => (false, Some(msg.clone())),
+    };
+    let source = match (env_present, &os_state) {
         (true, _) => "env",
-        (false, true) => "os-keystore",
-        (false, false) => "missing",
+        (false, OsKeyState::Present) => "os-keystore",
+        (false, OsKeyState::Fault(_)) => "os-error",
+        (false, OsKeyState::Absent) => "missing",
     };
     let report = serde_json::json!({
         "env_present": env_present,
         "os_present": os_present,
+        "os_error": os_error,
         "source": source,
     });
     emit(json, &report, |r| {
-        format!(
+        let mut s = format!(
             "key source: {} (env: {}, os-keystore: {})",
             r["source"].as_str().unwrap_or("?"),
             r["env_present"],
             r["os_present"]
-        )
+        );
+        if let Some(e) = r["os_error"].as_str() {
+            s.push_str(&format!(" [os store fault: {e}]"));
+        }
+        s
     });
     Ok(())
 }
+
 /// Harness setup snippets. Pure strings: `setup` prints them and writes
 /// nothing. Each harness shells out to `anamn --json` / `anamn remember`.
 fn setup_text(

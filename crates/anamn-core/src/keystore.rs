@@ -39,6 +39,9 @@ impl KeySource {
 pub enum StoreFault {
     /// Nothing stored, or no usable store on this machine. Degrade.
     Absent,
+    /// Transport-level failure (e.g. no D-Bus session). Degrade, but loud:
+    /// the caller warns because a real store may exist behind the outage.
+    Unavailable(String),
     /// A store exists and refused us (locked, denied, malformed). Loud.
     Denied(String),
 }
@@ -48,7 +51,6 @@ pub enum StoreFault {
 pub trait SecretStore {
     fn get_key(&self) -> Result<Option<String>, StoreFault>;
     fn set_key(&self, secret: &str) -> Result<(), StoreFault>;
-    fn delete_key(&self) -> Result<(), StoreFault>;
 }
 
 /// The real OS keystore (Keychain / Secret Service / Credential Manager).
@@ -70,14 +72,6 @@ impl SecretStore for OsStore {
         entry.set_password(secret).map_err(map_fault)
     }
 
-    fn delete_key(&self) -> Result<(), StoreFault> {
-        let entry = keyring::Entry::new(SERVICE, ACCOUNT).map_err(map_fault)?;
-        match entry.delete_credential() {
-            Ok(()) => Ok(()),
-            Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(map_fault(e)),
-        }
-    }
 }
 
 #[cfg(not(feature = "os-keystore"))]
@@ -91,10 +85,6 @@ impl SecretStore for OsStore {
             "anamn built without os-keystore support".to_string(),
         ))
     }
-
-    fn delete_key(&self) -> Result<(), StoreFault> {
-        Ok(())
-    }
 }
 
 #[cfg(feature = "os-keystore")]
@@ -102,14 +92,15 @@ fn map_fault(e: keyring::Error) -> StoreFault {
     use keyring::Error::*;
     match e {
         NoEntry => StoreFault::Absent,
-        NoDefaultStore | NotSupportedByStore(_) | PlatformFailure(_) => StoreFault::Absent,
+        NoDefaultStore | NotSupportedByStore(_) => StoreFault::Absent,
+        PlatformFailure(msg) => StoreFault::Unavailable(msg.to_string()),
         _ => StoreFault::Denied(e.to_string()),
     }
 }
 
 /// Resolve the database key: env first, then the given store.
 /// Env shadows an existing OS key by design; callers that care
-/// (`key status`) report both via [`os_key_present`].
+/// (`key status`) report both via [`os_key_state`].
 pub fn resolve_db_key(store: &dyn SecretStore) -> Result<(String, KeySource), Error> {
     if let Ok(v) = std::env::var(TEST_KEY_ENV) {
         if !v.is_empty() {
@@ -120,14 +111,39 @@ pub fn resolve_db_key(store: &dyn SecretStore) -> Result<(String, KeySource), Er
         Ok(Some(pw)) if !pw.is_empty() => Ok((pw, KeySource::Os)),
         Ok(_) => Err(Error::MissingKey),
         Err(StoreFault::Absent) => Err(Error::MissingKey),
+        Err(StoreFault::Unavailable(msg)) => {
+            eprintln!("anamn: warning: OS keystore unreachable ({msg}); continuing without it");
+            Err(Error::MissingKey)
+        }
         Err(StoreFault::Denied(msg)) => Err(Error::Keystore(msg)),
     }
 }
 
-/// Best-effort OS-key presence probe. Never fails: any fault means
-/// "no usable OS key" for shadowing warnings.
+/// OS-key presence: present, absent, or faulted (locked/transient).
+/// Never fails; faults surface as data so `key status` can distinguish
+/// "locked" from "missing".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OsKeyState {
+    Present,
+    Absent,
+    Fault(String),
+}
+
+/// Best-effort OS-key presence probe. Never fails.
+pub fn os_key_state(store: &dyn SecretStore) -> OsKeyState {
+    match store.get_key() {
+        Ok(Some(pw)) if !pw.is_empty() => OsKeyState::Present,
+        Ok(_) => OsKeyState::Absent,
+        Err(StoreFault::Absent) => OsKeyState::Absent,
+        Err(StoreFault::Unavailable(msg)) | Err(StoreFault::Denied(msg)) => {
+            OsKeyState::Fault(msg)
+        }
+    }
+}
+
+/// Best-effort boolean presence probe. Never fails.
 pub fn os_key_present(store: &dyn SecretStore) -> bool {
-    matches!(store.get_key(), Ok(Some(pw)) if !pw.is_empty())
+    matches!(os_key_state(store), OsKeyState::Present)
 }
 
 #[cfg(test)]
@@ -156,10 +172,6 @@ mod tests {
 
         fn set_key(&self, secret: &str) -> Result<(), StoreFault> {
             self.set_log.borrow_mut().push(secret.to_string());
-            Ok(())
-        }
-
-        fn delete_key(&self) -> Result<(), StoreFault> {
             Ok(())
         }
     }
@@ -233,6 +245,26 @@ mod tests {
                 Err(Error::Keystore(msg)) => assert!(msg.contains("locked")),
                 other => panic!("expected Keystore error, got {other:?}"),
             }
+            assert!(matches!(
+                os_key_state(&mock),
+                OsKeyState::Fault(_)
+            ));
+        });
+    }
+
+    #[test]
+    fn unavailable_store_degrades_with_warning() {
+        without_env(|| {
+            let mock = Mock::with_get(Err(StoreFault::Unavailable("no bus".to_string())));
+            assert!(matches!(
+                resolve_db_key(&mock),
+                Err(Error::MissingKey)
+            ));
+            assert!(matches!(
+                os_key_state(&mock),
+                OsKeyState::Fault(_)
+            ));
+            assert!(!os_key_present(&mock));
         });
     }
 }
