@@ -42,6 +42,8 @@ pub enum Error {
     MissingKey,
     /// Supplied key is empty.
     EmptyKey,
+    /// OS keystore refused us (locked, denied, malformed). Never the key.
+    Keystore(String),
     /// Requested id / conflict does not exist.
     NotFound(String),
     /// Invalid payload or operation (empty body, resolved twice, bad prefer).
@@ -59,9 +61,14 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::MissingKey => {
-                write!(f, "missing key: set {} (test key only)", TEST_KEY_ENV)
+                write!(
+                    f,
+                    "missing key: set {} or run `anamn key set`",
+                    TEST_KEY_ENV
+                )
             }
             Error::EmptyKey => write!(f, "refusing empty key"),
+            Error::Keystore(msg) => write!(f, "keystore error: {msg}"),
             Error::NotFound(id) => write!(f, "not found: {id}"),
             Error::Invalid(msg) => write!(f, "invalid: {msg}"),
             Error::Crypto(msg) => write!(f, "crypto error: {msg}"),
@@ -89,6 +96,7 @@ impl From<std::io::Error> for Error {
 pub fn error_code(e: &Error) -> &'static str {
     match e {
         Error::MissingKey | Error::EmptyKey => "missing-key",
+        Error::Keystore(_) => "keystore-error",
         Error::NotFound(_) => "not-found",
         Error::Invalid(_) => "invalid",
         Error::Crypto(_) => "crypto-error",
@@ -217,6 +225,14 @@ impl Store {
             return Err(Error::MissingKey);
         }
         Store::open(path, &key)
+    }
+
+    /// Open using env → OS keystore resolution. Returns the store and
+    /// where its key came from (for shadowing warnings and rekey routing).
+    pub fn open_with_resolved_key(path: &Path) -> Result<(Self, crate::keystore::KeySource), Error> {
+        let (key, source) =
+            crate::keystore::resolve_db_key(&crate::keystore::OsStore)?;
+        Ok((Store::open(path, &key)?, source))
     }
 
     /// Rewrite the SQLCipher file under `new_key`. Verify with a probe

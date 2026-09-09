@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sync on` refuses half-set env creds. Rotation runbook in `docs/sync-selfhost.md`.
 - `remember` defaults to facet `project` (ADR-0003). `import-md` ingests vaults
   with stable per-path ids; symlinks refused, caps skip-and-count.
+- `key set` / `key status`: OS keystore (Keychain / Secret Service /
+  Credential Manager) via optional `keyring` dep; env still wins; rekey
+  writes back to the source in use.
 - WP15: `anamn key rekey` rewrites SQLCipher under `ANAMN_REKEY`; old key
   then fails to open. Key material is never printed.
 - WP18: `anamn setup` without `--dry-run` writes CLI hook snippets to
