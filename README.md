@@ -5,7 +5,7 @@ embedding keys**. Memory lives in an encrypted local store (SQLCipher);
 optional sync goes through a user-self-hosted Cloudflare Free Worker + D1
 opaque mailbox.
 
-Binaries: [mirror `anamn-v0.2.0-1`](https://github.com/TowardInfinity/dots-releases/releases/tag/anamn-v0.2.0-1)
+Binaries: [mirror `anamn-v0.2.0-2`](https://github.com/TowardInfinity/dots-releases/releases/tag/anamn-v0.2.0-2)
 (linux-aarch64, darwin-aarch64, windows-x86_64), signed + checksummed.
 Windows `sync on` is refused.
 
@@ -37,7 +37,7 @@ One-liner script (macOS/Linux, no GitHub access needed). Signed
 (Ed25519) and checksum-verified, installs to `~/.local/bin`:
 
 ```sh
-curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.2.0-1/install.sh | sh
+curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.2.0-2/install.sh | sh
 anamn --version
 ```
 
@@ -45,7 +45,7 @@ Windows (Git Bash — ships curl, unzip, openssl): same one-liner installs
 `anamn.exe`; `sync on` stays refused there:
 
 ```sh
-curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.2.0-1/install.sh | sh
+curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.2.0-2/install.sh | sh
 anamn.exe --version
 ```
 
