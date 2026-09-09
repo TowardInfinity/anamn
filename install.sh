@@ -7,8 +7,8 @@
 #   ./install.sh --build     force compile from source with cargo
 #   ./install.sh --dir DIR   install to DIR instead of ~/.local/bin
 #
-# Remote usage needs a tagged installer (never mutable main):
-#   curl -fsSL https://raw.githubusercontent.com/TowardInfinity/anamn/<tag>/install.sh | sh
+# Remote one-liner (tagged installer, public mirror, no auth needed):
+#   curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-3/install.sh | sh
 #
 set -eu
 
