@@ -15,7 +15,7 @@
 
 use std::io::{Read, Write};
 
-use crate::store::{Error, NewMemory, Store, TEST_KEY_ENV, WriteResult};
+use crate::store::{Error, NewMemory, Store, WriteResult, TEST_KEY_ENV};
 
 /// age file header; also the plaintext-vs-encrypted detector.
 const AGE_MAGIC: &[u8] = b"age-encryption.org";
@@ -80,8 +80,9 @@ pub fn export_encrypted(store: &Store, passphrase: &str) -> Result<Vec<u8>, Erro
     }
     let json = export_plaintext(store)?;
     let recipient = age::scrypt::Recipient::new(passphrase.to_owned().into());
-    let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
-        .map_err(|e| Error::Crypto(format!("cannot init age encryptor: {e}")))?;
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+            .map_err(|e| Error::Crypto(format!("cannot init age encryptor: {e}")))?;
     let mut out = Vec::new();
     let mut writer = encryptor
         .wrap_output(&mut out)
@@ -120,8 +121,9 @@ pub fn encrypt_blob(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, Error
         return Err(Error::EmptyKey);
     }
     let recipient = age::scrypt::Recipient::new(passphrase.to_owned().into());
-    let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
-        .map_err(|e| Error::Crypto(format!("cannot init age encryptor: {e}")))?;
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+            .map_err(|e| Error::Crypto(format!("cannot init age encryptor: {e}")))?;
     let mut out = Vec::new();
     let mut writer = encryptor
         .wrap_output(&mut out)
@@ -155,7 +157,11 @@ pub fn decrypt_blob(bytes: &[u8], passphrase: &str) -> Result<Vec<u8>, Error> {
 
 /// Import age-encrypted or raw-JSON export bytes. Entries replay through
 /// `remember`, so existing ids become conflict rows, not overwrites.
-pub fn import_bytes(store: &mut Store, bytes: &[u8], passphrase: &str) -> Result<ImportReport, Error> {
+pub fn import_bytes(
+    store: &mut Store,
+    bytes: &[u8],
+    passphrase: &str,
+) -> Result<ImportReport, Error> {
     let json = if bytes.starts_with(AGE_MAGIC) {
         decrypt_export(bytes, passphrase)?
     } else {

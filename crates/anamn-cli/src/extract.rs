@@ -8,7 +8,9 @@ const SYSTEM: &str = "Extract durable facts worth remembering as a short paragra
 
 pub fn distill(settings: &ExtractSettings, text: &str) -> Result<String, Error> {
     if text.trim().is_empty() {
-        return Err(Error::Invalid("extract: text must not be empty".to_string()));
+        return Err(Error::Invalid(
+            "extract: text must not be empty".to_string(),
+        ));
     }
     match settings.protocol {
         Protocol::ChatCompletions => chat_completions(settings, text),
@@ -69,10 +71,16 @@ fn responses(settings: &ExtractSettings, text: &str) -> Result<String, Error> {
             return Ok(out);
         }
     }
-    Err(Error::Invalid("extract: missing responses output_text".to_string()))
+    Err(Error::Invalid(
+        "extract: missing responses output_text".to_string(),
+    ))
 }
 
-fn post_json(url: &str, api_key: Option<&str>, body: serde_json::Value) -> Result<serde_json::Value, Error> {
+fn post_json(
+    url: &str,
+    api_key: Option<&str>,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, Error> {
     let mut req = ureq::post(url)
         .timeout(std::time::Duration::from_secs(30))
         .set("content-type", "application/json");
@@ -84,7 +92,9 @@ fn post_json(url: &str, api_key: Option<&str>, body: serde_json::Value) -> Resul
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
             let body: String = body.chars().take(512).collect();
-            return Err(Error::Invalid(format!("extract-error: HTTP {code}: {body}")));
+            return Err(Error::Invalid(format!(
+                "extract-error: HTTP {code}: {body}"
+            )));
         }
         Err(e) => return Err(Error::Invalid(format!("extract-error: {e}"))),
     };

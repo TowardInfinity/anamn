@@ -60,17 +60,11 @@ enum Cmd {
         dry_run: bool,
     },
     /// Fetch the current version of a memory.
-    Get {
-        id: String,
-    },
+    Get { id: String },
     /// Full-text search over current memories.
-    Search {
-        query: String,
-    },
+    Search { query: String },
     /// All versions of a memory, oldest first, plus open conflicts.
-    History {
-        id: String,
-    },
+    History { id: String },
     /// Replace a memory's body with a new version (old kept, tombstoned).
     Supersede {
         old: String,
@@ -106,9 +100,7 @@ enum Cmd {
         confirm: bool,
     },
     /// Import an export file (age-encrypted or plaintext JSON).
-    Import {
-        path: std::path::PathBuf,
-    },
+    Import { path: std::path::PathBuf },
     /// Create the local store. Optional --sync URL or invite; omit = local only.
     Init {
         /// Worker URL (`https://…`) or invite (`anamn-sync:1|…`). Skip = local.
@@ -266,7 +258,16 @@ impl Failure {
 fn run(cli: Cli) -> Result<(), Failure> {
     // `setup` never touches the store (and never the filesystem): handle it
     // before any db open so --dry-run provably writes nothing.
-    if let Cmd::Setup { dry_run, claude, codex, opencode, omp, pi, agy } = &cli.cmd {
+    if let Cmd::Setup {
+        dry_run,
+        claude,
+        codex,
+        opencode,
+        omp,
+        pi,
+        agy,
+    } = &cli.cmd
+    {
         let text = setup_text(*claude, *codex, *opencode, *omp, *pi, *agy);
         if *dry_run {
             if cli.json {
@@ -303,15 +304,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
     let path = Store::default_path().map_err(Failure::new)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(Error::from).map_err(Failure::new)?;
+            std::fs::create_dir_all(parent)
+                .map_err(Error::from)
+                .map_err(Failure::new)?;
         }
     }
-    let (mut store, key_source) =
-        Store::open_with_resolved_key(&path).map_err(Failure::new)?;
+    let (mut store, key_source) = Store::open_with_resolved_key(&path).map_err(Failure::new)?;
     let json = cli.json;
 
     match cli.cmd {
-        Cmd::Remember { text, facets, tags, id } => {
+        Cmd::Remember {
+            text,
+            facets,
+            tags,
+            id,
+        } => {
             // ADR-0003: no explicit facet means `project`.
             let facets = if facets.is_empty() {
                 vec!["project".to_string()]
@@ -329,7 +336,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 .map_err(Failure::new)?
             {
                 WriteResult::Created(mem) => {
-                    emit(json, &mem, |m| format!("remembered {} (v{})", m.id, m.version));
+                    emit(json, &mem, |m| {
+                        format!("remembered {} (v{})", m.id, m.version)
+                    });
                 }
                 WriteResult::Conflict(c) => {
                     let msg = format!(
@@ -392,7 +401,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
         }
         Cmd::Supersede { old, text } => {
             let mem = store.supersede(&old, &text).map_err(Failure::new)?;
-            emit(json, &mem, |m| format!("superseded {} -> v{}", m.id, m.version));
+            emit(json, &mem, |m| {
+                format!("superseded {} -> v{}", m.id, m.version)
+            });
         }
         Cmd::Resolve { conflict, prefer } => {
             let mem = store.resolve(&conflict, &prefer).map_err(Failure::new)?;
@@ -400,7 +411,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 format!("resolved -> {} v{}: {}", m.id, m.version, m.body)
             });
         }
-        Cmd::Export { out, plaintext, confirm } => {
+        Cmd::Export {
+            out,
+            plaintext,
+            confirm,
+        } => {
             if plaintext {
                 if !confirm {
                     return Err(Failure {
@@ -426,7 +441,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             } else {
                 let passphrase = export_passphrase().map_err(Failure::new)?;
-                let bytes = portable::export_encrypted(&store, &passphrase).map_err(Failure::new)?;
+                let bytes =
+                    portable::export_encrypted(&store, &passphrase).map_err(Failure::new)?;
                 match out {
                     Some(path) => {
                         let n = bytes.len();
@@ -436,13 +452,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         emit(
                             json,
                             &serde_json::json!({"format": "age", "bytes": n, "out": path}),
-                            |_| {
-                                format!(
-                                    "exported age archive ({} bytes) to {}",
-                                    n,
-                                    path.display()
-                                )
-                            },
+                            |_| format!("exported age archive ({} bytes) to {}", n, path.display()),
                         );
                     }
                     None => {
@@ -461,18 +471,25 @@ fn run(cli: Cli) -> Result<(), Failure> {
             }
         }
         Cmd::Import { path } => {
-            let bytes = std::fs::read(&path).map_err(Error::from).map_err(Failure::new)?;
+            let bytes = std::fs::read(&path)
+                .map_err(Error::from)
+                .map_err(Failure::new)?;
             // Plaintext imports need no key; age imports use ANAMN_TEST_KEY.
             let passphrase = std::env::var("ANAMN_TEST_KEY").unwrap_or_default();
-            let report = portable::import_bytes(&mut store, &bytes, &passphrase).map_err(Failure::new)?;
+            let report =
+                portable::import_bytes(&mut store, &bytes, &passphrase).map_err(Failure::new)?;
             emit(json, &report, |r| {
                 format!("imported {}, conflicts {}", r.imported, r.conflicts)
             });
         }
-        Cmd::ImportMd { paths, facets, tags, dry_run } => {
+        Cmd::ImportMd {
+            paths,
+            facets,
+            tags,
+            dry_run,
+        } => {
             // Empty facets fall through to the per-memory project default below.
-            let (files, mut skipped) =
-                import_md::collect(&paths).map_err(Failure::new)?;
+            let (files, mut skipped) = import_md::collect(&paths).map_err(Failure::new)?;
             let any_seen = !files.is_empty() || !skipped.is_empty();
             let mut budget = import_md::MAX_TOTAL_BYTES;
             let mut imported: Vec<String> = Vec::new();
@@ -491,9 +508,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     imported.push(cand.display.clone());
                     continue;
                 }
-                let body = String::from_utf8(cand.bytes).map_err(|e| {
-                    Failure::new(Error::Invalid(format!("import-md: {e}")))
-                })?;
+                let body = String::from_utf8(cand.bytes)
+                    .map_err(|e| Failure::new(Error::Invalid(format!("import-md: {e}"))))?;
                 let facets = if facets.is_empty() {
                     vec!["project".to_string()]
                 } else {
@@ -560,20 +576,25 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 if s.starts_with("anamn-sync:1") {
                     let inv = anamn_sync::parse_invite(&s).map_err(Failure::new)?;
                     store.set_sync_url(&inv.url).map_err(Failure::new)?;
-                    store.set_mailbox_creds(&inv.token, &inv.key).map_err(Failure::new)?;
+                    store
+                        .set_mailbox_creds(&inv.token, &inv.key)
+                        .map_err(Failure::new)?;
                     store.set_sync_enabled(true).map_err(Failure::new)?;
                 } else if anamn_sync::is_http_url(&s) {
                     if !anamn_sync::tls_or_loopback(&s) {
                         return Err(Failure {
                             code: "invalid".to_string(),
-                            message: "invalid: refuse HTTP (non-loopback); use https://".to_string(),
+                            message: "invalid: refuse HTTP (non-loopback); use https://"
+                                .to_string(),
                         });
                     }
                     store.set_sync_url(&s).map_err(Failure::new)?;
                     store.set_sync_enabled(true).map_err(Failure::new)?;
                 } else {
                     let dir = anamn_sync::mailbox_dir_from_url(&s).map_err(Failure::new)?;
-                    std::fs::create_dir_all(&dir).map_err(Error::from).map_err(Failure::new)?;
+                    std::fs::create_dir_all(&dir)
+                        .map_err(Error::from)
+                        .map_err(Failure::new)?;
                     store.set_sync_url(&s).map_err(Failure::new)?;
                     store.set_sync_enabled(true).map_err(Failure::new)?;
                 }
@@ -589,7 +610,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     "init {}\ndevice: {}\nsync: {}",
                     r["db"].as_str().unwrap_or("?"),
                     r["device_id"].as_str().unwrap_or("?"),
-                    if r["sync_enabled"] == true { "on" } else { "off" }
+                    if r["sync_enabled"] == true {
+                        "on"
+                    } else {
+                        "off"
+                    }
                 )
             });
         }
@@ -600,8 +625,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             base_url,
         } => {
             let file = config::load_file().map_err(Failure::new)?;
-            let settings = config::resolve_extract(&file, provider, model, base_url)
-                .map_err(|e| Failure {
+            let settings =
+                config::resolve_extract(&file, provider, model, base_url).map_err(|e| Failure {
                     code: "extract-error".to_string(),
                     message: e.to_string(),
                 })?;
@@ -642,7 +667,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Cmd::Dash { bind, port } => {
             dash::serve(&store, &bind, port, json).map_err(Failure::new)?;
         }
-        Cmd::ConfigPath => unreachable!("handled before the store opens"),
+        Cmd::ConfigPath => {
+            return Err(Failure {
+                code: "internal".to_string(),
+                message: "internal: ConfigPath must be handled before the store opens".to_string(),
+            })
+        }
         Cmd::Doctor => {
             let report = doctor_report(&path, &store, key_source.name()).map_err(Failure::new)?;
             emit(json, &report, |r| {
@@ -652,7 +682,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 )
             });
         }
-        Cmd::Key { action: KeyAction::Rekey } => {
+        Cmd::Key {
+            action: KeyAction::Rekey,
+        } => {
             let new_key = std::env::var(store::REKEY_ENV).map_err(|_| Failure {
                 code: "missing-key".to_string(),
                 message: format!("missing key: set {} (never printed)", store::REKEY_ENV),
@@ -675,17 +707,14 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         .set_key(&new_key)
                         .map_err(keystore_fault)
                         .map_err(|mut f: Failure| {
-                            f.message.push_str(
-                                " (DB already rekeyed; recover with `anamn key set`)",
-                            );
+                            f.message
+                                .push_str(" (DB already rekeyed; recover with `anamn key set`)");
                             f
-                    })?;
+                        })?;
                     "os-keystore"
                 }
                 anamn_core::keystore::KeySource::Env => {
-                    if anamn_core::keystore::os_key_present(
-                        &anamn_core::keystore::OsStore,
-                    ) {
+                    if anamn_core::keystore::os_key_present(&anamn_core::keystore::OsStore) {
                         eprintln!(
                             "anamn: warning: OS keystore still holds the OLD key; update or remove it"
                         );
@@ -705,10 +734,24 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 )
             });
         }
-        Cmd::Key { action: KeyAction::Set } | Cmd::Key { action: KeyAction::Status } => {
-            unreachable!("handled before the store opens")
+        Cmd::Key {
+            action: KeyAction::Set,
         }
-        Cmd::Setup { .. } => unreachable!("handled before the store opens"),
+        | Cmd::Key {
+            action: KeyAction::Status,
+        } => {
+            return Err(Failure {
+                code: "internal".to_string(),
+                message: "internal: key set/status must be handled before the store opens"
+                    .to_string(),
+            })
+        }
+        Cmd::Setup { .. } => {
+            return Err(Failure {
+                code: "internal".to_string(),
+                message: "internal: setup must be handled before the store opens".to_string(),
+            })
+        }
         Cmd::Sync { action } => match action {
             SyncAction::Status => {
                 let report = serde_json::json!({
@@ -739,11 +782,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     if !anamn_sync::tls_or_loopback(&url) {
                         return Err(Failure {
                             code: "invalid".to_string(),
-                            message: "invalid: refuse HTTP (non-loopback); use https://".to_string(),
+                            message: "invalid: refuse HTTP (non-loopback); use https://"
+                                .to_string(),
                         });
                     }
-                    let token = std::env::var("ANAMN_MAILBOX_TOKEN").ok().filter(|s| !s.is_empty());
-                    let key = std::env::var("ANAMN_MAILBOX_KEY").ok().filter(|s| !s.is_empty());
+                    let token = std::env::var("ANAMN_MAILBOX_TOKEN")
+                        .ok()
+                        .filter(|s| !s.is_empty());
+                    let key = std::env::var("ANAMN_MAILBOX_KEY")
+                        .ok()
+                        .filter(|s| !s.is_empty());
                     match (&token, &key) {
                         (Some(_), Some(_)) | (None, None) => {}
                         _ => {
@@ -759,7 +807,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     }
                 } else {
                     let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                    std::fs::create_dir_all(&dir).map_err(Error::from).map_err(Failure::new)?;
+                    std::fs::create_dir_all(&dir)
+                        .map_err(Error::from)
+                        .map_err(Failure::new)?;
                     store.set_sync_url(&url).map_err(Failure::new)?;
                 }
                 store.set_sync_enabled(true).map_err(Failure::new)?;
@@ -796,12 +846,18 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             message: "invalid: missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)".to_string(),
                         }
                     })?;
-                    let key = store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
-                        Failure {
+                    let key =
+                        store
+                            .mailbox_key()
+                            .map_err(Failure::new)?
+                            .ok_or_else(|| {
+                                Failure {
                             code: "invalid".to_string(),
-                            message: "invalid: missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
+                            message:
+                                "invalid: missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)"
+                                    .to_string(),
                         }
-                    })?;
+                            })?;
                     let (pushed, pulled, applied, skipped) =
                         anamn_sync::http_sync_now(&mut store, &url, &token, &key)
                             .map_err(Failure::new)?;
@@ -830,10 +886,14 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             }
             SyncAction::Invite => {
-                let url = store.sync_url().map_err(Failure::new)?.ok_or_else(|| Failure {
-                    code: "invalid".to_string(),
-                    message: "invalid: set a Worker URL first (anamn sync on https://…)".to_string(),
-                })?;
+                let url = store
+                    .sync_url()
+                    .map_err(Failure::new)?
+                    .ok_or_else(|| Failure {
+                        code: "invalid".to_string(),
+                        message: "invalid: set a Worker URL first (anamn sync on https://…)"
+                            .to_string(),
+                    })?;
                 if !anamn_sync::is_http_url(&url) {
                     return Err(Failure {
                         code: "invalid".to_string(),
@@ -875,7 +935,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     || store.mailbox_key().map_err(Failure::new)?.as_deref()
                         != Some(inv.key.as_str());
                 store.set_sync_url(&inv.url).map_err(Failure::new)?;
-                store.set_mailbox_creds(&inv.token, &inv.key).map_err(Failure::new)?;
+                store
+                    .set_mailbox_creds(&inv.token, &inv.key)
+                    .map_err(Failure::new)?;
                 if epoch_changed {
                     store.set_pull_seq(0).map_err(Failure::new)?;
                 }
@@ -891,8 +953,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 let passphrase = portable::export_passphrase().map_err(Failure::new)?;
                 let bytes =
                     portable::export_encrypted(&store, &passphrase).map_err(Failure::new)?;
-                let report =
-                    anamn_sync::write_snapshot(&bytes, &out).map_err(Failure::new)?;
+                let report = anamn_sync::write_snapshot(&bytes, &out).map_err(Failure::new)?;
                 emit(json, &report, |r| {
                     format!(
                         "snapshot {} ({} bytes, {} chunk{})",
@@ -904,32 +965,46 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
             SyncAction::CatchUp { from, mailbox } => {
+                // Snapshot OUR queued rows before the import: import_bytes
+                // replays through remember (queueing borrowed rows), so ack
+                // only the rows the import added — never our own earlier
+                // rows, which still need pushing.
+                let before: std::collections::HashSet<String> = store
+                    .outbox_pending()
+                    .map_err(Failure::new)?
+                    .into_iter()
+                    .map(|ev| ev.event_id)
+                    .collect();
                 let bytes = anamn_sync::read_snapshot(&from).map_err(Failure::new)?;
                 // Snapshots are always age-encrypted; the passphrase is
                 // ANAMN_TEST_KEY like every other export on this VM.
                 let passphrase = portable::export_passphrase().map_err(Failure::new)?;
-                let import =
-                    portable::import_bytes(&mut store, &bytes, &passphrase).map_err(Failure::new)?;
-                // Snapshot contents came from elsewhere: drop the borrowed
-                // outbox rows so this device never re-uploads them.
-                store.clear_outbox().map_err(Failure::new)?;
+                let import = portable::import_bytes(&mut store, &bytes, &passphrase)
+                    .map_err(Failure::new)?;
+                let borrowed: Vec<String> = store
+                    .outbox_pending()
+                    .map_err(Failure::new)?
+                    .into_iter()
+                    .map(|ev| ev.event_id)
+                    .filter(|id| !before.contains(id))
+                    .collect();
+                store.ack_outbox(&borrowed).map_err(Failure::new)?;
                 if let Some(url) = mailbox {
-                    let dir =
-                        anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                    std::fs::create_dir_all(&dir).map_err(Error::from).map_err(Failure::new)?;
+                    let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
+                    std::fs::create_dir_all(&dir)
+                        .map_err(Error::from)
+                        .map_err(Failure::new)?;
                     store.set_sync_url(&url).map_err(Failure::new)?;
                     store.set_sync_enabled(true).map_err(Failure::new)?;
                 }
                 // Mailbox tail: stored URL when sync is on, else nothing.
-                let (pulled, applied) =
-                    match store.sync_url().map_err(Failure::new)? {
-                        Some(url) if store.sync_enabled().map_err(Failure::new)? => {
-                            let dir = anamn_sync::mailbox_dir_from_url(&url)
-                                .map_err(Failure::new)?;
-                            anamn_sync::pull_apply(&mut store, &dir).map_err(Failure::new)?
-                        }
-                        _ => (0, 0),
-                    };
+                let (pulled, applied) = match store.sync_url().map_err(Failure::new)? {
+                    Some(url) if store.sync_enabled().map_err(Failure::new)? => {
+                        let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
+                        anamn_sync::pull_apply(&mut store, &dir).map_err(Failure::new)?
+                    }
+                    _ => (0, 0),
+                };
                 let report = serde_json::json!({
                     "imported": import.imported,
                     "conflicts": import.conflicts,
@@ -943,7 +1018,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     )
                 });
             }
-        }
+        },
         Cmd::Context { budget, question } => {
             if budget == 0 {
                 return Err(Failure {
@@ -956,7 +1031,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     if p.items.is_empty() {
                         return format!("no memories fit within {budget} chars");
                     }
-                    let mut out: Vec<String> = p.items.iter().map(|i| i.memory.body.clone()).collect();
+                    let mut out: Vec<String> =
+                        p.items.iter().map(|i| i.memory.body.clone()).collect();
                     out.push(format!("---\n{}/{} chars", p.used_chars, p.budget));
                     out.join("\n")
                 }),
@@ -981,7 +1057,10 @@ fn doctor_report(
     #[cfg(unix)]
     let file_mode = {
         use std::os::unix::fs::PermissionsExt;
-        format!("{:o}", std::fs::metadata(path)?.permissions().mode() & 0o777)
+        format!(
+            "{:o}",
+            std::fs::metadata(path)?.permissions().mode() & 0o777
+        )
     };
     #[cfg(not(unix))]
     let file_mode = "n/a".to_string();
@@ -1004,7 +1083,6 @@ struct DoctorReport {
     key_source: String,
     memories_live: usize,
 }
-
 
 fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
     let base = match std::env::var("XDG_CONFIG_HOME") {
@@ -1107,8 +1185,7 @@ fn key_status(json: bool) -> Result<(), Failure> {
         .ok()
         .filter(|s| !s.is_empty())
         .is_some();
-    let os_state =
-        anamn_core::keystore::os_key_state(&anamn_core::keystore::OsStore);
+    let os_state = anamn_core::keystore::os_key_state(&anamn_core::keystore::OsStore);
     let (os_present, os_error) = match &os_state {
         OsKeyState::Present => (true, None),
         OsKeyState::Absent => (false, None),
@@ -1143,14 +1220,7 @@ fn key_status(json: bool) -> Result<(), Failure> {
 
 /// Harness setup snippets. Pure strings: `setup` prints them and writes
 /// nothing. Each harness shells out to `anamn --json` / `anamn remember`.
-fn setup_text(
-    claude: bool,
-    codex: bool,
-    opencode: bool,
-    omp: bool,
-    pi: bool,
-    agy: bool,
-) -> String {
+fn setup_text(claude: bool, codex: bool, opencode: bool, omp: bool, pi: bool, agy: bool) -> String {
     const CLAUDE: &str = "# target: .claude/settings.json SessionStart / UserPromptSubmit\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
         # CLAUDE.md: durable fact → anamn remember --text \"…\" --facet project";
@@ -1169,7 +1239,8 @@ fn setup_text(
     const AGY: &str = "# agy: shell out to the CLI (no MCP)\n\
         #   anamn --json context --budget 2000 -- \"<task>\"\n\
         #   anamn remember --text \"…\" --facet project";
-    const HOOK: &str = "# capture hook (any shell, explicit only — do not auto-remember on Stop):\n\
+    const HOOK: &str =
+        "# capture hook (any shell, explicit only — do not auto-remember on Stop):\n\
         anamn remember --text \"...\" --facet global";
 
     let selected = [
@@ -1191,7 +1262,8 @@ fn setup_text(
     out.join("\n\n")
 }
 
-fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {    if json {
+fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {
+    if json {
         print_json(true, data);
     } else {
         println!("{}", human(data));
@@ -1204,7 +1276,15 @@ fn print_json<T: serde::Serialize>(ok: bool, data: &T) {
     } else {
         serde_json::json!({"ok": false, "schema": store::SCHEMA_VERSION, "error": data})
     };
-    println!("{}", serde_json::to_string(&envelope).unwrap());
+    // This prints the failure envelope itself: never panic here. A
+    // serialization failure falls back to a hardcoded minimal envelope.
+    match serde_json::to_string(&envelope) {
+        Ok(s) => println!("{s}"),
+        Err(_) => println!(
+            "{{\"ok\":false,\"schema\":{},\"error\":{{\"code\":\"internal\",\"message\":\"internal: failed to serialize response\"}}}}",
+            store::SCHEMA_VERSION
+        ),
+    }
 }
 
 fn failure_json(message: &str, code: &str) -> serde_json::Value {

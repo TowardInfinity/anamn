@@ -86,7 +86,12 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
         "/" | "/index.html" => {
             let q = query_param(&target, "q").unwrap_or_default();
             let html = page(store, &q)?;
-            let _ = write_res(stream, "200 OK", "text/html; charset=utf-8", html.as_bytes());
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+            );
         }
         "/health" => {
             let body = serde_json::json!({"ok": true, "loopback": true});
@@ -103,7 +108,9 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
                 stream,
                 "200 OK",
                 "application/json",
-                serde_json::to_vec(&items).unwrap_or_else(|_| b"[]".to_vec()).as_slice(),
+                serde_json::to_vec(&items)
+                    .unwrap_or_else(|_| b"[]".to_vec())
+                    .as_slice(),
             );
         }
         "/api/search" => {
@@ -117,13 +124,20 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
                 stream,
                 "200 OK",
                 "application/json",
-                serde_json::to_vec(&items).unwrap_or_else(|_| b"[]".to_vec()).as_slice(),
+                serde_json::to_vec(&items)
+                    .unwrap_or_else(|_| b"[]".to_vec())
+                    .as_slice(),
             );
         }
         p if p.starts_with("/api/memory/") => {
             let id = p.trim_start_matches("/api/memory/");
             if id.is_empty() || id.contains('/') {
-                let _ = write_res(stream, "404 Not Found", "text/plain; charset=utf-8", b"not found");
+                let _ = write_res(
+                    stream,
+                    "404 Not Found",
+                    "text/plain; charset=utf-8",
+                    b"not found",
+                );
                 return Ok(());
             }
             match store.get(id) {
@@ -132,16 +146,28 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
                         stream,
                         "200 OK",
                         "application/json",
-                        serde_json::to_vec(&m).unwrap_or_else(|_| b"{}".to_vec()).as_slice(),
+                        serde_json::to_vec(&m)
+                            .unwrap_or_else(|_| b"{}".to_vec())
+                            .as_slice(),
                     );
                 }
                 Err(_) => {
-                    let _ = write_res(stream, "404 Not Found", "text/plain; charset=utf-8", b"not found");
+                    let _ = write_res(
+                        stream,
+                        "404 Not Found",
+                        "text/plain; charset=utf-8",
+                        b"not found",
+                    );
                 }
             }
         }
         _ => {
-            let _ = write_res(stream, "404 Not Found", "text/plain; charset=utf-8", b"not found");
+            let _ = write_res(
+                stream,
+                "404 Not Found",
+                "text/plain; charset=utf-8",
+                b"not found",
+            );
         }
     }
     Ok(())
@@ -222,7 +248,8 @@ fn url_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
+            if let Ok(v) =
+                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
             {
                 out.push(v);
                 i += 3;
@@ -235,7 +262,12 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn write_res(stream: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) -> std::io::Result<()> {
+fn write_res(
+    stream: &mut TcpStream,
+    status: &str,
+    ctype: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
     let hdr = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\r\n",
         body.len()

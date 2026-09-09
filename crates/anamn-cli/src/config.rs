@@ -64,7 +64,10 @@ pub fn config_path() -> PathBuf {
         }
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".config").join("anamn").join("config.toml")
+    PathBuf::from(home)
+        .join(".config")
+        .join("anamn")
+        .join("config.toml")
 }
 
 pub fn load_file() -> Result<FileConfig, Error> {
@@ -206,8 +209,8 @@ fn preset(provider: &str) -> Result<Preset, Error> {
         },
         other => {
             return Err(Error::Invalid(format!(
-                "extract: unknown provider {other} (opencode-zen|openrouter|ollama|openai-compatible)"
-            )))
+            "extract: unknown provider {other} (opencode-zen|openrouter|ollama|openai-compatible)"
+        )))
         }
     })
 }

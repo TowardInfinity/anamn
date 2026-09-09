@@ -65,9 +65,9 @@ pub fn format_invite(url: &str, token: &str, key: &str) -> String {
 
 /// Parse an ADR-0002 invite. Rejects extra/missing fields.
 pub fn parse_invite(s: &str) -> Result<Invite, Error> {
-    let rest = s.strip_prefix("anamn-sync:1|").ok_or_else(|| {
-        Error::Invalid("invite must start with anamn-sync:1|".to_string())
-    })?;
+    let rest = s
+        .strip_prefix("anamn-sync:1|")
+        .ok_or_else(|| Error::Invalid("invite must start with anamn-sync:1|".to_string()))?;
     let parts: Vec<&str> = rest.split('|').collect();
     if parts.len() != 3 {
         return Err(Error::Invalid(
@@ -86,7 +86,9 @@ pub fn parse_invite(s: &str) -> Result<Invite, Error> {
         ));
     }
     if token.is_empty() || key.is_empty() {
-        return Err(Error::EmptyKey);
+        return Err(Error::Invalid(
+            "invite token/key must not be empty".to_string(),
+        ));
     }
     Ok(Invite {
         url: url.to_string(),
@@ -123,7 +125,12 @@ pub fn probe_mailbox(url: &str, token: &str) -> Result<(), Error> {
 /// Undecryptable pull rows are skipped and counted, never fatal: a poisoned
 /// or old-epoch row must not wedge the tail (the watermark still advances
 /// past it). Returns `(pushed, pulled, applied, skipped)`.
-pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Result<(usize, usize, usize, usize), Error> {
+pub fn http_sync_now(
+    store: &mut Store,
+    url: &str,
+    token: &str,
+    key: &str,
+) -> Result<(usize, usize, usize, usize), Error> {
     if !tls_or_loopback(url) {
         return Err(Error::Invalid(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
@@ -169,7 +176,10 @@ pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Re
         .call()
         .map_err(map_ureq)?;
     if resp.status() != 200 {
-        return Err(Error::Invalid(format!("pull failed: HTTP {}", resp.status())));
+        return Err(Error::Invalid(format!(
+            "pull failed: HTTP {}",
+            resp.status()
+        )));
     }
     let value: serde_json::Value = resp
         .into_json()

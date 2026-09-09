@@ -65,8 +65,7 @@ fn serve_poison_pull(pull_body: String) -> String {
             // large push bodies don't RST before we answer.
             let mut req = Vec::new();
             let mut buf = [0u8; 4096];
-            loop {
-                let Ok(n) = s.read(&mut buf) else { break };
+            while let Ok(n) = s.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
@@ -105,8 +104,7 @@ fn serve_poison_pull(pull_body: String) -> String {
                     .collect::<String>()
                     .parse()
                     .unwrap_or(0);
-                let all: serde_json::Value =
-                    serde_json::from_str(&pull_body).expect("pull json");
+                let all: serde_json::Value = serde_json::from_str(&pull_body).expect("pull json");
                 let events: Vec<serde_json::Value> = all["events"]
                     .as_array()
                     .cloned()
@@ -183,8 +181,7 @@ fn poison_row_is_skipped_and_watermark_advances() {
     );
     // Second run converges instead of re-hitting the poison row.
     let (pushed2, pulled2, applied2, skipped2) =
-        anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
-            .expect("second run");
+        anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22").expect("second run");
     assert_eq!((pushed2, applied2, skipped2), (0, 0, 0));
     assert!(pulled2 <= 2);
     drop(store);
@@ -196,13 +193,9 @@ fn dead_url_keeps_outbox() {
     let mut store = Store::open(&path, "wp22-key").expect("open");
     remember(&mut store, "dead url keeps outbox kelp");
     assert_eq!(store.outbox_pending().unwrap().len(), 1);
-    let err = anamn_sync::http_sync_now(
-        &mut store,
-        "http://127.0.0.1:1",
-        "tok",
-        "mailbox-key-wp22",
-    )
-    .expect_err("dead url");
+    let err =
+        anamn_sync::http_sync_now(&mut store, "http://127.0.0.1:1", "tok", "mailbox-key-wp22")
+            .expect_err("dead url");
     assert!(err.to_string().contains("http"), "{err}");
     assert_eq!(store.outbox_pending().unwrap().len(), 1);
     drop(store);
@@ -218,10 +211,12 @@ fn http_429_keeps_outbox() {
         429,
         r#"{"ok":false,"error":{"code":"quota-exceeded","message":"x"}}"#,
     );
-    let err = anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
-        .expect_err("429");
+    let err =
+        anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22").expect_err("429");
     assert!(
-        err.to_string().contains("quota") || err.to_string().contains("429") || err.to_string().contains("sync-deferred"),
+        err.to_string().contains("quota")
+            || err.to_string().contains("429")
+            || err.to_string().contains("sync-deferred"),
         "{err}"
     );
     assert_eq!(store.outbox_pending().unwrap().len(), 1);

@@ -15,12 +15,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn tmp_path(tag: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-wp1-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+    std::env::temp_dir().join(format!("anamn-wp1-{}-{}-{}.db", std::process::id(), n, tag))
 }
 
 fn cleanup(path: &Path) {
@@ -120,7 +115,9 @@ fn second_write_same_id_records_conflict_not_overwrite() {
     assert_eq!(got.version, 1);
 
     // Conflict row is visible for resolution.
-    let open = store.open_conflicts("mem-conflict-1").expect("open_conflicts");
+    let open = store
+        .open_conflicts("mem-conflict-1")
+        .expect("open_conflicts");
     assert_eq!(open.len(), 1);
 
     // Resolve by preferring the incoming attempt: new current version.
@@ -167,7 +164,9 @@ fn supersede_bumps_version_and_history_shows_both() {
         &mut store,
         new_memory(Some("mem-sup-1"), "first draft epsilon", &["page"]),
     );
-    let second = store.supersede("mem-sup-1", "second draft zeta").expect("supersede");
+    let second = store
+        .supersede("mem-sup-1", "second draft zeta")
+        .expect("supersede");
     assert_eq!(second.version, 2);
     assert_eq!(second.facets, first.facets);
 
@@ -223,10 +222,7 @@ fn stolen_file_hides_body_facets_and_provenance() {
 fn get_missing_id_is_not_found() {
     let path = tmp_path("missing");
     let store = Store::open(&path, "wp1-key-7").expect("open");
-    assert!(matches!(
-        store.get("no-such-id"),
-        Err(Error::NotFound(_))
-    ));
+    assert!(matches!(store.get("no-such-id"), Err(Error::NotFound(_))));
     drop(store);
     cleanup(&path);
 }
@@ -260,16 +256,14 @@ fn remote_supersede_appends_version_not_conflict() {
     let path_b = tmp_path("sup-b");
     let mut a = Store::open(&path_a, "wp6b-key-a").expect("open A");
     let mut b = Store::open(&path_b, "wp6b-key-b").expect("open B");
-    let mem = created(
-        &mut a,
-        new_memory(None, "first draft willow", &["tech"]),
-    );
+    let mem = created(&mut a, new_memory(None, "first draft willow", &["tech"]));
     let pending = a.outbox_pending().expect("outbox");
     assert_eq!(pending.len(), 1);
     assert!(b.apply_remote_event(&pending[0]).expect("apply create"));
     a.ack_outbox(&[pending[0].event_id.clone()]).expect("ack");
 
-    a.supersede(&mem.id, "second draft willow").expect("supersede");
+    a.supersede(&mem.id, "second draft willow")
+        .expect("supersede");
     let pending = a.outbox_pending().expect("outbox after supersede");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].op, "supersede");
@@ -283,4 +277,53 @@ fn remote_supersede_appends_version_not_conflict() {
     drop(b);
     cleanup(&path_a);
     cleanup(&path_b);
+}
+
+fn raw_cipher_conn(path: &Path, key: &str) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(path).expect("raw open");
+    conn.pragma_update(None, "key", key).expect("raw key");
+    conn
+}
+
+/// On-disk corruption in a JSON list column must fail loudly, never
+/// silently drop facets.
+#[test]
+fn corrupt_facets_json_fails_read_instead_of_masking() {
+    let path = tmp_path("corrupt-facets");
+    let mut store = Store::open(&path, "wp1-key-corrupt").expect("open");
+    let mem = created(
+        &mut store,
+        new_memory(None, "quixotic zephyr corrupt mnemonic", &["idea"]),
+    );
+    drop(store);
+    raw_cipher_conn(&path, "wp1-key-corrupt")
+        .execute(
+            "UPDATE memories SET facets = '[[[' WHERE id = ?1",
+            [&mem.id],
+        )
+        .expect("corrupt");
+    let store = Store::open(&path, "wp1-key-corrupt").expect("reopen");
+    let err = store.get(&mem.id).expect_err("corrupt facets must fail");
+    assert!(matches!(err, Error::Sqlite(_)), "unexpected: {err}");
+    drop(store);
+    cleanup(&path);
+}
+
+/// A present-but-unparsable pull watermark must fail, never silently
+/// rewind to a full re-pull.
+#[test]
+fn corrupt_pull_seq_fails_instead_of_rewinding() {
+    let path = tmp_path("corrupt-seq");
+    let store = Store::open(&path, "wp1-key-seq").expect("open");
+    assert_eq!(store.pull_seq().expect("default"), 0);
+    store.set_pull_seq(7).expect("set");
+    drop(store);
+    raw_cipher_conn(&path, "wp1-key-seq")
+        .execute("UPDATE sync_meta SET v = 'seven' WHERE k = 'pull_seq'", [])
+        .expect("corrupt");
+    let store = Store::open(&path, "wp1-key-seq").expect("reopen");
+    let err = store.pull_seq().expect_err("corrupt seq must fail");
+    assert!(matches!(err, Error::Invalid(_)), "unexpected: {err}");
+    drop(store);
+    cleanup(&path);
 }

@@ -15,7 +15,13 @@ fn bin() -> PathBuf {
 
 fn tmp(tag: &str, ext: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-exp-{}-{}-{}.{}", std::process::id(), n, tag, ext))
+    std::env::temp_dir().join(format!(
+        "anamn-exp-{}-{}-{}.{}",
+        std::process::id(),
+        n,
+        tag,
+        ext
+    ))
 }
 
 struct Child {
@@ -44,14 +50,20 @@ fn encrypted_export_roundtrips_into_fresh_db() {
     let fresh = tmp("dst", "db");
     let archive = tmp("archive", "age");
 
-    let r = run(&db, &["remember", "--text", "cli export caravan emberlight"]);
+    let r = run(
+        &db,
+        &["remember", "--text", "cli export caravan emberlight"],
+    );
     assert_eq!(r.code, 0, "remember: {}", r.stderr);
 
     let r = run(&db, &["export", "--out", archive.to_str().unwrap()]);
     assert_eq!(r.code, 0, "export: {}", r.stderr);
 
     let bytes = std::fs::read(&archive).expect("read archive");
-    assert!(bytes.starts_with(b"age-encryption.org"), "must be an age file");
+    assert!(
+        bytes.starts_with(b"age-encryption.org"),
+        "must be an age file"
+    );
     assert!(
         !bytes.windows(6).any(|w| w == b"caravan"),
         "plaintext leaked in age export"

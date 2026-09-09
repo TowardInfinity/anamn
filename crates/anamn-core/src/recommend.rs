@@ -28,10 +28,9 @@ const MIN_REL_GAP: f64 = 0.05;
 
 /// Tokens too common to carry signal for MATCH queries.
 const STOPWORDS: &[&str] = &[
-    "what", "when", "where", "which", "who", "whom", "whose", "how", "why",
-    "is", "are", "was", "were", "be", "been", "do", "does", "did", "the",
-    "a", "an", "of", "to", "for", "in", "on", "and", "or", "me", "my",
-    "you", "your", "it", "tell", "about", "show", "find", "get", "with",
+    "what", "when", "where", "which", "who", "whom", "whose", "how", "why", "is", "are", "was",
+    "were", "be", "been", "do", "does", "did", "the", "a", "an", "of", "to", "for", "in", "on",
+    "and", "or", "me", "my", "you", "your", "it", "tell", "about", "show", "find", "get", "with",
 ];
 
 /// One packed memory with its final score.
