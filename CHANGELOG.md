@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`skipped`, watermark advances — poison can't wedge the tail); `sync accept`
   probes before overwriting creds and resets the watermark on URL/key change;
   `sync on` refuses half-set env creds. Rotation runbook in `docs/sync-selfhost.md`.
+- `remember` defaults to facet `project` (ADR-0003). `import-md` ingests vaults
+  with stable per-path ids; symlinks refused, caps skip-and-count.
 - WP15: `anamn key rekey` rewrites SQLCipher under `ANAMN_REKEY`; old key
   then fails to open. Key material is never printed.
 - WP18: `anamn setup` without `--dry-run` writes CLI hook snippets to
