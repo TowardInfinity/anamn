@@ -123,7 +123,7 @@ trap 'rm -rf "$STAGE"' EXIT
 if [ "$BUILD" = "true" ]; then
   if command -v cargo >/dev/null 2>&1; then
     echo "Building anamn from source with cargo..."
-    cargo build --release -p anamn-cli
+    cargo build --release -p anamn
     cp "target/release/$BINNAME" "$STAGE/$BINNAME"
   else
     echo "cargo not found; cannot build from source" >&2

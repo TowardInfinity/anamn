@@ -23,7 +23,7 @@ fn bin() -> PathBuf {
 fn tmp_base(tag: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     std::env::temp_dir().join(format!(
-        "anamn-cli-update-{}-{}-{}.d",
+        "anamn-update-{}-{}-{}.d",
         std::process::id(),
         n,
         tag
@@ -209,7 +209,7 @@ fn check_reports_available_without_downloading() {
 
 #[test]
 fn check_reports_current_when_releases_match() {
-    let st = stub("anamn-v0.1.0-0", false);
+    let st = stub("anamn-v0.2.0-0", false);
     let r = run(&st.base, &["update", "--check"]);
     assert_eq!(r.code, 0, "check: {}", r.stderr);
     assert!(r.stdout.contains("already current"), "got: {}", r.stdout);
@@ -218,10 +218,10 @@ fn check_reports_current_when_releases_match() {
 
 #[test]
 fn explicit_old_pin_errors_instead_of_noop() {
-    let st = stub("anamn-v0.1.0-0", false);
+    let st = stub("anamn-v0.2.0-0", false);
     let r = run(
         &st.base,
-        &["update", "--version", "anamn-v0.1.0-0", "--json"],
+        &["update", "--version", "anamn-v0.2.0-0", "--json"],
     );
     assert_ne!(r.code, 0, "old pin must error");
     assert!(r.stdout.contains("not newer"), "got: {}", r.stdout);
