@@ -23,6 +23,38 @@ queues); never upgrade to Paid to fix a miss.
 
 Windows: `sync on` / `sync accept` are refused (`unsupported`). Use export/import.
 
+## Removing a device (rotation)
+
+There is no per-device revoke: anyone holding the invite is a full peer.
+Removing a device means rotating **both** secrets and re-pairing the
+keepers. The removed device keeps its stale local data (unstoppable —
+it is on its disk) but can never read or write anything new.
+
+1. Mint fresh secrets on a throwaway store (never the live DB, so the
+   live creds stay until switchover):
+   `ANAMN_DB=/tmp/rot.db anamn sync on <url> --json` then
+   `ANAMN_DB=/tmp/rot.db anamn sync invite --json`.
+   Put that token in the Worker: `wrangler secret put SYNC_TOKEN`.
+   Delete `/tmp/rot.db` after (needs `ANAMN_TEST_KEY` set, like all commands).
+2. Wipe the mailbox so old-epoch ciphertext cannot linger:
+   `wrangler d1 execute anamn-mailbox --remote --command "DELETE FROM events;"`.
+   (Skipping this still converges — undecryptable rows are skipped and
+   counted — but wipe is cleaner.)
+3. On every keeper: `anamn sync accept '<new-invite>'`. Accept probes
+   the mailbox first (a dead invite changes nothing) and resets the
+   pull watermark when the URL or key changes.
+4. `anamn sync now` on each keeper; confirm `skipped: 0`.
+5. The removed device now gets `401 unsigned` on every run.
+
+Half-rotation (new token, old key, or vice versa) fails loudly: pushes
+under a mismatched key are unreadable to re-paired peers, and `sync on`
+refuses exactly one of `ANAMN_MAILBOX_TOKEN` / `ANAMN_MAILBOX_KEY` being set.
+
+Limits (accepted, shared-key model): no per-record write auth (a key holder
+can force-`supersede` any id it has seen — rotate promptly on suspicion),
+device ids are cleartext metadata, and already-synced plaintext on a
+removed disk is unrecoverable by design.
+
 ## Wire
 
 - Push: `POST /v1/push` with Bearer token and opaque base64 age payloads.

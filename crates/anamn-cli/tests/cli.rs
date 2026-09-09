@@ -43,6 +43,29 @@ fn envelope(stdout: &str) -> serde_json::Value {
     serde_json::from_str(stdout).expect("stdout must be the JSON envelope")
 }
 
+/// Stub mailbox answering pull with an empty event page. Accepts two
+/// connections (accept probe, then sync now).
+fn serve_empty_pull() -> String {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for incoming in listener.incoming().take(4) {
+            let Ok(mut s) = incoming else { continue };
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let body = r#"{"events":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}")
+}
+
 #[test]
 fn cli_flow_remember_get_search_conflict_resolve() {
     let db = tmp_db();
@@ -189,11 +212,12 @@ fn key_rekey_then_old_key_fails() {
 }
 
 #[test]
-fn sync_accept_stores_https_invite() {
+fn sync_accept_probes_then_stores_invite() {
     let db = tmp_db();
-    let invite = "anamn-sync:1|https://anamn-mailbox.example.workers.dev|tokentoken|payloadkey";
+    let url = serve_empty_pull();
+    let invite = format!("anamn-sync:1|{url}|tokentoken|payloadkey");
     let out = Command::new(bin())
-        .args(["sync", "accept", invite, "--json"])
+        .args(["sync", "accept", &invite, "--json"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
         .output()
@@ -202,14 +226,30 @@ fn sync_accept_stores_https_invite() {
     let env = envelope(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(env["ok"], true);
     assert_eq!(env["data"]["enabled"], true);
-    assert_eq!(
-        env["data"]["url"],
-        "https://anamn-mailbox.example.workers.dev"
-    );
+    assert_eq!(env["data"]["url"], url);
+    assert_eq!(env["data"]["watermark_reset"], true);
     let (code, out, _) = run(&db, &["sync", "status", "--json"]);
     assert_eq!(code, 0);
     let env = envelope(&out);
     assert_eq!(env["data"]["enabled"], true);
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn sync_accept_bad_invite_keeps_old_creds() {
+    let db = tmp_db();
+    let url = serve_empty_pull();
+    let good = format!("anamn-sync:1|{url}|tokentoken|payloadkey");
+    let (code, _, _) = run(&db, &["sync", "accept", &good, "--json"]);
+    assert_eq!(code, 0);
+    let bad = "anamn-sync:1|http://127.0.0.1:1|tokentoken|payloadkey";
+    let (code, out, _) = run(&db, &["sync", "accept", bad, "--json"]);
+    assert_ne!(code, 0, "dead mailbox probe must fail");
+    let env = envelope(&out);
+    assert_eq!(env["ok"], false);
+    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(envelope(&out)["data"]["url"], url);
     let _ = std::fs::remove_file(&db);
 }
 

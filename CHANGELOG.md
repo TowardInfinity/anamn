@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `install.sh` installer (mirrors dots install pattern).
 - Extract/sync refuse remote `http://` (prefix bypasses like `127.0.0.1.evil.com`
   closed). Search returns at most 50 FTS hits (`ORDER BY bm25`). Dash lists 100.
+- Sync hardens removal: undecryptable pull rows are skipped and counted
+  (`skipped`, watermark advances — poison can't wedge the tail); `sync accept`
+  probes before overwriting creds and resets the watermark on URL/key change;
+  `sync on` refuses half-set env creds. Rotation runbook in `docs/sync-selfhost.md`.
 - WP15: `anamn key rekey` rewrites SQLCipher under `ANAMN_REKEY`; old key
   then fails to open. Key material is never printed.
 - WP18: `anamn setup` without `--dry-run` writes CLI hook snippets to
