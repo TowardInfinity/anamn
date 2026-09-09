@@ -97,6 +97,24 @@ else
   BINNAME="anamn"
 fi
 
+# Another method may already own an `anamn` on PATH. Installing beside it
+# does not break that install, but the first PATH entry wins: warn loudly
+# so brew/cargo users are not surprised by shadowing (their updater —
+# `brew upgrade` / `cargo install` — keeps managing the other copy).
+if command -v anamn >/dev/null 2>&1; then
+  EXISTING="$(command -v anamn)"
+  case "$EXISTING" in
+    *Cellar*|*/Cellar/*)
+      echo "warning: brew-managed anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME} and PATH order decides which runs" >&2 ;;
+    */.cargo/bin/*)
+      echo "warning: cargo-installed anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME} and PATH order decides which runs" >&2 ;;
+    "${BIN_DIR}/${BINNAME}")
+      echo "refreshing ${EXISTING} in place" ;;
+    *)
+      echo "warning: another anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME}" >&2 ;;
+  esac
+fi
+
 mkdir -p "$BIN_DIR"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT

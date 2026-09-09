@@ -80,6 +80,10 @@ fn doctor_reports_store_without_leaking_key() {
     assert_eq!(data["journal_mode"], "wal");
     assert_eq!(data["file_mode"], "600");
     assert_eq!(data["key_source"], "env");
+    assert!(
+        ["brew", "cargo", "script", "unknown"].contains(&data["install_method"].as_str().unwrap()),
+        "doctor reports a known install method"
+    );
     assert_eq!(data["memories_live"], 1);
     assert!(
         data["db_path"].as_str().unwrap().ends_with("doctor.db")

@@ -96,13 +96,23 @@ pub fn run_update(opts: &UpdateOptions) -> Result<UpdateReport, Error> {
         }
         return Ok(report);
     }
-    // Homebrew owns Cellar binaries; replacing one corrupts the cellar.
-    // Checked after --check so brew installs can still probe availability.
-    if opts.dir.is_none() && is_brew_managed(&target) {
-        return Err(Error::Invalid(
-            "update: this anamn is managed by Homebrew; run `brew upgrade anamn` instead"
-                .to_string(),
-        ));
+    // Externally managed installs must not be replaced in place: each
+    // method owns its files (brew cellar, cargo registry metadata).
+    // Checked after --check so managed installs can still probe.
+    if opts.dir.is_none() {
+        match install_method(&target) {
+            InstallMethod::Brew => {
+                return Err(Error::Invalid(
+                    "update: this anamn is managed by Homebrew; run `brew upgrade anamn` instead"
+                        .to_string(),
+                ))
+            }
+            InstallMethod::Cargo => return Err(Error::Invalid(
+                "update: this anamn was installed by cargo; run `cargo install anamn-cli` instead"
+                    .to_string(),
+            )),
+            InstallMethod::Standalone => {}
+        }
     }
     if !opts.yes {
         return Err(Error::Invalid(
@@ -135,10 +145,53 @@ fn install_target(opts: &UpdateOptions) -> Result<PathBuf, Error> {
         .ok_or_else(|| Error::Invalid("update: running binary has no parent dir".to_string()))
 }
 
-/// True when `path` lives in a Homebrew Cellar.
-fn is_brew_managed(path: &Path) -> bool {
-    path.components()
+/// How this binary was installed: each method owns its files, so
+/// `update` only self-replaces [`InstallMethod::Standalone`] (script
+/// installs into `~/.local/bin` or `--dir`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallMethod {
+    Brew,
+    Cargo,
+    Standalone,
+}
+
+impl InstallMethod {
+    pub fn name(&self) -> &'static str {
+        match self {
+            InstallMethod::Brew => "brew",
+            InstallMethod::Cargo => "cargo",
+            InstallMethod::Standalone => "script",
+        }
+    }
+}
+
+/// Classify the running binary by path: a `Cellar` component means
+/// Homebrew (current_exe resolves the prefix symlink into the
+/// cellar); `$CARGO_HOME/bin` or `~/.cargo/bin` means cargo. Anything
+/// else is a script install we own.
+pub fn install_method(path: &Path) -> InstallMethod {
+    if path
+        .components()
         .any(|c| c.as_os_str().eq_ignore_ascii_case("Cellar"))
+    {
+        return InstallMethod::Brew;
+    }
+    if let Some(parent) = path.parent() {
+        if parent.file_name().map(|n| n == "bin").unwrap_or(false) {
+            let home_cargo = parent
+                .parent()
+                .map(|g| g.ends_with(".cargo"))
+                .unwrap_or(false);
+            let cargo_home = std::env::var("CARGO_HOME")
+                .map(PathBuf::from)
+                .map(|h| h.join("bin") == parent)
+                .unwrap_or(false);
+            if home_cargo || cargo_home {
+                return InstallMethod::Cargo;
+            }
+        }
+    }
+    InstallMethod::Standalone
 }
 
 fn bin_name() -> &'static str {
@@ -581,14 +634,27 @@ mod tests {
     }
 
     #[test]
-    fn brew_cellar_paths_detected() {
-        assert!(is_brew_managed(Path::new(
-            "/opt/homebrew/Cellar/anamn/0.1.0/bin/anamn"
-        )));
-        assert!(is_brew_managed(Path::new(
-            "/home/linuxbrew/.linuxbrew/Cellar/anamn/0.1.0/bin/anamn"
-        )));
-        assert!(!is_brew_managed(Path::new("/Users/a/.local/bin/anamn")));
+    fn install_methods_classified_by_path() {
+        use InstallMethod::{Brew, Cargo, Standalone};
+        assert_eq!(
+            install_method(Path::new("/opt/homebrew/Cellar/anamn/0.1.0/bin/anamn")),
+            Brew
+        );
+        assert_eq!(
+            install_method(Path::new(
+                "/home/linuxbrew/.linuxbrew/Cellar/anamn/0.1.0/bin/anamn"
+            )),
+            Brew
+        );
+        assert_eq!(install_method(Path::new("/home/u/.cargo/bin/anamn")), Cargo);
+        assert_eq!(
+            install_method(Path::new("/Users/a/.local/bin/anamn")),
+            Standalone
+        );
+        assert_eq!(
+            install_method(Path::new("C:\\tools\\anamn\\anamn.exe")),
+            Standalone
+        );
     }
 
     #[test]
