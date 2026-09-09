@@ -8,7 +8,7 @@
 #   ./install.sh --dir DIR   install to DIR instead of ~/.local/bin
 #
 # Remote one-liner (tagged installer, public mirror, no auth needed):
-#   curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-3/install.sh | sh
+#   curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.2.0-1/install.sh | sh
 #
 set -eu
 
@@ -20,7 +20,7 @@ SUMS="${ANAMN_SUMS_FILE:-anamn-sha256sums.txt}"
 DEFAULT_BIN_DIR="${HOME}/.local/bin"
 BIN_DIR="${ANAMN_BIN_DIR:-$DEFAULT_BIN_DIR}"
 BUILD=false
-VERSION="anamn-v0.1.0-3"
+VERSION="anamn-v0.2.0-1"
 
 show_help() {
   cat <<EOF
@@ -32,7 +32,7 @@ Usage:
 Options:
   --build         Force build from source via cargo
   --dir DIR       Install directory (default: ~/.local/bin)
-  --version TAG   Download specific release tag (default: anamn-v0.1.0-3)
+  --version TAG   Download specific release tag (default: anamn-v0.2.0-1)
   --help          Show this help
 EOF
   exit 0
@@ -48,7 +48,7 @@ while [ $# -gt 0 ]; do
       BIN_DIR="$2"; shift 2 ;;
     --version)
       case "${2:-}" in
-        ""|--*) echo "--version needs a tag argument (e.g. anamn-v0.1.0-3)" >&2; exit 1 ;;
+        ""|--*) echo "--version needs a tag argument (e.g. anamn-v0.2.0-1)" >&2; exit 1 ;;
       esac
       VERSION="$2"; shift 2 ;;
     --help|-h) show_help ;;
