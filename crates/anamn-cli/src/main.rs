@@ -196,8 +196,9 @@ enum SyncAction {
         #[arg(long)]
         out: std::path::PathBuf,
     },
-    /// Catch up an empty store: import the snapshot at `--from`, drop
-    /// the borrowed outbox rows, then pull/apply the mailbox tail.
+    /// Catch up a store: import the snapshot at `--from`, ack the
+    /// borrowed outbox rows it queued (local rows stay queued), then
+    /// pull/apply the mailbox tail.
     CatchUp {
         /// Snapshot base path previously written by `sync snapshot`.
         #[arg(long)]
