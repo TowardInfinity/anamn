@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Domain, storage, and recommendation stubs for anamn (WP0 hello only)"
+description = "Encrypted memory store for anamn (SQLCipher, FTS5, versions, sync outbox)"
+readme = "../../README.md"
+keywords = ["memory", "sqlite", "sqlcipher"]
+categories = ["database"]
 
 [lib]
 name = "anamn_core"
