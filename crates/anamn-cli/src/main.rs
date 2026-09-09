@@ -16,6 +16,7 @@ mod config;
 mod dash;
 mod extract;
 mod import_md;
+mod update;
 
 #[derive(Parser, Debug)]
 #[command(name = "anamn", version, about = "Local-first AI-memory CLI")]
@@ -160,6 +161,21 @@ enum Cmd {
         #[arg(long)]
         agy: bool,
     },
+    /// Self-update from signed release artifacts (or just check).
+    Update {
+        /// Only report current vs latest; download nothing.
+        #[arg(long)]
+        check: bool,
+        /// Apply the update without further prompting.
+        #[arg(long)]
+        yes: bool,
+        /// Install a specific mirror tag (e.g. `anamn-v0.2.0-1`).
+        #[arg(long)]
+        version: Option<String>,
+        /// Install the new binary into DIR instead of replacing us.
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+    },
     /// Filesystem sync: share origin-device events via a local mailbox dir.
     Sync {
         #[command(subcommand)]
@@ -284,6 +300,42 @@ fn run(cli: Cli) -> Result<(), Failure> {
         });
         emit(cli.json, &report, |r| {
             format!("wrote {}", r["written"].as_str().unwrap_or("?"))
+        });
+        return Ok(());
+    }
+    if let Cmd::Update {
+        check,
+        yes,
+        version,
+        dir,
+    } = &cli.cmd
+    {
+        // `update` never touches the store: check the network, not the db.
+        let opts = update::UpdateOptions {
+            check: *check,
+            yes: *yes,
+            version: version.clone(),
+            dir: dir.clone(),
+            api_base: None,
+            trust_pem: None,
+        };
+        let report = update::run_update(&opts).map_err(Failure::new)?;
+        emit(cli.json, &report, |r| {
+            if r.applied {
+                format!(
+                    "updated to {} (was {}) at {}",
+                    r.latest,
+                    r.current,
+                    r.path.as_deref().unwrap_or("?")
+                )
+            } else if r.update_available {
+                format!(
+                    "update available: {} -> {} (re-run with --yes to apply)",
+                    r.current, r.latest
+                )
+            } else {
+                format!("already current ({})", r.current)
+            }
         });
         return Ok(());
     }
@@ -672,6 +724,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: ConfigPath must be handled before the store opens".to_string(),
+            })
+        }
+        Cmd::Update { .. } => {
+            return Err(Failure {
+                code: "internal".to_string(),
+                message: "internal: update must be handled before the store opens".to_string(),
             })
         }
         Cmd::Doctor => {
