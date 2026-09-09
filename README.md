@@ -10,12 +10,20 @@ Binaries: [v0.1.0](https://github.com/TowardInfinity/anamn/releases/tag/v0.1.0)
 
 ## Install
 
-No GitHub access needed. Signed (Ed25519) and checksum-verified:
+One-liner (macOS/Linux, no GitHub access needed). Signed (Ed25519) and
+checksum-verified, installs to `~/.local/bin`:
 
 ```sh
-curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-3/install.sh -o /tmp/anamn-install.sh
-sh /tmp/anamn-install.sh --dir ~/.local/bin
-~/.local/bin/anamn --version
+curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-3/install.sh | sh
+anamn --version
+```
+
+Windows (Git Bash — ships curl, unzip, openssl): same one-liner installs
+`anamn.exe`; `sync on` stays refused there:
+
+```sh
+curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.1.0-3/install.sh | sh
+anamn.exe --version
 ```
 
 From this repo instead:
