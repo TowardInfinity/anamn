@@ -20,6 +20,8 @@ fn vault() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("anamn-vault-{}-{}", std::process::id(), n));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("good.md"), "vault memory zxqort\n").unwrap();
+    std::fs::write(dir.join("b-c.md"), "dash collision one\n").unwrap();
+    std::fs::write(dir.join("b_c.md"), "underscore collision two\n").unwrap();
     std::fs::write(dir.join("note.txt"), "not markdown\n").unwrap();
     std::fs::write(dir.join(".hidden.md"), "dotfile\n").unwrap();
     std::fs::write(dir.join("binary.md"), [0x66, 0x6f, 0x80, 0x0a]).unwrap();
@@ -58,7 +60,7 @@ fn import_md_ingests_skips_and_conflicts() {
     assert_eq!(code, 0, "{out}");
     let env = envelope(&out);
     assert_eq!(env["ok"], true);
-    assert_eq!(env["data"]["imported"].as_array().unwrap().len(), 1);
+    assert_eq!(env["data"]["imported"].as_array().unwrap().len(), 3);
     assert_eq!(env["data"]["conflicts"], 0);
     let reasons: Vec<String> = env["data"]["skipped"]
         .as_array()
@@ -71,6 +73,14 @@ fn import_md_ingests_skips_and_conflicts() {
     }
     #[cfg(unix)]
     assert!(reasons.iter().any(|r| r == "symlink"), "{reasons:?}");
+    // Distinct dash/underscore files are distinct memories (hash ids).
+    for (word, body) in [("one", "dash collision one\n"), ("two", "underscore collision two\n")] {
+        let (code, out) = run(&db, &["search", "--json", word]);
+        assert_eq!(code, 0);
+        let hits = envelope(&out)["data"].as_array().unwrap().clone();
+        assert_eq!(hits.len(), 1, "{word}");
+        assert_eq!(hits[0]["body"], serde_json::json!(body));
+    }
 
     // Searchable with default project facet and import provenance.
     let (code, out) = run(&db, &["search", "--json", "zxqort"]);
@@ -83,7 +93,7 @@ fn import_md_ingests_skips_and_conflicts() {
     // Re-import records conflicts, never overwrites.
     let (code, out) = run(&db, &["import-md", "--json", &dir_s]);
     assert_eq!(code, 0, "{out}");
-    assert_eq!(envelope(&out)["data"]["conflicts"], 1);
+    assert_eq!(envelope(&out)["data"]["conflicts"], 3);
 
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_dir_all(&dir);

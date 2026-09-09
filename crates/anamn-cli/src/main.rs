@@ -457,13 +457,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
             });
         }
         Cmd::ImportMd { paths, facets, tags, dry_run } => {
-            // Facets default like remember (ADR-0003); empty stays empty
+            // Empty facets fall through to the per-memory project default below.
             let (files, mut skipped) =
                 import_md::collect(&paths).map_err(Failure::new)?;
             let any_seen = !files.is_empty() || !skipped.is_empty();
             let mut budget = import_md::MAX_TOTAL_BYTES;
             let mut imported: Vec<String> = Vec::new();
-            let mut conflicts = 0usize;
+            let mut conflict_ids: Vec<String> = Vec::new();
             let mut bytes = 0u64;
             for path in &files {
                 let cand = match import_md::read_candidate(path, &mut budget) {
@@ -486,18 +486,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 } else {
                     facets.clone()
                 };
-                // Stable id per source path: re-imports record conflicts
-                // instead of duplicating.
-                let id = format!(
-                    "import-{}",
-                    cand.path.to_string_lossy().chars().map(|c| {
-                        if c.is_ascii_alphanumeric() {
-                            c
-                        } else {
-                            '-'
-                        }
-                    }).collect::<String>()
-                );
+                // Stable id per source path (hash): re-imports record
+                // conflicts instead of duplicating.
+                let id = import_md::stable_id(&cand.path);
                 match store
                     .remember(NewMemory {
                         id: Some(id),
@@ -513,12 +504,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .map_err(Failure::new)?
                 {
                     WriteResult::Created(mem) => imported.push(mem.id),
-                    WriteResult::Conflict(c) => {
-                        conflicts += 1;
-                        imported.push(c.id);
-                    }
+                    WriteResult::Conflict(c) => conflict_ids.push(c.id),
                 }
             }
+            let conflicts = conflict_ids.len();
             // Exit nonzero only if nothing was imported at all.
             if !dry_run && imported.is_empty() && conflicts == 0 && any_seen {
                 return Err(Failure::new(Error::Invalid(
@@ -532,6 +521,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let report = serde_json::json!({
                 "imported": imported,
                 "conflicts": conflicts,
+                "conflict_ids": conflict_ids,
                 "skipped": skipped,
                 "bytes": bytes,
                 "dry_run": dry_run,

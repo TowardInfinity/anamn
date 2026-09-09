@@ -61,8 +61,9 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
   never silent overwrites.
 - `import-md` ingests `*.md` files (directories walk recursively) as memories
   with provenance `import:<basename>` and stable per-path ids, so re-imports
-  record conflicts instead of duplicating. Symlinks are never followed;
-  dotfiles, non-UTF-8, NUL-containing, empty, and >256 KiB files are skipped
+  record conflicts instead of duplicating. Symlinks are never followed
+  (hardlinks count as regular files, like standard tools); dotfiles,
+  non-UTF-8, NUL-containing, empty, and >256 KiB files are skipped
   with reasons; exit is nonzero only if nothing imported. `--dry-run` writes
   nothing.
 

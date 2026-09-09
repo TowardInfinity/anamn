@@ -27,14 +27,29 @@ pub fn collect(inputs: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<Skipped>), Error
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     for input in inputs {
-        if let Ok(t) = std::fs::symlink_metadata(input) {
-            if t.file_type().is_symlink() {
+        let meta = match std::fs::symlink_metadata(input) {
+            Ok(m) => m,
+            Err(_) => {
                 skipped.push(Skipped {
                     path: input.display().to_string(),
-                    reason: "symlink".to_string(),
+                    reason: "unreadable".to_string(),
                 });
                 continue;
             }
+        };
+        if meta.file_type().is_symlink() {
+            skipped.push(Skipped {
+                path: input.display().to_string(),
+                reason: "symlink".to_string(),
+            });
+            continue;
+        }
+        if !meta.file_type().is_file() && !meta.file_type().is_dir() {
+            skipped.push(Skipped {
+                path: input.display().to_string(),
+                reason: "not-regular-file".to_string(),
+            });
+            continue;
         }
         let root = match input.canonicalize() {
             Ok(r) => r,
@@ -66,11 +81,27 @@ fn walk_dir(root: &Path, dir: &Path, files: &mut Vec<PathBuf>, skipped: &mut Vec
             return;
         }
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => {
+                skipped.push(Skipped {
+                    path: dir.display().to_string(),
+                    reason: "unreadable-entry".to_string(),
+                });
+                continue;
+            }
+        };
         let path = entry.path();
         let ftype = match entry.file_type() {
             Ok(t) => t,
-            Err(_) => continue,
+            Err(_) => {
+                skipped.push(Skipped {
+                    path: path.display().to_string(),
+                    reason: "unreadable".to_string(),
+                });
+                continue;
+            }
         };
         if ftype.is_symlink() {
             skipped.push(Skipped {
@@ -149,6 +180,17 @@ pub fn provenance_name(path: &Path) -> String {
         .collect::<String>()
 }
 
+/// Stable id for a source path (FNV-1a hex). Char-mapping collides
+/// (`b-c.md` vs `b_c.md`); a hash does not.
+pub fn stable_id(path: &Path) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in path.to_string_lossy().as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("import-{h:016x}")
+}
+
 /// Read and validate one file against the remaining budget. Returns the
 /// candidate or the skip reason; deducts accepted bytes from `budget`.
 pub fn read_candidate(path: &Path, budget: &mut u64) -> Result<Candidate, Skipped> {
@@ -157,6 +199,12 @@ pub fn read_candidate(path: &Path, budget: &mut u64) -> Result<Candidate, Skippe
         path: display.clone(),
         reason: reason.to_string(),
     };
+    // Re-check immediately before read: closes the collect/read TOCTOU
+    // symlink swap (fail closed on any doubt).
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() => {}
+        _ => return Err(skip("not-regular-file")),
+    }
     let bytes = std::fs::read(path).map_err(|_| skip("unreadable"))?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(skip(&format!("too-large ({} bytes)", bytes.len())));
