@@ -50,6 +50,143 @@ fn serve(status: u16, body: &'static str) -> String {
     format!("http://{addr}")
 }
 
+/// Stub mailbox routing by path: push ok, pull returns one poison row then
+/// one good row. Serves unlimited sequential connections.
+fn serve_poison_pull(pull_body: String) -> String {
+    use std::sync::Arc;
+    let pull_body = Arc::new(pull_body);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(8) {
+            let Ok(s) = incoming else { continue };
+            let mut s = s;
+            // Read the full request (headers + Content-Length body) so
+            // large push bodies don't RST before we answer.
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let Ok(n) = s.read(&mut buf) else { break };
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req);
+                let done = match text.find("\r\n\r\n") {
+                    Some(h) => {
+                        let len: usize = text
+                            .lines()
+                            .find_map(|l| {
+                                l.strip_prefix("Content-Length:")
+                                    .or_else(|| l.strip_prefix("content-length:"))
+                                    .and_then(|v| v.trim().parse().ok())
+                            })
+                            .unwrap_or(0);
+                        req.len() >= h + 4 + len
+                    }
+                    None => false,
+                };
+                if done || req.len() > 1_048_576 {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&req).into_owned();
+            let body = if req.starts_with("POST") {
+                r#"{"ok":true}"#.to_string()
+            } else {
+                // Honor since= like the real Worker: only rows past it.
+                let path = req.split_whitespace().nth(1).unwrap_or("");
+                let since: i64 = path
+                    .split("since=")
+                    .nth(1)
+                    .unwrap_or("0")
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0);
+                let all: serde_json::Value =
+                    serde_json::from_str(&pull_body).expect("pull json");
+                let events: Vec<serde_json::Value> = all["events"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| e["seq"].as_i64().unwrap_or(0) > since)
+                    .collect();
+                serde_json::json!({"events": events}).to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn poison_row_is_skipped_and_watermark_advances() {
+    use anamn_core::portable::encrypt_blob;
+    use anamn_core::store::SyncEvent;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+
+    let path = tmp_db("poison");
+    let mut store = Store::open(&path, "wp22-key").expect("open");
+    remember(&mut store, "poison survivor local kelp");
+
+    let good = SyncEvent {
+        event_id: "evt-good-1".to_string(),
+        memory_id: "mem-remote-1".to_string(),
+        body: "remote note poison survivor kelp".to_string(),
+        facets: vec![],
+        tags: vec![],
+        provenance: None,
+        valid_from: None,
+        valid_to: None,
+        origin: "device-remote".to_string(),
+        created_at: 1,
+        op: "create".to_string(),
+    };
+    let cipher = encrypt_blob(
+        &serde_json::to_vec(&good).expect("encode"),
+        "mailbox-key-wp22",
+    )
+    .expect("encrypt");
+    let pull = serde_json::json!({
+        "events": [
+            {"seq": 1, "event_id": "evt-poison-1", "device_id": "device-evil",
+             "payload": B64.encode(b"not age ciphertext")},
+            {"seq": 2, "event_id": "evt-good-1", "device_id": "device-remote",
+             "payload": B64.encode(cipher)},
+        ]
+    })
+    .to_string();
+    let url = serve_poison_pull(pull);
+
+    let (pushed, pulled, applied, skipped) =
+        anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
+            .expect("poison must not wedge sync");
+    assert_eq!((pushed, pulled, applied, skipped), (1, 2, 1, 1));
+    assert_eq!(store.pull_seq().expect("seq"), 2);
+    assert!(
+        store
+            .search("poison survivor kelp")
+            .expect("search")
+            .iter()
+            .any(|m| m.id == "mem-remote-1"),
+        "good row behind poison must apply"
+    );
+    // Second run converges instead of re-hitting the poison row.
+    let (pushed2, pulled2, applied2, skipped2) =
+        anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
+            .expect("second run");
+    assert_eq!((pushed2, applied2, skipped2), (0, 0, 0));
+    assert!(pulled2 <= 2);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
 #[test]
 fn dead_url_keeps_outbox() {
     let path = tmp_db("dead");

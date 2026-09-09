@@ -95,8 +95,35 @@ pub fn parse_invite(s: &str) -> Result<Invite, Error> {
     })
 }
 
+/// Probe a mailbox with candidate credentials without changing any state.
+/// Used by `sync accept` so a bad invite cannot destroy working creds.
+pub fn probe_mailbox(url: &str, token: &str) -> Result<(), Error> {
+    if !tls_or_loopback(url) {
+        return Err(Error::Invalid(
+            "sync: refuse HTTP (non-loopback); use https://".to_string(),
+        ));
+    }
+    let resp = ureq::get(&format!("{}/v1/pull", url.trim_end_matches('/')))
+        .set("Authorization", &format!("Bearer {token}"))
+        .query("since", "0")
+        .query("limit", "1")
+        .call()
+        .map_err(map_ureq)?;
+    if resp.status() != 200 {
+        return Err(Error::Invalid(format!(
+            "accept: mailbox probe failed: HTTP {}",
+            resp.status()
+        )));
+    }
+    Ok(())
+}
+
 /// Push encrypted origin events, ack on 2xx, pull and apply since watermark.
-pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Result<(usize, usize, usize), Error> {
+///
+/// Undecryptable pull rows are skipped and counted, never fatal: a poisoned
+/// or old-epoch row must not wedge the tail (the watermark still advances
+/// past it). Returns `(pushed, pulled, applied, skipped)`.
+pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Result<(usize, usize, usize, usize), Error> {
     if !tls_or_loopback(url) {
         return Err(Error::Invalid(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
@@ -150,6 +177,7 @@ pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Re
     let remote = value["events"].as_array().cloned().unwrap_or_default();
     let mut pulled = 0usize;
     let mut applied = 0usize;
+    let mut skipped = 0usize;
     let mut max_seq = since;
     for ev in remote {
         pulled += 1;
@@ -158,13 +186,25 @@ pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Re
                 max_seq = seq;
             }
         }
-        let payload = ev["payload"].as_str().unwrap_or("");
-        let raw = B64
-            .decode(payload)
-            .map_err(|e| Error::Invalid(format!("payload b64: {e}")))?;
-        let plain = decrypt_blob(&raw, key)?;
-        let event: SyncEvent = serde_json::from_slice(&plain)
-            .map_err(|e| Error::Invalid(format!("payload json: {e}")))?;
+        let decoded = ev["payload"]
+            .as_str()
+            .ok_or(())
+            .and_then(|p| B64.decode(p).map_err(|_| ()));
+        let plain: Result<Vec<u8>, ()> = match decoded {
+            Ok(raw) => decrypt_blob(&raw, key).map_err(|_| ()),
+            Err(()) => Err(()),
+        };
+        let event: Result<SyncEvent, ()> = match plain {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| ()),
+            Err(()) => Err(()),
+        };
+        let event = match event {
+            Ok(e) => e,
+            Err(()) => {
+                skipped += 1;
+                continue;
+            }
+        };
         if store.apply_remote_event(&event)? {
             applied += 1;
         }
@@ -172,7 +212,7 @@ pub fn http_sync_now(store: &mut Store, url: &str, token: &str, key: &str) -> Re
     if max_seq > since {
         store.set_pull_seq(max_seq)?;
     }
-    Ok((pushed, pulled, applied))
+    Ok((pushed, pulled, applied, skipped))
 }
 
 fn map_ureq(e: ureq::Error) -> Error {

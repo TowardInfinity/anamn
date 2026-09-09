@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use anamn_core::store::{Error, Store, SyncEvent};
 
 pub mod http;
-pub use http::{format_invite, http_sync_now, is_http_url, mint_secrets, parse_invite, tls_or_loopback, Invite};
+pub use http::{format_invite, http_sync_now, is_http_url, mint_secrets, parse_invite, probe_mailbox, tls_or_loopback, Invite};
 
 /// WP0 smoke helper (kept for compatibility).
 pub fn hello() -> &'static str {

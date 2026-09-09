@@ -590,12 +590,18 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         });
                     }
                     store.set_sync_url(&url).map_err(Failure::new)?;
-                    if let (Ok(token), Ok(key)) = (
-                        std::env::var("ANAMN_MAILBOX_TOKEN"),
-                        std::env::var("ANAMN_MAILBOX_KEY"),
-                    ) {
-                        if !token.is_empty() && !key.is_empty() {
-                            store.set_mailbox_creds(&token, &key).map_err(Failure::new)?;
+                    let token = std::env::var("ANAMN_MAILBOX_TOKEN").ok().filter(|s| !s.is_empty());
+                    let key = std::env::var("ANAMN_MAILBOX_KEY").ok().filter(|s| !s.is_empty());
+                    match (token, key) {
+                        (Some(t), Some(k)) => {
+                            store.set_mailbox_creds(&t, &k).map_err(Failure::new)?;
+                        }
+                        (None, None) => {}
+                        _ => {
+                            return Err(Failure {
+                                code: "invalid".to_string(),
+                                message: "invalid: set both ANAMN_MAILBOX_TOKEN and ANAMN_MAILBOX_KEY, or neither".to_string(),
+                            });
                         }
                     }
                 } else {
@@ -643,19 +649,20 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             message: "invalid: missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
                         }
                     })?;
-                    let (pushed, pulled, applied) =
+                    let (pushed, pulled, applied, skipped) =
                         anamn_sync::http_sync_now(&mut store, &url, &token, &key)
                             .map_err(Failure::new)?;
                     let report = serde_json::json!({
                         "pushed": pushed,
                         "pulled": pulled,
                         "applied": applied,
+                        "skipped": skipped,
                         "mailbox": url,
                     });
                     emit(json, &report, |r| {
                         format!(
-                            "sync now: pushed {} pulled {} applied {} ({})",
-                            r["pushed"], r["pulled"], r["applied"], url
+                            "sync now: pushed {} pulled {} applied {} skipped {} ({})",
+                            r["pushed"], r["pulled"], r["applied"], r["skipped"], url
                         )
                     });
                 } else {
@@ -703,10 +710,28 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     });
                 }
                 let inv = anamn_sync::parse_invite(&invite).map_err(Failure::new)?;
+                // Probe first: a bad invite must not destroy working creds.
+                anamn_sync::probe_mailbox(&inv.url, &inv.token).map_err(|e| Failure {
+                    code: "invalid".to_string(),
+                    message: e.to_string(),
+                })?;
+                // A new URL or key is a new epoch: the old watermark would
+                // silently skip the new mailbox's early rows.
+                let epoch_changed = store.sync_url().map_err(Failure::new)?.as_deref()
+                    != Some(inv.url.as_str())
+                    || store.mailbox_key().map_err(Failure::new)?.as_deref()
+                        != Some(inv.key.as_str());
                 store.set_sync_url(&inv.url).map_err(Failure::new)?;
                 store.set_mailbox_creds(&inv.token, &inv.key).map_err(Failure::new)?;
+                if epoch_changed {
+                    store.set_pull_seq(0).map_err(Failure::new)?;
+                }
                 store.set_sync_enabled(true).map_err(Failure::new)?;
-                let report = serde_json::json!({"enabled": true, "url": inv.url});
+                let report = serde_json::json!({
+                    "enabled": true,
+                    "url": inv.url,
+                    "watermark_reset": epoch_changed,
+                });
                 emit(json, &report, |_| format!("sync accepted {}", inv.url));
             }
             SyncAction::Snapshot { out } => {

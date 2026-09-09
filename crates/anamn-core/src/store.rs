@@ -755,7 +755,14 @@ impl Store {
         }
         let own = device_id_tx(&tx)?;
         if ev.origin == own {
-            // Our own push echoed back from a shared mailbox.
+            // Our own push echoed back from a shared mailbox. Record it so
+            // event-id cursors never re-process it, then skip.
+            let now = now_secs();
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_applied(event_id, applied_at) VALUES (?1, ?2)",
+                rusqlite::params![ev.event_id, now],
+            )?;
+            tx.commit()?;
             return Ok(false);
         }
         let now = now_secs();
