@@ -427,7 +427,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 let text = portable::export_plaintext(&store).map_err(Failure::new)?;
                 match out {
                     Some(path) => {
-                        std::fs::write(&path, text.as_bytes())
+                        anamn_core::fs::write_private_file(&path, text.as_bytes())
                             .map_err(Error::from)
                             .map_err(Failure::new)?;
                         emit(
@@ -447,7 +447,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 match out {
                     Some(path) => {
                         let n = bytes.len();
-                        std::fs::write(&path, &bytes)
+                        anamn_core::fs::write_private_file(&path, &bytes)
                             .map_err(Error::from)
                             .map_err(Failure::new)?;
                         emit(
@@ -878,10 +878,17 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 } else {
                     let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
                     let report = anamn_sync::sync_now(&mut store, &dir).map_err(Failure::new)?;
+                    if report.skipped_over_budget > 0 {
+                        eprintln!(
+                            "anamn: warning: {} mailbox file(s) skipped for exceeding {} bytes",
+                            report.skipped_over_budget,
+                            anamn_sync::MAX_MAILBOX_FILE_BYTES
+                        );
+                    }
                     emit(json, &report, |r| {
                         format!(
-                            "sync now: pushed {} pulled {} applied {} ({})",
-                            r.pushed, r.pulled, r.applied, r.mailbox
+                            "sync now: pushed {} pulled {} applied {} skipped_over_budget {} ({})",
+                            r.pushed, r.pulled, r.applied, r.skipped_over_budget, r.mailbox
                         )
                     });
                 }
@@ -999,23 +1006,39 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     store.set_sync_enabled(true).map_err(Failure::new)?;
                 }
                 // Mailbox tail: stored URL when sync is on, else nothing.
-                let (pulled, applied) = match store.sync_url().map_err(Failure::new)? {
+                let pull = match store.sync_url().map_err(Failure::new)? {
                     Some(url) if store.sync_enabled().map_err(Failure::new)? => {
                         let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
                         anamn_sync::pull_apply(&mut store, &dir).map_err(Failure::new)?
                     }
-                    _ => (0, 0),
+                    _ => anamn_sync::PullReport {
+                        seen: 0,
+                        applied: 0,
+                        skipped_over_budget: 0,
+                    },
                 };
+                if pull.skipped_over_budget > 0 {
+                    eprintln!(
+                        "anamn: warning: {} mailbox file(s) skipped for exceeding {} bytes",
+                        pull.skipped_over_budget,
+                        anamn_sync::MAX_MAILBOX_FILE_BYTES
+                    );
+                }
                 let report = serde_json::json!({
                     "imported": import.imported,
                     "conflicts": import.conflicts,
-                    "pulled": pulled,
-                    "applied": applied,
+                    "pulled": pull.seen,
+                    "applied": pull.applied,
+                    "skipped_over_budget": pull.skipped_over_budget,
                 });
                 emit(json, &report, |_| {
                     format!(
-                        "catch-up: imported {} conflicts {} pulled {} applied {}",
-                        import.imported, import.conflicts, pulled, applied
+                        "catch-up: imported {} conflicts {} pulled {} applied {} skipped_over_budget {}",
+                        import.imported,
+                        import.conflicts,
+                        pull.seen,
+                        pull.applied,
+                        pull.skipped_over_budget
                     )
                 });
             }

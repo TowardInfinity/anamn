@@ -50,12 +50,17 @@ pub fn tls_or_loopback(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
-/// Mint a Bearer token and a payload key (two ULIDs each).
+/// Mint a Bearer token and a payload key: 32 CSPRNG bytes each,
+/// base64url-encoded (43 chars). Previous ULID-doubled mints carried
+/// predictable timestamp halves; strength here is a full 256 bits.
 pub fn mint_secrets() -> (String, String) {
-    (
-        format!("{}{}", ulid::Ulid::new(), ulid::Ulid::new()),
-        format!("{}{}", ulid::Ulid::new(), ulid::Ulid::new()),
-    )
+    (mint_token(), mint_token())
+}
+
+fn mint_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("mint secrets needs OS randomness");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 /// Format an ADR-0002 invite.

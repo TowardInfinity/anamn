@@ -107,6 +107,7 @@ version = "0.1.0"
 dependencies = [
  "anamn-core",
  "base64 0.21.7",
+ "getrandom 0.2.17",
  "serde",
  "serde_json",
  "ulid",

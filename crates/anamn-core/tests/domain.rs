@@ -327,3 +327,17 @@ fn corrupt_pull_seq_fails_instead_of_rewinding() {
     drop(store);
     cleanup(&path);
 }
+
+/// A fresh database file must be owner-only from creation: no
+/// world-readable window before the first write.
+#[cfg(unix)]
+#[test]
+fn open_precreates_owner_only_db() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = tmp_path("mode0600");
+    let store = Store::open(&path, "wp1-key-mode").expect("open");
+    let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "db file must be owner-only");
+    drop(store);
+    cleanup(&path);
+}
