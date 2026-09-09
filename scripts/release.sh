@@ -17,12 +17,12 @@
 #                          binaries line in this checkout
 #
 # Canonical flow (machines in parentheses):
-  1. each OS: release.sh build -> upload asset to draft (os boxes)
-  2. release.sh sums TAG > anamn-sha256sums.txt (any box)
-  3. sign-release.sh [--yes] anamn-sha256sums.txt (key machine)
-  4. release.sh upload TAG sums+.sig install.sh; release.sh publish TAG
-     (publish refuses unless all six assets are attached)
-  5. release.sh formula ...; release.sh installer TAG (then PRs)
+#   1. each OS: release.sh build -> upload asset to draft (os boxes)
+#   2. release.sh sums TAG > anamn-sha256sums.txt (any box)
+#   3. sign-release.sh [--yes] anamn-sha256sums.txt (key machine)
+#   4. release.sh upload TAG sums+.sig install.sh; release.sh publish TAG
+#      (publish refuses unless all six assets are attached)
+#   5. release.sh formula ...; release.sh installer TAG (then PRs)
 set -eu
 
 REPO="TowardInfinity/dots-releases"
