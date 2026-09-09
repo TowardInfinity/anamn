@@ -49,8 +49,7 @@ anamn.exe --version
 ```
 
 Cargo (any OS with a Rust toolchain; builds SQLCipher from source, so
-first install takes minutes and needs a C compiler). Available once
-v0.2.0 is published to crates.io:
+first install takes minutes and needs a C compiler):
 
 ```sh
 cargo install anamn
