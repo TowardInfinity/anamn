@@ -17,3 +17,6 @@
 *.pem
 *.key
 .env
+
+# Wrangler local state (deploy output, never commit)
+.wrangler/
