@@ -41,7 +41,7 @@ anamn sync invite [--json]
 anamn sync accept <invite> [--json]
 anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
-```
+anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
   existing id never overwrites: it records a conflict and prints how to
@@ -115,8 +115,18 @@ anamn sync catch-up --from PATH [--mailbox URL] [--json]
   shadow it). Resolution order everywhere: env, then OS keystore.
 - `key status` reports key sources only (`env_present`, `os_present`,
   `os_error`, `source` — `env`, `os-keystore`, `os-error`, or `missing`);
-  never values. `--no-default-features` builds env-only (no OS store).
 - `doctor` reports the resolved key source (`env` or `os-keystore`).
+- `update` self-updates from signed mirror artifacts (same trust root
+  and asset names as install.sh): `--check` only reports
+  (`current`, `latest`, `update_available`); applying needs `--yes`.
+  Verifies the Ed25519 sums signature plus the asset checksum, extracts
+  one member, smoke-tests `new --version`, then replaces the running
+  binary (Homebrew Cellar installs refuse — use `brew upgrade anamn`).
+  `--version TAG` pins a mirror tag (older-or-equal pins error out),
+  `--dir DIR` installs there instead of self-replacing. Never touches
+  the store. Env: `ANAMN_SOURCE_REPO`,
+  `ANAMN_RELEASE_BASE`, `ANAMN_API_BASE` (stub override), `ANAMN_SUMS_FILE`,
+  `GH_TOKEN`/`GITHUB_TOKEN`.
 Not yet implemented: `device`.
 
 ## JSON envelope (v1)
