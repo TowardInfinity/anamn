@@ -59,14 +59,7 @@ pub fn run_update(opts: &UpdateOptions) -> Result<UpdateReport, Error> {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let repo = std::env::var("ANAMN_SOURCE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string());
 
-    // Homebrew owns Cellar binaries; replacing one corrupts the cellar.
     let target = install_target(opts)?;
-    if opts.dir.is_none() && is_brew_managed(&target) {
-        return Err(Error::Invalid(
-            "update: this anamn is managed by Homebrew; run `brew upgrade anamn` instead"
-                .to_string(),
-        ));
-    }
 
     let tag = match &opts.version {
         Some(t) => t.clone(),
@@ -93,7 +86,23 @@ pub fn run_update(opts: &UpdateOptions) -> Result<UpdateReport, Error> {
         path: None,
     };
     if !available || opts.check {
+        // An explicit pin that resolves to nothing new is a user error,
+        // not a quiet no-op. (Check mode still just reports.)
+        if opts.version.is_some() && !opts.check {
+            return Err(Error::Invalid(format!(
+                "update: {} is not newer than current {}",
+                tag, current
+            )));
+        }
         return Ok(report);
+    }
+    // Homebrew owns Cellar binaries; replacing one corrupts the cellar.
+    // Checked after --check so brew installs can still probe availability.
+    if opts.dir.is_none() && is_brew_managed(&target) {
+        return Err(Error::Invalid(
+            "update: this anamn is managed by Homebrew; run `brew upgrade anamn` instead"
+                .to_string(),
+        ));
     }
     if !opts.yes {
         return Err(Error::Invalid(
@@ -239,6 +248,9 @@ fn get_json(url: &str) -> Result<serde_json::Value, Error> {
     resp.into_json()
         .map_err(|e| Error::Invalid(format!("update: bad json from {url}: {e}")))
 }
+/// Hard cap on a single downloaded file: a hostile mirror must not
+/// OOM us before signature verification runs.
+const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 fn download(url: &str) -> Result<Vec<u8>, Error> {
     use std::io::Read as _;
@@ -251,23 +263,29 @@ fn download(url: &str) -> Result<Vec<u8>, Error> {
     .map_err(|e| Error::Invalid(format!("update: download {url}: {e}")))?;
     let mut bytes = Vec::new();
     resp.into_reader()
+        .take(MAX_DOWNLOAD_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| Error::Invalid(format!("update: read {url}: {e}")))?;
+    if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
+        return Err(Error::Invalid(format!(
+            "update: {url} exceeds {MAX_DOWNLOAD_BYTES} bytes"
+        )));
+    }
     Ok(bytes)
 }
 
-/// Parse `anamn-v0.2.0-1` (mirror tag) to `(0, 2, 0)`.
+/// Parse `anamn-v0.2.0-1` (mirror tag) to `(0, 2, 0)`. Only a numeric
+/// `-N` mirror suffix is stripped: `anamn-v1.2.3-rc1` is not a release
+/// and must not parse (explicit pins of it error instead of
+/// installing a prerelease under a release version).
 fn tag_version(tag: &str) -> Option<(u64, u64, u64)> {
     let rest = tag.strip_prefix("anamn-v")?;
-    // Mirror suffix is `-N`; a version never contains `-`, so strip one
-    // trailing component only when the head still looks dotted.
     let dotted = match rest.rsplit_once('-') {
-        Some((v, _)) if v.contains('.') => v,
+        Some((v, sfx)) if v.contains('.') && sfx.chars().all(|c| c.is_ascii_digit()) => v,
         _ => rest,
     };
     parse_triplet(dotted)
 }
-
 fn parse_triplet(s: &str) -> Option<(u64, u64, u64)> {
     let mut it = s.split('.');
     let (a, b, c) = (it.next()?, it.next()?, it.next()?);
@@ -518,6 +536,7 @@ fn install_binary(staged: &Path, target: &Path) -> Result<PathBuf, Error> {
             let _ = std::fs::rename(&old, target);
             return Err(Error::from(e));
         }
+        let _ = std::fs::remove_file(&old);
         return Ok(target.to_path_buf());
     }
     #[cfg(not(windows))]
@@ -542,11 +561,11 @@ mod tests {
         assert_eq!(tag_version("anamn-v0.2.0-1"), Some((0, 2, 0)));
         assert_eq!(tag_version("anamn-v1.10.3-12"), Some((1, 10, 3)));
         assert_eq!(tag_version("anamn-v0.1.0"), Some((0, 1, 0)));
+        assert_eq!(tag_version("anamn-v1.2.3-rc1"), None);
         assert_eq!(tag_version("v0.2.0"), None);
         assert_eq!(tag_version("anamn-v0.2-1"), None);
         assert_eq!(tag_version("anamn-v0.2.x-1"), None);
     }
-
     #[test]
     fn triplets_order_numerically() {
         assert!(parse_triplet("0.10.0") > parse_triplet("0.9.9"));

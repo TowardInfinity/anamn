@@ -122,9 +122,11 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   Verifies the Ed25519 sums signature plus the asset checksum, extracts
   one member, smoke-tests `new --version`, then replaces the running
   binary (Homebrew Cellar installs refuse — use `brew upgrade anamn`).
-  `--version TAG` pins a mirror tag, `--dir DIR` installs there instead
-  of self-replacing. Never touches the store. Env: `ANAMN_SOURCE_REPO`,
-  `ANAMN_RELEASE_BASE`, `GH_TOKEN`/`GITHUB_TOKEN`.
+  `--version TAG` pins a mirror tag (older-or-equal pins error out),
+  `--dir DIR` installs there instead of self-replacing. Never touches
+  the store. Env: `ANAMN_SOURCE_REPO`,
+  `ANAMN_RELEASE_BASE`, `ANAMN_API_BASE` (stub override), `ANAMN_SUMS_FILE`,
+  `GH_TOKEN`/`GITHUB_TOKEN`.
 Not yet implemented: `device`.
 
 ## JSON envelope (v1)

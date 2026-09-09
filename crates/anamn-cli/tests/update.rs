@@ -53,6 +53,8 @@ fn run(api_base: &str, args: &[&str]) -> Child {
         .env("ANAMN_SOURCE_REPO", "test/repo")
         .env("ANAMN_API_BASE", api_base)
         .env_remove("ANAMN_TEST_KEY")
+        .env_remove("ANAMN_RELEASE_BASE")
+        .env_remove("ANAMN_SUMS_FILE")
         .output()
         .expect("run anamn");
     Child {
@@ -211,6 +213,18 @@ fn check_reports_current_when_releases_match() {
     let r = run(&st.base, &["update", "--check"]);
     assert_eq!(r.code, 0, "check: {}", r.stderr);
     assert!(r.stdout.contains("already current"), "got: {}", r.stdout);
+    let _ = std::fs::remove_dir_all(&st.dir);
+}
+
+#[test]
+fn explicit_old_pin_errors_instead_of_noop() {
+    let st = stub("anamn-v0.1.0-0", false);
+    let r = run(
+        &st.base,
+        &["update", "--version", "anamn-v0.1.0-0", "--json"],
+    );
+    assert_ne!(r.code, 0, "old pin must error");
+    assert!(r.stdout.contains("not newer"), "got: {}", r.stdout);
     let _ = std::fs::remove_dir_all(&st.dir);
 }
 
