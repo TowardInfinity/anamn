@@ -48,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `anamn update` self-updates from signed mirror artifacts (Ed25519 +
   checksum, Homebrew/cargo installs deferred to their updater).
 - Install methods: brew, script (`~/.local/bin`), cargo (`cargo install anamn`);
-  `doctor` reports `install_method`.
+  `doctor` reports `install_method`. Published to crates.io as
+  `anamn`/`anamn-core`/`anamn-sync` 0.2.0.
 
 ### Changed
 
