@@ -1,0 +1,277 @@
+//! L1 `--with-llm` against loopback stub servers (no internet, no keys).
+//!
+//! Stubs speak the two auto-discovery dialects (Apple `/health` +
+//! Ollama `/api/tags`) and a canned `/v1/chat/completions`. Each
+//! command gets env explicitly (parallel-safe); ports are ephemeral.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
+}
+
+fn tmp_db(tag: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    std::env::temp_dir().join(format!(
+        "anamn-judge-cli-{}-{}-{}.db",
+        std::process::id(),
+        n,
+        tag
+    ))
+}
+
+struct Child {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn run(db: &std::path::Path, args: &[&str], extra: &[(&str, &str)]) -> Child {
+    let mut cmd = Command::new(bin());
+    cmd.args(args)
+        .env("ANAMN_DB", db)
+        .env("ANAMN_TEST_KEY", "wp-judge-key")
+        .env_remove("ANAMN_HARNESS")
+        .env_remove("ANAMN_SESSION")
+        .env_remove("ANAMN_MAINTAIN_MODEL")
+        .env_remove("ANAMN_APPLE_FM_BASE_URL")
+        .env_remove("ANAMN_OLLAMA_BASE_URL");
+    for (k, v) in extra {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("run anamn");
+    Child {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+    }
+}
+
+fn data(stdout: &str) -> serde_json::Value {
+    let env: serde_json::Value = serde_json::from_str(stdout).expect("envelope");
+    assert_eq!(env["ok"], true);
+    env["data"].clone()
+}
+
+fn cleanup(db: &std::path::Path) {
+    let _ = std::fs::remove_file(db);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut os = db.as_os_str().to_owned();
+        os.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(os));
+    }
+}
+
+/// Serve fixed routes (path → body) on loopback; returns base URL.
+/// Unknown paths 404. Enough connections for probe + verdicts.
+fn serve(routes: HashMap<String, String>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(16) {
+            let mut s = match incoming {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&req);
+            let path = text
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/")
+                .to_string();
+            let (code, body) = match routes.get(&path) {
+                Some(b) => ("200 OK".to_string(), b.clone()),
+                None => ("404 Not Found".to_string(), String::new()),
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 {code}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn chat_body(verdict_json: &str) -> String {
+    serde_json::json!({
+        "choices": [{"message": {"content": verdict_json}}]
+    })
+    .to_string()
+}
+
+fn seed_dup_pair(db: &std::path::Path) {
+    for _ in 0..2 {
+        let r = run(
+            db,
+            &[
+                "remember",
+                "--text",
+                "duplicate wisteria ledger entry",
+                "--json",
+            ],
+            &[],
+        );
+        assert_eq!(r.code, 0, "seed: {}", r.stderr);
+    }
+}
+
+#[test]
+fn responses_protocol_verdict_flows() {
+    // opencode-zen + muse-spark resolves to the Responses protocol:
+    // the verdict must travel /responses, not /v1/chat/completions.
+    let db = tmp_db("responses");
+    seed_dup_pair(&db);
+    let verdict = r#"{"duplicate": true, "reason": "same ledger fact"}"#;
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/responses".to_string(),
+        serde_json::json!({"output_text": verdict}).to_string(),
+    );
+    let base = serve(routes);
+    let r = run(
+        &db,
+        &[
+            "maintain",
+            "--with-llm",
+            "--provider",
+            "opencode-zen",
+            "--model",
+            "muse-spark-stub",
+            "--json",
+        ],
+        &[
+            ("OPENCODE_API_KEY", "test-dummy"),
+            ("ANAMN_EXTRACT_BASE_URL", &base),
+        ],
+    );
+    assert_eq!(r.code, 0, "judge: {}", r.stderr);
+    let d = data(&r.stdout);
+    assert_eq!(d["verdicts"][0]["duplicate"], true);
+    cleanup(&db);
+}
+
+#[test]
+fn apple_discovery_confirms_duplicate() {
+    let db = tmp_db("apple");
+    seed_dup_pair(&db);
+    let verdict = r#"{"duplicate": true, "reason": "same ledger fact"}"#;
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/health".to_string(),
+        r#"{"status": "ok", "models": ["test-fm"]}"#.to_string(),
+    );
+    routes.insert("/v1/chat/completions".to_string(), chat_body(verdict));
+    let base = serve(routes);
+    let r = run(
+        &db,
+        &["maintain", "--with-llm", "--json"],
+        &[("ANAMN_APPLE_FM_BASE_URL", &format!("{base}/v1"))],
+    );
+    assert_eq!(r.code, 0, "judge: {}", r.stderr);
+    let d = data(&r.stdout);
+    assert_eq!(d["dry_run"], true);
+    let verdicts = d["verdicts"].as_array().expect("verdicts").clone();
+    assert_eq!(verdicts.len(), 1);
+    assert_eq!(verdicts[0]["duplicate"], true);
+    // Dry run wrote nothing: both still live.
+    let r = run(&db, &["search", "--json", "duplicate"], &[]);
+    assert_eq!(data(&r.stdout).as_array().expect("hits").len(), 2);
+    cleanup(&db);
+}
+
+#[test]
+fn ollama_rejection_skips_apply() {
+    let db = tmp_db("ollama");
+    seed_dup_pair(&db);
+    let verdict = r#"{"duplicate": false, "reason": "different ledger periods"}"#;
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/tags".to_string(),
+        r#"{"models": [{"name": "test-ollama"}]}"#.to_string(),
+    );
+    routes.insert("/v1/chat/completions".to_string(), chat_body(verdict));
+    let base = serve(routes);
+    let r = run(
+        &db,
+        &["maintain", "--apply", "--with-llm", "--json"],
+        &[
+            ("ANAMN_APPLE_FM_BASE_URL", "http://127.0.0.1:1/v1"),
+            ("ANAMN_OLLAMA_BASE_URL", &base),
+        ],
+    );
+    assert_eq!(r.code, 0, "judge: {}", r.stderr);
+    let d = data(&r.stdout);
+    assert_eq!(d["verdicts"][0]["duplicate"], false);
+    assert_eq!(d["rejected"].as_array().expect("rejected").len(), 1);
+    assert_eq!(d["applied"].as_array().expect("applied").len(), 0);
+    let r = run(&db, &["search", "--json", "duplicate"], &[]);
+    assert_eq!(data(&r.stdout).as_array().expect("hits").len(), 2);
+    cleanup(&db);
+}
+
+#[test]
+fn garbage_verdict_fails_closed_with_store_untouched() {
+    let db = tmp_db("garbage");
+    seed_dup_pair(&db);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/tags".to_string(),
+        r#"{"models": [{"name": "test-ollama"}]}"#.to_string(),
+    );
+    routes.insert(
+        "/v1/chat/completions".to_string(),
+        chat_body("not json at all"),
+    );
+    let base = serve(routes);
+    let r = run(
+        &db,
+        &["maintain", "--apply", "--with-llm", "--json"],
+        &[
+            ("ANAMN_APPLE_FM_BASE_URL", "http://127.0.0.1:1/v1"),
+            ("ANAMN_OLLAMA_BASE_URL", &base),
+        ],
+    );
+    assert_ne!(r.code, 0, "garbage verdict must fail");
+    assert!(r.stdout.contains("judge"), "got: {}", r.stdout);
+    let r = run(&db, &["search", "--json", "duplicate"], &[]);
+    assert_eq!(data(&r.stdout).as_array().expect("hits").len(), 2);
+    cleanup(&db);
+}
+
+#[test]
+fn no_provider_errors_with_setup_guidance() {
+    let db = tmp_db("noprovider");
+    seed_dup_pair(&db);
+    let r = run(
+        &db,
+        &["maintain", "--with-llm", "--json"],
+        &[
+            ("ANAMN_APPLE_FM_BASE_URL", "http://127.0.0.1:1/v1"),
+            ("ANAMN_OLLAMA_BASE_URL", "http://127.0.0.1:1"),
+        ],
+    );
+    assert_ne!(r.code, 0, "must fail with no server");
+    assert!(r.stdout.contains("no local provider"), "got: {}", r.stdout);
+    cleanup(&db);
+}

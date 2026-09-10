@@ -209,8 +209,8 @@ fn preset(provider: &str) -> Result<Preset, Error> {
         },
         other => {
             return Err(Error::Invalid(format!(
-            "extract: unknown provider {other} (opencode-zen|openrouter|ollama|openai-compatible)"
-        )))
+                "extract: unknown provider {other} (opencode-zen|openrouter|ollama|openai-compatible; apple-fm is judge-only: maintain --with-llm --provider apple-fm)"
+            )))
         }
     })
 }

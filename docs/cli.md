@@ -33,7 +33,7 @@ anamn key set [--json]
 anamn key status [--json]
 anamn promote <id> [--drop] [--json]
 anamn review [--older-than DAYS] [--drop ID] [--json]
-anamn maintain [--older-than DAYS] [--apply] [--json]
+anamn maintain [--older-than DAYS] [--apply] [--with-llm] [--provider P] [--model M] [--json]
 anamn sync status [--json]
 anamn sync on <file://.../mailbox|https://...> [--json]
 anamn sync off [--json]
@@ -63,6 +63,16 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   Dry-run prints by default; `--apply` tombstones (nudges stay
   surface-only: resolve explicitly). Drops are local-only tombstones,
   like review.
+- `maintain --with-llm` asks a model for verdicts on duplicate pairs
+  only (true duplicate or not). Provider ladder, zero setup: Apple
+  `fm serve` when running, else Ollama, else an error telling you how
+  to start one; explicit `--provider` (apple-fm, ollama, opencode-zen,
+  openrouter, openai-compatible) always wins. Cloud presets send
+  candidate text off-device — opt in per run, never a default.
+  Rejected pairs skip `--apply`; model failures abort with zero writes.
+  `--model` (or `ANAMN_MAINTAIN_MODEL`) pins the model, else the first
+  discovered local model is used. Probe URLs overridable for tests and
+  nonstandard ports: `ANAMN_APPLE_FM_BASE_URL`, `ANAMN_OLLAMA_BASE_URL`.
 - `resolve --prefer <conflict-id>` promotes the attempt to a new version;
   `--prefer <memory-id>` keeps the current version and dismisses it.
 - `supersede` appends a new version carrying facets/tags over; the old row
