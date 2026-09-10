@@ -146,3 +146,59 @@ fn push_refuses_over_budget_event_loudly() {
     drop(a);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// C1 sync-half: link/unlink edge events converge across a mailbox.
+/// A links two memories; after push + pull B holds the edge. A unlinks;
+/// after push + pull the edge is gone on B. Neither side re-uploads.
+#[test]
+fn link_edges_converge_then_unlink() {
+    use anamn_core::store::LinkRelation;
+
+    let base = tmp_base();
+    std::fs::create_dir_all(&base).expect("temp dir");
+    let mailbox = base.join("mailbox");
+    let mut a = Store::open(&base.join("a.db"), KEY).expect("open A");
+    let mut b = Store::open(&base.join("b.db"), KEY).expect("open B");
+
+    let x = match a
+        .remember(NewMemory {
+            body: format!("xray edge-{}", base.display()),
+            ..Default::default()
+        })
+        .expect("remember x")
+    {
+        anamn_core::store::WriteResult::Created(m) => m.id,
+        anamn_core::store::WriteResult::Conflict(_) => panic!("conflict"),
+    };
+    let y = match a
+        .remember(NewMemory {
+            body: format!("yankee edge-{}", base.display()),
+            ..Default::default()
+        })
+        .expect("remember y")
+    {
+        anamn_core::store::WriteResult::Created(m) => m.id,
+        anamn_core::store::WriteResult::Conflict(_) => panic!("conflict"),
+    };
+    a.link(&x, &y, LinkRelation::Follows).expect("link on A");
+    // Two creates + one link event.
+    assert_eq!(anamn_sync::push(&mut a, &mailbox).expect("push A"), 3);
+    let rep = anamn_sync::pull_apply(&mut b, &mailbox).expect("pull B");
+    assert_eq!(rep.applied, 3, "creates plus edge apply");
+    assert_eq!(b.neighbors(&x).expect("edge on B").len(), 1);
+
+    // Replicas never re-upload edges either.
+    assert!(b.outbox_pending().expect("outbox B").is_empty());
+    assert_eq!(anamn_sync::push(&mut b, &mailbox).expect("push B"), 0);
+
+    // Unlink converges the same way.
+    a.unlink(&x, &y, None).expect("unlink on A");
+    assert_eq!(anamn_sync::push(&mut a, &mailbox).expect("push A2"), 1);
+    let rep = anamn_sync::pull_apply(&mut b, &mailbox).expect("pull B2");
+    assert_eq!(rep.applied, 1, "unlink applies");
+    assert!(b.neighbors(&x).expect("edge gone on B").is_empty());
+
+    drop(a);
+    drop(b);
+    let _ = std::fs::remove_dir_all(&base);
+}

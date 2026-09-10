@@ -66,6 +66,11 @@ removed disk is unrecoverable by design.
 - Batch: 20 events / 128 KiB default, hard cap **48** / 256 KiB.
 - Outbox rows are dropped only after a 2xx push (`ack_outbox`).
 - Cross-device `supersede` is an op, not a conflict.
+- `link`/`unlink` are ops too: edges converge idempotently per
+  (pair, relation). An edge whose endpoints are missing or tombstoned
+  here skips (file transports retry it next pull; HTTP advances past
+  it — snapshot catch-up is the repair). Unknown ops skip as poison,
+  so old binaries ignore edge events instead of misapplying them.
 
 ## Worker
 

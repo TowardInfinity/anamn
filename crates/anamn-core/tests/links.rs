@@ -48,7 +48,7 @@ fn link_needs_both_ids_and_rejects_self() {
         "alpha wisteria",
     );
     drop(store);
-    let store = Store::open(&path, "links-key-1").expect("open2");
+    let mut store = Store::open(&path, "links-key-1").expect("open2");
     assert!(store.link(&a, "no-such-id", LinkRelation::Relates).is_err());
     assert!(store.link("no-such-id", &a, LinkRelation::Relates).is_err());
     assert!(store.link(&a, &a, LinkRelation::Relates).is_err());
@@ -174,4 +174,216 @@ fn linked_boost_adds_constant_to_endpoints_only() {
     assert_eq!(c1, 0.0, "anchor C packs via expansion with zero score");
     drop(store);
     cleanup(&path);
+}
+
+fn edge_event(store: &Store, op: &str) -> anamn_core::store::SyncEvent {
+    store
+        .outbox_pending()
+        .expect("outbox")
+        .into_iter()
+        .find(|e| e.op == op)
+        .expect("edge event")
+}
+
+fn two_stores(tag: &str) -> (Store, Store, std::path::PathBuf, std::path::PathBuf) {
+    let pa = tmp_path(&format!("{tag}-a"));
+    let pb = tmp_path(&format!("{tag}-b"));
+    let a = Store::open(&pa, "edge-key").expect("open A");
+    let b = Store::open(&pb, "edge-key").expect("open B");
+    assert_ne!(a.device_id().expect("id A"), b.device_id().expect("id B"));
+    (a, b, pa, pb)
+}
+
+fn cleanup_pair(pa: &std::path::Path, pb: &std::path::Path) {
+    cleanup(pa);
+    cleanup(pb);
+}
+
+#[test]
+fn link_queues_edge_event_with_empty_body() {
+    let path = tmp_path("edge-outbox");
+    let mut store = Store::open(&path, "edge-key-1").expect("open");
+    let a = remember(&mut store, "alpha edge wisteria");
+    let b = remember(&mut store, "beta edge wisteria");
+    // Two creates queued; linking appends exactly one link event.
+    store.link(&a, &b, LinkRelation::Follows).expect("link");
+    let pending = store.outbox_pending().expect("outbox");
+    assert_eq!(pending.len(), 3);
+    let ev = pending.last().expect("link event");
+    assert_eq!(ev.op, "link");
+    assert_eq!(ev.memory_id, a);
+    assert_eq!(ev.link_to.as_deref(), Some(b.as_str()));
+    assert_eq!(ev.link_relation.as_deref(), Some("follows"));
+    // Empty body by construction: old readers skip it as poison
+    // instead of misapplying a memory conflict.
+    assert_eq!(ev.body, "");
+    // Relink is idempotent locally but still broadcasts (replicas may
+    // have seen an unlink since).
+    store.link(&a, &b, LinkRelation::Follows).expect("relink");
+    assert_eq!(store.outbox_pending().expect("outbox2").len(), 4);
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn unlink_queues_only_when_it_removed_something() {
+    let path = tmp_path("unlink-outbox");
+    let mut store = Store::open(&path, "edge-key-2").expect("open");
+    let a = remember(&mut store, "alpha unlink wisteria");
+    let b = remember(&mut store, "beta unlink wisteria");
+    // Unlink of nothing: no event (nothing to converge anywhere).
+    assert_eq!(store.unlink(&a, &b, None).expect("noop"), 0);
+    assert_eq!(store.outbox_pending().expect("outbox").len(), 2);
+    store.link(&a, &b, LinkRelation::Relates).expect("link");
+    assert_eq!(store.unlink(&a, &b, None).expect("un"), 1);
+    let pending = store.outbox_pending().expect("outbox2");
+    assert_eq!(pending.len(), 4);
+    let ev = pending.last().expect("unlink event");
+    assert_eq!(ev.op, "unlink");
+    assert_eq!(ev.memory_id, a);
+    assert_eq!(ev.link_to.as_deref(), Some(b.as_str()));
+    // None relation broadcasts all-relations, mirroring local delete.
+    assert_eq!(ev.link_relation, None);
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn edge_converges_and_reapplies_idempotently() {
+    let (mut a, mut b, pa, pb) = two_stores("conv");
+    let x = remember(&mut a, "xray converge wisteria");
+    let y = remember(&mut a, "yankee converge wisteria");
+    a.link(&x, &y, LinkRelation::Relates).expect("link");
+    let link = edge_event(&a, "link");
+    // Unknown endpoint on B: skip, unrecorded, no error.
+    assert!(!b.apply_remote_event(&link).expect("skip"));
+    // Feed the creates first (outbox is seq-ordered: creates precede).
+    for ev in a.outbox_pending().expect("outbox") {
+        if ev.op == "create" {
+            assert!(b.apply_remote_event(&ev).expect("create"));
+        }
+    }
+    // Same edge event now applies (file transports re-read it).
+    assert!(b.apply_remote_event(&link).expect("apply"));
+    assert_eq!(b.neighbors(&x).expect("nb").len(), 1);
+    // Duplicate delivery and duplicate event id: no-op, no second row.
+    assert!(!b.apply_remote_event(&link).expect("dup"));
+    assert_eq!(b.neighbors(&x).expect("nb2").len(), 1);
+    assert!(
+        b.outbox_pending().expect("outbox B").is_empty(),
+        "no re-upload"
+    );
+    drop(a);
+    drop(b);
+    cleanup_pair(&pa, &pb);
+}
+
+#[test]
+fn unlink_event_converges_both_orders() {
+    for link_first in [true, false] {
+        let (mut a, mut b, pa, pb) = two_stores(if link_first { "order-lf" } else { "order-ul" });
+        let x = remember(&mut a, "xray order wisteria");
+        let y = remember(&mut a, "yankee order wisteria");
+        a.link(&x, &y, LinkRelation::Follows).expect("link");
+        a.unlink(&x, &y, None).expect("unlink");
+        let pending = a.outbox_pending().expect("outbox");
+        let link = pending
+            .iter()
+            .find(|e| e.op == "link")
+            .expect("link")
+            .clone();
+        let unlink = pending
+            .iter()
+            .find(|e| e.op == "unlink")
+            .expect("un")
+            .clone();
+        // Creates first so endpoints exist on B.
+        for ev in &pending {
+            if ev.op == "create" {
+                b.apply_remote_event(ev).expect("create");
+            }
+        }
+        if link_first {
+            assert!(b.apply_remote_event(&link).expect("link"));
+            assert!(b.apply_remote_event(&unlink).expect("unlink"));
+            assert!(b.neighbors(&x).expect("nb").is_empty(), "deleted wins");
+        } else {
+            // Unlink of nothing converges (no-op true? no: zero rows).
+            assert!(!b.apply_remote_event(&unlink).expect("unlink"));
+            assert!(b.apply_remote_event(&link).expect("link"));
+            assert_eq!(b.neighbors(&x).expect("nb").len(), 1, "later link wins");
+        }
+        drop(a);
+        drop(b);
+        cleanup_pair(&pa, &pb);
+    }
+}
+
+#[test]
+fn edge_apply_rejects_garbage_as_poison() {
+    let (mut a, mut b, pa, pb) = two_stores("garbage");
+    let x = remember(&mut a, "xray garbage wisteria");
+    let y = remember(&mut a, "yankee garbage wisteria");
+    a.link(&x, &y, LinkRelation::Relates).expect("link");
+    let base = edge_event(&a, "link");
+    let mut bad_op = base.clone();
+    bad_op.op = "frob".to_string();
+    assert!(b.apply_remote_event(&bad_op).is_err(), "unknown op");
+    let mut self_link = base.clone();
+    self_link.link_to = Some(self_link.memory_id.clone());
+    assert!(b.apply_remote_event(&self_link).is_err(), "self link");
+    let mut bad_rel = base.clone();
+    bad_rel.link_relation = Some("bogus".to_string());
+    assert!(b.apply_remote_event(&bad_rel).is_err(), "bad relation");
+    let mut no_target = base.clone();
+    no_target.link_to = None;
+    assert!(b.apply_remote_event(&no_target).is_err(), "missing link_to");
+    let mut no_rel = base.clone();
+    no_rel.link_relation = None;
+    assert!(
+        b.apply_remote_event(&no_rel).is_err(),
+        "link needs relation"
+    );
+    // Tombstoned endpoint: skip, never resurrect edges to dead ids.
+    for ev in a.outbox_pending().expect("outbox") {
+        if ev.op == "create" {
+            b.apply_remote_event(&ev).expect("create");
+        }
+    }
+    b.tombstone(&y).expect("drop y on B");
+    assert!(!b.apply_remote_event(&base).expect("dead skip"));
+    assert!(b.neighbors(&x).expect("nb").is_empty());
+    drop(a);
+    drop(b);
+    cleanup_pair(&pa, &pb);
+}
+
+#[test]
+fn conflicting_relations_coexist_across_devices() {
+    let (mut a, mut b, pa, pb) = two_stores("relconf");
+    let x = remember(&mut a, "xray relconf wisteria");
+    let y = remember(&mut a, "yankee relconf wisteria");
+    a.link(&x, &y, LinkRelation::Follows).expect("link");
+    let link = edge_event(&a, "link");
+    for ev in a.outbox_pending().expect("outbox") {
+        if ev.op == "create" {
+            b.apply_remote_event(&ev).expect("create");
+        }
+    }
+    b.apply_remote_event(&link).expect("follows");
+    // B adds a different relation on the same pair: both rows coexist.
+    b.link(&x, &y, LinkRelation::Relates).expect("relates");
+    assert_eq!(b.neighbors(&x).expect("nb").len(), 2);
+    // Scoped remote unlink removes one, keeps the other.
+    let mut scoped = link.clone();
+    scoped.op = "unlink".to_string();
+    scoped.event_id = format!("{}-un", link.event_id);
+    scoped.origin = a.device_id().expect("id A");
+    assert!(b.apply_remote_event(&scoped).expect("scoped unlink"));
+    let nb = b.neighbors(&x).expect("nb2");
+    assert_eq!(nb.len(), 1);
+    assert_eq!(nb[0].relation, LinkRelation::Relates);
+    drop(a);
+    drop(b);
+    cleanup_pair(&pa, &pb);
 }

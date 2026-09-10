@@ -90,7 +90,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   (default), `duplicates` (explicit pair: `maintain` proposes it even
   below the similarity threshold; bad `--as` values are a hard error).
   Idempotent. `unlink` removes one relation (`--as`) or all; removing
-  nothing still exits 0 with `removed: 0`. `get --linked` wraps the
+  nothing still exits 0 with `removed: 0`. Both queue sync events, so
+  edges converge across devices (see `docs/sync-selfhost.md`).
+  `get --linked` wraps the
   envelope as `{"memory":..., "linked":[...]}`; `history` always
   includes `linked` neighbors (id, relation, in/out direction).
 - `search` returns live versions partitioned by trust tier (user, agent,

@@ -146,6 +146,8 @@ fn poison_row_is_skipped_and_watermark_advances() {
         origin: "device-remote".to_string(),
         created_at: 1,
         op: "create".to_string(),
+        link_to: None,
+        link_relation: None,
     };
     let cipher = encrypt_blob(
         &serde_json::to_vec(&good).expect("encode"),
