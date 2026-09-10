@@ -163,6 +163,26 @@ pub fn maintain_proposals(
         .collect();
     let mut ids: Vec<&str> = toks.keys().copied().collect();
     ids.sort();
+    // Explicit user-declared duplicates first: linked pairs propose
+    // regardless of similarity score.
+    let mut proposed: HashSet<(String, String)> = HashSet::new();
+    for (a, b) in store.duplicate_links()? {
+        if !toks.contains_key(a.as_str()) || !toks.contains_key(b.as_str()) {
+            continue;
+        }
+        let (keep, drop) = if a < b {
+            (a.clone(), b.clone())
+        } else {
+            (b.clone(), a.clone())
+        };
+        proposed.insert((keep.clone(), drop.clone()));
+        out.push(Proposal {
+            kind: ProposalKind::Duplicate,
+            ids: vec![keep, drop.clone()],
+            drop_id: Some(drop),
+            detail: "user-linked duplicates".to_string(),
+        });
+    }
     for (i, a) in ids.iter().enumerate() {
         for b in &ids[i + 1..] {
             let (sa, sb) = (&toks[a], &toks[b]);
@@ -173,11 +193,18 @@ pub fn maintain_proposals(
             let union = sa.union(sb).count() as f64;
             if inter / union >= DUP_JACCARD_THRESHOLD {
                 // Deterministic loser: higher id tombstones (documented).
-                let (keep, drop) = if a < b { (a, b) } else { (b, a) };
+                let (keep, drop) = if a < b {
+                    (a.to_string(), b.to_string())
+                } else {
+                    (b.to_string(), a.to_string())
+                };
+                if proposed.contains(&(keep.clone(), drop.clone())) {
+                    continue;
+                }
                 out.push(Proposal {
                     kind: ProposalKind::Duplicate,
-                    ids: vec![keep.to_string(), drop.to_string()],
-                    drop_id: Some(drop.to_string()),
+                    ids: vec![keep, drop.clone()],
+                    drop_id: Some(drop),
                     detail: format!("near-duplicate pair (Jaccard >= {DUP_JACCARD_THRESHOLD})"),
                 });
             }

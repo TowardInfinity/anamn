@@ -166,6 +166,55 @@ pub fn derive_trust(provenance: Option<&str>, origin: &str, own_device: &str) ->
     tier
 }
 
+/// Link relation vocabulary (closed: unknown strings are rejected at
+/// the CLI, and [`LinkRelation::parse`] falls back to `Relates` when
+/// reading).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkRelation {
+    /// Temporal chain (`liked A, later liked B`).
+    Follows,
+    /// Topical association.
+    Relates,
+    /// User-declared duplicates (feeds maintain proposals).
+    Duplicates,
+}
+
+impl LinkRelation {
+    pub fn name(self) -> &'static str {
+        match self {
+            LinkRelation::Follows => "follows",
+            LinkRelation::Relates => "relates",
+            LinkRelation::Duplicates => "duplicates",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "follows" => Some(LinkRelation::Follows),
+            "relates" => Some(LinkRelation::Relates),
+            "duplicates" => Some(LinkRelation::Duplicates),
+            _ => None,
+        }
+    }
+}
+
+/// Edge direction relative to the queried memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkDirection {
+    Out,
+    In,
+}
+
+/// One linked neighbor: who, how, which way.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Neighbor {
+    pub id: String,
+    pub relation: LinkRelation,
+    pub direction: LinkDirection,
+}
+
 /// Payload for creating a memory. `id: None` mints a fresh ULID.
 #[derive(Debug, Clone, Default)]
 pub struct NewMemory {
@@ -800,6 +849,101 @@ impl Store {
         ))
     }
 
+    /// Record a typed edge. Both ids must exist (`NotFound` otherwise);
+    /// self-links are `Invalid`. Idempotent (re-link refreshes the
+    /// timestamp). Local-only: never synced, like promotions.
+    pub fn link(&self, from: &str, to: &str, relation: LinkRelation) -> Result<(), Error> {
+        if from == to {
+            return Err(Error::Invalid(
+                "link: cannot link a memory to itself".to_string(),
+            ));
+        }
+        self.get(from)?;
+        self.get(to)?;
+        self.conn.execute(
+            "INSERT INTO links(from_id, to_id, relation, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(from_id, to_id, relation) DO UPDATE SET created_at = excluded.created_at",
+            rusqlite::params![from, to, relation.name(), now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// Remove edges between two memories (both directions). With
+    /// `relation`, only that relation. Idempotent: missing edges are
+    /// a no-op success.
+    pub fn unlink(
+        &self,
+        from: &str,
+        to: &str,
+        relation: Option<LinkRelation>,
+    ) -> Result<usize, Error> {
+        let n = match relation {
+            Some(r) => self.conn.execute(
+                "DELETE FROM links WHERE ((from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)) AND relation = ?3",
+                rusqlite::params![from, to, r.name()],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM links WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)",
+                rusqlite::params![from, to],
+            )?,
+        };
+        Ok(n)
+    }
+
+    /// Neighbors of one memory, both directions, ordered by creation.
+    /// Does not resolve the neighbor rows (callers `get` what they show,
+    /// so tombstoned neighbors stay visible as linked history).
+    pub fn neighbors(&self, id: &str) -> Result<Vec<Neighbor>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT CASE WHEN from_id = ?1 THEN to_id ELSE from_id END AS other,
+                    relation,
+                    CASE WHEN from_id = ?1 THEN 'out' ELSE 'in' END AS dir
+             FROM links WHERE from_id = ?1 OR to_id = ?1
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([id], |row| {
+            let relation: String = row.get(1)?;
+            let dir: String = row.get(2)?;
+            Ok(Neighbor {
+                id: row.get(0)?,
+                relation: LinkRelation::parse(&relation).unwrap_or(LinkRelation::Relates),
+                direction: if dir == "out" {
+                    LinkDirection::Out
+                } else {
+                    LinkDirection::In
+                },
+            })
+        })?;
+        Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
+    }
+
+    /// Ids carrying an explicit `duplicates` edge (either direction).
+    /// Feeds maintain proposals for pairs the similarity rule misses.
+    pub fn duplicate_links(&self) -> Result<Vec<(String, String)>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT from_id, to_id FROM links WHERE relation = 'duplicates'")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
+    }
+
+    /// Every id carrying any link edge (either direction). One query;
+    /// feeds the ranking boost.
+    pub fn linked_id_set(&self) -> Result<std::collections::HashSet<String>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT from_id FROM links UNION SELECT to_id FROM links")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = std::collections::HashSet::new();
+        for id in rows {
+            out.insert(id?);
+        }
+        Ok(out)
+    }
+
     /// Stored sync mailbox URL (`file:///...`), if `sync on` ran.
     pub fn sync_url(&self) -> Result<Option<String>, Error> {
         self.meta_get("sync_url")
@@ -1104,6 +1248,13 @@ CREATE TABLE IF NOT EXISTS sync_applied(
 CREATE TABLE IF NOT EXISTS trust_promotions(
     id TEXT PRIMARY KEY,
     promoted_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS links(
+    from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (from_id, to_id, relation)
 );
 ";
 

@@ -14,7 +14,9 @@ anamn --json <command>   # versioned envelope instead of human output
 ## Commands (WP1)
 
 anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--json]
-anamn get <id> [--json]
+anamn link <from> <to> [--as follows|relates|duplicates] [--json]
+anamn unlink <from> <to> [--as REL] [--json]
+anamn get <id> [--linked] [--json]
 anamn search <query> [--json]
 anamn history <id> [--json]
 anamn supersede <old> --text ... [--json]
@@ -78,9 +80,19 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).
 - `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
-  decay + facet boosts, minus trust penalties for quarantined tiers)
-  within `--budget` body characters (default 4000).
+  decay + facet boosts + small boost for chained memories, minus trust
+  penalties for quarantined tiers) within `--budget` body characters
+  (default 4000). Neighbors of packed winners fill leftover budget
+  one hop (packed with zero score: expansion, not relevance).
   On weak signal it abstains: exit 1, error code `abstain`.
+- `link` records a typed edge between two memories (both must exist;
+  self-links rejected). Relations: `follows` (temporal chain), `relates`
+  (default), `duplicates` (explicit pair: `maintain` proposes it even
+  below the similarity threshold; bad `--as` values are a hard error).
+  Idempotent. `unlink` removes one relation (`--as`) or all; removing
+  nothing still exits 0 with `removed: 0`. `get --linked` wraps the
+  envelope as `{"memory":..., "linked":[...]}`; `history` always
+  includes `linked` neighbors (id, relation, in/out direction).
 - `search` returns live versions partitioned by trust tier (user, agent,
   imported, foreign); BM25 order holds within each tier. Lower tiers are
   down-ranked, never hidden. Foreign means another device's origin;

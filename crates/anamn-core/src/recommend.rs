@@ -31,6 +31,10 @@ const MIN_REL_GAP: f64 = 0.05;
 /// foreign below imported.
 const PENALTY_IMPORTED: f64 = 1.0;
 const PENALTY_FOREIGN: f64 = 2.0;
+/// Link boost: memories wired to any live edge rank modestly higher.
+/// Deliberately smaller than any facet boost so links nudge packing
+/// order without overriding trust or relevance.
+const LINK_BOOST: f64 = 0.05;
 
 /// Tokens too common to carry signal for MATCH queries.
 const STOPWORDS: &[&str] = &[
@@ -94,6 +98,7 @@ pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, Ctx
         return Err(CtxError::Abstain("no matches".to_string()));
     }
     let now = store::now_secs();
+    let linked = linked_ids(store);
     let mut scored: Vec<(Memory, f64, f64)> = ranked
         .into_iter()
         .map(|(memory, rank)| {
@@ -103,10 +108,16 @@ pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, Ctx
                 Ok(store::TrustTier::Foreign) => PENALTY_FOREIGN,
                 _ => 0.0,
             };
+            let boost = if linked.contains(memory.id.as_str()) {
+                LINK_BOOST
+            } else {
+                0.0
+            };
             let score = W_BM25 * relevance
                 + W_RECENCY * recency(now, memory.updated_at)
                 + facet_boost(&memory.facets)
-                - penalty;
+                - penalty
+                + boost;
             (memory, relevance, score)
         })
         .collect();
@@ -126,11 +137,44 @@ pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, Ctx
     // First-fit in score order: take what fits, skip what doesn't.
     let mut items = Vec::new();
     let mut used_chars = 0usize;
+    let mut packed: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (memory, _, score) in scored {
         let len: usize = memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
+            packed.insert(memory.id.clone());
             items.push(Item { memory, score });
+        }
+    }
+    // One-hop expansion: neighbors of packed winners fill leftover
+    // budget in neighbor-creation order (never re-ranked, never
+    // exceeding budget). Chains surface without graph traversal.
+    if used_chars < budget {
+        for item in items.clone() {
+            let neighbors = store.neighbors(&item.memory.id)?;
+            for n in neighbors {
+                if packed.contains(&n.id) {
+                    continue;
+                }
+                let Ok(mem) = store.get(&n.id) else {
+                    continue;
+                };
+                if mem.tombstone {
+                    continue;
+                }
+                let len: usize = mem.body.chars().count();
+                if used_chars + len <= budget {
+                    used_chars += len;
+                    packed.insert(mem.id.clone());
+                    items.push(Item {
+                        memory: mem,
+                        score: 0.0,
+                    });
+                }
+            }
+            if used_chars >= budget {
+                break;
+            }
         }
     }
     Ok(Pack {
@@ -138,6 +182,12 @@ pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, Ctx
         budget,
         used_chars,
     })
+}
+
+/// Ids carrying any link edge (either direction). Failures degrade to
+/// no boost (ranking still works, links just nudge).
+fn linked_ids(store: &Store) -> std::collections::HashSet<String> {
+    store.linked_id_set().unwrap_or_default()
 }
 
 /// Turn a question into an FTS5 `MATCH` string (`term OR term ...`),

@@ -71,7 +71,12 @@ enum Cmd {
         dry_run: bool,
     },
     /// Fetch the current version of a memory.
-    Get { id: String },
+    Get {
+        id: String,
+        /// Include linked neighbors (`{"memory":…, "linked":[…]}`).
+        #[arg(long)]
+        linked: bool,
+    },
     /// Full-text search over current memories.
     Search { query: String },
     /// All versions of a memory, oldest first, plus open conflicts.
@@ -96,6 +101,24 @@ enum Cmd {
         id: String,
         #[arg(long)]
         drop: bool,
+    },
+    /// Record a typed edge between two memories (both must exist).
+    /// Relations: follows (temporal chain), relates, duplicates
+    /// (feeds maintain proposals). Local-only, never synced.
+    Link {
+        from: String,
+        to: String,
+        /// Edge relation (default relates).
+        #[arg(long, default_value = "relates")]
+        as_: String,
+    },
+    /// Remove edges between two memories (both directions). With
+    /// `--as`, only that relation. Idempotent.
+    Unlink {
+        from: String,
+        to: String,
+        #[arg(long, value_name = "REL")]
+        as_: Option<String>,
     },
     /// List stale review candidates (untouched-old, expired validity,
     /// long-open conflicts), oldest first. Keep is the default (do
@@ -470,17 +493,64 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             }
         }
-        Cmd::Get { id } => {
+        Cmd::Get { id, linked } => {
             let mem = store.get(&id).map_err(Failure::new)?;
-            emit(json, &mem, |m| {
-                format!(
-                    "{} (v{}, facets: {})\n{}",
-                    m.id,
-                    m.version,
-                    m.facets.join(","),
-                    m.body
-                )
-            });
+            // Neighbors ride along for chain walks: human output always
+            // shows them; `--linked` wraps the envelope (default shape
+            // frozen for existing consumers).
+            let neighbors = store.neighbors(&id).map_err(Failure::new)?;
+            let link_lines: Vec<String> = neighbors
+                .iter()
+                .map(|n| {
+                    format!(
+                        "linked {} [{}:{}]",
+                        n.id,
+                        n.relation.name(),
+                        if n.direction == anamn_core::store::LinkDirection::Out {
+                            "out"
+                        } else {
+                            "in"
+                        }
+                    )
+                })
+                .collect();
+            if linked {
+                let report = serde_json::json!({"memory": mem, "linked": neighbors});
+                emit(json, &report, |r| {
+                    let mut s = format!(
+                        "{} (v{}, facets: {})\n{}",
+                        r["memory"]["id"].as_str().unwrap_or("?"),
+                        r["memory"]["version"].as_i64().unwrap_or(0),
+                        r["memory"]["facets"]
+                            .as_array()
+                            .map(|a| a
+                                .iter()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(","))
+                            .unwrap_or_default(),
+                        r["memory"]["body"].as_str().unwrap_or("")
+                    );
+                    for l in &link_lines {
+                        s.push_str(&format!("\n{l}"));
+                    }
+                    s
+                });
+            } else {
+                emit(json, &mem, |m| {
+                    let mut s = format!(
+                        "{} (v{}, facets: {})\n{}",
+                        m.id,
+                        m.version,
+                        m.facets.join(","),
+                        m.body
+                    );
+                    for l in &link_lines {
+                        s.push_str(&format!("\n{l}"));
+                    }
+                    s
+                });
+            }
         }
         Cmd::Search { query } => {
             let hits = store.search(&query).map_err(Failure::new)?;
@@ -515,8 +585,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     c.id, c.base_version, c.body
                 ));
             }
+            let neighbors = store.neighbors(&id).map_err(Failure::new)?;
+            for n in &neighbors {
+                lines.push(format!(
+                    "linked {} [{}:{}]",
+                    n.id,
+                    n.relation.name(),
+                    if n.direction == anamn_core::store::LinkDirection::Out {
+                        "out"
+                    } else {
+                        "in"
+                    }
+                ));
+            }
             let msg = lines.join("\n");
-            let data = serde_json::json!({"versions": versions, "open_conflicts": conflicts});
+            let data = serde_json::json!({"versions": versions, "open_conflicts": conflicts, "linked": neighbors});
             emit(json, &data, |_| msg);
         }
         Cmd::Supersede { old, text } => {
@@ -547,6 +630,35 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     format!("promoted {id} (trust: {})", tier.name())
                 });
             }
+        }
+        Cmd::Link { from, to, as_ } => {
+            let relation = anamn_core::store::LinkRelation::parse(&as_).ok_or_else(|| Failure {
+                code: "invalid".to_string(),
+                message: "invalid: relation must be follows, relates, or duplicates".to_string(),
+            })?;
+            store.link(&from, &to, relation).map_err(Failure::new)?;
+            let rel = relation.name();
+            let report = serde_json::json!({"from": from, "to": to, "relation": rel});
+            emit(json, &report, |_| format!("linked {from} -> {to} ({rel})"));
+        }
+        Cmd::Unlink { from, to, as_ } => {
+            let relation = match as_.as_deref() {
+                None => None,
+                Some(s) => {
+                    Some(
+                        anamn_core::store::LinkRelation::parse(s).ok_or_else(|| Failure {
+                            code: "invalid".to_string(),
+                            message: "invalid: relation must be follows, relates, or duplicates"
+                                .to_string(),
+                        })?,
+                    )
+                }
+            };
+            let removed = store.unlink(&from, &to, relation).map_err(Failure::new)?;
+            let report = serde_json::json!({"from": from, "to": to, "removed": removed});
+            emit(json, &report, |_| {
+                format!("unlinked {from} <-> {to} ({removed})")
+            });
         }
         Cmd::Review { older_than, drop } => {
             use anamn_core::maintain;
