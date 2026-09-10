@@ -124,9 +124,8 @@ pub fn run_update(opts: &UpdateOptions) -> Result<UpdateReport, Error> {
     }
 
     let stage = stage_dir()?;
-    let path = apply_update(opts, &repo, &tag, &stage, &target).map_err(|e| {
+    let path = apply_update(opts, &repo, &tag, &stage, &target).inspect_err(|_| {
         eprintln!("anamn: update failed, stage kept at {}", stage.display());
-        e
     })?;
     report.applied = true;
     report.path = Some(path.display().to_string());
@@ -389,7 +388,7 @@ fn verify_sums(sums: &[u8], sig: &[u8], pem: &str) -> Result<(), Error> {
 }
 
 /// `hex  name` lookup for `asset` (same rule as install.sh).
-fn sums_lookup<'a>(sums: &'a [u8], asset: &str) -> Result<String, Error> {
+fn sums_lookup(sums: &[u8], asset: &str) -> Result<String, Error> {
     let text = std::str::from_utf8(sums)
         .map_err(|_| Error::Invalid("update: sums file is not UTF-8".to_string()))?;
     for line in text.lines() {

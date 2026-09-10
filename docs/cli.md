@@ -96,9 +96,11 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   first run: generates + stores in the OS keystore with a one-time
   recovery confirm (TTY), or prints an `export` line headless
   (`key_source` in the report; `export` only for generated-printed).
-  Existing keys/DBs behave as before; an existing DB with a missing
-  key errors (join with its key, never silent re-key). Omit `--sync`
-  for local-only. `--sync` takes a Worker URL or an `anamn-sync:1|…` invite.
+  Existing DB + missing key: TTY prompts for the recovery value and
+  stores it only after it opens the store (`joined-os-keystore`);
+  headless keeps erroring loudly (join with its key, never silent
+  re-key). Omit `--sync` for local-only. `--sync` takes a Worker URL
+  or an `anamn-sync:1|…` invite.
 - `extract` calls an LLM then `remember`s the distilled paragraph.
   `remember`/`search`/`context` never call it. Config:
   `$XDG_CONFIG_HOME/anamn/config.toml`. Keys are env vars only.
@@ -116,7 +118,10 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   shadows an OS key, rekey warns that the OS copy is stale.
 - `key set` stores the database key in the OS keystore (Keychain / Secret
   Service / Credential Manager) via a TTY prompt with confirm; each
-  keystroke echoes `*` (length leaks, content never does).
+  keystroke echoes `*` (length leaks, content never does). When a store
+  file already exists, the pasted value must open it first — a wrong
+  recovery value errors with `nothing stored` and leaves the keystore
+  untouched.
   Refuses piped stdin and refuses while `ANAMN_TEST_KEY` is set (env would
   shadow it). Resolution order everywhere: env, then OS keystore.
 - `key status` reports key sources only (`env_present`, `os_present`,

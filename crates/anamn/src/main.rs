@@ -1219,8 +1219,15 @@ fn key_set(json: bool) -> Result<(), Failure> {
             message: "invalid: keys do not match".to_string(),
         });
     }
+    // Join safety: when a store already exists, the pasted value must
+    // open it before anything is stored. A wrong recovery value errors
+    // here; the old (or absent) keystore entry is left untouched.
+    let to_store = match Store::default_path() {
+        Ok(p) if p.exists() => verify_join_candidate(&p, &first)?,
+        _ => first,
+    };
     anamn_core::keystore::OsStore
-        .set_key(&first)
+        .set_key(&to_store)
         .map_err(keystore_fault)?;
     let report = serde_json::json!({"stored": true, "store": "os-keystore"});
     emit(json, &report, |_| "key stored in OS keystore".to_string());
@@ -1298,7 +1305,7 @@ fn normalize_recovery(s: &str) -> String {
 /// True when the OS store answers at all (a present key or a working
 /// empty store both count; absent/faulted means headless-style).
 fn os_store_working() -> bool {
-    matches!(anamn_core::keystore::OsStore.get_key(), Ok(_))
+    anamn_core::keystore::OsStore.get_key().is_ok()
 }
 
 /// `anamn init`: create the store, bootstrapping the DB key when none
@@ -1321,6 +1328,30 @@ fn init_flow(json: bool, sync: Option<String>) -> Result<(), Failure> {
     init_finish(json, store, &path, sync, &key_source, export_line)
 }
 
+/// Try candidates against an existing store without storing anything.
+/// Raw first (spaced user keys stay valid), then whitespace-stripped
+/// (chunked recovery pastes). Returns the working canonical form.
+fn verify_join_candidate(path: &std::path::Path, pasted: &str) -> Result<String, Failure> {
+    if pasted.is_empty() {
+        return Err(Failure {
+            code: "missing-key".to_string(),
+            message: "refusing empty key; nothing stored".to_string(),
+        });
+    }
+    // Raw first so intentionally-spaced keys keep working.
+    if Store::open(path, pasted).is_ok() {
+        return Ok(pasted.to_string());
+    }
+    let stripped = normalize_recovery(pasted);
+    if stripped != pasted && Store::open(path, &stripped).is_ok() {
+        return Ok(stripped);
+    }
+    Err(Failure {
+        code: "invalid".to_string(),
+        message: "invalid: key does not open the existing store; nothing stored".to_string(),
+    })
+}
+
 /// Bootstrap a key for a fresh home: generate, then store (interactive)
 /// or print (headless). Refuses when a database file already exists:
 /// joining it needs its own key, never a silent re-key.
@@ -1329,6 +1360,23 @@ fn bootstrap_key(
     json: bool,
 ) -> Result<(Store, String, Option<String>), Failure> {
     if path.exists() {
+        let interactive = std::io::IsTerminal::is_terminal(&std::io::stdin()) && os_store_working();
+        if interactive {
+            // Join: paste the recovery value from the first device. The
+            // candidate must open the store before anything is stored.
+            let pasted = prompt_key("recovery value: ").map_err(|mut f: Failure| {
+                f.message.push_str("; nothing stored");
+                f
+            })?;
+            let canonical = verify_join_candidate(path, &pasted)?;
+            // verify_join_candidate tries raw first (spaced live keys)
+            // then whitespace-stripped (chunked recovery pastes).
+            anamn_core::keystore::OsStore
+                .set_key(&canonical)
+                .map_err(keystore_fault)?;
+            let store = Store::open(path, &canonical).map_err(Failure::new)?;
+            return Ok((store, "joined-os-keystore".to_string(), None));
+        }
         return Err(Failure {
             code: "missing-key".to_string(),
             message: format!(
@@ -1534,5 +1582,63 @@ mod tests {
     #[test]
     fn recovery_compare_is_case_sensitive() {
         assert_ne!(normalize_recovery("ABcd"), normalize_recovery("abcd"));
+    }
+
+    fn join_fixture(tag: &str, key: &str) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("anamn-join-unit-{}-{}.db", std::process::id(), tag));
+        let _ = std::fs::remove_file(&path);
+        Store::open(&path, key).expect("fixture open");
+        path
+    }
+
+    #[test]
+    fn join_accepts_exact_key() {
+        let path = join_fixture("exact", "join-exact-key-1");
+        let got = match verify_join_candidate(&path, "join-exact-key-1") {
+            Ok(v) => v,
+            Err(_) => panic!("exact opens"),
+        };
+        assert_eq!(got, "join-exact-key-1");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn join_accepts_chunked_recovery_paste() {
+        let key = "cRt3GmFgtcu+5qxbKijHtW1tLtT07MKZQg4ijIinHdc=";
+        let path = join_fixture("chunked", key);
+        let pasted = chunk_recovery(key);
+        assert!(pasted.contains(' '));
+        let got = match verify_join_candidate(&path, &pasted) {
+            Ok(v) => v,
+            Err(_) => panic!("chunked paste opens"),
+        };
+        assert_eq!(got, key);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn join_rejects_wrong_key_before_any_store() {
+        let path = join_fixture("wrong", "join-live-key-1");
+        let err = match verify_join_candidate(&path, "definitely-wrong-key") {
+            Ok(_) => panic!("wrong key must refuse"),
+            Err(e) => e,
+        };
+        assert_eq!(err.code, "invalid");
+        assert!(err.message.contains("nothing stored"));
+        // Fixture still opens with the live key: verification wrote nothing.
+        assert!(Store::open(&path, "join-live-key-1").is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn join_rejects_empty_key() {
+        let path = join_fixture("empty", "join-live-key-2");
+        let err = match verify_join_candidate(&path, "") {
+            Ok(_) => panic!("empty must refuse"),
+            Err(e) => e,
+        };
+        assert_eq!(err.code, "missing-key");
+        let _ = std::fs::remove_file(&path);
     }
 }
