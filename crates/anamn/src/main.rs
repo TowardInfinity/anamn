@@ -1346,7 +1346,10 @@ fn bootstrap_key(
             "recovery value (save it now — never shown again):\n{}\n",
             chunk_recovery(&key)
         );
-        let again = prompt_key("confirm recovery: ")?;
+        let again = prompt_key("confirm recovery: ").map_err(|mut f: Failure| {
+            f.message.push_str("; nothing stored");
+            f
+        })?;
         if normalize_recovery(&again) != normalize_recovery(&key) {
             return Err(Failure {
                 code: "invalid".to_string(),
