@@ -641,7 +641,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             "reason": v.reason,
                         }));
                         if !v.duplicate {
-                            rejected.push(p.drop_id.clone().expect("dup has drop_id"));
+                            let rid = p.drop_id.clone().ok_or_else(|| Failure {
+                                code: "internal".to_string(),
+                                message: "internal: duplicate proposal left drop_id".to_string(),
+                            })?;
+                            rejected.push(rid);
                         }
                     }
                 }

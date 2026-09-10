@@ -137,6 +137,41 @@ fn seed_dup_pair(db: &std::path::Path) {
 }
 
 #[test]
+fn responses_protocol_verdict_flows() {
+    // opencode-zen + muse-spark resolves to the Responses protocol:
+    // the verdict must travel /responses, not /v1/chat/completions.
+    let db = tmp_db("responses");
+    seed_dup_pair(&db);
+    let verdict = r#"{"duplicate": true, "reason": "same ledger fact"}"#;
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/responses".to_string(),
+        serde_json::json!({"output_text": verdict}).to_string(),
+    );
+    let base = serve(routes);
+    let r = run(
+        &db,
+        &[
+            "maintain",
+            "--with-llm",
+            "--provider",
+            "opencode-zen",
+            "--model",
+            "muse-spark-stub",
+            "--json",
+        ],
+        &[
+            ("OPENCODE_API_KEY", "test-dummy"),
+            ("ANAMN_EXTRACT_BASE_URL", &base),
+        ],
+    );
+    assert_eq!(r.code, 0, "judge: {}", r.stderr);
+    let d = data(&r.stdout);
+    assert_eq!(d["verdicts"][0]["duplicate"], true);
+    cleanup(&db);
+}
+
+#[test]
 fn apple_discovery_confirms_duplicate() {
     let db = tmp_db("apple");
     seed_dup_pair(&db);

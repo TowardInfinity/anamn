@@ -19,69 +19,88 @@ pub fn distill(settings: &ExtractSettings, text: &str) -> Result<String, Error> 
 }
 
 fn chat_completions(settings: &ExtractSettings, text: &str) -> Result<String, Error> {
-    let url = format!("{}/chat/completions", settings.base_url);
-    let body = serde_json::json!({
-        "model": settings.model,
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": text},
-        ],
-    });
-    let value = post_json(&url, settings.api_key.as_deref(), body)?;
-    let content = value["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or_else(|| Error::Invalid("extract: missing choices[0].message.content".to_string()))?
-        .trim()
-        .to_string();
-    if content.is_empty() {
-        return Err(Error::Invalid("extract: empty model content".to_string()));
-    }
-    Ok(content)
+    complete(settings, SYSTEM, text, "extract-error", "extract", None)
 }
 
 fn responses(settings: &ExtractSettings, text: &str) -> Result<String, Error> {
-    let url = format!("{}/responses", settings.base_url);
-    let body = serde_json::json!({
-        "model": settings.model,
-        "input": format!("{SYSTEM}\n\n{text}"),
-    });
-    let value = post_json(&url, settings.api_key.as_deref(), body)?;
-    if let Some(s) = value["output_text"].as_str() {
-        let s = s.trim();
-        if !s.is_empty() {
-            return Ok(s.to_string());
-        }
-    }
-    if let Some(arr) = value["output"].as_array() {
-        let mut out = String::new();
-        for item in arr {
-            if let Some(parts) = item["content"].as_array() {
-                for p in parts {
-                    if let Some(t) = p["text"].as_str() {
-                        if !out.is_empty() {
-                            out.push('\n');
-                        }
-                        out.push_str(t);
-                    }
-                }
-            }
-        }
-        let out = out.trim().to_string();
-        if !out.is_empty() {
-            return Ok(out);
-        }
-    }
-    Err(Error::Invalid(
-        "extract: missing responses output_text".to_string(),
-    ))
+    complete(settings, SYSTEM, text, "extract-error", "extract", None)
 }
 
-pub(crate) fn post_json(
-    url: &str,
-    api_key: Option<&str>,
-    body: serde_json::Value,
-) -> Result<serde_json::Value, Error> {
-    post_json_as(url, api_key, body, "extract-error")
+/// One model turn over either protocol. `system`/`user` become messages
+/// (chat) or `SYSTEM\n\nuser` input (responses); `temperature` is sent
+/// only when given so existing callers keep byte-identical bodies.
+/// Shared by `distill` and the maintain judge (no duplicated parse).
+pub(crate) fn complete(
+    settings: &ExtractSettings,
+    system: &str,
+    user: &str,
+    ns_transport: &str,
+    ns_content: &str,
+    temperature: Option<f64>,
+) -> Result<String, Error> {
+    match settings.protocol {
+        Protocol::ChatCompletions => {
+            let url = format!("{}/chat/completions", settings.base_url);
+            let mut body = serde_json::json!({
+                "model": settings.model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+            });
+            if let Some(t) = temperature {
+                body["temperature"] = t.into();
+            }
+            let value = post_json_as(&url, settings.api_key.as_deref(), body, ns_transport)?;
+            let content = value["choices"][0]["message"]["content"]
+                .as_str()
+                .ok_or_else(|| {
+                    Error::Invalid(format!("{ns_content}: missing choices[0].message.content"))
+                })?
+                .trim()
+                .to_string();
+            if content.is_empty() {
+                return Err(Error::Invalid(format!("{ns_content}: empty model content")));
+            }
+            Ok(content)
+        }
+        Protocol::Responses => {
+            let url = format!("{}/responses", settings.base_url);
+            let body = serde_json::json!({
+                "model": settings.model,
+                "input": format!("{system}\n\n{user}"),
+            });
+            let value = post_json_as(&url, settings.api_key.as_deref(), body, ns_transport)?;
+            if let Some(s) = value["output_text"].as_str() {
+                let s = s.trim();
+                if !s.is_empty() {
+                    return Ok(s.to_string());
+                }
+            }
+            if let Some(arr) = value["output"].as_array() {
+                let mut out = String::new();
+                for item in arr {
+                    if let Some(parts) = item["content"].as_array() {
+                        for p in parts {
+                            if let Some(t) = p["text"].as_str() {
+                                if !out.is_empty() {
+                                    out.push('\n');
+                                }
+                                out.push_str(t);
+                            }
+                        }
+                    }
+                }
+                let out = out.trim().to_string();
+                if !out.is_empty() {
+                    return Ok(out);
+                }
+            }
+            Err(Error::Invalid(format!(
+                "{ns_content}: missing responses output_text"
+            )))
+        }
+    }
 }
 
 pub(crate) fn post_json_as(

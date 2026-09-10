@@ -64,11 +64,12 @@ pub fn resolve_judge(
             // Explicit local rungs skip discovery and probe only that
             // server (still loopback; still no keys).
             "apple-fm" => {
-                return probe_apple(model_override)?.ok_or_else(|| {
-                    Error::Invalid(
-                        "judge: Apple FM not answering (start `fm serve` or omit --provider for auto-discovery)".to_string(),
-                    )
-                });
+                return match probe_apple(model_override)? {
+                    AppleProbe::Ready(s) => Ok(s),
+                    _ => Err(Error::Invalid(
+                        "judge: Apple FM not answering with a model (start `fm serve` or omit --provider for auto-discovery)".to_string(),
+                    )),
+                };
             }
             "ollama" => {
                 return probe_ollama(model_override)?.ok_or_else(|| {
@@ -96,39 +97,57 @@ pub fn resolve_judge(
             .ok()
             .filter(|s| !s.trim().is_empty())
     });
-    if let Some(s) = probe_apple(model.clone())? {
-        return Ok(s);
+    // One probe per rung: Apple-up-but-modeless falls through to Ollama
+    // (friendlier than blocking on an empty server).
+    match probe_apple(model.clone())? {
+        AppleProbe::Ready(s) => Ok(s),
+        AppleProbe::UpButEmpty => {
+            if let Some(s) = probe_ollama(model)? {
+                return Ok(s);
+            }
+            Err(Error::Invalid(
+                "judge: Apple FM listed no models and Ollama is absent (set ANAMN_MAINTAIN_MODEL or pull a model)".to_string(),
+            ))
+        }
+        AppleProbe::Down => {
+            if let Some(s) = probe_ollama(model)? {
+                return Ok(s);
+            }
+            Err(Error::Invalid(
+                "judge: no local provider found (start `fm serve` or Ollama, or pass --provider for a cloud preset)".to_string(),
+            ))
+        }
     }
-    if let Some(s) = probe_ollama(model)? {
-        return Ok(s);
-    }
-    Err(Error::Invalid(
-        "judge: no local provider found (start `fm serve` or Ollama, or pass --provider for a cloud preset)".to_string(),
-    ))
+}
+
+/// Apple probe outcome: a healthy server without models must not block
+/// the Ollama rung.
+#[derive(Debug, Clone)]
+enum AppleProbe {
+    Ready(ExtractSettings),
+    Down,
+    UpButEmpty,
 }
 
 /// Ask for a verdict on one duplicate pair. Pure HTTP; no store access.
+/// Runs over whichever protocol the settings carry (chat or responses).
 pub fn judge_pair(settings: &ExtractSettings, a: &str, b: &str) -> Result<Verdict, Error> {
     const SYSTEM: &str = "You judge whether two memories are true duplicates (same fact, same meaning — not merely related). Reply ONLY with JSON: {\"duplicate\": true|false, \"reason\": \"<10 words\"}. No other text.";
-    let body = serde_json::json!({
-        "model": settings.model,
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": format!("A:\n{a}\n\nB:\n{b}")},
-        ],
-        "temperature": 0,
-    });
-    let url = format!("{}/chat/completions", settings.base_url);
-    let value = crate::extract::post_json_as(&url, settings.api_key.as_deref(), body, "judge")?;
-    let content = value["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or_else(|| Error::Invalid("judge: missing choices[0].message.content".to_string()))?;
-    parse_verdict(content)
+    let content = crate::extract::complete(
+        settings,
+        SYSTEM,
+        &format!("A:\n{a}\n\nB:\n{b}"),
+        "judge",
+        "judge",
+        Some(0.0),
+    )?;
+    parse_verdict(&content)
 }
 
 /// Probe Apple `fm serve`: health endpoint reports status and models.
-/// Returns settings with the first listed model, or the override.
-fn probe_apple(model_override: Option<String>) -> Result<Option<ExtractSettings>, Error> {
+/// Returns Ready with the first listed model (or the override), Down
+/// when nothing answers, or UpButEmpty when healthy but modeless.
+fn probe_apple(model_override: Option<String>) -> Result<AppleProbe, Error> {
     let base = std::env::var("ANAMN_APPLE_FM_BASE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -142,26 +161,21 @@ fn probe_apple(model_override: Option<String>) -> Result<Option<ExtractSettings>
         .and_then(|r| r.into_json().ok())
     {
         Some(v) => v,
-        None => return Ok(None),
+        None => return Ok(AppleProbe::Down),
     };
-    let model = model_override
-        .or_else(|| {
-            body.get("models")
-                .and_then(|m| m.as_array())
-                .and_then(|a| a.first())
-                .and_then(|m| m.as_str().map(str::to_string))
-                .or_else(|| {
-                    body.get("model")
-                        .and_then(|m| m.as_str().map(str::to_string))
-                })
-        })
-        .ok_or_else(|| {
-            Error::Invalid(
-                "judge: Apple FM answered but listed no model (set ANAMN_MAINTAIN_MODEL)"
-                    .to_string(),
-            )
-        })?;
-    Ok(Some(ExtractSettings {
+    let Some(model) = model_override.or_else(|| {
+        body.get("models")
+            .and_then(|m| m.as_array())
+            .and_then(|a| a.first())
+            .and_then(|m| m.as_str().map(str::to_string))
+            .or_else(|| {
+                body.get("model")
+                    .and_then(|m| m.as_str().map(str::to_string))
+            })
+    }) else {
+        return Ok(AppleProbe::UpButEmpty);
+    };
+    Ok(AppleProbe::Ready(ExtractSettings {
         provider: "apple-fm".to_string(),
         model,
         base_url: base,
