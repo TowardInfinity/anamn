@@ -30,7 +30,10 @@ anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
 anamn doctor [--json]
 anamn key rekey [--json]
 anamn key set [--json]
+anamn key status [--json]
 anamn promote <id> [--drop] [--json]
+anamn review [--older-than DAYS] [--drop ID] [--json]
+anamn maintain [--older-than DAYS] [--apply] [--json]
 anamn sync status [--json]
 anamn sync on <file://.../mailbox|https://...> [--json]
 anamn sync off [--json]
@@ -40,6 +43,7 @@ anamn sync accept <invite> [--json]
 anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
 anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
+anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
   existing id never overwrites: it records a conflict and prints how to
@@ -49,6 +53,16 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   trust ranking; self-asserted, never auth. Bare writes keep `null`.
 - `promote <id>` lifts a memory out of quarantine (trust becomes user-tier,
   local only, idempotent); `--drop` removes it. Unknown ids are `not-found`.
+- `review` lists stale candidates (untouched past `--older-than`, default
+  90 days; expired `valid_to`; long-open conflicts), oldest first. Keep is
+  the default (do nothing); `--drop <id>` tombstones one memory —
+  recoverable via history + supersede, never deleted. Unknown ids are
+  `not-found`.
+- `maintain` proposes deterministic upkeep (near-duplicate Jaccard >= 0.85
+  pairs with the higher id dropped, expired validity, conflict nudges).
+  Dry-run prints by default; `--apply` tombstones (nudges stay
+  surface-only: resolve explicitly). Drops are local-only tombstones,
+  like review.
 - `resolve --prefer <conflict-id>` promotes the attempt to a new version;
   `--prefer <memory-id>` keeps the current version and dismisses it.
 - `supersede` appends a new version carrying facets/tags over; the old row

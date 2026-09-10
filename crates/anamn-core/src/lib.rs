@@ -4,6 +4,7 @@
 
 pub mod fs;
 pub mod keystore;
+pub mod maintain;
 pub mod portable;
 pub mod recommend;
 pub mod store;

@@ -96,6 +96,31 @@ enum Cmd {
         #[arg(long)]
         drop: bool,
     },
+    /// List stale review candidates (untouched-old, expired validity,
+    /// long-open conflicts), oldest first. Keep is the default (do
+    /// nothing); `--drop <id>` tombstones one memory (recoverable via
+    /// history + supersede, never deleted).
+    Review {
+        /// Age in days past which untouched memories count as stale.
+        #[arg(long, default_value_t = 90)]
+        older_than: u64,
+        /// Tombstone one candidate memory by id. Memory ids only:
+        /// conflicts surface here for explicit `resolve`, and an
+        /// unknown id fails `not-found` with nothing written.
+        #[arg(long)]
+        drop: Option<String>,
+    },
+    /// Propose deterministic maintenance (near-duplicate pairs, expired
+    /// validity, conflict nudges). Dry-run prints by default; `--apply`
+    /// tombstones the proposed drop ids (nudges are surface-only).
+    Maintain {
+        /// Age in days past which untouched memories count as stale.
+        #[arg(long, default_value_t = 90)]
+        older_than: u64,
+        /// Execute the proposed drops (default prints without writing).
+        #[arg(long)]
+        apply: bool,
+    },
     /// Pack relevant memories for a question (offline BM25 + recency +
     /// facet boosts; abstains on weak signal).
     Context {
@@ -507,6 +532,101 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     format!("promoted {id} (trust: {})", tier.name())
                 });
             }
+        }
+        Cmd::Review { older_than, drop } => {
+            use anamn_core::maintain;
+            if let Some(id) = drop {
+                // Drops target memories only; open conflicts on the id
+                // stay open for explicit resolve (never auto-dismissed).
+                store.tombstone(&id).map_err(Failure::new)?;
+                let report = serde_json::json!({"id": id, "dropped": true});
+                emit(json, &report, |_| {
+                    format!("dropped {id} (tombstoned; recover via history + supersede)")
+                });
+            } else {
+                let now = store::now_secs();
+                let cands = maintain::review_candidates(
+                    &store,
+                    now,
+                    (older_than as i64).saturating_mul(86_400),
+                )
+                .map_err(Failure::new)?;
+                let report = serde_json::json!({"candidates": cands});
+                emit(json, &report, |r| {
+                    let list = r["candidates"].as_array().cloned().unwrap_or_default();
+                    if list.is_empty() {
+                        return "review: nothing stale".to_string();
+                    }
+                    let mut lines = vec![format!("review: {} candidate(s)", list.len())];
+                    for c in &list {
+                        lines.push(format!(
+                            "- {} [{}] {}",
+                            c["id"].as_str().unwrap_or("?"),
+                            c["reason"].as_str().unwrap_or("?"),
+                            c["detail"].as_str().unwrap_or("")
+                        ));
+                    }
+                    lines.join("\n")
+                });
+            }
+        }
+        Cmd::Maintain { older_than, apply } => {
+            use anamn_core::maintain;
+            let now = store::now_secs();
+            let props = maintain::maintain_proposals(
+                &store,
+                now,
+                (older_than as i64).saturating_mul(86_400),
+            )
+            .map_err(Failure::new)?;
+            let mut applied: Vec<String> = Vec::new();
+            let mut skipped_nudge = 0usize;
+            if apply {
+                for p in &props {
+                    match (&p.kind, &p.drop_id) {
+                        (maintain::ProposalKind::ConflictNudge, _) => skipped_nudge += 1,
+                        (_, Some(id)) if !applied.contains(id) => {
+                            store.tombstone(id).map_err(Failure::new)?;
+                            applied.push(id.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let report = serde_json::json!({
+                "proposals": props,
+                "applied": applied,
+                "skipped_nudges": skipped_nudge,
+                "dry_run": !apply,
+            });
+            emit(json, &report, |r| {
+                let list = r["proposals"].as_array().cloned().unwrap_or_default();
+                let mut lines = vec![format!(
+                    "maintain: {} proposal(s){}",
+                    list.len(),
+                    if r["dry_run"] == true {
+                        " (dry run — re-run with --apply)"
+                    } else {
+                        ""
+                    }
+                )];
+                for p in &list {
+                    lines.push(format!(
+                        "- {} {} {}",
+                        p["kind"].as_str().unwrap_or("?"),
+                        p["ids"]
+                            .as_array()
+                            .map(|a| a
+                                .iter()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(","))
+                            .unwrap_or_default(),
+                        p["detail"].as_str().unwrap_or("")
+                    ));
+                }
+                lines.join("\n")
+            });
         }
         Cmd::Export {
             out,
