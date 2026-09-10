@@ -76,10 +76,19 @@ fn responses(settings: &ExtractSettings, text: &str) -> Result<String, Error> {
     ))
 }
 
-fn post_json(
+pub(crate) fn post_json(
     url: &str,
     api_key: Option<&str>,
     body: serde_json::Value,
+) -> Result<serde_json::Value, Error> {
+    post_json_as(url, api_key, body, "extract-error")
+}
+
+pub(crate) fn post_json_as(
+    url: &str,
+    api_key: Option<&str>,
+    body: serde_json::Value,
+    ns: &str,
 ) -> Result<serde_json::Value, Error> {
     let mut req = ureq::post(url)
         .timeout(std::time::Duration::from_secs(30))
@@ -92,12 +101,10 @@ fn post_json(
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
             let body: String = body.chars().take(512).collect();
-            return Err(Error::Invalid(format!(
-                "extract-error: HTTP {code}: {body}"
-            )));
+            return Err(Error::Invalid(format!("{ns}: HTTP {code}: {body}")));
         }
-        Err(e) => return Err(Error::Invalid(format!("extract-error: {e}"))),
+        Err(e) => return Err(Error::Invalid(format!("{ns}: {e}"))),
     };
     resp.into_json()
-        .map_err(|e| Error::Invalid(format!("extract-error: bad json: {e}")))
+        .map_err(|e| Error::Invalid(format!("{ns}: bad json: {e}")))
 }

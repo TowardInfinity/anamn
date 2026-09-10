@@ -16,6 +16,7 @@ mod config;
 mod dash;
 mod extract;
 mod import_md;
+mod judge;
 mod update;
 
 #[derive(Parser, Debug)]
@@ -120,6 +121,20 @@ enum Cmd {
         /// Execute the proposed drops (default prints without writing).
         #[arg(long)]
         apply: bool,
+        /// Ask a local model for verdicts on duplicate pairs (Apple FM,
+        /// then Ollama, auto-discovered; explicit `--provider` wins).
+        /// Deterministic proposals always run first; rejected pairs are
+        /// excluded from `--apply`. Never a default: pass the flag.
+        #[arg(long)]
+        with_llm: bool,
+        /// Judge provider: apple-fm, ollama, opencode-zen, openrouter, or
+        /// openai-compatible. Cloud presets send candidate text off-device.
+        #[arg(long)]
+        provider: Option<String>,
+        /// Judge model (default: first discovered local model, else
+        /// `ANAMN_MAINTAIN_MODEL`).
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Pack relevant memories for a question (offline BM25 + recency +
     /// facet boosts; abstains on weak signal).
@@ -570,7 +585,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
         }
-        Cmd::Maintain { older_than, apply } => {
+        Cmd::Maintain {
+            older_than,
+            apply,
+            with_llm,
+            provider,
+            model,
+        } => {
             use anamn_core::maintain;
             let now = store::now_secs();
             let props = maintain::maintain_proposals(
@@ -579,13 +600,59 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 (older_than as i64).saturating_mul(86_400),
             )
             .map_err(Failure::new)?;
+            // Verdicts first (all-or-nothing): every Duplicate pair is
+            // judged before anything is tombstoned, so a model failure
+            // aborts with zero writes. Rejected pairs leave `applied`.
+            let mut verdicts: Vec<serde_json::Value> = Vec::new();
+            let mut rejected: Vec<String> = Vec::new();
+            if with_llm {
+                let dups: Vec<&maintain::Proposal> = props
+                    .iter()
+                    .filter(|p| p.kind == maintain::ProposalKind::Duplicate)
+                    .collect();
+                if !dups.is_empty() {
+                    let settings = judge::resolve_judge(provider, model).map_err(Failure::new)?;
+                    if !judge::is_local(&settings) {
+                        eprintln!(
+                            "anamn: warning: judge provider `{}` is remote; candidate text leaves this machine",
+                            settings.provider
+                        );
+                    }
+                    for p in dups {
+                        let bodies: Vec<String> = p
+                            .ids
+                            .iter()
+                            .map(|id| store.get(id).map(|m| m.body.clone()).map_err(Failure::new))
+                            .collect::<Result<_, _>>()?;
+                        let (a, b) = match bodies.as_slice() {
+                            [a, b] => (a, b),
+                            _ => {
+                                return Err(Failure {
+                                    code: "internal".to_string(),
+                                    message: "internal: duplicate proposal left pair shape"
+                                        .to_string(),
+                                })
+                            }
+                        };
+                        let v = judge::judge_pair(&settings, a, b).map_err(Failure::new)?;
+                        verdicts.push(serde_json::json!({
+                            "ids": p.ids,
+                            "duplicate": v.duplicate,
+                            "reason": v.reason,
+                        }));
+                        if !v.duplicate {
+                            rejected.push(p.drop_id.clone().expect("dup has drop_id"));
+                        }
+                    }
+                }
+            }
             let mut applied: Vec<String> = Vec::new();
             let mut skipped_nudge = 0usize;
             if apply {
                 for p in &props {
                     match (&p.kind, &p.drop_id) {
                         (maintain::ProposalKind::ConflictNudge, _) => skipped_nudge += 1,
-                        (_, Some(id)) if !applied.contains(id) => {
+                        (_, Some(id)) if !applied.contains(id) && !rejected.contains(id) => {
                             store.tombstone(id).map_err(Failure::new)?;
                             applied.push(id.clone());
                         }
@@ -595,6 +662,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             }
             let report = serde_json::json!({
                 "proposals": props,
+                "verdicts": verdicts,
+                "rejected": rejected,
                 "applied": applied,
                 "skipped_nudges": skipped_nudge,
                 "dry_run": !apply,
@@ -618,11 +687,30 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             .as_array()
                             .map(|a| a
                                 .iter()
-                                .filter_map(|v| v.as_str())
+                                .filter_map(|x| x.as_str())
                                 .collect::<Vec<_>>()
                                 .join(","))
                             .unwrap_or_default(),
                         p["detail"].as_str().unwrap_or("")
+                    ));
+                }
+                for v in r["verdicts"].as_array().cloned().unwrap_or_default() {
+                    lines.push(format!(
+                        "- verdict {}: {} ({})",
+                        if v["duplicate"] == true {
+                            "duplicate"
+                        } else {
+                            "keep-both"
+                        },
+                        v["ids"]
+                            .as_array()
+                            .map(|a| a
+                                .iter()
+                                .filter_map(|x| x.as_str())
+                                .collect::<Vec<_>>()
+                                .join(","))
+                            .unwrap_or_default(),
+                        v["reason"].as_str().unwrap_or("")
                     ));
                 }
                 lines.join("\n")
