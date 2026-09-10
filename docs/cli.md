@@ -14,6 +14,7 @@ anamn --json <command>   # versioned envelope instead of human output
 ## Commands (WP1)
 
 anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--json]
+anamn get <id> [--json]
 anamn search <query> [--json]
 anamn history <id> [--json]
 anamn supersede <old> --text ... [--json]
@@ -29,6 +30,7 @@ anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
 anamn doctor [--json]
 anamn key rekey [--json]
 anamn key set [--json]
+anamn key status [--json]
 anamn promote <id> [--drop] [--json]
 anamn review [--older-than DAYS] [--drop ID] [--json]
 anamn maintain [--older-than DAYS] [--apply] [--json]
@@ -41,6 +43,7 @@ anamn sync accept <invite> [--json]
 anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
 anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
+anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
   existing id never overwrites: it records a conflict and prints how to
@@ -60,6 +63,7 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   Dry-run prints by default; `--apply` tombstones (nudges stay
   surface-only: resolve explicitly). Drops are local-only tombstones,
   like review.
+- `resolve --prefer <conflict-id>` promotes the attempt to a new version;
   `--prefer <memory-id>` keeps the current version and dismisses it.
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).

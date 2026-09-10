@@ -104,8 +104,9 @@ enum Cmd {
         /// Age in days past which untouched memories count as stale.
         #[arg(long, default_value_t = 90)]
         older_than: u64,
-        /// Tombstone one candidate memory by id (not for conflicts —
-        /// resolve those explicitly).
+        /// Tombstone one candidate memory by id. Memory ids only:
+        /// conflicts surface here for explicit `resolve`, and an
+        /// unknown id fails `not-found` with nothing written.
         #[arg(long)]
         drop: Option<String>,
     },
@@ -584,11 +585,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 for p in &props {
                     match (&p.kind, &p.drop_id) {
                         (maintain::ProposalKind::ConflictNudge, _) => skipped_nudge += 1,
-                        (_, Some(id)) => {
+                        (_, Some(id)) if !applied.contains(id) => {
                             store.tombstone(id).map_err(Failure::new)?;
                             applied.push(id.clone());
                         }
-                        (_, None) => {}
+                        _ => {}
                     }
                 }
             }
