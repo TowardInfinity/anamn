@@ -14,7 +14,6 @@ anamn --json <command>   # versioned envelope instead of human output
 ## Commands (WP1)
 
 anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--json]
-anamn get <id> [--json]
 anamn search <query> [--json]
 anamn history <id> [--json]
 anamn supersede <old> --text ... [--json]
@@ -31,6 +30,8 @@ anamn doctor [--json]
 anamn key rekey [--json]
 anamn key set [--json]
 anamn promote <id> [--drop] [--json]
+anamn review [--older-than DAYS] [--drop ID] [--json]
+anamn maintain [--older-than DAYS] [--apply] [--json]
 anamn sync status [--json]
 anamn sync on <file://.../mailbox|https://...> [--json]
 anamn sync off [--json]
@@ -49,7 +50,16 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   trust ranking; self-asserted, never auth. Bare writes keep `null`.
 - `promote <id>` lifts a memory out of quarantine (trust becomes user-tier,
   local only, idempotent); `--drop` removes it. Unknown ids are `not-found`.
-- `resolve --prefer <conflict-id>` promotes the attempt to a new version;
+- `review` lists stale candidates (untouched past `--older-than`, default
+  90 days; expired `valid_to`; long-open conflicts), oldest first. Keep is
+  the default (do nothing); `--drop <id>` tombstones one memory —
+  recoverable via history + supersede, never deleted. Unknown ids are
+  `not-found`.
+- `maintain` proposes deterministic upkeep (near-duplicate Jaccard >= 0.85
+  pairs with the higher id dropped, expired validity, conflict nudges).
+  Dry-run prints by default; `--apply` tombstones (nudges stay
+  surface-only: resolve explicitly). Drops are local-only tombstones,
+  like review.
   `--prefer <memory-id>` keeps the current version and dismisses it.
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).

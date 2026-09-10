@@ -703,6 +703,40 @@ impl Store {
         Ok(won)
     }
 
+    /// Tombstone the current version of a memory without replacement.
+    /// The row stays in history (recoverable via [`Store::supersede`]
+    /// with the old body); the id leaves the live set, search, and
+    /// context immediately.
+    ///
+    /// Local-only (never synced, like promotions): no outbox event is
+    /// recorded, so remote replicas still show the id live until they
+    /// drop it themselves. Fails [`Error::NotFound`] for unknown ids;
+    /// already-tombstoned currents are a no-op success.
+    pub fn tombstone(&mut self, id: &str) -> Result<(), Error> {
+        let cur = self.get(id)?;
+        if cur.tombstone {
+            return Ok(());
+        }
+        self.conn.execute(
+            "UPDATE memories SET tombstone = 1 WHERE id = ?1 AND version = ?2",
+            rusqlite::params![id, cur.version],
+        )?;
+        Ok(())
+    }
+
+    /// Every open conflict in the store, oldest first (cross-memory, for
+    /// review and maintain; [`Store::open_conflicts`] scopes to one id).
+    pub fn all_open_conflicts(&self) -> Result<Vec<Conflict>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, memory_id, base_version, current_version, body,
+                    facets, tags, provenance, created_at, status, resolved_version
+             FROM conflicts WHERE status = 'open'
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], conflict_from_row)?;
+        Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
+    }
+
     /// This device's id, minting and persisting a ULID on first use.
     /// Stable across opens; distinct per database file.
     pub fn device_id(&self) -> Result<String, Error> {
@@ -1415,7 +1449,7 @@ fn normalize_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
-pub(crate) fn now_secs() -> i64 {
+pub fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
