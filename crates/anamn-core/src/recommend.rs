@@ -25,6 +25,12 @@ const HALF_LIFE_SECS: f64 = 30.0 * 86_400.0;
 /// Minimum relative relevance gap `(r1 - r2) / r1` between the top two hits;
 /// below it the signal is too weak and we abstain.
 const MIN_REL_GAP: f64 = 0.05;
+/// Trust penalty: quarantined tiers lose a flat amount. Calibrated so a
+/// penalty never hides (BM25 gaps dominate within a tier) but always
+/// demotes across tiers: imported below any same-relevance local hit,
+/// foreign below imported.
+const PENALTY_IMPORTED: f64 = 1.0;
+const PENALTY_FOREIGN: f64 = 2.0;
 
 /// Tokens too common to carry signal for MATCH queries.
 const STOPWORDS: &[&str] = &[
@@ -92,17 +98,27 @@ pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, Ctx
         .into_iter()
         .map(|(memory, rank)| {
             let relevance = (-rank).max(0.0);
+            let penalty = match store.trust_tier(&memory) {
+                Ok(store::TrustTier::Imported) => PENALTY_IMPORTED,
+                Ok(store::TrustTier::Foreign) => PENALTY_FOREIGN,
+                _ => 0.0,
+            };
             let score = W_BM25 * relevance
                 + W_RECENCY * recency(now, memory.updated_at)
-                + facet_boost(&memory.facets);
+                + facet_boost(&memory.facets)
+                - penalty;
             (memory, relevance, score)
         })
         .collect();
     scored.sort_by(|a, b| b.2.total_cmp(&a.2));
 
+    // Field-strength guard on relevance, not score order: trust penalties
+    // reorder scores by design, so measuring the gap in score order would
+    // abstain on every penalty-flipped field — even a decisive one.
     if scored.len() >= 2 {
-        let (r1, r2) = (scored[0].1, scored[1].1);
-        if r1 <= 0.0 || (r1 - r2) / r1.max(f64::EPSILON) < MIN_REL_GAP {
+        let mut rels: Vec<f64> = scored.iter().map(|(_, r, _)| *r).collect();
+        rels.sort_by(|a, b| b.total_cmp(a));
+        if rels[0] <= 0.0 || (rels[0] - rels[1]) / rels[0].max(f64::EPSILON) < MIN_REL_GAP {
             return Err(CtxError::Abstain("weak score gap".to_string()));
         }
     }

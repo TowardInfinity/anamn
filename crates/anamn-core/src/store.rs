@@ -107,6 +107,65 @@ pub fn error_code(e: &Error) -> &'static str {
     }
 }
 
+/// Trust tier for ranking: who vouches for a memory. Derived at read
+/// time from provenance + origin (never stored on the row), with an
+/// explicit local promotion overriding everything. Display only for
+/// provenance (self-asserted); quarantine itself keys off origin and
+/// import markers, which cannot be faked across devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TrustTier {
+    /// Direct user write on this device.
+    User,
+    /// Same-device agent/harness write, or LLM-distilled extract.
+    Agent,
+    /// Vault import (`import:` provenance) awaiting promotion.
+    Imported,
+    /// Written on another device (`origin` differs).
+    Foreign,
+}
+
+impl TrustTier {
+    /// Sort key: lower ranks first. Deriving `Ord` keeps this total.
+    pub fn rank(self) -> u8 {
+        match self {
+            TrustTier::User => 0,
+            TrustTier::Agent => 1,
+            TrustTier::Imported => 2,
+            TrustTier::Foreign => 3,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TrustTier::User => "user",
+            TrustTier::Agent => "agent",
+            TrustTier::Imported => "imported",
+            TrustTier::Foreign => "foreign",
+        }
+    }
+}
+
+/// Derive the tier for one row. Pure function (no DB): `own_device` is
+/// this store's [`Store::device_id`]. Empty origins are legacy rows and
+/// read as local. Promotion overrides are applied by
+/// [`Store::trust_tier`], not here.
+pub fn derive_trust(provenance: Option<&str>, origin: &str, own_device: &str) -> TrustTier {
+    if !origin.is_empty() && origin != own_device {
+        return TrustTier::Foreign;
+    }
+    let mut tier = TrustTier::User;
+    if let Some(prov) = provenance {
+        for token in prov.split_whitespace() {
+            if token.starts_with("import:") {
+                tier = tier.max(TrustTier::Imported);
+            } else if token.starts_with("harness:") || token.starts_with("extract:") {
+                tier = tier.max(TrustTier::Agent);
+            }
+        }
+    }
+    tier
+}
+
 /// Payload for creating a memory. `id: None` mints a fresh ULID.
 #[derive(Debug, Clone, Default)]
 pub struct NewMemory {
@@ -398,6 +457,8 @@ impl Store {
 
     /// Like [`Store::search`], but each hit carries its FTS5 `bm25` rank
     /// (more negative = more relevant). Exactly one FTS query per attempt.
+    /// Hits return partitioned by effective trust tier (user, agent,
+    /// imported, foreign); BM25 order holds within each tier.
     pub fn search_ranked(&self, query: &str) -> Result<Vec<(Memory, f64)>, Error> {
         const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
                     m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
@@ -416,13 +477,53 @@ impl Store {
             rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
         };
         match run(query) {
-            Ok(hits) => Ok(hits),
+            Ok(hits) => Ok(self.partition_by_trust(hits)?),
             Err(Error::Sqlite(_)) => {
                 let quoted = format!("\"{}\"", query.replace('"', "\"\""));
-                run(&quoted).or(Ok(vec![]))
+                Ok(self.partition_by_trust(run(&quoted).unwrap_or_default())?)
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Stable partition of BM25-ordered hits by effective trust tier
+    /// (user, agent, imported, foreign). BM25 order is preserved within
+    /// each tier; lower tiers are never hidden, only ranked below.
+    fn partition_by_trust(&self, hits: Vec<(Memory, f64)>) -> Result<Vec<(Memory, f64)>, Error> {
+        if hits.is_empty() {
+            return Ok(hits);
+        }
+        let own = self.device_id()?;
+        let mut promoted = std::collections::HashSet::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT id FROM trust_promotions")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for id in rows {
+                promoted.insert(id?);
+            }
+        }
+        let mut ranked: Vec<(u8, usize)> = hits
+            .iter()
+            .enumerate()
+            .map(|(i, (m, _))| {
+                let tier = if promoted.contains(&m.id) {
+                    TrustTier::User
+                } else {
+                    derive_trust(m.provenance.as_deref(), &m.origin, &own)
+                };
+                (tier.rank(), i)
+            })
+            .collect();
+        ranked.sort();
+        Ok(ranked
+            .into_iter()
+            .map(|(_, i)| {
+                let (m, r) = &hits[i];
+                (m.clone(), *r)
+            })
+            .collect())
     }
 
     /// All versions of a memory, oldest first (tombstoned rows included).
@@ -617,6 +718,52 @@ impl Store {
         // A concurrent first-open may have won the mint; converge on the
         // stored row instead of failing with SQLITE_CONSTRAINT.
         Ok(self.meta_get("device_id")?.unwrap_or(id))
+    }
+
+    /// Promote a memory out of quarantine: its effective tier becomes
+    /// [`TrustTier::User`]. Local-only (never synced): each device
+    /// vouches for itself. Fails [`Error::NotFound`] for unknown ids.
+    /// Idempotent.
+    pub fn promote(&self, id: &str) -> Result<(), Error> {
+        self.get(id)?;
+        self.conn.execute(
+            "INSERT INTO trust_promotions(id, promoted_at) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET promoted_at = excluded.promoted_at",
+            rusqlite::params![id, now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// Drop a promotion. Idempotent; unknown ids are a no-op only when
+    /// they were never promoted — use [`Store::get`] first if that matters.
+    pub fn unpromote(&self, id: &str) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM trust_promotions WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// True when `id` carries a local promotion.
+    pub fn is_promoted(&self, id: &str) -> Result<bool, Error> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM trust_promotions WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Effective trust tier: promotion beats derivation. Reads the
+    /// promotion row plus this device's id; pure derivation lives in
+    /// [`derive_trust`] (unit-testable without a database).
+    pub fn trust_tier(&self, mem: &Memory) -> Result<TrustTier, Error> {
+        if self.is_promoted(&mem.id)? {
+            return Ok(TrustTier::User);
+        }
+        Ok(derive_trust(
+            mem.provenance.as_deref(),
+            &mem.origin,
+            &self.device_id()?,
+        ))
     }
 
     /// Stored sync mailbox URL (`file:///...`), if `sync on` ran.
@@ -919,6 +1066,10 @@ CREATE TABLE IF NOT EXISTS sync_outbox(
 CREATE TABLE IF NOT EXISTS sync_applied(
     event_id TEXT PRIMARY KEY,
     applied_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trust_promotions(
+    id TEXT PRIMARY KEY,
+    promoted_at INTEGER NOT NULL
 );
 ";
 

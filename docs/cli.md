@@ -13,8 +13,7 @@ anamn --json <command>   # versioned envelope instead of human output
 
 ## Commands (WP1)
 
-```text
-anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--json]
+anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--json]
 anamn get <id> [--json]
 anamn search <query> [--json]
 anamn history <id> [--json]
@@ -31,8 +30,7 @@ anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
 anamn doctor [--json]
 anamn key rekey [--json]
 anamn key set [--json]
-anamn key status [--json]
-anamn setup --dry-run [--claude|--codex|--opencode|--omp|--pi|--agy]
+anamn promote <id> [--drop] [--json]
 anamn sync status [--json]
 anamn sync on <file://.../mailbox|https://...> [--json]
 anamn sync off [--json]
@@ -46,13 +44,23 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
   existing id never overwrites: it records a conflict and prints how to
   resolve it (exit stays 0). No `--facet` means facet `project` (ADR-0003).
+  `--harness`/`--session` (or `ANAMN_HARNESS`/`ANAMN_SESSION` env; flags win)
+  record structured provenance (`harness:<name> session:<id> os:<os>`) for
+  trust ranking; self-asserted, never auth. Bare writes keep `null`.
+- `promote <id>` lifts a memory out of quarantine (trust becomes user-tier,
+  local only, idempotent); `--drop` removes it. Unknown ids are `not-found`.
 - `resolve --prefer <conflict-id>` promotes the attempt to a new version;
   `--prefer <memory-id>` keeps the current version and dismisses it.
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).
 - `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
-  decay + facet boosts) within `--budget` body characters (default 4000).
+  decay + facet boosts, minus trust penalties for quarantined tiers)
+  within `--budget` body characters (default 4000).
   On weak signal it abstains: exit 1, error code `abstain`.
+- `search` returns live versions partitioned by trust tier (user, agent,
+  imported, foreign); BM25 order holds within each tier. Lower tiers are
+  down-ranked, never hidden. Foreign means another device's origin;
+  imported means vault provenance; both lift via `promote` (local only).
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to stdout or
   `--out`. `--json` needs `--out` (ciphertext never mixes with the

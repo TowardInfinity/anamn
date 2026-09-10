@@ -45,6 +45,15 @@ enum Cmd {
         /// Explicit id (advanced: reusing an existing id records a conflict).
         #[arg(long)]
         id: Option<String>,
+        /// Harness writing this memory (claude, codex, opencode, omp, pi,
+        /// agy, or custom). Overrides `ANAMN_HARNESS`. Recorded in
+        /// provenance for trust ranking; self-asserted, never auth.
+        #[arg(long)]
+        harness: Option<String>,
+        /// Session id within the harness (free string). Overrides
+        /// `ANAMN_SESSION`. Recorded alongside harness, same caveat.
+        #[arg(long)]
+        session: Option<String>,
     },
     /// Import markdown files as memories (symlinks never followed).
     ImportMd {
@@ -78,6 +87,14 @@ enum Cmd {
         conflict: String,
         #[arg(long)]
         prefer: String,
+    },
+    /// Lift a memory out of quarantine (trust becomes user-tier, local
+    /// only). Use after reviewing an import or foreign row. `--drop`
+    /// removes the promotion again.
+    Promote {
+        id: String,
+        #[arg(long)]
+        drop: bool,
     },
     /// Pack relevant memories for a question (offline BM25 + recency +
     /// facet boosts; abstains on weak signal).
@@ -378,6 +395,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             facets,
             tags,
             id,
+            harness,
+            session,
         } => {
             // ADR-0003: no explicit facet means `project`.
             let facets = if facets.is_empty() {
@@ -391,6 +410,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     body: text,
                     facets,
                     tags,
+                    provenance: compose_provenance(harness.as_deref(), session.as_deref()),
                     ..Default::default()
                 })
                 .map_err(Failure::new)?
@@ -470,6 +490,23 @@ fn run(cli: Cli) -> Result<(), Failure> {
             emit(json, &mem, |m| {
                 format!("resolved -> {} v{}: {}", m.id, m.version, m.body)
             });
+        }
+        Cmd::Promote { id, drop } => {
+            if drop {
+                store.unpromote(&id).map_err(Failure::new)?;
+                let report = serde_json::json!({"id": id, "promoted": false});
+                emit(json, &report, |_| format!("unpromoted {id}"));
+            } else {
+                store.promote(&id).map_err(Failure::new)?;
+                let tier = store
+                    .get(&id)
+                    .map_err(Failure::new)
+                    .and_then(|m| store.trust_tier(&m).map_err(Failure::new))?;
+                let report = serde_json::json!({"id": id, "promoted": true, "trust": tier.name()});
+                emit(json, &report, |_| {
+                    format!("promoted {id} (trust: {})", tier.name())
+                });
+            }
         }
         Cmd::Export {
             out,
@@ -1296,6 +1333,46 @@ fn chunk_recovery(key: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+/// Compose the provenance string for a `remember` write. Precedence per
+/// source: explicit flag > `ANAMN_HARNESS` / `ANAMN_SESSION` env >
+/// absent. The OS is always recorded (compile-time constant, no privacy
+/// surprise on a personal scope). Returns `None` for a bare user write
+/// so existing rows and JSON shapes stay byte-identical.
+fn compose_provenance(harness: Option<&str>, session: Option<&str>) -> Option<String> {
+    fn clean(s: &str) -> Option<String> {
+        let s = s.trim().to_lowercase();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+    let harness = harness
+        .map(str::to_string)
+        .or_else(|| std::env::var("ANAMN_HARNESS").ok())
+        .as_deref()
+        .and_then(clean);
+    let session = session
+        .map(str::to_string)
+        .or_else(|| std::env::var("ANAMN_SESSION").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(128).collect::<String>());
+    match (harness, session) {
+        (None, None) => None,
+        (h, s) => {
+            let mut parts = Vec::new();
+            if let Some(h) = h {
+                parts.push(format!("harness:{h}"));
+            }
+            if let Some(s) = s {
+                parts.push(format!("session:{s}"));
+            }
+            parts.push(format!("os:{}", std::env::consts::OS));
+            Some(parts.join(" "))
+        }
+    }
+}
 
 /// Recovery comparison ignores whitespace only (base64 is case-sensitive).
 fn normalize_recovery(s: &str) -> String {
@@ -1497,21 +1574,27 @@ fn init_finish(
 /// nothing. Each harness shells out to `anamn --json` / `anamn remember`.
 fn setup_text(claude: bool, codex: bool, opencode: bool, omp: bool, pi: bool, agy: bool) -> String {
     const CLAUDE: &str = "# target: .claude/settings.json SessionStart / UserPromptSubmit\n\
+        #   export ANAMN_HARNESS=claude ANAMN_SESSION=\"$SESSION_ID\"  # session id when the hook provides one\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
         # CLAUDE.md: durable fact → anamn remember --text \"…\" --facet project";
     const CODEX: &str = "# target: ~/.codex/AGENTS.md and repo AGENTS.md\n\
+        #   export ANAMN_HARNESS=codex  # plus ANAMN_SESSION=<id> when known\n\
         # Before planning: anamn --json context --budget 2000 -- \"<task>\"\n\
         # Durable decision: anamn remember --text \"…\" --facet project";
     const OPENCODE: &str = "# target: opencode.json hooks or AGENTS.md\n\
+        #   export ANAMN_HARNESS=opencode  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
         #   anamn remember --text \"…\" --facet project";
     const OMP: &str = "# omp: shell out to the CLI (no MCP)\n\
+        #   export ANAMN_HARNESS=omp  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"<task>\"\n\
         #   anamn remember --text \"…\" --facet project";
     const PI: &str = "# pi: shell out to the CLI (no MCP)\n\
+        #   export ANAMN_HARNESS=pi  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"<task>\"\n\
         #   anamn remember --text \"…\" --facet project";
     const AGY: &str = "# agy: shell out to the CLI (no MCP)\n\
+        #   export ANAMN_HARNESS=agy  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"<task>\"\n\
         #   anamn remember --text \"…\" --facet project";
     const HOOK: &str =
