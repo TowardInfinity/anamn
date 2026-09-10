@@ -17,4 +17,4 @@ Instructions for coding agents working in this repo.
   Allowed docs: `README.md`, `LICENSE`, `SECURITY.md`, `CHANGELOG.md`,
   `docs/cli.md`, `docs/sync-selfhost.md`, `AGENTS.md`.
 - Cloudflare: Workers Free tier only. Never Workers Paid, never R2/KV/DO/AI.
-- Verify with `make ci` (`cargo test` + `anamn --version`).
+- Verify with `make validate` (fmt, clippy `-D warnings`, serial tests, deny bans, shellcheck, `--version`); `make ci` is the same gate for Actions. Research before assuming: reproduce with evidence, never ship on "works here".

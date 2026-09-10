@@ -109,11 +109,15 @@ a snapshot: `anamn sync snapshot --out snap.age` on A, then
 Windows is local-only (`sync on` refused).
 
 Keys. The DB key comes from `ANAMN_TEST_KEY` or the OS keystore
-(Keychain / Secret Service / Credential Manager); env wins when set:
+(Keychain / Secret Service / Credential Manager); env wins when set.
+Second device: paste the first device's recovery value — it is verified
+against the store before anything is stored (wrong value errors, nothing
+changes):
 
 ```sh
 anamn key status                   # sources only, never values
-anamn key set                      # TTY prompt, `*` per keystroke
+anamn key set                      # TTY prompt, `*` per keystroke; verifies when a store exists
+anamn init                         # same join prompt when its DB exists but the key is missing
 ANAMN_REKEY="new-key" anamn key rekey   # re-encrypts; old key then fails
 ```
 
