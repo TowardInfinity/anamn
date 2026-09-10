@@ -287,9 +287,18 @@ pub struct SyncEvent {
     /// Device that originated the write ([`Store::device_id`]).
     pub origin: String,
     pub created_at: i64,
-    /// `create` (default) or `supersede`. Missing in old mailbox files.
+    /// `create` (default), `supersede`, `link`, or `unlink`.
+    /// Missing in old mailbox files.
     #[serde(default = "default_sync_op")]
     pub op: String,
+    /// Edge target for `link`/`unlink` ops: the other endpoint ULID
+    /// (`memory_id` carries `from`). `None` in old mailbox files.
+    #[serde(default)]
+    pub link_to: Option<String>,
+    /// Edge relation name for `link`, or the scoped relation for
+    /// `unlink`; `None` on `unlink` means all relations on the pair.
+    #[serde(default)]
+    pub link_relation: Option<String>,
 }
 
 fn default_sync_op() -> String {
@@ -329,6 +338,7 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         ensure_memories_origin_column(&conn)?;
         ensure_outbox_op_column(&conn)?;
+        ensure_outbox_edge_columns(&conn)?;
         // Probe read: proves the key is correct (wrong key -> error here).
         let _: i64 = conn.query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
         restrict_file_mode(path)?;
@@ -434,6 +444,8 @@ impl Store {
                     &origin,
                     now,
                     "create",
+                    None,
+                    None,
                 )?;
                 tx.commit()?;
                 Ok(WriteResult::Created(mem))
@@ -657,6 +669,8 @@ impl Store {
             &origin,
             now,
             "supersede",
+            None,
+            None,
         )?;
         // Old FTS row belongs to the replaced version: drop it.
         if let Some(fts) = cur.fts_rowid {
@@ -725,6 +739,8 @@ impl Store {
                 &origin,
                 now,
                 "supersede",
+                None,
+                None,
             )?;
             if let Some(fts) = cur.fts_rowid {
                 tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [fts])?;
@@ -851,8 +867,9 @@ impl Store {
 
     /// Record a typed edge. Both ids must exist (`NotFound` otherwise);
     /// self-links are `Invalid`. Idempotent (re-link refreshes the
-    /// timestamp). Local-only: never synced, like promotions.
-    pub fn link(&self, from: &str, to: &str, relation: LinkRelation) -> Result<(), Error> {
+    /// timestamp). Origin-device links queue a `link` outbox event so
+    /// replicas converge; remote application never re-queues.
+    pub fn link(&mut self, from: &str, to: &str, relation: LinkRelation) -> Result<(), Error> {
         if from == to {
             return Err(Error::Invalid(
                 "link: cannot link a memory to itself".to_string(),
@@ -860,34 +877,76 @@ impl Store {
         }
         self.get(from)?;
         self.get(to)?;
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let now = now_secs();
+        tx.execute(
             "INSERT INTO links(from_id, to_id, relation, created_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(from_id, to_id, relation) DO UPDATE SET created_at = excluded.created_at",
-            rusqlite::params![from, to, relation.name(), now_secs()],
+            rusqlite::params![from, to, relation.name(), now],
         )?;
+        let origin = device_id_tx(&tx)?;
+        insert_outbox(
+            &tx,
+            from,
+            "",
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            &origin,
+            now,
+            "link",
+            Some(to),
+            Some(relation.name()),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
     /// Remove edges between two memories (both directions). With
     /// `relation`, only that relation. Idempotent: missing edges are
-    /// a no-op success.
+    /// a no-op success. Queues an `unlink` event only when it removed
+    /// something (nothing to converge otherwise); `None` relation
+    /// broadcasts all-relations, mirroring the local delete.
     pub fn unlink(
-        &self,
+        &mut self,
         from: &str,
         to: &str,
         relation: Option<LinkRelation>,
     ) -> Result<usize, Error> {
+        let tx = self.conn.transaction()?;
         let n = match relation {
-            Some(r) => self.conn.execute(
+            Some(r) => tx.execute(
                 "DELETE FROM links WHERE ((from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)) AND relation = ?3",
                 rusqlite::params![from, to, r.name()],
             )?,
-            None => self.conn.execute(
+            None => tx.execute(
                 "DELETE FROM links WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)",
                 rusqlite::params![from, to],
             )?,
         };
+        if n > 0 {
+            let now = now_secs();
+            let origin = device_id_tx(&tx)?;
+            insert_outbox(
+                &tx,
+                from,
+                "",
+                &[],
+                &[],
+                None,
+                None,
+                None,
+                &origin,
+                now,
+                "unlink",
+                Some(to),
+                relation.map(|r| r.name()),
+            )?;
+        }
+        tx.commit()?;
         Ok(n)
     }
 
@@ -1044,7 +1103,8 @@ impl Store {
     pub fn outbox_pending(&self) -> Result<Vec<SyncEvent>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT event_id, memory_id, body, facets, tags, provenance,
-                    valid_from, valid_to, origin, created_at, op
+                    valid_from, valid_to, origin, created_at, op,
+                    link_to, link_relation
              FROM sync_outbox ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1062,6 +1122,8 @@ impl Store {
                 origin: row.get(8)?,
                 created_at: row.get(9)?,
                 op: row.get(10)?,
+                link_to: row.get(11)?,
+                link_relation: row.get(12)?,
             })
         })?;
         Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
@@ -1091,6 +1153,16 @@ impl Store {
             return Err(Error::Invalid(
                 "sync event needs event_id and memory_id".to_string(),
             ));
+        }
+        // Edge ops carry no body (empty by construction, so old readers
+        // skip them as poison instead of misapplying a memory conflict).
+        // Truly unknown ops are poison, never a silent create.
+        match ev.op.as_str() {
+            "link" | "unlink" => return self.apply_remote_edge(ev),
+            "create" | "supersede" => {}
+            other => {
+                return Err(Error::Invalid(format!("unknown sync op: {other}")));
+            }
         }
         if ev.body.trim().is_empty() {
             return Err(Error::Invalid(
@@ -1189,6 +1261,102 @@ impl Store {
         tx.commit()?;
         Ok(changed)
     }
+
+    /// Apply one remote edge event. Returns `true` when it changed an
+    /// edge row, `false` when already seen, echoed, or skipped for a
+    /// missing/tombstoned endpoint. Skips record nothing in
+    /// `sync_applied` (deliberate: file transports re-read the mailbox
+    /// every pull, so the edge heals once its endpoints land; the HTTP
+    /// watermark advances past it and snapshot catch-up is the repair).
+    /// Never writes to the outbox: replicas apply, never re-upload.
+    fn apply_remote_edge(&mut self, ev: &SyncEvent) -> Result<bool, Error> {
+        let from = ev.memory_id.trim();
+        let to = ev.link_to.as_deref().map(str::trim).unwrap_or("");
+        if to.is_empty() {
+            return Err(Error::Invalid("sync edge event needs link_to".to_string()));
+        }
+        if from == to {
+            return Err(Error::Invalid(
+                "sync edge event must not self-link".to_string(),
+            ));
+        }
+        // `unlink` with no relation clears all relations on the pair;
+        // `link` always names one.
+        let relation = match ev.link_relation.as_deref() {
+            Some(r) => Some(
+                LinkRelation::parse(r)
+                    .ok_or_else(|| Error::Invalid(format!("unknown link relation: {r}")))?,
+            ),
+            None if ev.op == "link" => {
+                return Err(Error::Invalid(
+                    "sync link event needs link_relation".to_string(),
+                ));
+            }
+            None => None,
+        };
+        let tx = self.conn.transaction()?;
+        let seen: bool = tx
+            .query_row(
+                "SELECT 1 FROM sync_applied WHERE event_id = ?1",
+                [&ev.event_id],
+                |_| Ok(()),
+            )
+            .is_ok();
+        if seen {
+            return Ok(false);
+        }
+        let own = device_id_tx(&tx)?;
+        if ev.origin == own {
+            let now = now_secs();
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_applied(event_id, applied_at) VALUES (?1, ?2)",
+                rusqlite::params![ev.event_id, now],
+            )?;
+            tx.commit()?;
+            return Ok(false);
+        }
+        let now = now_secs();
+        let changed = if ev.op == "unlink" {
+            // Point-in-time delete, never a ban: a later `link` event
+            // re-inserts the row. No endpoint precondition — converging
+            // on "no edge" is correct whatever order creates arrive in.
+            let n = match relation {
+                Some(r) => tx.execute(
+                    "DELETE FROM links WHERE ((from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)) AND relation = ?3",
+                    rusqlite::params![from, to, r.name()],
+                )?,
+                None => tx.execute(
+                    "DELETE FROM links WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)",
+                    rusqlite::params![from, to],
+                )?,
+            };
+            n > 0
+        } else {
+            // Both endpoints must be live here: a missing or tombstoned
+            // endpoint skips (unrecorded, retried by file transports)
+            // rather than inventing edges to dead ids.
+            for id in [from, to] {
+                match current_version(&tx, id)? {
+                    Some(cur) if !cur.memory.tombstone => {}
+                    _ => return Ok(false),
+                }
+            }
+            let r = relation.expect("link always names a relation");
+            tx.execute(
+                "INSERT INTO links(from_id, to_id, relation, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(from_id, to_id, relation) DO UPDATE SET created_at = excluded.created_at",
+                rusqlite::params![from, to, r.name(), now],
+            )?;
+            true
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_applied(event_id, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![ev.event_id, now],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
 }
 
 const SCHEMA: &str = "
@@ -1239,7 +1407,9 @@ CREATE TABLE IF NOT EXISTS sync_outbox(
     valid_to INTEGER,
     origin TEXT NOT NULL,
     created_at INTEGER NOT NULL,
-    op TEXT NOT NULL DEFAULT 'create'
+    op TEXT NOT NULL DEFAULT 'create',
+    link_to TEXT,
+    link_relation TEXT
 );
 CREATE TABLE IF NOT EXISTS sync_applied(
     event_id TEXT PRIMARY KEY,
@@ -1271,6 +1441,23 @@ fn ensure_outbox_op_column(conn: &Connection) -> Result<(), Error> {
         "ALTER TABLE sync_outbox ADD COLUMN op TEXT NOT NULL DEFAULT 'create'",
         [],
     )?;
+    Ok(())
+}
+
+/// Add `sync_outbox.link_to/link_relation` to pre-link-sync databases.
+fn ensure_outbox_edge_columns(conn: &Connection) -> Result<(), Error> {
+    let mut stmt = conn.prepare("PRAGMA table_info(sync_outbox)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get(1))?
+        .collect::<Result<_, _>>()?;
+    for col in ["link_to", "link_relation"] {
+        if !cols.iter().any(|c| c == col) {
+            conn.execute(
+                &format!("ALTER TABLE sync_outbox ADD COLUMN {col} TEXT"),
+                [],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -1432,14 +1619,17 @@ fn insert_outbox(
     origin: &str,
     now: i64,
     op: &str,
+    link_to: Option<&str>,
+    link_relation: Option<&str>,
 ) -> Result<(), Error> {
     let event_id = ulid::Ulid::new().to_string();
     let facets_json = encode_json_col(facets, "facets")?;
     let tags_json = encode_json_col(tags, "tags")?;
     tx.execute(
         "INSERT INTO sync_outbox(event_id, memory_id, body, facets, tags,
-                                 provenance, valid_from, valid_to, origin, created_at, op)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                 provenance, valid_from, valid_to, origin, created_at, op,
+                                 link_to, link_relation)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         rusqlite::params![
             event_id,
             memory_id,
@@ -1452,6 +1642,8 @@ fn insert_outbox(
             origin,
             now,
             op,
+            link_to,
+            link_relation,
         ],
     )?;
     Ok(())
