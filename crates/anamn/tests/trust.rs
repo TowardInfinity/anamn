@@ -219,3 +219,104 @@ fn promote_unknown_id_errors() {
     assert!(r.stdout.contains("not-found"), "got: {}", r.stdout);
     cleanup(&base);
 }
+
+#[test]
+fn link_chain_flow_at_cli() {
+    let base = tmp_base("links");
+    std::fs::create_dir_all(&base).expect("temp dir");
+    let db = base.join("t.db");
+    let remember = |body: &str| {
+        let r = run(&db, &["remember", "--text", body, "--json"], &[]);
+        assert_eq!(r.code, 0, "remember: {}", r.stderr);
+        data(&r.stdout)["id"].as_str().expect("id").to_string()
+    };
+    let a = remember("alpha chain wisteria");
+    let b = remember("beta chain wisteria");
+    // Bad relation, unknown id, self-link all fail loudly.
+    for args in [
+        vec!["link", &a, &b, "--as", "bogus", "--json"],
+        vec!["link", &a, "no-such-id", "--json"],
+        vec!["link", &a, &a, "--json"],
+    ] {
+        let r = run(&db, &args, &[]);
+        assert_ne!(r.code, 0, "{args:?} must fail: {}", r.stdout);
+    }
+    // Link; relink idempotent.
+    let r = run(&db, &["link", &a, &b, "--json"], &[]);
+    assert_eq!(r.code, 0, "link: {}", r.stdout);
+    let r = run(&db, &["link", &a, &b, "--json"], &[]);
+    assert_eq!(r.code, 0, "relink: {}", r.stdout);
+    // get --linked wraps; plain get keeps the Memory shape.
+    let r = run(&db, &["get", "--json", "--linked", &a], &[]);
+    assert_eq!(r.code, 0, "get --linked: {}", r.stdout);
+    let d = data(&r.stdout);
+    assert_eq!(d["memory"]["id"], a);
+    assert_eq!(d["linked"].as_array().expect("linked").len(), 1);
+    assert_eq!(d["linked"][0]["id"], b);
+    let r = run(&db, &["get", "--json", &a], &[]);
+    assert_eq!(r.code, 0, "get: {}", r.stdout);
+    assert!(
+        data(&r.stdout).get("linked").is_none(),
+        "plain get unwrapped"
+    );
+    // history carries the edge too.
+    let r = run(&db, &["history", "--json", &a], &[]);
+    assert_eq!(r.code, 0, "history: {}", r.stdout);
+    assert_eq!(
+        data(&r.stdout)["linked"].as_array().expect("linked").len(),
+        1
+    );
+    // Scoped unlink of the wrong relation removes nothing; full unlink clears.
+    let r = run(&db, &["unlink", &a, &b, "--as", "follows", "--json"], &[]);
+    assert_eq!(r.code, 0, "scoped unlink: {}", r.stdout);
+    assert_eq!(data(&r.stdout)["removed"], 0);
+    let r = run(&db, &["unlink", &a, &b, "--json"], &[]);
+    assert_eq!(r.code, 0, "unlink: {}", r.stdout);
+    assert_eq!(data(&r.stdout)["removed"], 1);
+    let r = run(&db, &["history", "--json", &a], &[]);
+    assert_eq!(
+        data(&r.stdout)["linked"].as_array().expect("linked").len(),
+        0
+    );
+    cleanup(&base);
+}
+
+#[test]
+fn context_packs_chain_neighbor_at_cli() {
+    let base = tmp_base("ctxchain");
+    std::fs::create_dir_all(&base).expect("temp dir");
+    let db = base.join("t.db");
+    let r = run(
+        &db,
+        &["remember", "--text", "xylophone cli anchor", "--json"],
+        &[],
+    );
+    assert_eq!(r.code, 0, "remember a: {}", r.stderr);
+    let a = data(&r.stdout)["id"].as_str().expect("id").to_string();
+    let r = run(
+        &db,
+        &[
+            "remember",
+            "--text",
+            "totally unrelated cli neighbor",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, 0, "remember b: {}", r.stderr);
+    let b = data(&r.stdout)["id"].as_str().expect("id").to_string();
+    let r = run(&db, &["link", &a, &b, "--json"], &[]);
+    assert_eq!(r.code, 0, "link: {}", r.stdout);
+    // Neighbor shares no query term: only chain expansion packs it.
+    let r = run(&db, &["context", "--json", "xylophone anchor"], &[]);
+    assert_eq!(r.code, 0, "context: {}", r.stdout);
+    let ids: Vec<String> = data(&r.stdout)["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|i| i["id"].as_str().expect("id").to_string())
+        .collect();
+    assert!(ids.contains(&a), "anchor packed: {ids:?}");
+    assert!(ids.contains(&b), "neighbor expanded: {ids:?}");
+    cleanup(&base);
+}
