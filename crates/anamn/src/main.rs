@@ -102,7 +102,7 @@ enum Cmd {
     },
     /// Import an export file (age-encrypted or plaintext JSON).
     Import { path: std::path::PathBuf },
-    /// Create the local store. Optional --sync URL or invite; omit = local only.
+    /// Create the local store. Bootstraps the DB key on first run (generates + stores + confirms recovery). Optional --sync URL or invite; omit = local only.
     Init {
         /// Worker URL (`https://…`) or invite (`anamn-sync:1|…`). Skip = local.
         #[arg(long)]
@@ -354,6 +354,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
             KeyAction::Rekey => {}
         }
     }
+    // `init` bootstraps the DB key on first run, so it must run before
+    // any store open: a keyless machine would otherwise die in
+    // `open_with_resolved_key` before reaching init.
+    if let Cmd::Init { sync } = &cli.cmd {
+        return init_flow(cli.json, sync.clone());
+    }
+
     let path = Store::default_path().map_err(Failure::new)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -618,58 +625,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 )
             });
         }
-        Cmd::Init { sync } => {
-            if let Some(s) = sync {
-                if !anamn_sync::sync_allowed() {
-                    return Err(Failure {
-                        code: "unsupported".to_string(),
-                        message: "unsupported: sync is refused on Windows".to_string(),
-                    });
-                }
-                if s.starts_with("anamn-sync:1") {
-                    let inv = anamn_sync::parse_invite(&s).map_err(Failure::new)?;
-                    store.set_sync_url(&inv.url).map_err(Failure::new)?;
-                    store
-                        .set_mailbox_creds(&inv.token, &inv.key)
-                        .map_err(Failure::new)?;
-                    store.set_sync_enabled(true).map_err(Failure::new)?;
-                } else if anamn_sync::is_http_url(&s) {
-                    if !anamn_sync::tls_or_loopback(&s) {
-                        return Err(Failure {
-                            code: "invalid".to_string(),
-                            message: "invalid: refuse HTTP (non-loopback); use https://"
-                                .to_string(),
-                        });
-                    }
-                    store.set_sync_url(&s).map_err(Failure::new)?;
-                    store.set_sync_enabled(true).map_err(Failure::new)?;
-                } else {
-                    let dir = anamn_sync::mailbox_dir_from_url(&s).map_err(Failure::new)?;
-                    std::fs::create_dir_all(&dir)
-                        .map_err(Error::from)
-                        .map_err(Failure::new)?;
-                    store.set_sync_url(&s).map_err(Failure::new)?;
-                    store.set_sync_enabled(true).map_err(Failure::new)?;
-                }
-            }
-            let report = serde_json::json!({
-                "db": path.display().to_string(),
-                "device_id": store.device_id().map_err(Failure::new)?,
-                "sync_enabled": store.sync_enabled().map_err(Failure::new)?,
-                "url": store.sync_url().map_err(Failure::new)?,
-            });
-            emit(json, &report, |r| {
-                format!(
-                    "init {}\ndevice: {}\nsync: {}",
-                    r["db"].as_str().unwrap_or("?"),
-                    r["device_id"].as_str().unwrap_or("?"),
-                    if r["sync_enabled"] == true {
-                        "on"
-                    } else {
-                        "off"
-                    }
-                )
-            });
+        Cmd::Init { .. } => {
+            return Err(Failure {
+                code: "internal".to_string(),
+                message: "internal: init must be handled before the store opens".to_string(),
+            })
         }
         Cmd::Extract {
             text,
@@ -1309,6 +1269,182 @@ fn key_status(json: bool) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Fresh 32-byte DB key, base64-encoded. CSPRNG; never user-typed.
+fn generate_db_key() -> Result<String, Failure> {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|e| Failure {
+        code: "io-error".to_string(),
+        message: format!("io error: cannot get randomness: {e}"),
+    })?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// One-time recovery rendering: 4-char groups for copying.
+fn chunk_recovery(key: &str) -> String {
+    key.chars()
+        .collect::<Vec<_>>()
+        .chunks(4)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Recovery comparison ignores whitespace only (base64 is case-sensitive).
+fn normalize_recovery(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// True when the OS store answers at all (a present key or a working
+/// empty store both count; absent/faulted means headless-style).
+fn os_store_working() -> bool {
+    matches!(anamn_core::keystore::OsStore.get_key(), Ok(_))
+}
+
+/// `anamn init`: create the store, bootstrapping the DB key when none
+/// resolves. Runs before any store open. Existing keys and databases
+/// behave exactly as before.
+fn init_flow(json: bool, sync: Option<String>) -> Result<(), Failure> {
+    let path = Store::default_path().map_err(Failure::new)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(Error::from)
+                .map_err(Failure::new)?;
+        }
+    }
+    let (store, key_source, export_line) = match Store::open_with_resolved_key(&path) {
+        Ok((store, src)) => (store, src.name().to_string(), None),
+        Err(Error::MissingKey) => bootstrap_key(&path, json)?,
+        Err(e) => return Err(Failure::new(e)),
+    };
+    init_finish(json, store, &path, sync, &key_source, export_line)
+}
+
+/// Bootstrap a key for a fresh home: generate, then store (interactive)
+/// or print (headless). Refuses when a database file already exists:
+/// joining it needs its own key, never a silent re-key.
+fn bootstrap_key(
+    path: &std::path::Path,
+    json: bool,
+) -> Result<(Store, String, Option<String>), Failure> {
+    if path.exists() {
+        return Err(Failure {
+            code: "missing-key".to_string(),
+            message: format!(
+                "missing key: a store already exists at {}; set {} to its key or run `anamn key set` with the recovery value",
+                path.display(),
+                store::TEST_KEY_ENV
+            ),
+        });
+    }
+    let key = generate_db_key()?;
+    let interactive = std::io::IsTerminal::is_terminal(&std::io::stdin()) && os_store_working();
+    if interactive {
+        // Shown once, on stderr so `--json` stays parseable.
+        eprintln!(
+            "recovery value (save it now — never shown again):\n{}\n",
+            chunk_recovery(&key)
+        );
+        let again = prompt_key("confirm recovery: ").map_err(|mut f: Failure| {
+            f.message.push_str("; nothing stored");
+            f
+        })?;
+        if normalize_recovery(&again) != normalize_recovery(&key) {
+            return Err(Failure {
+                code: "invalid".to_string(),
+                message: "invalid: recovery mismatch; nothing stored, re-run `anamn init`"
+                    .to_string(),
+            });
+        }
+        anamn_core::keystore::OsStore
+            .set_key(&key)
+            .map_err(keystore_fault)
+            .map_err(|mut f: Failure| {
+                f.message
+                    .push_str("; the recovery value above was NOT stored — save it or re-run");
+                f
+            })?;
+        let store = Store::open(path, &key).map_err(Failure::new)?;
+        return Ok((store, "generated-os-keystore".to_string(), None));
+    }
+    let line = format!("export {}=\"{}\"", store::TEST_KEY_ENV, key);
+    let store = Store::open(path, &key).map_err(Failure::new)?;
+    if !json {
+        println!(
+            "{line}\nno usable OS keystore here: set this in your shell before other commands"
+        );
+    }
+    Ok((store, "generated-printed".to_string(), json.then_some(line)))
+}
+
+/// Finish `init` against an open store: optional sync pairing, then the
+/// report. Identical for existing and bootstrapped keys.
+fn init_finish(
+    json: bool,
+    store: Store,
+    path: &std::path::Path,
+    sync: Option<String>,
+    key_source: &str,
+    export_line: Option<String>,
+) -> Result<(), Failure> {
+    if let Some(s) = sync {
+        if !anamn_sync::sync_allowed() {
+            return Err(Failure {
+                code: "unsupported".to_string(),
+                message: "unsupported: sync is refused on Windows".to_string(),
+            });
+        }
+        if s.starts_with("anamn-sync:1") {
+            let inv = anamn_sync::parse_invite(&s).map_err(Failure::new)?;
+            store.set_sync_url(&inv.url).map_err(Failure::new)?;
+            store
+                .set_mailbox_creds(&inv.token, &inv.key)
+                .map_err(Failure::new)?;
+            store.set_sync_enabled(true).map_err(Failure::new)?;
+        } else if anamn_sync::is_http_url(&s) {
+            if !anamn_sync::tls_or_loopback(&s) {
+                return Err(Failure {
+                    code: "invalid".to_string(),
+                    message: "invalid: refuse HTTP (non-loopback); use https://".to_string(),
+                });
+            }
+            store.set_sync_url(&s).map_err(Failure::new)?;
+            store.set_sync_enabled(true).map_err(Failure::new)?;
+        } else {
+            let dir = anamn_sync::mailbox_dir_from_url(&s).map_err(Failure::new)?;
+            std::fs::create_dir_all(&dir)
+                .map_err(Error::from)
+                .map_err(Failure::new)?;
+            store.set_sync_url(&s).map_err(Failure::new)?;
+            store.set_sync_enabled(true).map_err(Failure::new)?;
+        }
+    }
+    let mut report = serde_json::json!({
+        "db": path.display().to_string(),
+        "device_id": store.device_id().map_err(Failure::new)?,
+        "sync_enabled": store.sync_enabled().map_err(Failure::new)?,
+        "url": store.sync_url().map_err(Failure::new)?,
+        "key_source": key_source,
+    });
+    if let Some(line) = export_line {
+        report["export"] = serde_json::json!(line);
+    }
+    emit(json, &report, |r| {
+        format!(
+            "init {}\ndevice: {}\nsync: {}",
+            r["db"].as_str().unwrap_or("?"),
+            r["device_id"].as_str().unwrap_or("?"),
+            if r["sync_enabled"] == true {
+                "on"
+            } else {
+                "off"
+            }
+        )
+    });
+    Ok(())
+}
+
 /// Harness setup snippets. Pure strings: `setup` prints them and writes
 /// nothing. Each harness shells out to `anamn --json` / `anamn remember`.
 fn setup_text(claude: bool, codex: bool, opencode: bool, omp: bool, pi: bool, agy: bool) -> String {
@@ -1380,4 +1516,23 @@ fn print_json<T: serde::Serialize>(ok: bool, data: &T) {
 
 fn failure_json(message: &str, code: &str) -> serde_json::Value {
     serde_json::json!({"code": code, "message": message})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_roundtrips_through_display() {
+        let key = "cRt3GmFgtcu+5qxbKijHtW1tLtT07MKZQg4ijIinHdc=";
+        let shown = chunk_recovery(key);
+        assert!(shown.contains(' '), "chunked for copying");
+        assert_eq!(normalize_recovery(&shown), key);
+        assert_eq!(normalize_recovery("  cRt3+\n"), "cRt3+");
+    }
+
+    #[test]
+    fn recovery_compare_is_case_sensitive() {
+        assert_ne!(normalize_recovery("ABcd"), normalize_recovery("abcd"));
+    }
 }

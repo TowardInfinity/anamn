@@ -65,14 +65,17 @@ make install   # or ./install.sh [--build] [--dir DIR] [--version TAG]
 
 ## Use
 
-First run (local-only is the default; nothing leaves the machine):
+First run (local-only is the default; nothing leaves the machine).
+`init` makes the key for you — save the recovery value it shows once:
 
 ```sh
 anamn init
-export ANAMN_TEST_KEY="a-strong-unique-passphrase"  # trying out; see Keys
 anamn remember --text "Ada prefers morning deploys" --facet preference
 anamn search "deploys"
 ```
+
+Headless or no OS store: `init` prints an `export ANAMN_TEST_KEY=…`
+line instead — set it before other commands. Details under Keys.
 
 Daily memories. A memory carries a body, any number of facets, and tags
 (no `--facet` means facet `project`). Reusing an id never overwrites —
