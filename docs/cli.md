@@ -92,8 +92,13 @@ anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
   (`--mailbox` is stored and enabled when given, else the stored URL is
   used when sync is on).
 
-- `init` creates the store (idempotent). Omit `--sync` for local-only.
-  `--sync` takes a Worker URL or an `anamn-sync:1|…` invite.
+- `init` creates the store (idempotent) and bootstraps the DB key on
+  first run: generates + stores in the OS keystore with a one-time
+  recovery confirm (TTY), or prints an `export` line headless
+  (`key_source` in the report; `export` only for generated-printed).
+  Existing keys/DBs behave as before; an existing DB with a missing
+  key errors (join with its key, never silent re-key). Omit `--sync`
+  for local-only. `--sync` takes a Worker URL or an `anamn-sync:1|…` invite.
 - `extract` calls an LLM then `remember`s the distilled paragraph.
   `remember`/`search`/`context` never call it. Config:
   `$XDG_CONFIG_HOME/anamn/config.toml`. Keys are env vars only.
