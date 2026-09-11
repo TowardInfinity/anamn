@@ -291,7 +291,24 @@ pub fn http_sync_now(
         store.ack_outbox(&ids)?;
         pushed = ids.len();
     }
+    let (pulled, applied, skipped) = http_pull_apply(store, url, token, key)?;
+    Ok((pushed, pulled, applied, skipped))
+}
 
+/// Pull and apply the HTTP mailbox tail since the stored watermark.
+/// Returns `(pulled, applied, skipped)`. Undecryptable rows skip and
+/// count, never fatal; the watermark still advances past them.
+pub fn http_pull_apply(
+    store: &mut Store,
+    url: &str,
+    token: &str,
+    key: &str,
+) -> Result<(usize, usize, usize), Error> {
+    if !tls_or_loopback(url) {
+        return Err(Error::Invalid(
+            "sync: refuse HTTP (non-loopback); use https://".to_string(),
+        ));
+    }
     let since = store.pull_seq()?;
     let device_id = store.device_id()?;
     let resp = ureq::get(&format!("{}/v1/pull", url.trim_end_matches('/')))
@@ -363,7 +380,7 @@ pub fn http_sync_now(
     if max_seq > since {
         store.set_pull_seq(max_seq)?;
     }
-    Ok((pushed, pulled, applied, skipped))
+    Ok((pulled, applied, skipped))
 }
 
 fn map_ureq(e: ureq::Error) -> Error {

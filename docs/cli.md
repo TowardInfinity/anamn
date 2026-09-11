@@ -147,7 +147,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   (typically) an empty store, drops the borrowed outbox rows so the new
   device never re-uploads them, then pulls/applies the mailbox tail
   (`--mailbox` is stored and enabled when given, else the stored URL is
-  used when sync is on).
+  used when sync is on). `file://` and `https://` tails both work;
+  HTTP needs stored creds (invite-accept first) and auto-enrolls on
+  active allowlists before importing, so a later 403 never leaves a
+  half catch-up that conflicts on retry.
 
 - `init` creates the store (idempotent) and bootstraps the DB key on
   first run: generates + stores in the OS keystore with a one-time

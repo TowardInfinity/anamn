@@ -225,3 +225,123 @@ fn enroll_revoke_roundtrip_and_403_guidance() {
     assert!(out.contains("not enrolled"), "{out}");
     let _ = std::fs::remove_file(&db);
 }
+
+/// Stub P7 Worker whose pull serves one encrypted create event.
+fn serve_catchup(pull_b64: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for incoming in listener.incoming().take(16) {
+            let Ok(mut s) = incoming else { continue };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let req = String::from_utf8_lossy(&buf).into_owned();
+            let line = req.lines().next().unwrap_or("").to_string();
+            let (status, body) = if line.starts_with("GET /v1/devices") {
+                (200, r#"{"ok":true,"devices":[]}"#.to_string())
+            } else if line.starts_with("GET /v1/pull") {
+                (
+                    200,
+                    format!(
+                        r#"{{"ok":true,"events":[{{"seq":1,"event_id":"evt-cu-1","device_id":"dev-seed","payload":"{pull_b64}"}}]}}"#
+                    ),
+                )
+            } else {
+                (
+                    404,
+                    r#"{"ok":false,"error":{"code":"not-found"}}"#.to_string(),
+                )
+            };
+            let resp = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn catch_up_pulls_http_tail_after_snapshot() {
+    let seed = tmp_db("cu-seed");
+    let fresh = tmp_db("cu-fresh");
+    // Seed device with one row; snapshot it.
+    let (code, _) = run(&seed, &["init", "--json"]);
+    assert_eq!(code, 0);
+    let (code, _) = run(
+        &seed,
+        &["remember", "--json", "--text", "catchup snap wisteria"],
+    );
+    assert_eq!(code, 0);
+    let snap = seed.with_extension("age");
+    let (code, _) = run(
+        &seed,
+        &[
+            "sync",
+            "snapshot",
+            "--json",
+            "--out",
+            snap.to_str().expect("path"),
+        ],
+    );
+    assert_eq!(code, 0);
+    // Encrypted tail event the stub serves (decryptable with the test key).
+    let event = serde_json::json!({
+        "event_id": "evt-cu-1",
+        "memory_id": "mem-cu-tail-1",
+        "body": "catchup tail wisteria",
+        "facets": ["project"],
+        "tags": [],
+        "provenance": null,
+        "valid_from": null,
+        "valid_to": null,
+        "origin": "dev-seed",
+        "created_at": 1,
+        "op": "create",
+    });
+    let cipher = anamn_core::portable::encrypt_blob(
+        &serde_json::to_vec(&event).expect("encode"),
+        "wp-devices-key",
+    )
+    .expect("encrypt");
+    use base64::Engine;
+    let url = serve_catchup(base64::engine::general_purpose::STANDARD.encode(cipher));
+    // Fresh device: creds stored via invite (catch-up reads stored
+    // creds, never env), then catch up over HTTP: snapshot import +
+    // tail pull converge.
+    let invite = format!("anamn-sync:1|{url}|tok|wp-devices-key");
+    let (code, _) = run(&fresh, &["init", "--json", "--sync", &invite]);
+    assert_eq!(code, 0);
+    let out = Command::new(bin())
+        .args([
+            "sync",
+            "catch-up",
+            "--json",
+            "--from",
+            snap.to_str().expect("path"),
+            "--mailbox",
+            &url,
+        ])
+        .env("ANAMN_DB", &fresh)
+        .env("ANAMN_TEST_KEY", "wp-devices-key")
+        .env("ANAMN_MAILBOX_TOKEN", "tok")
+        .env("ANAMN_MAILBOX_KEY", "wp-devices-key")
+        .output()
+        .expect("catch-up");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let env = envelope(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(env["data"]["imported"], 1);
+    assert_eq!(env["data"]["applied"], 1);
+    let (code, out) = run(&fresh, &["search", "--json", "wisteria"]);
+    assert_eq!(code, 0);
+    assert_eq!(envelope(&out)["data"].as_array().expect("hits").len(), 2);
+    for p in [&seed, &fresh] {
+        let _ = std::fs::remove_file(p);
+    }
+    let _ = std::fs::remove_file(&snap);
+}
