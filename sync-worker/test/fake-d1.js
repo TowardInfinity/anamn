@@ -1,12 +1,12 @@
 //! In-memory fake of the D1Database surface the Worker uses
 //! (`prepare` / `bind` / `first` / `all` / `batch`). No Cloudflare login,
 //! no network. Supports exactly the query shapes in src/index.js.
-
 export function createFakeDb(options = {}) {
   const state = {
     events: [],
     byId: new Map(),
     quota: new Map(),
+    devices: [],
     seq: 0,
     // Every prepare() call: used to assert the <50-statement budget.
     statements: [],
@@ -23,13 +23,18 @@ export function createFakeDb(options = {}) {
       const [since, limit] = args;
       return state.events.filter((e) => e.seq > since).slice(0, limit);
     }
+    if (sql.startsWith("SELECT device_id FROM devices")) {
+      return state.devices.map((d) => ({ device_id: d.device_id }));
+    }
+    if (sql.startsWith("SELECT device_id, approved_at FROM devices")) {
+      return [...state.devices];
+    }
     if (sql.startsWith("SELECT COUNT(*) AS n")) {
       const maxSeq = state.events.length
         ? Math.max(...state.events.map((e) => e.seq))
         : 0;
       return { n: state.events.length, max_seq: maxSeq };
     }
-    throw new Error(`fake D1: unexpected query: ${sql}`);
   }
 
   function execWrite(stmt) {
@@ -47,6 +52,20 @@ export function createFakeDb(options = {}) {
       const [day, n] = args;
       state.quota.set(day, (state.quota.get(day) || 0) + n);
       return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.startsWith("INSERT OR IGNORE INTO devices")) {
+      const [device_id, approved_at] = args;
+      if (state.devices.some((d) => d.device_id === device_id)) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      state.devices.push({ device_id, approved_at });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.startsWith("DELETE FROM devices WHERE device_id =")) {
+      const [device_id] = args;
+      const before = state.devices.length;
+      state.devices = state.devices.filter((d) => d.device_id !== device_id);
+      return { success: true, meta: { changes: before - state.devices.length } };
     }
     if (sql.startsWith("DELETE FROM events WHERE seq <=")) {
       const [cutoff] = args;

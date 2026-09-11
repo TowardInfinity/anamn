@@ -225,3 +225,95 @@ fn http_429_keeps_outbox() {
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
+
+/// P7 device registry against a routing stub: membership states,
+/// enroll/revoke round-trips, and 403 mapping on push/pull.
+fn serve_devices(mode: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(16) {
+            let Ok(mut s) = incoming else { continue };
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let req = String::from_utf8_lossy(&buf).into_owned();
+            let line = req.lines().next().unwrap_or("");
+            let (status, body) = if line.starts_with("GET /v1/devices") {
+                match mode {
+                    // Pre-P7 worker: unknown route.
+                    "legacy" => (
+                        404,
+                        r#"{"ok":false,"error":{"code":"not-found"}}"#.to_string(),
+                    ),
+                    "open" => (200, r#"{"ok":true,"devices":[]}"#.to_string()),
+                    _ => (
+                        200,
+                        r#"{"ok":true,"devices":[{"device_id":"dev-keeper","approved_at":1}]}"#
+                            .to_string(),
+                    ),
+                }
+            } else if line.starts_with("POST /v1/devices") {
+                (
+                    200,
+                    r#"{"ok":true,"enrolled":true,"device_id":"dev-keeper"}"#.to_string(),
+                )
+            } else if line.starts_with("DELETE /v1/devices") {
+                (
+                    200,
+                    r#"{"ok":true,"revoked":true,"device_id":"dev-keeper"}"#.to_string(),
+                )
+            } else if line.starts_with("POST /v1/push") {
+                (
+                    403,
+                    r#"{"ok":false,"error":{"code":"unknown-device"}}"#.to_string(),
+                )
+            } else {
+                (200, r#"{"ok":true,"events":[]}"#.to_string())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn device_registry_membership_enroll_revoke_and_403() {
+    use anamn_sync::{enroll_device, mailbox_membership, revoke_device, MailboxMembership};
+    // Legacy worker (404): shared-token mode, no registry.
+    let legacy = serve_devices("legacy");
+    assert_eq!(
+        mailbox_membership(&legacy, "tok").expect("legacy"),
+        MailboxMembership::Legacy
+    );
+    // Open allowlist: enroll + revoke round-trip.
+    let open = serve_devices("open");
+    assert_eq!(
+        mailbox_membership(&open, "tok").expect("open"),
+        MailboxMembership::Open
+    );
+    assert!(enroll_device(&open, "tok", "dev-keeper").expect("enroll"));
+    assert!(revoke_device(&open, "tok", "dev-keeper").expect("revoke"));
+    // Active allowlist: members listed.
+    let active = serve_devices("active");
+    match mailbox_membership(&active, "tok").expect("active") {
+        MailboxMembership::Active { members } => assert_eq!(members, vec!["dev-keeper"]),
+        other => panic!("expected active, got {other:?}"),
+    }
+    // 403 push maps to enroll guidance with the outbox kept.
+    let path = tmp_db("devices-403");
+    let mut store = Store::open(&path, "wp22-key").expect("open");
+    remember(&mut store, "devices wisteria kelp");
+    let err = anamn_sync::http_sync_now(&mut store, &active, "tok", "mailbox-key-wp22")
+        .expect_err("403 push must fail");
+    assert!(err.to_string().contains("not enrolled"), "{err}");
+    assert_eq!(
+        store.outbox_pending().expect("outbox").len(),
+        1,
+        "outbox kept"
+    );
+    let _ = std::fs::remove_file(&path);
+}

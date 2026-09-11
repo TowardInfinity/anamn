@@ -73,7 +73,7 @@ describe("push batch", () => {
     expect(status).toBe(200);
     expect(json.ok).toBe(true);
     expect(json.accepted).toBe(20);
-    // 1 quota SELECT + 20 event INSERTs + 1 quota upsert = 22 prepares.
+    // 1 devices SELECT + 1 quota SELECT + 20 event INSERTs + 1 quota upsert = 23 prepares.
     expect(fake.state.statements.length).toBeLessThanOrEqual(50);
   });
 
@@ -181,5 +181,86 @@ describe("gc prefix prune", () => {
       "ev-6",
       "ev-7",
     ]);
+  });
+});
+
+describe("P7 device allowlist", () => {
+  async function enroll(e, device_id) {
+    const res = await worker.fetch(
+      req("/v1/devices", { method: "POST", body: { device_id } }),
+      e,
+    );
+    return { status: res.status, json: await res.json() };
+  }
+
+  it("empty allowlist allows all traffic (legacy shared-token mode)", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    const { status } = await push(e, { events: events(3, "dev-new") });
+    expect(status).toBe(200);
+    const pull = await worker.fetch(req("/v1/pull?since=0"), e);
+    expect(pull.status).toBe(200);
+  });
+
+  it("enroll activates enforcement; unknown devices get 403, keepers converge", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    // Owner enrolls two keepers in one pass.
+    for (const d of ["dev-A", "dev-B"]) {
+      const r = await enroll(e, d);
+      expect(r.status).toBe(200);
+      expect(r.json.enrolled).toBe(true);
+    }
+    // Re-enroll is idempotent.
+    const dup = await enroll(e, "dev-A");
+    expect(dup.json.enrolled).toBe(false);
+    // List shows both keepers.
+    const list = await worker.fetch(req("/v1/devices"), e);
+    expect(list.status).toBe(200);
+    expect((await list.json()).devices.map((d) => d.device_id).sort()).toEqual(["dev-A", "dev-B"]);
+    // Keeper push/pull works with ?device=.
+    const ok = await push(e, { events: events(2, "dev-A") });
+    expect(ok.status).toBe(200);
+    const pull = await worker.fetch(req("/v1/pull?since=0&device=dev-B"), e);
+    expect(pull.status).toBe(200);
+    // Removed device C: push and pull both 403, nothing written.
+    const badPush = await push(e, { events: events(1, "dev-C") });
+    expect(badPush.status).toBe(403);
+    expect(badPush.json.error.code).toBe("unknown-device");
+    expect(fake.state.events).toHaveLength(2);
+    const badPull = await worker.fetch(req("/v1/pull?since=0&device=dev-C"), e);
+    expect(badPull.status).toBe(403);
+    const noParam = await worker.fetch(req("/v1/pull?since=0"), e);
+    expect(noParam.status).toBe(403);
+  });
+
+  it("revoke ejects a keeper mid-run; A<->B keep converging", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    for (const d of ["dev-A", "dev-B", "dev-C"]) await enroll(e, d);
+    const revoke = await worker.fetch(req("/v1/devices?device_id=dev-C", { method: "DELETE" }), e);
+    expect(revoke.status).toBe(200);
+    expect((await revoke.json()).revoked).toBe(true);
+    // Revoking again is idempotent success with revoked:false.
+    const again = await worker.fetch(req("/v1/devices?device_id=dev-C", { method: "DELETE" }), e);
+    expect((await again.json()).revoked).toBe(false);
+    // C is now rejected; A and B still push/pull.
+    expect((await push(e, { events: events(1, "dev-C") })).status).toBe(403);
+    expect((await push(e, { events: events(1, "dev-A") })).status).toBe(200);
+    const pull = await worker.fetch(req("/v1/pull?since=0&device=dev-B"), e);
+    expect(pull.status).toBe(200);
+  });
+
+  it("rejects bad enroll and revoke shapes without writing", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    for (const bad of [{}, { device_id: "" }, { device_id: "x".repeat(129) }]) {
+      const r = await enroll(e, bad.device_id);
+      expect(r.status).toBe(400);
+    }
+    const revoke = await worker.fetch(req("/v1/devices", { method: "DELETE" }), e);
+    expect(revoke.status).toBe(400);
+    // Allowlist still empty: legacy traffic unaffected.
+    expect((await push(e, { events: events(1, "dev-X") })).status).toBe(200);
   });
 });

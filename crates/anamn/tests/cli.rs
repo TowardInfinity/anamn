@@ -376,3 +376,95 @@ fn init_with_invite_enables_sync() {
     );
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn export_md_as_of_and_prefer_flags() {
+    let db = tmp_db();
+    // Seed: one bare row, one claude row.
+    let (code, out, _) = run(
+        &db,
+        &["remember", "--json", "--text", "t2cli alpha wisteria"],
+    );
+    assert_eq!(code, 0);
+    let a = envelope(&out)["data"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let (code, out, _) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--text",
+            "t2cli beta wisteria",
+            "--harness",
+            "claude",
+        ],
+    );
+    assert_eq!(code, 0);
+    let b = envelope(&out)["data"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // export-md to stdout contains both bodies, id-ordered.
+    let (code, out, _) = run(&db, &["export-md"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("t2cli alpha wisteria"), "{out}");
+    assert!(out.contains("t2cli beta wisteria"), "{out}");
+    assert!(
+        out.find(&a).expect("a") < out.find(&b).expect("b"),
+        "ORDER BY id"
+    );
+    // --json needs --out, like encrypted export.
+    let (code, out, _) = run(&db, &["export-md", "--json"]);
+    assert_ne!(code, 0);
+    assert!(out.contains("--json needs --out"), "{out}");
+    // --out writes a file and reports.
+    let md_path = db.with_extension("md");
+    let (code, out, _) = run(
+        &db,
+        &[
+            "export-md",
+            "--json",
+            "--out",
+            md_path.to_str().expect("path"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["format"], "memory-md");
+    assert_eq!(env["data"]["memories"], 2);
+    let text = std::fs::read_to_string(&md_path).expect("read md");
+
+    // Link the pair; the projection shows the edge.
+    let (code, _, _) = run(&db, &["link", &a, &b, "--json"]);
+    assert_eq!(code, 0);
+    let (code, out, _) = run(&db, &["export-md"]);
+    assert_eq!(code, 0);
+    assert!(out.contains(&format!("linked: {b} [relates:out]")), "{out}");
+
+    // search --as-of before the link-era still works (time filter, not edge filter).
+    let (code, out, _) = run(&db, &["search", "--json", "t2cli"]);
+    assert_eq!(code, 0);
+    assert_eq!(envelope(&out)["data"].as_array().expect("hits").len(), 2);
+    // Far-past as-of finds nothing (both rows younger).
+    let (code, out, _) = run(&db, &["search", "--json", "--as-of", "1", "t2cli"]);
+    assert_eq!(code, 0);
+    assert_eq!(envelope(&out)["data"].as_array().expect("hits").len(), 0);
+    // history --as-of far past is not-found.
+    let (code, out, _) = run(&db, &["history", "--json", "--as-of", "1", &a]);
+    assert_ne!(code, 0);
+    assert!(out.contains("not-found"), "{out}");
+    // --prefer-harness keeps tiers: bare user row first, claude preferred within agent tier.
+    let (code, out, _) = run(
+        &db,
+        &["search", "--json", "--prefer-harness", "claude", "t2cli"],
+    );
+    assert_eq!(code, 0);
+    let hits = envelope(&out)["data"].as_array().expect("hits").clone();
+    assert_eq!(hits[0]["id"], a);
+    assert!(text.contains("t2cli alpha wisteria"), "md file content");
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(&md_path);
+}

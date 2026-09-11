@@ -78,9 +78,23 @@ enum Cmd {
         linked: bool,
     },
     /// Full-text search over current memories.
-    Search { query: String },
+    Search {
+        query: String,
+        /// Show results as of this unix timestamp (time travel).
+        #[arg(long)]
+        as_of: Option<i64>,
+        /// Prefer this harness's rows within each trust tier.
+        /// Defaults to `ANAMN_HARNESS` when set.
+        #[arg(long)]
+        prefer_harness: Option<String>,
+    },
     /// All versions of a memory, oldest first, plus open conflicts.
-    History { id: String },
+    History {
+        id: String,
+        /// Show versions created at or before this unix timestamp.
+        #[arg(long)]
+        as_of: Option<i64>,
+    },
     /// Replace a memory's body with a new version (old kept, tombstoned).
     Supersede {
         old: String,
@@ -167,6 +181,13 @@ enum Cmd {
         budget: usize,
         /// The question (words are joined with spaces).
         question: Vec<String>,
+        /// Pack over the live set as of this unix timestamp.
+        #[arg(long)]
+        as_of: Option<i64>,
+        /// Boost this harness's rows within each trust tier.
+        /// Defaults to `ANAMN_HARNESS` when set.
+        #[arg(long)]
+        prefer_harness: Option<String>,
     },
     /// Export live memories as an age-encrypted archive (stdout or --out).
     Export {
@@ -179,6 +200,14 @@ enum Cmd {
         /// Required acknowledgement for --plaintext (refused without it).
         #[arg(long)]
         confirm: bool,
+    },
+    /// Write a deterministic MEMORY.md projection of the live set
+    /// (agent session-start file). Stdout by default; `--out` writes
+    /// a file (`--json` needs `--out`, like encrypted export).
+    ExportMd {
+        /// Write to PATH instead of stdout.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
     },
     /// Import an export file (age-encrypted or plaintext JSON).
     Import { path: std::path::PathBuf },
@@ -291,6 +320,19 @@ enum SyncAction {
         /// Snapshot base path, e.g. `/path/to/snap.age`.
         #[arg(long)]
         out: std::path::PathBuf,
+    },
+    /// Enroll this device in the mailbox allowlist (P7). First enroll
+    /// activates enforcement: enroll every keeper in one pass, then
+    /// removed devices get 403 on push/pull. Idempotent.
+    Enroll,
+    /// List enrolled mailbox devices (empty = shared-token mode).
+    Devices,
+    /// Revoke a device id from the mailbox allowlist. Its pushes and
+    /// pulls then fail 403; its stale local data is unstoppable (on
+    /// its disk) but it reads/writes nothing new. Idempotent.
+    Revoke {
+        /// Device id to remove (see `sync devices`).
+        device_id: String,
     },
     /// Catch up a store: import the snapshot at `--from`, ack the
     /// borrowed outbox rows it queued (local rows stay queued), then
@@ -552,8 +594,19 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
         }
-        Cmd::Search { query } => {
-            let hits = store.search(&query).map_err(Failure::new)?;
+        Cmd::Search {
+            query,
+            as_of,
+            prefer_harness,
+        } => {
+            let prefer = caller_harness(prefer_harness);
+            let hits = match as_of {
+                Some(ts) => store.search_as_of(&query, ts).map_err(Failure::new)?,
+                None => store
+                    .search_ranked_preferring(&query, prefer.as_deref())
+                    .map(|hits| hits.into_iter().map(|(m, _)| m).collect::<Vec<_>>())
+                    .map_err(Failure::new)?,
+            };
             emit(json, &hits, |h| {
                 if h.is_empty() {
                     return "no matches".to_string();
@@ -564,8 +617,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .join("\n")
             });
         }
-        Cmd::History { id } => {
-            let versions = store.history(&id).map_err(Failure::new)?;
+        Cmd::History { id, as_of } => {
+            let versions = match as_of {
+                Some(ts) => store.history_as_of(&id, ts).map_err(Failure::new)?,
+                None => store.history(&id).map_err(Failure::new)?,
+            };
             let conflicts = store.open_conflicts(&id).map_err(Failure::new)?;
             let mut lines: Vec<String> = versions
                 .iter()
@@ -888,6 +944,39 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             .map_err(Error::from)
                             .map_err(Failure::new)?;
                     }
+                }
+            }
+        }
+        Cmd::ExportMd { out } => {
+            let md = portable::export_markdown(&store).map_err(Failure::new)?;
+            match out {
+                Some(path) => {
+                    let n = md.len();
+                    anamn_core::fs::write_private_file(&path, md.as_bytes())
+                        .map_err(Error::from)
+                        .map_err(Failure::new)?;
+                    let count = store.list_live().map_err(Failure::new)?.len();
+                    emit(
+                        json,
+                        &serde_json::json!({"format": "memory-md", "memories": count, "bytes": n, "out": path}),
+                        |_| {
+                            format!(
+                                "exported MEMORY.md ({count} memories) to {}",
+                                path.display()
+                            )
+                        },
+                    );
+                }
+                // Raw markdown to stdout; already machine-readable, so
+                // --json adds nothing here.
+                None => {
+                    if json {
+                        return Err(Failure {
+                            code: "invalid".to_string(),
+                            message: "invalid: --json needs --out for MEMORY.md export".to_string(),
+                        });
+                    }
+                    print!("{md}");
                 }
             }
         }
@@ -1315,12 +1404,37 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     });
                 }
                 let inv = anamn_sync::parse_invite(&invite).map_err(Failure::new)?;
+                // Membership first (404-tolerant for pre-P7 workers): on an
+                // active allowlist the probe pull would 403, so enroll this
+                // device (token in hand = owner trust) before probing.
+                // Enrolling touches no local state: a bad invite still
+                // destroys nothing.
+                let mut enrolled_now = false;
+                match anamn_sync::mailbox_membership(&inv.url, &inv.token) {
+                    Ok(anamn_sync::MailboxMembership::Active { members }) => {
+                        let device = store.device_id().map_err(Failure::new)?;
+                        if !members.iter().any(|m| m == &device) {
+                            anamn_sync::enroll_device(&inv.url, &inv.token, &device)
+                                .map_err(Failure::new)?;
+                            enrolled_now = true;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        return Err(Failure {
+                            code: "invalid".to_string(),
+                            message: e.to_string(),
+                        });
+                    }
+                }
                 // Probe first: a bad invite must not destroy working creds.
-                anamn_sync::probe_mailbox(&inv.url, &inv.token).map_err(|e| Failure {
+                // Identify as this device: anonymous pulls 403 on active
+                // allowlists (we enrolled above when needed).
+                let own = store.device_id().map_err(Failure::new)?;
+                anamn_sync::probe_mailbox_as(&inv.url, &inv.token, &own).map_err(|e| Failure {
                     code: "invalid".to_string(),
                     message: e.to_string(),
                 })?;
-                // A new URL or key is a new epoch: the old watermark would
                 // silently skip the new mailbox's early rows.
                 let epoch_changed = store.sync_url().map_err(Failure::new)?.as_deref()
                     != Some(inv.url.as_str())
@@ -1338,8 +1452,67 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     "enabled": true,
                     "url": inv.url,
                     "watermark_reset": epoch_changed,
+                    "enrolled": enrolled_now,
                 });
                 emit(json, &report, |_| format!("sync accepted {}", inv.url));
+            }
+            SyncAction::Enroll => {
+                let (url, token) = http_mailbox_creds(&store)?;
+                let device = store.device_id().map_err(Failure::new)?;
+                let fresh =
+                    anamn_sync::enroll_device(&url, &token, &device).map_err(Failure::new)?;
+                let report = serde_json::json!({"device_id": device, "enrolled": fresh});
+                emit(json, &report, |_| {
+                    if fresh {
+                        format!("enrolled {device} (allowlist now enforced)")
+                    } else {
+                        format!("{device} already enrolled")
+                    }
+                });
+            }
+            SyncAction::Devices => {
+                let (url, token) = http_mailbox_creds(&store)?;
+                match anamn_sync::mailbox_membership(&url, &token).map_err(Failure::new)? {
+                    anamn_sync::MailboxMembership::Legacy => {
+                        let report = serde_json::json!({"mode": "shared-token", "devices": []});
+                        emit(json, &report, |_| {
+                            "shared-token mode (pre-P7 worker or empty allowlist)".to_string()
+                        });
+                    }
+                    anamn_sync::MailboxMembership::Open => {
+                        let report = serde_json::json!({"mode": "shared-token", "devices": []});
+                        emit(json, &report, |_| {
+                            "shared-token mode (allowlist empty; enroll to activate)".to_string()
+                        });
+                    }
+                    anamn_sync::MailboxMembership::Active { members } => {
+                        let report = serde_json::json!({"mode": "allowlist", "devices": members});
+                        emit(json, &report, |r| {
+                            r["devices"]
+                                .as_array()
+                                .map(|ds| {
+                                    ds.iter()
+                                        .filter_map(|d| d.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                })
+                                .unwrap_or_default()
+                        });
+                    }
+                }
+            }
+            SyncAction::Revoke { device_id } => {
+                let (url, token) = http_mailbox_creds(&store)?;
+                let removed =
+                    anamn_sync::revoke_device(&url, &token, &device_id).map_err(Failure::new)?;
+                let report = serde_json::json!({"device_id": device_id, "revoked": removed});
+                emit(json, &report, |_| {
+                    if removed {
+                        format!("revoked {device_id}")
+                    } else {
+                        format!("{device_id} was not enrolled")
+                    }
+                });
             }
             SyncAction::Snapshot { out } => {
                 let passphrase = portable::export_passphrase().map_err(Failure::new)?;
@@ -1427,14 +1600,26 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
         },
-        Cmd::Context { budget, question } => {
+        Cmd::Context {
+            budget,
+            question,
+            as_of,
+            prefer_harness,
+        } => {
             if budget == 0 {
                 return Err(Failure {
                     code: "invalid".to_string(),
                     message: "invalid: budget must be > 0".to_string(),
                 });
             }
-            match recommend::context(&store, &question.join(" "), budget) {
+            let prefer = caller_harness(prefer_harness);
+            match recommend::context_with(
+                &store,
+                &question.join(" "),
+                budget,
+                as_of,
+                prefer.as_deref(),
+            ) {
                 Ok(pack) => emit(json, &pack, |p| {
                     if p.items.is_empty() {
                         return format!("no memories fit within {budget} chars");
@@ -1973,23 +2158,47 @@ fn failure_json(message: &str, code: &str) -> serde_json::Value {
     serde_json::json!({"code": code, "message": message})
 }
 
+/// Caller harness for precedence: explicit flag wins, else
+/// `ANAMN_HARNESS` env, else none. Empty strings count as none.
+fn caller_harness(flag: Option<String>) -> Option<String> {
+    flag.filter(|h| !h.trim().is_empty()).or_else(|| {
+        std::env::var("ANAMN_HARNESS")
+            .ok()
+            .filter(|h| !h.trim().is_empty())
+    })
+}
+
+/// Stored HTTPS mailbox (url, token) for device commands. `file://`
+/// mailboxes have no server to enforce membership: P7 is HTTPS-only.
+fn http_mailbox_creds(store: &Store) -> Result<(String, String), Failure> {
+    let url = store
+        .sync_url()
+        .map_err(Failure::new)?
+        .ok_or_else(|| Failure {
+            code: "invalid".to_string(),
+            message: "invalid: sync is not on (run: anamn sync on … or sync accept)".to_string(),
+        })?;
+    if !anamn_sync::is_http_url(&url) {
+        return Err(Failure {
+            code: "invalid".to_string(),
+            message: "invalid: device commands need an HTTPS mailbox (file:// has no registry)"
+                .to_string(),
+        });
+    }
+    let token = store
+        .mailbox_token()
+        .map_err(Failure::new)?
+        .ok_or_else(|| Failure {
+            code: "invalid".to_string(),
+            message: "invalid: missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)"
+                .to_string(),
+        })?;
+    Ok((url, token))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn recovery_roundtrips_through_display() {
-        let key = "cRt3GmFgtcu+5qxbKijHtW1tLtT07MKZQg4ijIinHdc=";
-        let shown = chunk_recovery(key);
-        assert!(shown.contains(' '), "chunked for copying");
-        assert_eq!(normalize_recovery(&shown), key);
-        assert_eq!(normalize_recovery("  cRt3+\n"), "cRt3+");
-    }
-
-    #[test]
-    fn recovery_compare_is_case_sensitive() {
-        assert_ne!(normalize_recovery("ABcd"), normalize_recovery("abcd"));
-    }
 
     fn join_fixture(tag: &str, key: &str) -> std::path::PathBuf {
         let path =

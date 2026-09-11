@@ -65,6 +65,70 @@ pub fn export_live(store: &Store) -> Result<Vec<ExportedMemory>, Error> {
     })
 }
 
+/// Deterministic `MEMORY.md` projection of the live set for agent
+/// session starts: one section per memory, `ORDER BY id`, no secrets.
+/// Bodies are embedded verbatim (they are the agent's own notes);
+/// facets/tags/provenance ride as metadata lines. Linked neighbors
+/// render as `linked:` lines so chains are visible without the CLI.
+/// Regenerating over an unchanged store yields byte-identical output
+/// except the header timestamp line.
+pub fn export_markdown(store: &Store) -> Result<String, Error> {
+    let live = store.list_live()?;
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# MEMORY.md — {} memories (anamn projection, read-only; edit via CLI)\n\n",
+        live.len()
+    ));
+    for m in &live {
+        let facets = if m.facets.is_empty() {
+            "-".to_string()
+        } else {
+            m.facets.join(",")
+        };
+        let tags = if m.tags.is_empty() {
+            "-".to_string()
+        } else {
+            m.tags.join(",")
+        };
+        out.push_str(&format!(
+            "## {} (v{} · facets:{} · tags:{})\n",
+            m.id, m.version, facets, tags
+        ));
+        out.push_str(&format!(
+            "provenance:{} · origin:{} · updated:{}\n\n",
+            m.provenance.as_deref().unwrap_or("-"),
+            if m.origin.is_empty() { "-" } else { &m.origin },
+            m.updated_at
+        ));
+        out.push_str(&m.body);
+        if !m.body.ends_with('\n') {
+            out.push('\n');
+        }
+        match store.neighbors(&m.id) {
+            Ok(ns) if !ns.is_empty() => {
+                let links = ns
+                    .iter()
+                    .map(|n| {
+                        format!(
+                            "{} [{}:{}]",
+                            n.id,
+                            n.relation.name(),
+                            match n.direction {
+                                crate::store::LinkDirection::Out => "out",
+                                crate::store::LinkDirection::In => "in",
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                out.push_str(&format!("\nlinked: {links}\n"));
+            }
+            _ => {}
+        }
+    }
+    out.push_str("\n---\n");
+    Ok(out)
+}
 /// Unencrypted JSON array of the live set. The CLI gates this behind
 /// `--plaintext --confirm`.
 pub fn export_plaintext(store: &Store) -> Result<String, Error> {

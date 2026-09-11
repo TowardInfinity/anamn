@@ -25,12 +25,38 @@ queues); never upgrade to Paid to fix a miss.
 
 Windows: `sync on` / `sync accept` are refused (`unsupported`). Use export/import.
 
-## Removing a device (rotation)
+## Devices (P7 membership)
 
-There is no per-device revoke: anyone holding the invite is a full peer.
-Removing a device means rotating **both** secrets and re-pairing the
-keepers. The removed device keeps its stale local data (unstoppable —
-it is on its disk) but can never read or write anything new.
+This supersedes the old no-registry stance: the Worker keeps a `devices`
+allowlist (membership only — no per-record signing, no DPoP). Empty
+allowlist = legacy shared-token mode (any Bearer-authed traffic
+allowed, pre-P7 workers behave this way forever). The first enroll
+activates enforcement: unknown devices then get `unknown-device` 403
+on push and pull.
+
+Adoption (enroll every keeper in one pass — the first enroll blocks
+everyone not yet enrolled):
+
+1. On keeper A: `anamn sync enroll`. On keeper B: `anamn sync enroll`.
+2. On either: `anamn sync devices` shows both ids.
+3. `anamn sync now` on each keeper; confirm `skipped: 0`.
+
+New keepers join via invite: `anamn sync accept '<invite>'`
+auto-enrolls on active allowlists (reports `enrolled: true`) and
+needs no extra step. On empty allowlists accept behaves as before.
+
+## Removing a device (revoke, then rotate the token when it matters)
+
+1. On a keeper: `anamn sync revoke <device-id>` (see `sync devices`).
+   Idempotent. The removed device keeps its stale local data
+   (unstoppable — it is on its disk) but every push/pull fails 403,
+   so it reads/writes nothing new. Keepers converge untouched.
+2. The Bearer token is still shared: a removed keeper that kept the
+   invite token can re-enroll itself. When that matters, rotate
+   **both** secrets afterwards (old rotation runbook below) — revoke
+   is fast ejection from event traffic, rotation is full ejection.
+
+### Full rotation (token + key)
 
 1. Mint fresh secrets on a throwaway store (never the live DB, so the
    live creds stay until switchover):
@@ -55,15 +81,24 @@ refuses exactly one of `ANAMN_MAILBOX_TOKEN` / `ANAMN_MAILBOX_KEY` being set.
 Limits (accepted, shared-key model): no per-record write auth (a key holder
 can force-`supersede` any id it has seen — rotate promptly on suspicion),
 device ids are cleartext metadata, and already-synced plaintext on a
-removed disk is unrecoverable by design.
+removed disk is unrecoverable by design. GC stays token-gated (a revoked
+device holding the token can still prune — rotate the token to eject
+fully). `file://` mailboxes have no server and no registry: P7 is
+HTTPS-only.
 
 ## Wire
 
 - Push: `POST /v1/push` with Bearer token and opaque base64 age payloads.
-- Pull: `GET /v1/pull?since=&limit=`
+- Pull: `GET /v1/pull?since=&limit=` (`&device=<own-id>`; required once
+  the allowlist is active, ignored otherwise).
+- Devices: `GET /v1/devices` (list), `POST /v1/devices` (`{device_id}`),
+  `DELETE /v1/devices?device_id=` (revoke). Unknown route on pre-P7
+  workers (404): clients treat that as shared-token mode.
 - GC: `POST /v1/gc` prefix-prunes oldest events when the mailbox exceeds
   50 000 rows (keeps the newest 40 000). Two D1 statements.
-- Batch: 20 events / 128 KiB default, hard cap **48** / 256 KiB.
+- Batch: 20 events / 128 KiB default, hard cap **47** / 256 KiB (47 so
+  the P7 devices check + quota check + inserts + quota upsert stay
+  within D1 Free's 50 statements/invocation).
 - Outbox rows are dropped only after a 2xx push (`ack_outbox`).
 - Cross-device `supersede` is an op, not a conflict.
 - `link`/`unlink` are ops too: edges converge idempotently per

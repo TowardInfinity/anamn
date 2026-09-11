@@ -129,6 +129,126 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
                     .as_slice(),
             );
         }
+        "/api/conflicts" => {
+            let items = store.all_open_conflicts()?;
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "application/json",
+                serde_json::to_vec(&items)
+                    .unwrap_or_else(|_| b"[]".to_vec())
+                    .as_slice(),
+            );
+        }
+        "/api/review" => {
+            let days: u64 = query_param(&target, "older_than")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(90);
+            let items = anamn_core::maintain::review_candidates(
+                store,
+                anamn_core::store::now_secs(),
+                days as i64 * 86_400,
+            )?;
+            let items: Vec<_> = items.into_iter().take(100).collect();
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "application/json",
+                serde_json::to_vec(&items)
+                    .unwrap_or_else(|_| b"[]".to_vec())
+                    .as_slice(),
+            );
+        }
+        "/api/maintain" => {
+            let days: u64 = query_param(&target, "older_than")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(90);
+            let items = anamn_core::maintain::maintain_proposals(
+                store,
+                anamn_core::store::now_secs(),
+                days as i64 * 86_400,
+            )?;
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "application/json",
+                serde_json::to_vec(&items)
+                    .unwrap_or_else(|_| b"[]".to_vec())
+                    .as_slice(),
+            );
+        }
+        "/api/graph" => {
+            let id = query_param(&target, "id").unwrap_or_default();
+            if id.trim().is_empty() {
+                let _ = write_res(
+                    stream,
+                    "400 Bad Request",
+                    "text/plain; charset=utf-8",
+                    b"id required (?id=<memory>)",
+                );
+                return Ok(());
+            }
+            let neighbors = store.neighbors(&id)?;
+            let mut seen = std::collections::HashSet::new();
+            let mut nodes = Vec::new();
+            let mut edges = Vec::new();
+            if let Ok(root) = store.get(&id) {
+                seen.insert(root.id.clone());
+                nodes.push(serde_json::json!({"id": root.id, "facets": root.facets, "version": root.version}));
+            }
+            for n in &neighbors {
+                edges.push(
+                    serde_json::json!({"from": id, "to": n.id, "relation": n.relation.name()}),
+                );
+                if seen.insert(n.id.clone()) {
+                    match store.get(&n.id) {
+                        Ok(m) => nodes.push(
+                            serde_json::json!({"id": m.id, "facets": m.facets, "version": m.version}),
+                        ),
+                        Err(_) => nodes.push(serde_json::json!({"id": n.id})),
+                    }
+                }
+            }
+            let body = serde_json::json!({"root": id, "nodes": nodes, "edges": edges});
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "application/json",
+                body.to_string().as_bytes(),
+            );
+        }
+        p if p.starts_with("/api/history/") => {
+            let id = p.trim_start_matches("/api/history/");
+            if id.is_empty() || id.contains('/') {
+                let _ = write_res(
+                    stream,
+                    "404 Not Found",
+                    "text/plain; charset=utf-8",
+                    b"not found",
+                );
+                return Ok(());
+            }
+            let versions = store.history(id);
+            let body = match versions {
+                Ok(versions) => {
+                    let conflicts = store.open_conflicts(id).unwrap_or_default();
+                    let linked = store.neighbors(id).unwrap_or_default();
+                    serde_json::json!({"versions": versions, "open_conflicts": conflicts, "linked": linked})
+                }
+                Err(_) => serde_json::json!({"error": "not-found"}),
+            };
+            let status = if body.get("error").is_some() {
+                "404 Not Found"
+            } else {
+                "200 OK"
+            };
+            let _ = write_res(
+                stream,
+                status,
+                "application/json",
+                body.to_string().as_bytes(),
+            );
+        }
         p if p.starts_with("/api/memory/") => {
             let id = p.trim_start_matches("/api/memory/");
             if id.is_empty() || id.contains('/') {
@@ -181,25 +301,62 @@ fn page(store: &Store, q: &str) -> Result<String, Error> {
     };
     let mut rows = String::new();
     for m in &items {
+        let links = store
+            .neighbors(&m.id)
+            .unwrap_or_default()
+            .iter()
+            .map(|n| format!("{} [{}]", esc(&n.id), n.relation.name()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let link_line = if links.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " <small>linked: {} (<a href=\"/api/graph?id={}\">graph</a>)</small>",
+                links,
+                esc(&m.id)
+            )
+        };
         rows.push_str(&format!(
-            "<li><a href=\"/api/memory/{}\"><code>{}</code></a> {} <small>{}</small><pre>{}</pre></li>",
+            "<li><a href=\"/api/memory/{}\"><code>{}</code></a> <a href=\"/api/history/{}\">history</a> {} <small>{}</small>{}<pre>{}</pre></li>",
+            esc(&m.id),
             esc(&m.id),
             esc(&m.id),
             esc(&m.facets.join(",")),
             esc(&m.tags.join(",")),
+            link_line,
             esc(&m.body),
         ));
     }
+    let review =
+        anamn_core::maintain::review_candidates(store, anamn_core::store::now_secs(), 90 * 86_400)
+            .unwrap_or_default();
+    let mut review_rows = String::new();
+    for c in review.iter().take(20) {
+        review_rows.push_str(&format!(
+            "<li><code>{}</code> {} <small>{}</small></li>",
+            esc(&c.memory_id),
+            esc(&format!("{:?}", c.reason)),
+            esc(&c.detail)
+        ));
+    }
+    let conflicts = store.all_open_conflicts().unwrap_or_default();
     Ok(format!(
         "<!doctype html><html><head><meta charset=utf-8><title>anamn</title>\
 <style>body{{font:16px/1.4 system-ui;max-width:52rem;margin:2rem auto;padding:0 1rem}}\
 pre{{white-space:pre-wrap;background:#f4f4f4;padding:.6rem}}code{{font-size:.9em}}</style>\
-</head><body><h1>anamn</h1><p>loopback only. same key as the CLI.</p>\
+</head><body><h1>anamn</h1><p>loopback only. same key as the CLI. \
+<a href=\"/api/memories\">memories</a> · <a href=\"/api/conflicts\">conflicts</a> · \
+<a href=\"/api/review\">review</a> · <a href=\"/api/maintain\">maintain</a></p>\
 <form method=get action=/><input name=q value=\"{}\" placeholder=search> <button>search</button></form>\
-<p>{} live</p><ul>{}</ul></body></html>",
+<p>{} live · {} open conflicts · {} review candidates (90d)</p><ul>{}</ul>\
+<h2>review queue</h2><ul>{}</ul></body></html>",
         esc(q),
         items.len(),
-        rows
+        conflicts.len(),
+        review.len(),
+        rows,
+        review_rows
     ))
 }
 

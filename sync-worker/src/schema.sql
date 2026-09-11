@@ -11,6 +11,15 @@ CREATE TABLE IF NOT EXISTS events (
     created_at INTEGER NOT NULL
 );
 
+-- P7 device allowlist (membership only, no per-record signing). Empty =
+-- legacy shared-token mode (all Bearer-authed traffic allowed). The
+-- first enroll activates enforcement: unknown devices get 403 on
+-- push/pull until enrolled or re-allowed.
+CREATE TABLE IF NOT EXISTS devices (
+    device_id TEXT PRIMARY KEY,
+    approved_at INTEGER NOT NULL
+);
+
 -- Fail-closed Free-tier guard: daily write reservations. When the day's
 -- reserved writes plus the incoming batch exceed the budget, the push is
 -- rejected (HTTP 429) and nothing is written; the local outbox queues.
