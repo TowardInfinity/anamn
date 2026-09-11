@@ -14,18 +14,15 @@
 //!   quota SELECT + N INSERTs + quota upsert). Hard cap 47 so N+3 never
 //!   exceeds D1 Free 50 queries/invocation.
 
-// Default batch budget: 20 events or 128 KiB.
-export const DEFAULT_MAX_EVENTS = 20;
-export const DEFAULT_MAX_BYTES = 128 * 1024;
-// Hard cap: 47 events so 1 devices SELECT + 1 quota SELECT + N inserts
-// + 1 quota upsert <= 50 (P7 membership check costs one statement).
-export const HARD_MAX_EVENTS = 47;
-export const HARD_MAX_BYTES = 256 * 1024;
-export const MAILBOX_MAX_EVENTS = 50_000;
-export const MAILBOX_KEEP_EVENTS = 40_000;
-// Conservative Free-tier daily write guard (env.QUOTA_DAILY_WRITES overrides).
-export const DEFAULT_DAILY_WRITE_BUDGET = 100_000;
-
+import {
+  DEFAULT_DAILY_WRITE_BUDGET,
+  DEFAULT_MAX_BYTES,
+  DEFAULT_MAX_EVENTS,
+  HARD_MAX_BYTES,
+  HARD_MAX_EVENTS,
+  MAILBOX_KEEP_EVENTS,
+  MAILBOX_MAX_EVENTS,
+} from "./config.js";
 export default {
   async fetch(request, env) {
     const auth = checkAuth(request, env);
@@ -67,7 +64,7 @@ export default {
  * Auth check. Returns "ok", "unsigned", or "unconfigured".
  * Fail-closed: without a configured token nothing is trusted.
  */
-export function checkAuth(request, env) {
+function checkAuth(request, env) {
   if (!env.SYNC_TOKEN) return "unconfigured";
   const header = request.headers.get("authorization") || "";
   const m = /^Bearer (.+)$/.exec(header);

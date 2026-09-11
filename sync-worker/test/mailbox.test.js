@@ -3,10 +3,8 @@
 //! 50 D1 statements, hard caps, dedupe, and pull ordering.
 
 import { describe, expect, it } from "vitest";
-import worker, {
-  HARD_MAX_BYTES,
-  HARD_MAX_EVENTS,
-} from "../src/index.js";
+import worker from "../src/index.js";
+import { HARD_MAX_BYTES, HARD_MAX_EVENTS } from "../src/config.js";
 import { createFakeDb, env } from "./fake-d1.js";
 
 function req(path, { method = "GET", token = "test-token", body } = {}) {
