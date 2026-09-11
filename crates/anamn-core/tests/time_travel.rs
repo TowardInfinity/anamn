@@ -144,8 +144,11 @@ fn export_markdown_is_deterministic_and_shows_links() {
     let first = anamn_core::portable::export_markdown(&store).expect("md");
     let second = anamn_core::portable::export_markdown(&store).expect("md2");
     assert_eq!(first, second, "regeneration is byte-identical");
-    // ORDER BY id: a sorts before b.
-    assert!(first.find(&a).expect("a") < first.find(&b).expect("b"));
+    // ORDER BY id: whichever id sorts first leads (same-ms ULIDs do
+    // not sort by creation order).
+    let mut ids = [a.clone(), b.clone()];
+    ids.sort();
+    assert!(first.find(&ids[0]).expect("first") < first.find(&ids[1]).expect("second"));
     assert!(first.contains("md alpha wisteria"));
     assert!(first.contains("harness:pi"));
     assert!(
