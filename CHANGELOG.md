@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-09-11
+
+### Added
+
+- `export-md`: deterministic `MEMORY.md` projection of the live set
+  (`ORDER BY id`, no secrets) for agent session starts; linked
+  neighbors render as `linked:` lines.
+- Time travel: `search`/`history`/`context --as-of TS` read the live
+  set as of a unix timestamp (history ranking is token-overlap, not
+  BM25 — FTS indexes live rows only).
+- Agent precedence: `--prefer-harness H` (else `ANAMN_HARNESS`) sorts
+  the caller's rows first within each trust tier, plus a smaller
+  same-harness boost in `context`; tiers never mix.
+- Dash manager (read-only, loopback): `/api/history/<id>`,
+  `/api/conflicts`, `/api/review`, `/api/maintain`, `/api/graph`,
+  plus review queue, conflict counts, and link sections on the index.
+- P7 device allowlist (membership only): `sync enroll` / `sync
+  devices` / `sync revoke`; `sync accept` auto-enrolls on active
+  allowlists. Unknown devices get 403 on push/pull. Empty allowlist
+  stays shared-token compatible, including pre-P7 workers.
+
 ### Added
 
 - WP0: Cargo workspace (`anamn-core`, `anamn-cli`, `anamn-sync`)

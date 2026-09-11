@@ -14,7 +14,7 @@ name = "anamn_sync"
 path = "src/lib.rs"
 
 [dependencies]
-anamn-core = { version = "0.2.0", path = "../anamn-core" }
+anamn-core = { version = "0.3.0", path = "../anamn-core" }
 base64 = "0.21"
 getrandom = "0.2"
 serde = { version = "1" }
