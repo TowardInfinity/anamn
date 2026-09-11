@@ -8,7 +8,7 @@
 #   ./install.sh --dir DIR   install to DIR instead of ~/.local/bin
 #
 # Remote one-liner (tagged installer, public mirror, no auth needed):
-#   curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.2.0-2/install.sh | sh
+#   curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.3.0-1/install.sh | sh
 #
 set -eu
 
@@ -20,7 +20,7 @@ SUMS="${ANAMN_SUMS_FILE:-anamn-sha256sums.txt}"
 DEFAULT_BIN_DIR="${HOME}/.local/bin"
 BIN_DIR="${ANAMN_BIN_DIR:-$DEFAULT_BIN_DIR}"
 BUILD=false
-VERSION="anamn-v0.2.0-2"
+VERSION="anamn-v0.3.0-1"
 
 show_help() {
   cat <<EOF
@@ -32,7 +32,7 @@ Usage:
 Options:
   --build         Force build from source via cargo
   --dir DIR       Install directory (default: ~/.local/bin)
-  --version TAG   Download specific release tag (default: anamn-v0.2.0-2)
+  --version TAG   Download specific release tag (default: anamn-v0.3.0-1)
   --help          Show this help
 EOF
   exit 0
@@ -40,19 +40,35 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --build) BUILD=true; shift ;;
-    --dir)
-      case "${2:-}" in
-        ""|--*) echo "--dir needs a directory argument" >&2; exit 1 ;;
-      esac
-      BIN_DIR="$2"; shift 2 ;;
-    --version)
-      case "${2:-}" in
-        ""|--*) echo "--version needs a tag argument (e.g. anamn-v0.2.0-2)" >&2; exit 1 ;;
-      esac
-      VERSION="$2"; shift 2 ;;
-    --help|-h) show_help ;;
-    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  --build)
+    BUILD=true
+    shift
+    ;;
+  --dir)
+    case "${2:-}" in
+    "" | --*)
+      echo "--dir needs a directory argument" >&2
+      exit 1
+      ;;
+    esac
+    BIN_DIR="$2"
+    shift 2
+    ;;
+  --version)
+    case "${2:-}" in
+    "" | --*)
+      echo "--version needs a tag argument (e.g. anamn-v0.3.0-1)" >&2
+      exit 1
+      ;;
+    esac
+    VERSION="$2"
+    shift 2
+    ;;
+  --help | -h) show_help ;;
+  *)
+    echo "Unknown option: $1" >&2
+    exit 1
+    ;;
   esac
 done
 
@@ -63,19 +79,25 @@ fi
 detect_os() {
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   case "$os" in
-    darwin) echo "darwin" ;;
-    linux) echo "linux" ;;
-    mingw*|msys*|cygwin*) echo "windows" ;;
-    *) echo "unsupported OS: $os" >&2; exit 1 ;;
+  darwin) echo "darwin" ;;
+  linux) echo "linux" ;;
+  mingw* | msys* | cygwin*) echo "windows" ;;
+  *)
+    echo "unsupported OS: $os" >&2
+    exit 1
+    ;;
   esac
 }
 
 detect_arch() {
   arch="$(uname -m)"
   case "$arch" in
-    arm64|aarch64) echo "aarch64" ;;
-    x86_64|amd64) echo "x86_64" ;;
-    *) echo "unsupported architecture: $arch" >&2; exit 1 ;;
+  arm64 | aarch64) echo "aarch64" ;;
+  x86_64 | amd64) echo "x86_64" ;;
+  *)
+    echo "unsupported architecture: $arch" >&2
+    exit 1
+    ;;
   esac
 }
 
@@ -104,14 +126,18 @@ fi
 if command -v anamn >/dev/null 2>&1; then
   EXISTING="$(command -v anamn)"
   case "$EXISTING" in
-    *Cellar*)
-      echo "warning: brew-managed anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME} and PATH order decides which runs" >&2 ;;
-    */.cargo/bin/*)
-      echo "warning: cargo-installed anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME} and PATH order decides which runs" >&2 ;;
-    "${BIN_DIR}/${BINNAME}")
-      echo "refreshing ${EXISTING} in place" ;;
-    *)
-      echo "warning: another anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME}" >&2 ;;
+  *Cellar*)
+    echo "warning: brew-managed anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME} and PATH order decides which runs" >&2
+    ;;
+  */.cargo/bin/*)
+    echo "warning: cargo-installed anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME} and PATH order decides which runs" >&2
+    ;;
+  "${BIN_DIR}/${BINNAME}")
+    echo "refreshing ${EXISTING} in place"
+    ;;
+  *)
+    echo "warning: another anamn at ${EXISTING}; this installs to ${BIN_DIR}/${BINNAME}" >&2
+    ;;
   esac
 fi
 
@@ -140,9 +166,9 @@ else
   DOWNLOADED=false
   # Try gh CLI first (works for public mirror and private repos)
   if command -v gh >/dev/null 2>&1; then
-    if gh release download "$VERSION" --repo "$SRC_REPO" --pattern "$ASSET" --dir "$STAGE" 2>/dev/null \
-      && gh release download "$VERSION" --repo "$SRC_REPO" --pattern "$SUMS" --dir "$STAGE" 2>/dev/null \
-      && gh release download "$VERSION" --repo "$SRC_REPO" --pattern "${SUMS}.sig" --dir "$STAGE" 2>/dev/null; then
+    if gh release download "$VERSION" --repo "$SRC_REPO" --pattern "$ASSET" --dir "$STAGE" 2>/dev/null &&
+      gh release download "$VERSION" --repo "$SRC_REPO" --pattern "$SUMS" --dir "$STAGE" 2>/dev/null &&
+      gh release download "$VERSION" --repo "$SRC_REPO" --pattern "${SUMS}.sig" --dir "$STAGE" 2>/dev/null; then
       DOWNLOADED=true
     fi
   fi
@@ -152,7 +178,7 @@ else
     TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
     CURL_CFG="$STAGE/curl.cfg"
     if [ -n "$TOKEN" ]; then
-      printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" > "$CURL_CFG"
+      printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" >"$CURL_CFG"
       chmod 600 "$CURL_CFG"
     fi
     if command -v curl >/dev/null 2>&1; then
@@ -189,7 +215,7 @@ else
     echo "refusing to install: ${SUMS}.sig missing for ${VERSION}" >&2
     exit 1
   fi
-  cat > "$STAGE/release.pub" <<'PUBKEY'
+  cat >"$STAGE/release.pub" <<'PUBKEY'
 -----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAD5JPlscDfk5h74lK8Ocw/oMAWJqrEqwLEvJMsPaW9UI=
 -----END PUBLIC KEY-----
@@ -210,8 +236,11 @@ PUBKEY
     echo "refusing to install: ${SUMS} missing for ${VERSION}" >&2
     exit 1
   fi
-  (cd "$STAGE" && grep -F "  ${ASSET}" "$SUMS" > want.sha 2>/dev/null) \
-    || { echo "refusing to install: no checksum entry for ${ASSET}" >&2; exit 1; }
+  (cd "$STAGE" && grep -F "  ${ASSET}" "$SUMS" >want.sha 2>/dev/null) ||
+    {
+      echo "refusing to install: no checksum entry for ${ASSET}" >&2
+      exit 1
+    }
   if command -v sha256sum >/dev/null 2>&1; then
     (cd "$STAGE" && sha256sum -c want.sha) || exit 1
   elif command -v shasum >/dev/null 2>&1; then
@@ -252,14 +281,14 @@ echo "Installed anamn to ${BIN_DIR}/${BINNAME}"
 
 # Check PATH
 case ":$PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *)
-    echo ""
-    echo "Note: ${BIN_DIR} is not in your PATH."
-    echo "Add it to your shell configuration (e.g. ~/.zshrc or ~/.bashrc):"
-    echo "  export PATH=\"${BIN_DIR}:\$PATH\""
-    echo ""
-    ;;
+*":$BIN_DIR:"*) ;;
+*)
+  echo ""
+  echo "Note: ${BIN_DIR} is not in your PATH."
+  echo "Add it to your shell configuration (e.g. ~/.zshrc or ~/.bashrc):"
+  echo "  export PATH=\"${BIN_DIR}:\$PATH\""
+  echo ""
+  ;;
 esac
 
 # Smoke test
