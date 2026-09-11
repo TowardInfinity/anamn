@@ -412,8 +412,10 @@ fn export_md_as_of_and_prefer_flags() {
     assert_eq!(code, 0);
     assert!(out.contains("t2cli alpha wisteria"), "{out}");
     assert!(out.contains("t2cli beta wisteria"), "{out}");
+    let mut ids = [a.clone(), b.clone()];
+    ids.sort();
     assert!(
-        out.find(&a).expect("a") < out.find(&b).expect("b"),
+        out.find(&ids[0]).expect("first") < out.find(&ids[1]).expect("second"),
         "ORDER BY id"
     );
     // --json needs --out, like encrypted export.

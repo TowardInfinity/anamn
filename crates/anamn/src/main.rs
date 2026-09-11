@@ -1555,15 +1555,76 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .collect();
                 store.ack_outbox(&borrowed).map_err(Failure::new)?;
                 if let Some(url) = mailbox {
-                    let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                    std::fs::create_dir_all(&dir)
-                        .map_err(Error::from)
-                        .map_err(Failure::new)?;
-                    store.set_sync_url(&url).map_err(Failure::new)?;
-                    store.set_sync_enabled(true).map_err(Failure::new)?;
+                    if anamn_sync::is_http_url(&url) {
+                        if !anamn_sync::tls_or_loopback(&url) {
+                            return Err(Failure {
+                                code: "invalid".to_string(),
+                                message: "invalid: refuse HTTP (non-loopback); use https://"
+                                    .to_string(),
+                            });
+                        }
+                        store.set_sync_url(&url).map_err(Failure::new)?;
+                        store.set_sync_enabled(true).map_err(Failure::new)?;
+                        // Same trust as accept: the bearer token is in hand
+                        // (stored or env), so join active allowlists before
+                        // the import — a later 403 would leave a half
+                        // catch-up that conflicts on retry.
+                        let token =
+                            store.mailbox_token().map_err(Failure::new)?.ok_or_else(|| {
+                                Failure {
+                                    code: "invalid".to_string(),
+                                    message: "invalid: missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)".to_string(),
+                                }
+                            })?;
+                        if matches!(
+                            anamn_sync::mailbox_membership(&url, &token).map_err(Failure::new)?,
+                            anamn_sync::MailboxMembership::Active { .. }
+                        ) {
+                            let device = store.device_id().map_err(Failure::new)?;
+                            anamn_sync::enroll_device(&url, &token, &device)
+                                .map_err(Failure::new)?;
+                        }
+                    } else {
+                        let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
+                        std::fs::create_dir_all(&dir)
+                            .map_err(Error::from)
+                            .map_err(Failure::new)?;
+                        store.set_sync_url(&url).map_err(Failure::new)?;
+                        store.set_sync_enabled(true).map_err(Failure::new)?;
+                    }
                 }
                 // Mailbox tail: stored URL when sync is on, else nothing.
+                // HTTP tails need the mailbox key (invite-accept first, or
+                // ANAMN_MAILBOX_KEY); without it we stop after the import
+                // instead of failing the whole catch-up.
                 let pull = match store.sync_url().map_err(Failure::new)? {
+                    Some(url)
+                        if store.sync_enabled().map_err(Failure::new)?
+                            && anamn_sync::is_http_url(&url) =>
+                    {
+                        let token =
+                            store.mailbox_token().map_err(Failure::new)?.ok_or_else(|| {
+                                Failure {
+                                    code: "invalid".to_string(),
+                                    message: "invalid: missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)".to_string(),
+                                }
+                            })?;
+                        let key =
+                            store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
+                                Failure {
+                                    code: "invalid".to_string(),
+                                    message: "invalid: missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
+                                }
+                            })?;
+                        let (pulled, applied, skipped) =
+                            anamn_sync::http_pull_apply(&mut store, &url, &token, &key)
+                                .map_err(Failure::new)?;
+                        anamn_sync::PullReport {
+                            seen: pulled,
+                            applied,
+                            skipped_over_budget: skipped,
+                        }
+                    }
                     Some(url) if store.sync_enabled().map_err(Failure::new)? => {
                         let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
                         anamn_sync::pull_apply(&mut store, &dir).map_err(Failure::new)?
@@ -1576,7 +1637,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 };
                 if pull.skipped_over_budget > 0 {
                     eprintln!(
-                        "anamn: warning: {} mailbox file(s) skipped for exceeding {} bytes",
+                        "anamn: warning: {} tail row(s) skipped (undecryptable or over {} bytes)",
                         pull.skipped_over_budget,
                         anamn_sync::MAX_MAILBOX_FILE_BYTES
                     );
