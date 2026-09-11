@@ -105,6 +105,13 @@ pub fn parse_invite(s: &str) -> Result<Invite, Error> {
 /// Probe a mailbox with candidate credentials without changing any state.
 /// Used by `sync accept` so a bad invite cannot destroy working creds.
 pub fn probe_mailbox(url: &str, token: &str) -> Result<(), Error> {
+    probe_mailbox_as(url, token, "")
+}
+
+/// Like [`probe_mailbox`], identifying as `device_id` (sent as
+/// `?device=`). Required after enrolling on an active allowlist, where
+/// anonymous pulls are 403.
+pub fn probe_mailbox_as(url: &str, token: &str, device_id: &str) -> Result<(), Error> {
     if !tls_or_loopback(url) {
         return Err(Error::Invalid(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
@@ -114,6 +121,7 @@ pub fn probe_mailbox(url: &str, token: &str) -> Result<(), Error> {
         .set("Authorization", &format!("Bearer {token}"))
         .query("since", "0")
         .query("limit", "1")
+        .query("device", device_id)
         .call()
         .map_err(map_ureq)?;
     if resp.status() != 200 {
@@ -124,7 +132,110 @@ pub fn probe_mailbox(url: &str, token: &str) -> Result<(), Error> {
     }
     Ok(())
 }
+/// Mailbox membership state for P7 adoption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailboxMembership {
+    /// Pre-P7 worker (no `/v1/devices` route): legacy shared-token mode.
+    Legacy,
+    /// P7 worker, allowlist empty: shared-token mode, enroll freely.
+    Open,
+    /// P7 worker, allowlist active: only members push/pull.
+    Active { members: Vec<String> },
+}
 
+/// Ask a mailbox for its device allowlist. `Legacy` on 404 (pre-P7
+/// worker). Every keeper holds the Bearer token, so listing is
+/// owner-gated the same way pushes are.
+pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, Error> {
+    if !tls_or_loopback(url) {
+        return Err(Error::Invalid(
+            "sync: refuse HTTP (non-loopback); use https://".to_string(),
+        ));
+    }
+    match ureq::get(&format!("{}/v1/devices", url.trim_end_matches('/')))
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+    {
+        Ok(resp) => {
+            let value: serde_json::Value = resp
+                .into_json()
+                .map_err(|e| Error::Invalid(format!("devices json: {e}")))?;
+            let members = value["devices"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|d| d["device_id"].as_str().map(str::to_string))
+                .collect::<Vec<_>>();
+            if members.is_empty() {
+                Ok(MailboxMembership::Open)
+            } else {
+                Ok(MailboxMembership::Active { members })
+            }
+        }
+        Err(e) if http_status(&e) == Some(404) => Ok(MailboxMembership::Legacy),
+        Err(e) if http_status(&e) == Some(401) => Err(Error::Invalid(
+            "accept: mailbox probe failed: HTTP 401 (bad token)".to_string(),
+        )),
+        Err(e) => Err(map_ureq(e)),
+    }
+}
+
+/// Enroll one device id. Returns `true` when newly enrolled, `false`
+/// when already a member. Idempotent: safe to repeat per keeper.
+pub fn enroll_device(url: &str, token: &str, device_id: &str) -> Result<bool, Error> {
+    if !tls_or_loopback(url) {
+        return Err(Error::Invalid(
+            "sync: refuse HTTP (non-loopback); use https://".to_string(),
+        ));
+    }
+    let resp = ureq::post(&format!("{}/v1/devices", url.trim_end_matches('/')))
+        .set("Authorization", &format!("Bearer {token}"))
+        .send_json(serde_json::json!({ "device_id": device_id }))
+        .map_err(map_ureq)?;
+    if resp.status() != 200 {
+        return Err(Error::Invalid(format!(
+            "enroll failed: HTTP {}",
+            resp.status()
+        )));
+    }
+    let value: serde_json::Value = resp
+        .into_json()
+        .map_err(|e| Error::Invalid(format!("enroll json: {e}")))?;
+    Ok(value["enrolled"].as_bool().unwrap_or(true))
+}
+
+/// Revoke one device id. Returns `true` when a row was removed,
+/// `false` when it was already absent. Idempotent.
+pub fn revoke_device(url: &str, token: &str, device_id: &str) -> Result<bool, Error> {
+    if !tls_or_loopback(url) {
+        return Err(Error::Invalid(
+            "sync: refuse HTTP (non-loopback); use https://".to_string(),
+        ));
+    }
+    let resp = ureq::delete(&format!("{}/v1/devices", url.trim_end_matches('/')))
+        .set("Authorization", &format!("Bearer {token}"))
+        .query("device_id", device_id)
+        .call()
+        .map_err(map_ureq)?;
+    if resp.status() != 200 {
+        return Err(Error::Invalid(format!(
+            "revoke failed: HTTP {}",
+            resp.status()
+        )));
+    }
+    let value: serde_json::Value = resp
+        .into_json()
+        .map_err(|e| Error::Invalid(format!("revoke json: {e}")))?;
+    Ok(value["revoked"].as_bool().unwrap_or(true))
+}
+
+fn http_status(e: &ureq::Error) -> Option<u16> {
+    match e {
+        ureq::Error::Status(code, _) => Some(*code),
+        _ => None,
+    }
+}
 /// Push encrypted origin events, ack on 2xx, pull and apply since watermark.
 ///
 /// Undecryptable pull rows are skipped and counted, never fatal: a poisoned
@@ -161,7 +272,15 @@ pub fn http_sync_now(
         let resp = ureq::post(&format!("{}/v1/push", url.trim_end_matches('/')))
             .set("Authorization", &format!("Bearer {token}"))
             .send_json(body)
-            .map_err(map_ureq)?;
+            .map_err(|e| {
+                if http_status(&e) == Some(403) {
+                    Error::Invalid(
+                        "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+                    )
+                } else {
+                    map_ureq(e)
+                }
+            })?;
         let status = resp.status();
         if status == 429 {
             return Err(Error::Invalid("sync-deferred: quota-exceeded".to_string()));
@@ -174,12 +293,22 @@ pub fn http_sync_now(
     }
 
     let since = store.pull_seq()?;
+    let device_id = store.device_id()?;
     let resp = ureq::get(&format!("{}/v1/pull", url.trim_end_matches('/')))
         .set("Authorization", &format!("Bearer {token}"))
         .query("since", &since.to_string())
         .query("limit", "20")
+        .query("device", &device_id)
         .call()
-        .map_err(map_ureq)?;
+        .map_err(|e| {
+            if http_status(&e) == Some(403) {
+                Error::Invalid(
+                    "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+                )
+            } else {
+                map_ureq(e)
+            }
+        })?;
     if resp.status() != 200 {
         return Err(Error::Invalid(format!(
             "pull failed: HTTP {}",

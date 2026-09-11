@@ -17,8 +17,9 @@ use anamn_core::store::{Error, Store, SyncEvent};
 
 pub mod http;
 pub use http::{
-    format_invite, http_sync_now, is_http_url, mint_secrets, parse_invite, probe_mailbox,
-    tls_or_loopback, Invite,
+    enroll_device, format_invite, http_sync_now, is_http_url, mailbox_membership, mint_secrets,
+    parse_invite, probe_mailbox, probe_mailbox_as, revoke_device, tls_or_loopback, Invite,
+    MailboxMembership,
 };
 
 /// WP0 smoke helper (kept for compatibility).

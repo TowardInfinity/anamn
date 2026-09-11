@@ -102,3 +102,91 @@ fn dash_serves_loopback_and_refuses_public_bind() {
     );
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn dash_manager_endpoints_cover_review_conflicts_history_graph() {
+    let db = tmp_db();
+    let run = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(bin())
+            .args(args)
+            .env("ANAMN_DB", &db)
+            .env("ANAMN_TEST_KEY", "wp-dash-key")
+            .output()
+            .expect("run anamn");
+        assert!(out.status.success(), "args={args:?}");
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("json")
+    };
+    let a = run(&[
+        "remember",
+        "--json",
+        "--text",
+        "dash manager alpha wisteria",
+    ])["data"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let b = run(&["remember", "--json", "--text", "dash manager beta wisteria"])["data"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    run(&["link", &a, &b, "--json"]);
+
+    let mut child = Command::new(bin())
+        .args(["dash", "--json", "--port", "0"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("dash spawn");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("listen json");
+    let env: serde_json::Value = serde_json::from_str(&line).expect("json");
+    let addr = env["data"]["url"]
+        .as_str()
+        .expect("url")
+        .trim_start_matches("http://")
+        .to_string();
+
+    // Conflicts: none open, empty array (headers precede the body).
+    let (st, body) = http_get("/api/conflicts", &addr);
+    assert_eq!(st, 200);
+    let payload = body.split("\r\n\r\n").last().unwrap_or("").trim();
+    assert_eq!(payload, "[]", "{body}");
+    // Review + maintain: valid JSON arrays (empty on a fresh store).
+    let (st, body) = http_get("/api/review?older_than=90", &addr);
+    assert_eq!(st, 200);
+    assert!(body.trim_end().ends_with(']'), "{body}");
+    let (st, body) = http_get("/api/maintain", &addr);
+    assert_eq!(st, 200);
+    assert!(body.trim_end().ends_with(']'), "{body}");
+    // History carries versions + conflicts + linked.
+    let (st, body) = http_get(&format!("/api/history/{a}"), &addr);
+    assert_eq!(st, 200);
+    assert!(body.contains(&b), "{body}");
+    assert!(body.contains("\"versions\""), "{body}");
+    // Unknown history id is 404.
+    let (st, _) = http_get("/api/history/no-such-id", &addr);
+    assert_eq!(st, 404);
+    // Graph: root + one edge to b.
+    let (st, body) = http_get(&format!("/api/graph?id={a}"), &addr);
+    assert_eq!(st, 200);
+    assert!(body.contains(&b), "{body}");
+    assert!(body.contains("\"edges\""), "{body}");
+    // Graph without id is 400, never a crash.
+    let (st, _) = http_get("/api/graph", &addr);
+    assert_eq!(st, 400);
+    // Index page links the manager surfaces.
+    let (st, body) = http_get("/", &addr);
+    assert_eq!(st, 200);
+    assert!(body.contains("/api/review"), "{body}");
+    assert!(body.contains("review queue"), "{body}");
+    assert!(body.contains(&format!("/api/graph?id={a}")), "{body}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&db);
+}

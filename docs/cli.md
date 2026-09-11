@@ -17,12 +17,13 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--json]
-anamn history <id> [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--json]
+anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--json]
 anamn resolve <conflict> --prefer <id> [--json]
-anamn context --budget 4000 <question> [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
+anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
 anamn import-md <path>... [--facet f]... [--tag t]... [--dry-run] [--json]
 anamn init [--sync URL|invite] [--json]
@@ -42,6 +43,9 @@ anamn sync off [--json]
 anamn sync now [--json]
 anamn sync invite [--json]
 anamn sync accept <invite> [--json]
+anamn sync enroll [--json]
+anamn sync devices [--json]
+anamn sync revoke <device-id> [--json]
 anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
 anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
@@ -80,11 +84,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).
 - `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
-  decay + facet boosts + small boost for chained memories, minus trust
-  penalties for quarantined tiers) within `--budget` body characters
-  (default 4000). Neighbors of packed winners fill leftover budget
-  one hop (packed with zero score: expansion, not relevance).
-  On weak signal it abstains: exit 1, error code `abstain`.
+  decay + facet boosts + small boost for chained memories + smaller
+  same-harness boost, minus trust penalties for quarantined tiers)
+  within `--budget` body characters (default 4000). Neighbors of packed
+  winners fill leftover budget one hop (packed with zero score:
+  expansion, not relevance). `--as-of TS` packs over the live set as
+  then (unix seconds); `--prefer-harness H` (else `ANAMN_HARNESS`)
+  prefers the caller's agent rows within each trust tier — tiers never
+  mix. On weak signal it abstains: exit 1, error code `abstain`.
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even
@@ -92,18 +99,24 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   Idempotent. `unlink` removes one relation (`--as`) or all; removing
   nothing still exits 0 with `removed: 0`. Both queue sync events, so
   edges converge across devices (see `docs/sync-selfhost.md`).
-  `get --linked` wraps the
-  envelope as `{"memory":..., "linked":[...]}`; `history` always
-  includes `linked` neighbors (id, relation, in/out direction).
 - `search` returns live versions partitioned by trust tier (user, agent,
   imported, foreign); BM25 order holds within each tier. Lower tiers are
   down-ranked, never hidden. Foreign means another device's origin;
   imported means vault provenance; both lift via `promote` (local only).
+  `--as-of TS` searches the live set as of then (token-overlap ranking,
+  not BM25 — FTS indexes live rows only). `--prefer-harness H` (else
+  `ANAMN_HARNESS`) sorts the caller's agent rows first within each tier.
+  `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to stdout or
   `--out`. `--json` needs `--out` (ciphertext never mixes with the
   envelope). `export --plaintext --confirm` writes the raw JSON array
   instead; without `--confirm` it refuses.
+- `export-md` writes a deterministic `MEMORY.md` projection of the live
+  set (`ORDER BY id`, no secrets) for agent session starts: stdout by
+  default, `--out PATH` for a file (`--json` needs `--out`, like
+  encrypted export). Regeneration is byte-identical; linked neighbors
+  render as `linked:` lines.
 - `import` reads an age archive or plaintext JSON file (auto-detected) and
   replays entries through `remember`: existing ids become conflict rows,
   never silent overwrites.
@@ -120,18 +133,16 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 - `setup --dry-run` prints a hook snippet and writes nothing. Without
   `--dry-run`, `setup` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
   (else `~/.config/anamn/hooks/setup.md`). Never MCP.
-- `sync status` shows the device id, mailbox URL, and pending outbox events.
-- `sync on <file://.../mailbox>` enables filesystem sync with a local
-  mailbox dir (created if missing). Refused on Windows: exit 1, error
-  code `unsupported` (local-only there in v1).
-- `sync off` disables sync but keeps the stored URL for `status`.
-- `sync now` pushes this device's origin-device events (`<event_id>.json`
-  files) and pulls/applies remote ones. Replicas apply without
-  re-uploading: applied events never re-enter the outbox, so two devices
-  sharing a mailbox converge. Needs `sync on` first, else `invalid`.
 - `sync snapshot --out PATH` writes an age-encrypted snapshot of the live
   set (same ciphertext as `export --out`). Over 128 KiB it chunks into raw
   `<out>.000`, `<out>.001`, ... files that concatenate back exactly.
+- `sync enroll` enrolls this device in the mailbox allowlist (HTTPS
+  only; `file://` has no registry). The first enroll activates
+  enforcement: enroll every keeper in one pass — a removed device then
+  gets 403 on push/pull. Idempotent. `sync devices` lists members
+  (empty = shared-token mode); `sync revoke <device-id>` removes one
+  (idempotent). `sync accept` auto-enrolls on active allowlists and
+  reports `enrolled`.
 - `sync catch-up --from PATH [--mailbox URL]` imports a snapshot into
   (typically) an empty store, drops the borrowed outbox rows so the new
   device never re-uploads them, then pulls/applies the mailbox tail
@@ -157,6 +168,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 - `config-path` prints the resolved config.toml path (no secrets).
 - `dash` serves a read-only UI + `/api/*` on loopback only (default
   `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.
+  Index shows live memories with link neighbors, the review queue, and
+  conflict counts. APIs: `/api/memories`, `/api/search?q=`,
+  `/api/memory/<id>`, `/api/history/<id>`, `/api/conflicts`,
+  `/api/review?older_than=90`, `/api/maintain?older_than=90`,
+  `/api/graph?id=<id>` (1-hop nodes + edges). GET only; no mutations.
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
   If the key came from the OS keystore, the new key is written back there.
@@ -184,7 +200,6 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   Never touches the store. Env: `ANAMN_SOURCE_REPO`,
   `ANAMN_RELEASE_BASE`, `ANAMN_API_BASE` (stub override), `ANAMN_SUMS_FILE`,
   `GH_TOKEN`/`GITHUB_TOKEN`.
-Not yet implemented: `device`.
 
 ## JSON envelope (v1)
 

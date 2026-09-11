@@ -166,6 +166,14 @@ pub fn derive_trust(provenance: Option<&str>, origin: &str, own_device: &str) ->
     tier
 }
 
+/// Harness name from a provenance string (`harness:<name>` token), if any.
+/// Precedence matching is exact; `harness:claude` never matches `claude-code`.
+pub fn provenance_harness(provenance: Option<&str>) -> Option<&str> {
+    provenance?
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("harness:"))
+}
+
 /// Link relation vocabulary (closed: unknown strings are rejected at
 /// the CLI, and [`LinkRelation::parse`] falls back to `Relates` when
 /// reading).
@@ -521,6 +529,18 @@ impl Store {
     /// Hits return partitioned by effective trust tier (user, agent,
     /// imported, foreign); BM25 order holds within each tier.
     pub fn search_ranked(&self, query: &str) -> Result<Vec<(Memory, f64)>, Error> {
+        self.search_ranked_preferring(query, None)
+    }
+
+    /// Like [`Store::search_ranked`], but rows whose provenance names
+    /// `prefer_harness` sort first *within* their trust tier (stable:
+    /// BM25 order otherwise preserved). Tiers never mix: precedence
+    /// breaks same-scope agent ties without overriding trust.
+    pub fn search_ranked_preferring(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+    ) -> Result<Vec<(Memory, f64)>, Error> {
         const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
                     m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
                     bm25(memories_fts)
@@ -537,14 +557,134 @@ impl Store {
             })?;
             rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
         };
-        match run(query) {
-            Ok(hits) => Ok(self.partition_by_trust(hits)?),
+        let hits = match run(query) {
+            Ok(hits) => hits,
             Err(Error::Sqlite(_)) => {
                 let quoted = format!("\"{}\"", query.replace('"', "\"\""));
-                Ok(self.partition_by_trust(run(&quoted).unwrap_or_default())?)
+                run(&quoted).unwrap_or_default()
             }
-            Err(e) => Err(e),
+            Err(e) => return Err(e),
+        };
+        let hits = self.partition_by_trust(hits)?;
+        self.apply_harness_prefer(hits, prefer_harness)
+    }
+
+    /// Full-text search over the live set as of `as_of` (unix seconds).
+    pub fn search_as_of(&self, query: &str, as_of: i64) -> Result<Vec<Memory>, Error> {
+        Ok(self
+            .search_ranked_as_of(query, as_of, None)?
+            .into_iter()
+            .map(|(mem, _)| mem)
+            .collect())
+    }
+
+    /// Ranked as-of search, with the same trust partition and optional
+    /// same-harness within-tier prefer as live search. Ranking is
+    /// token-overlap (matched distinct query terms), not BM25: the FTS
+    /// index holds live rows only, so history search scans the
+    /// version-at-time rows instead.
+    pub fn search_ranked_as_of(
+        &self,
+        query: &str,
+        as_of: i64,
+        prefer_harness: Option<&str>,
+    ) -> Result<Vec<(Memory, f64)>, Error> {
+        let terms: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .map(|t| t.to_lowercase())
+            .filter(|t| t.chars().count() >= 3)
+            .collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
         }
+        let live = self.list_live_as_of(as_of)?;
+        let mut hits: Vec<(Memory, f64)> = live
+            .into_iter()
+            .filter_map(|m| {
+                let body = m.body.to_lowercase();
+                let matched = terms.iter().filter(|t| body.contains(t.as_str())).count();
+                if matched == 0 {
+                    None
+                } else {
+                    // Negative rank like BM25: relevance = -rank.
+                    Some((m, -(matched as f64)))
+                }
+            })
+            .collect();
+        // Most overlap first; id order breaks ties deterministically.
+        hits.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.id.cmp(&b.0.id)));
+        hits.truncate(50);
+        let hits = self.partition_by_trust(hits)?;
+        self.apply_harness_prefer(hits, prefer_harness)
+    }
+
+    /// Live set as of `as_of`: newest version per id whose row existed
+    /// then, ordered by id. Deterministic projection input. Tombstones
+    /// are in-place flags, so a superseded (non-max) version counts as
+    /// live-then even though it reads tombstoned now; only a tombstoned
+    /// current-max version stays excluded.
+    pub fn list_live_as_of(&self, as_of: i64) -> Result<Vec<Memory>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at
+             FROM memories m
+             WHERE m.created_at <= ?1
+               AND m.version = (SELECT MAX(version) FROM memories m2
+                                WHERE m2.id = m.id AND m2.created_at <= ?1)
+               AND (m.tombstone = 0
+                    OR m.version < (SELECT MAX(version) FROM memories m3 WHERE m3.id = m.id))
+             ORDER BY m.id ASC",
+        )?;
+        let rows = stmt.query_map([as_of], memory_from_row)?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    }
+
+    /// Stable within-tier same-harness prefer shared by live and as-of
+    /// search. Tiers never mix.
+    fn apply_harness_prefer(
+        &self,
+        mut hits: Vec<(Memory, f64)>,
+        prefer_harness: Option<&str>,
+    ) -> Result<Vec<(Memory, f64)>, Error> {
+        let Some(want) = prefer_harness.filter(|h| !h.trim().is_empty()) else {
+            return Ok(hits);
+        };
+        let own = self.device_id()?;
+        let mut promoted = std::collections::HashSet::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT id FROM trust_promotions")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for id in rows {
+                promoted.insert(id?);
+            }
+        }
+        let tier_of = |m: &Memory| {
+            if promoted.contains(&m.id) {
+                TrustTier::User
+            } else {
+                derive_trust(m.provenance.as_deref(), &m.origin, &own)
+            }
+        };
+        let mut out: Vec<(Memory, f64)> = Vec::with_capacity(hits.len());
+        let mut idx = 0;
+        while idx < hits.len() {
+            let tier = tier_of(&hits[idx].0);
+            let mut j = idx;
+            while j < hits.len() && tier_of(&hits[j].0) == tier {
+                j += 1;
+            }
+            let (matching, rest): (Vec<_>, Vec<_>) = hits[idx..j]
+                .iter()
+                .cloned()
+                .partition(|(m, _)| provenance_harness(m.provenance.as_deref()) == Some(want));
+            out.extend(matching);
+            out.extend(rest);
+            idx = j;
+        }
+        hits = out;
+        Ok(hits)
     }
 
     /// Stable partition of BM25-ordered hits by effective trust tier
@@ -600,6 +740,31 @@ impl Store {
             return Err(Error::NotFound(id.to_string()));
         }
         Ok(out)
+    }
+
+    /// Versions of a memory created at or before `as_of` (unix seconds),
+    /// oldest first (tombstoned rows included, like [`Store::history`]).
+    /// `NotFound` when nothing existed yet then.
+    pub fn history_as_of(&self, id: &str, as_of: i64) -> Result<Vec<Memory>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, body, facets, tags, provenance, version, tombstone,
+                    valid_from, valid_to, origin, created_at, updated_at
+             FROM memories WHERE id = ?1 AND created_at <= ?2 ORDER BY version ASC",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![id, as_of], memory_from_row)?;
+        let out = rows.collect::<SqliteResult<Vec<_>>>()?;
+        if out.is_empty() {
+            return Err(Error::NotFound(id.to_string()));
+        }
+        Ok(out)
+    }
+
+    /// Latest version of a memory as of `as_of` (unix seconds).
+    pub fn get_as_of(&self, id: &str, as_of: i64) -> Result<Memory, Error> {
+        let mut versions = self.history_as_of(id, as_of)?;
+        versions
+            .pop()
+            .ok_or_else(|| Error::NotFound(id.to_string()))
     }
 
     /// Open (unresolved) conflicts for a memory, oldest first.

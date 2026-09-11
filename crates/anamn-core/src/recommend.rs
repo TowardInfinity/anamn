@@ -35,6 +35,10 @@ const PENALTY_FOREIGN: f64 = 2.0;
 /// Deliberately smaller than any facet boost so links nudge packing
 /// order without overriding trust or relevance.
 const LINK_BOOST: f64 = 0.05;
+/// Same-harness precedence boost: when the caller names its harness,
+/// its own agent's rows rank first within a trust tier. Smaller than
+/// the link boost so chains still beat authorship.
+const HARNESS_BOOST: f64 = 0.02;
 
 /// Tokens too common to carry signal for MATCH queries.
 const STOPWORDS: &[&str] = &[
@@ -85,20 +89,36 @@ impl From<store::Error> for CtxError {
         CtxError::Store(e)
     }
 }
-
 /// Build context for `question` within `budget` body characters.
 ///
 /// One FTS query, no extra DB opens, no network.
 pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, CtxError> {
+    context_with(store, question, budget, None, None)
+}
+
+/// Like [`context`], over the live set as of `as_of` (unix seconds)
+/// when given, boosting rows from `prefer_harness` within their trust
+/// tier when given. `None`/`None` is exactly [`context`].
+pub fn context_with(
+    store: &Store,
+    question: &str,
+    budget: usize,
+    as_of: Option<i64>,
+    prefer_harness: Option<&str>,
+) -> Result<Pack, CtxError> {
     let Some(match_query) = match_query(question) else {
         return Err(CtxError::Abstain("no searchable terms".to_string()));
     };
-    let ranked = store.search_ranked(&match_query)?;
+    let ranked = match as_of {
+        Some(ts) => store.search_ranked_as_of(&match_query, ts, prefer_harness)?,
+        None => store.search_ranked_preferring(&match_query, prefer_harness)?,
+    };
     if ranked.is_empty() {
         return Err(CtxError::Abstain("no matches".to_string()));
     }
     let now = store::now_secs();
     let linked = linked_ids(store);
+    let want = prefer_harness.filter(|h| !h.trim().is_empty());
     let mut scored: Vec<(Memory, f64, f64)> = ranked
         .into_iter()
         .map(|(memory, rank)| {
@@ -113,11 +133,19 @@ pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, Ctx
             } else {
                 0.0
             };
+            let mine = match (
+                want,
+                store::provenance_harness(memory.provenance.as_deref()),
+            ) {
+                (Some(w), Some(h)) if w == h => HARNESS_BOOST,
+                _ => 0.0,
+            };
             let score = W_BM25 * relevance
                 + W_RECENCY * recency(now, memory.updated_at)
                 + facet_boost(&memory.facets)
                 - penalty
-                + boost;
+                + boost
+                + mine;
             (memory, relevance, score)
         })
         .collect();
