@@ -527,3 +527,132 @@ fn utc_today_ymd() -> String {
     }
     format!("{y:04}-{m:02}-{d:02}")
 }
+
+/// Report of note pointer backfill by `anamn notes link`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NotesLinkReport {
+    pub path: String,
+    pub vault_rel: String,
+    pub added_ids: Vec<String>,
+    pub all_ids: Vec<String>,
+}
+
+/// Link an existing memory ID into a note's frontmatter (`anamn_ids`)
+/// and pointer fence (`## Links`), safely updating without altering body text.
+pub fn link_note_id(
+    vault_root: &Path,
+    note_path: &Path,
+    ids_to_add: &[String],
+) -> Result<NotesLinkReport, Error> {
+    if ids_to_add.is_empty() {
+        return Err(Error::Invalid("no memory ids provided to link".to_string()));
+    }
+    let full_path = if note_path.is_relative() {
+        vault_root.join(note_path)
+    } else {
+        note_path.to_path_buf()
+    };
+
+    if !full_path.is_file() {
+        return Err(Error::Invalid(format!(
+            "note file not found: {}",
+            full_path.display()
+        )));
+    }
+
+    let rel = rel_posix(vault_root, &full_path);
+    let bytes = std::fs::read(&full_path).map_err(Error::from)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Error::Invalid(format!("note is not valid UTF-8: {}", full_path.display())))?;
+
+    let (updated_text, all_ids) = update_note_ids(&text, ids_to_add).ok_or_else(|| {
+        Error::Invalid(format!(
+            "note does not have standard frontmatter with anamn_ids: {}",
+            full_path.display()
+        ))
+    })?;
+
+    std::fs::write(&full_path, updated_text).map_err(Error::from)?;
+
+    Ok(NotesLinkReport {
+        path: full_path.display().to_string(),
+        vault_rel: rel,
+        added_ids: ids_to_add.to_vec(),
+        all_ids,
+    })
+}
+
+fn update_note_ids(text: &str, ids_to_add: &[String]) -> Option<(String, Vec<String>)> {
+    let has_crlf = text.starts_with("---\r\n");
+    let newline = if has_crlf { "\r\n" } else { "\n" };
+    let sep = if has_crlf { "\r\n---\r\n" } else { "\n---\n" };
+
+    let rest = if has_crlf {
+        text.strip_prefix("---\r\n")?
+    } else {
+        text.strip_prefix("---\n")?
+    };
+
+    let end = rest.find(sep)?;
+    let fm_body = &rest[..end];
+    let body = &rest[end + sep.len()..];
+
+    let mut new_fm_lines = Vec::new();
+    let mut replaced_fm = false;
+    let mut all_ids = Vec::new();
+
+    for line in fm_body.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("anamn_ids:") {
+            let mut ids = parse_id_list(trimmed.strip_prefix("anamn_ids:").unwrap_or("").trim());
+            for id in ids_to_add {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+            all_ids = ids.clone();
+            new_fm_lines.push(format!("anamn_ids: [{}]", ids.join(", ")));
+            replaced_fm = true;
+        } else {
+            new_fm_lines.push(line.to_string());
+        }
+    }
+    if !replaced_fm {
+        return None;
+    }
+
+    let mut new_body = body.to_string();
+    if let Some(start) = new_body.find("```anamn") {
+        let after = &new_body[start + "```anamn".len()..];
+        if let Some(end) = after.find("```") {
+            let fence_block = &after[..end];
+            let mut new_fence_lines = Vec::new();
+            for line in fence_block.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("ids:") {
+                    let mut ids = parse_id_list(trimmed.strip_prefix("ids:").unwrap_or("").trim());
+                    for id in ids_to_add {
+                        if !ids.contains(id) {
+                            ids.push(id.clone());
+                        }
+                    }
+                    new_fence_lines.push(format!("ids: [{}]", ids.join(", ")));
+                } else if !trimmed.is_empty() {
+                    new_fence_lines.push(line.to_string());
+                }
+            }
+            let reconstructed_fence = format!("{}{newline}", new_fence_lines.join(newline));
+            new_body = format!(
+                "{}```anamn{newline}{reconstructed_fence}{}",
+                &new_body[..start],
+                &after[end..]
+            );
+        }
+    }
+
+    let reconstructed_note = format!(
+        "---{newline}{}{newline}---{newline}{new_body}",
+        new_fm_lines.join(newline)
+    );
+    Some((reconstructed_note, all_ids))
+}

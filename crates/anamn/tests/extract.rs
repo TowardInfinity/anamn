@@ -142,3 +142,64 @@ fn config_path_prints_xdg() {
     assert!(path.contains("anamn"));
     assert!(path.ends_with("config.toml"));
 }
+
+#[test]
+fn extract_note_file_against_stub_remembers() {
+    let db = tmp_db();
+    let url = serve_chat();
+    let note_dir = std::env::temp_dir().join(format!("anamn-ext-note-{}", std::process::id()));
+    std::fs::create_dir_all(&note_dir).unwrap();
+    let note_path = note_dir.join("decision.md");
+    std::fs::write(
+        &note_path,
+        "# Decision\n> TL;DR: use uv\n\nFull details here.\n",
+    )
+    .unwrap();
+
+    let out = Command::new(bin())
+        .args([
+            "extract",
+            "--json",
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "stub-fast",
+            "--base-url",
+            &url,
+            "--file",
+            note_path.to_str().unwrap(),
+        ])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-extract-key")
+        .env("ANAMN_LLM_API_KEY", "stub-key")
+        .output()
+        .expect("extract note");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("json");
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["body"], "Prefer uv over pip in this repo");
+
+    // Both --text and --file together is rejected
+    let out_err = Command::new(bin())
+        .args([
+            "extract",
+            "--json",
+            "--text",
+            "some text",
+            "--file",
+            note_path.to_str().unwrap(),
+        ])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-extract-key")
+        .output()
+        .expect("extract conflict");
+    assert!(!out_err.status.success());
+
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_dir_all(&note_dir);
+}
