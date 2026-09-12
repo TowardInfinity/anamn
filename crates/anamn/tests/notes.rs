@@ -477,3 +477,85 @@ fn notes_new_creates_valid_notes_checked_by_doctor() {
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_dir_all(&vault);
 }
+
+#[test]
+fn notes_link_updates_frontmatter_and_fence() {
+    let vault = tmp_vault();
+    std::fs::create_dir_all(&vault).unwrap();
+    // Create note via notes new
+    let out = Command::new(bin())
+        .args([
+            "notes",
+            "new",
+            "decision",
+            "Architecture choice",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--project",
+            "acme",
+            "--json",
+        ])
+        .output()
+        .expect("notes new");
+    assert!(out.status.success());
+    let env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("json");
+    let note_path = env["data"]["path"].as_str().unwrap();
+
+    // Link a memory ID into this note
+    let out_link = Command::new(bin())
+        .args([
+            "notes",
+            "link",
+            note_path,
+            "01K4MOCKULID00000000000001",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("notes link");
+    assert!(out_link.status.success());
+    let env_link: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out_link.stdout)).expect("json");
+    assert_eq!(env_link["ok"], true);
+    assert_eq!(
+        env_link["data"]["all_ids"].as_array().unwrap(),
+        &["01K4MOCKULID00000000000001"]
+    );
+
+    // Read the file and check frontmatter and fence
+    let content = std::fs::read_to_string(note_path).unwrap();
+    assert!(content.contains("anamn_ids: [01K4MOCKULID00000000000001]"));
+    assert!(content.contains("ids: [01K4MOCKULID00000000000001]"));
+
+    // Link a second ID (idempotent for the first, appends second)
+    let out_link2 = Command::new(bin())
+        .args([
+            "notes",
+            "link",
+            note_path,
+            "01K4MOCKULID00000000000001",
+            "01K4MOCKULID00000000000002",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("notes link 2");
+    assert!(out_link2.status.success());
+    let env_link2: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out_link2.stdout)).expect("json");
+    assert_eq!(
+        env_link2["data"]["all_ids"].as_array().unwrap(),
+        &["01K4MOCKULID00000000000001", "01K4MOCKULID00000000000002"]
+    );
+
+    let content2 = std::fs::read_to_string(note_path).unwrap();
+    assert!(
+        content2.contains("anamn_ids: [01K4MOCKULID00000000000001, 01K4MOCKULID00000000000002]")
+    );
+    assert!(content2.contains("ids: [01K4MOCKULID00000000000001, 01K4MOCKULID00000000000002]"));
+
+    let _ = std::fs::remove_dir_all(&vault);
+}

@@ -222,10 +222,14 @@ enum Cmd {
         #[arg(long)]
         sync: Option<String>,
     },
-    /// Distill text with an optional LLM. remember/search/context never call this.
+    /// Distill text or a note file with an optional LLM. remember/search/context never call this.
     Extract {
+        /// Raw text to distill (mutually exclusive with --file).
         #[arg(long)]
-        text: String,
+        text: Option<String>,
+        /// Path to a markdown note to read and distill into a memory.
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
         #[arg(long)]
         provider: Option<String>,
         #[arg(long)]
@@ -335,6 +339,16 @@ enum NotesAction {
         /// Tag (repeatable; project name added automatically).
         #[arg(long = "tag")]
         tags: Vec<String>,
+    },
+    /// Link existing memory IDs into an Obsidian note's frontmatter and pointer fence.
+    Link {
+        /// Note path (relative to vault or absolute).
+        note: std::path::PathBuf,
+        /// Memory IDs to add (repeatable or space-separated).
+        ids: Vec<String>,
+        /// Vault root directory.
+        #[arg(long)]
+        vault: std::path::PathBuf,
     },
 }
 
@@ -559,6 +573,18 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         .map_err(Failure::new)?;
                 emit(cli.json, &rep, |r| {
                     format!("created {} note: {}", r.note_type.as_str(), r.vault_rel)
+                });
+                return Ok(());
+            }
+            NotesAction::Link { note, ids, vault } => {
+                let rep = notes::link_note_id(vault, note, ids).map_err(Failure::new)?;
+                emit(cli.json, &rep, |r| {
+                    format!(
+                        "linked [{}] to note {}: total [{}]",
+                        r.added_ids.join(", "),
+                        r.vault_rel,
+                        r.all_ids.join(", ")
+                    )
                 });
                 return Ok(());
             }
@@ -1179,25 +1205,65 @@ fn run(cli: Cli) -> Result<(), Failure> {
         }
         Cmd::Extract {
             text,
+            file: file_path,
             provider,
             model,
             base_url,
         } => {
+            let (input_text, is_note, prov_note) = match (text, file_path) {
+                (Some(t), None) => (t, false, None),
+                (None, Some(p)) => {
+                    let bytes = std::fs::read(&p)
+                        .map_err(Error::from)
+                        .map_err(Failure::new)?;
+                    let content = String::from_utf8(bytes).map_err(|_| {
+                        Failure::new(Error::Invalid(format!(
+                            "file is not valid UTF-8: {}",
+                            p.display()
+                        )))
+                    })?;
+                    let prov_str = format!(
+                        "extract:file:{}",
+                        p.file_name().and_then(|n| n.to_str()).unwrap_or("note")
+                    );
+                    (content, true, Some(prov_str))
+                }
+                (Some(_), Some(_)) => {
+                    return Err(Failure {
+                        code: "invalid".to_string(),
+                        message: "extract: cannot pass both --text and --file".to_string(),
+                    });
+                }
+                (None, None) => {
+                    return Err(Failure {
+                        code: "invalid".to_string(),
+                        message: "extract: either --text or --file is required".to_string(),
+                    });
+                }
+            };
             let file = config::load_file().map_err(Failure::new)?;
             let settings =
                 config::resolve_extract(&file, provider, model, base_url).map_err(|e| Failure {
                     code: "extract-error".to_string(),
                     message: e.to_string(),
                 })?;
-            let distilled = extract::distill(&settings, &text).map_err(|e| Failure {
-                code: "extract-error".to_string(),
-                message: e.to_string(),
-            })?;
+            let prompt = if is_note {
+                Some(extract::note_system_prompt())
+            } else {
+                None
+            };
+            let distilled =
+                extract::distill(&settings, &input_text, prompt).map_err(|e| Failure {
+                    code: "extract-error".to_string(),
+                    message: e.to_string(),
+                })?;
+            let provenance = prov_note
+                .unwrap_or_else(|| format!("extract:{}:{}", settings.provider, settings.model));
             match store
                 .remember(NewMemory {
                     body: distilled,
                     facets: vec!["idea".to_string()],
-                    provenance: Some(format!("extract:{}:{}", settings.provider, settings.model)),
+                    provenance: Some(provenance),
                     ..Default::default()
                 })
                 .map_err(Failure::new)?

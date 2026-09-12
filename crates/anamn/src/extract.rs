@@ -4,26 +4,27 @@ use anamn_core::store::Error;
 
 use crate::config::{ExtractSettings, Protocol};
 
-const SYSTEM: &str = "Extract durable facts worth remembering as a short paragraph. No preamble, no markdown fences.";
+const SYSTEM_DEFAULT: &str =
+    "Extract durable facts worth remembering as a short paragraph. No preamble, no markdown fences.";
+const SYSTEM_NOTE: &str =
+    "Extract the core architectural decisions, specifications, or key durable insights from this note as a concise paragraph (<=280 words) suitable for an AI long-term memory index card. Omit transient status and conversational preamble. No markdown fences.";
 
-pub fn distill(settings: &ExtractSettings, text: &str) -> Result<String, Error> {
+pub fn distill(
+    settings: &ExtractSettings,
+    text: &str,
+    system_prompt: Option<&str>,
+) -> Result<String, Error> {
     if text.trim().is_empty() {
         return Err(Error::Invalid(
             "extract: text must not be empty".to_string(),
         ));
     }
-    match settings.protocol {
-        Protocol::ChatCompletions => chat_completions(settings, text),
-        Protocol::Responses => responses(settings, text),
-    }
+    let sys = system_prompt.unwrap_or(SYSTEM_DEFAULT);
+    complete(settings, sys, text, "extract-error", "extract", None)
 }
 
-fn chat_completions(settings: &ExtractSettings, text: &str) -> Result<String, Error> {
-    complete(settings, SYSTEM, text, "extract-error", "extract", None)
-}
-
-fn responses(settings: &ExtractSettings, text: &str) -> Result<String, Error> {
-    complete(settings, SYSTEM, text, "extract-error", "extract", None)
+pub fn note_system_prompt() -> &'static str {
+    SYSTEM_NOTE
 }
 
 /// One model turn over either protocol. `system`/`user` become messages

@@ -27,12 +27,13 @@ anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--json]
 anamn init [--sync URL|invite] [--json]
-anamn extract --text ... [--provider p] [--model m] [--base-url u] [--json]
+anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
 anamn doctor [--vault DIR] [--json]
 anamn notes init <DIR> [--project <NAME>] [--json]
 anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
+anamn notes link <NOTE> <ID>... --vault <DIR> [--json]
 anamn key rekey [--json]
 anamn key set [--json]
 anamn key status [--json]
@@ -142,6 +143,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 - `notes new <type> <title> --vault DIR` creates a markdown note with the
   flat 9-key frontmatter schema, TL;DR quote block, and an empty pointer fence.
   Refuses to clobber existing files.
+- `notes link <note> <id>... --vault DIR` backfills memory IDs into a note's
+  `anamn_ids` frontmatter and `## Links` pointer fence, leaving body text untouched.
+- `extract` distills raw `--text` or a markdown note `--file PATH` with an optional
+  LLM (specialized note distillation prompt for `--file`). Mutually exclusive.
 - `setup --dry-run` prints a hook snippet and writes nothing. Without
   `--dry-run`, `setup` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
   (else `~/.config/anamn/hooks/setup.md`). Never MCP.
