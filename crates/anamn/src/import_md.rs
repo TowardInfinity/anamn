@@ -183,12 +183,35 @@ pub fn provenance_name(path: &Path) -> String {
 /// Stable id for a source path (FNV-1a hex). Char-mapping collides
 /// (`b-c.md` vs `b_c.md`); a hash does not.
 pub fn stable_id(path: &Path) -> String {
+    stable_id_str(&path.to_string_lossy())
+}
+
+/// Stable id for an arbitrary normalized path string (e.g. vault-relative POSIX).
+pub fn stable_id_str(s: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in path.to_string_lossy().as_bytes() {
+    for b in s.as_bytes() {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
     format!("import-{h:016x}")
+}
+
+/// Convert a file path to a vault-relative POSIX path if within `vault_root`.
+pub fn vault_relative_posix(vault_root: &Path, file_path: &Path) -> Option<String> {
+    let root = vault_root
+        .canonicalize()
+        .ok()
+        .unwrap_or_else(|| vault_root.to_path_buf());
+    let file = file_path
+        .canonicalize()
+        .ok()
+        .unwrap_or_else(|| file_path.to_path_buf());
+    file.strip_prefix(&root).ok().map(|rel| {
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/")
+    })
 }
 
 /// Read and validate one file against the remaining budget. Returns the

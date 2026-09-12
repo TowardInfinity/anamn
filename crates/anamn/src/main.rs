@@ -67,6 +67,10 @@ enum Cmd {
         /// Tag (repeatable).
         #[arg(long = "tag")]
         tags: Vec<String>,
+        /// Vault root: when specified, memories compute stable IDs and provenance
+        /// from vault-relative POSIX paths, making IDs consistent across OSes.
+        #[arg(long)]
+        vault: Option<std::path::PathBuf>,
         /// Print what would import; write nothing.
         #[arg(long)]
         dry_run: bool,
@@ -1074,6 +1078,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             paths,
             facets,
             tags,
+            vault,
             dry_run,
         } => {
             // Empty facets fall through to the per-memory project default below.
@@ -1105,17 +1110,30 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 };
                 // Stable id per source path (hash): re-imports record
                 // conflicts instead of duplicating.
-                let id = import_md::stable_id(&cand.path);
+                // When --vault is specified, compute stable_id and provenance
+                // from the canonical vault-relative POSIX path.
+                let (id, prov) = if let Some(vroot) = vault.as_deref() {
+                    if let Some(rel) = import_md::vault_relative_posix(vroot, &cand.path) {
+                        (import_md::stable_id_str(&rel), format!("vault:{rel}"))
+                    } else {
+                        (
+                            import_md::stable_id(&cand.path),
+                            format!("import:{}", import_md::provenance_name(&cand.path)),
+                        )
+                    }
+                } else {
+                    (
+                        import_md::stable_id(&cand.path),
+                        format!("import:{}", import_md::provenance_name(&cand.path)),
+                    )
+                };
                 match store
                     .remember(NewMemory {
                         id: Some(id),
                         body,
                         facets,
                         tags: tags.clone(),
-                        provenance: Some(format!(
-                            "import:{}",
-                            import_md::provenance_name(&cand.path)
-                        )),
+                        provenance: Some(prov),
                         ..Default::default()
                     })
                     .map_err(Failure::new)?

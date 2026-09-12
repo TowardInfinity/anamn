@@ -25,7 +25,7 @@ anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--json
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
-anamn import-md <path>... [--facet f]... [--tag t]... [--dry-run] [--json]
+anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract --text ... [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
@@ -122,9 +122,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 - `import` reads an age archive or plaintext JSON file (auto-detected) and
   replays entries through `remember`: existing ids become conflict rows,
   never silent overwrites.
-- `import-md` ingests `*.md` files (directories walk recursively) as memories
+-- `import-md` ingests `*.md` files (directories walk recursively) as memories
   with provenance `import:<basename>` and stable per-path ids, so re-imports
-  record conflicts instead of duplicating. Symlinks are never followed
+  record conflicts instead of duplicating. When `--vault DIR` is specified,
+  stable ids and provenance are computed from canonical vault-relative POSIX
+  paths (`vault:<relative>`), ensuring cross-OS identical memory IDs. Symlinks
+  are never followed
   (hardlinks count as regular files, like standard tools); dotfiles,
   non-UTF-8, NUL-containing, empty, and >256 KiB files are skipped
   with reasons; exit is nonzero only if nothing imported. `--dry-run` writes
