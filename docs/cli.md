@@ -31,6 +31,8 @@ anamn extract --text ... [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
 anamn doctor [--vault DIR] [--json]
+anamn notes init <DIR> [--project <NAME>] [--json]
+anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
 anamn key rekey [--json]
 anamn key set [--json]
 anamn key status [--json]
@@ -132,6 +134,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   and install method (`brew`, `cargo`, `script`, `unknown`).
   `doctor --vault DIR` adds read-only vault-side note checks (dangling
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
+- `notes init DIR` scaffolds standard Obsidian project folders
+  (`decisions`, `flow`, `refs`, `notes`) and root `README.md` (idempotent).
+- `notes new <type> <title> --vault DIR` creates a markdown note with the
+  flat 9-key frontmatter schema, TL;DR quote block, and an empty pointer fence.
+  Refuses to clobber existing files.
 - `setup --dry-run` prints a hook snippet and writes nothing. Without
   `--dry-run`, `setup` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
   (else `~/.config/anamn/hooks/setup.md`). Never MCP.
