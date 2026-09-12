@@ -117,7 +117,8 @@ pub fn probe_mailbox_as(url: &str, token: &str, device_id: &str) -> Result<(), E
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
-    let resp = ureq::get(&format!("{}/v1/pull", url.trim_end_matches('/')))
+    let resp = sync_agent()
+        .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
         .set("Authorization", &format!("Bearer {token}"))
         .query("since", "0")
         .query("limit", "1")
@@ -152,7 +153,8 @@ pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, E
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
-    match ureq::get(&format!("{}/v1/devices", url.trim_end_matches('/')))
+    match sync_agent()
+        .get(&format!("{}/v1/devices", url.trim_end_matches('/')))
         .set("Authorization", &format!("Bearer {token}"))
         .call()
     {
@@ -189,7 +191,8 @@ pub fn enroll_device(url: &str, token: &str, device_id: &str) -> Result<bool, Er
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
-    let resp = ureq::post(&format!("{}/v1/devices", url.trim_end_matches('/')))
+    let resp = sync_agent()
+        .post(&format!("{}/v1/devices", url.trim_end_matches('/')))
         .set("Authorization", &format!("Bearer {token}"))
         .send_json(serde_json::json!({ "device_id": device_id }))
         .map_err(map_ureq)?;
@@ -213,7 +216,8 @@ pub fn revoke_device(url: &str, token: &str, device_id: &str) -> Result<bool, Er
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
-    let resp = ureq::delete(&format!("{}/v1/devices", url.trim_end_matches('/')))
+    let resp = sync_agent()
+        .delete(&format!("{}/v1/devices", url.trim_end_matches('/')))
         .set("Authorization", &format!("Bearer {token}"))
         .query("device_id", device_id)
         .call()
@@ -253,23 +257,28 @@ pub fn http_sync_now(
         ));
     }
     let pending = store.outbox_pending()?;
-    let ids: Vec<String> = pending.iter().map(|e| e.event_id.clone()).collect();
     let device_id = store.device_id()?;
-    let mut events = Vec::new();
-    for ev in &pending {
-        let json = serde_json::to_vec(ev)
-            .map_err(|e| Error::Invalid(format!("cannot encode sync event: {e}")))?;
-        let cipher = encrypt_blob(&json, key)?;
-        events.push(serde_json::json!({
-            "event_id": ev.event_id,
-            "device_id": device_id,
-            "payload": B64.encode(cipher),
-        }));
-    }
-    let mut pushed = 0usize;
-    if !events.is_empty() {
+    let mut total_pushed = 0usize;
+
+    // Cloudflare D1 hard cap is 47 events per push invocation.
+    // Batch outbox events into chunks of 20 (standard batch budget).
+    for chunk in pending.chunks(20) {
+        let chunk_ids: Vec<String> = chunk.iter().map(|e| e.event_id.clone()).collect();
+        let mut events = Vec::with_capacity(chunk.len());
+        for ev in chunk {
+            let json = serde_json::to_vec(ev)
+                .map_err(|e| Error::Invalid(format!("cannot encode sync event: {e}")))?;
+            let cipher = encrypt_blob(&json, key)?;
+            events.push(serde_json::json!({
+                "event_id": ev.event_id,
+                "device_id": device_id,
+                "payload": B64.encode(cipher),
+            }));
+        }
+
         let body = serde_json::json!({ "events": events });
-        let resp = ureq::post(&format!("{}/v1/push", url.trim_end_matches('/')))
+        let resp = sync_agent()
+            .post(&format!("{}/v1/push", url.trim_end_matches('/')))
             .set("Authorization", &format!("Bearer {token}"))
             .send_json(body)
             .map_err(|e| {
@@ -288,11 +297,12 @@ pub fn http_sync_now(
         if status != 200 {
             return Err(Error::Invalid(format!("push failed: HTTP {status}")));
         }
-        store.ack_outbox(&ids)?;
-        pushed = ids.len();
+        store.ack_outbox(&chunk_ids)?;
+        total_pushed += chunk_ids.len();
     }
+
     let (pulled, applied, skipped) = http_pull_apply(store, url, token, key)?;
-    Ok((pushed, pulled, applied, skipped))
+    Ok((total_pushed, pulled, applied, skipped))
 }
 
 /// Pull and apply the HTTP mailbox tail since the stored watermark.
@@ -309,78 +319,101 @@ pub fn http_pull_apply(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
-    let since = store.pull_seq()?;
+    let mut total_pulled = 0usize;
+    let mut total_applied = 0usize;
+    let mut total_skipped = 0usize;
     let device_id = store.device_id()?;
-    let resp = ureq::get(&format!("{}/v1/pull", url.trim_end_matches('/')))
-        .set("Authorization", &format!("Bearer {token}"))
-        .query("since", &since.to_string())
-        .query("limit", "20")
-        .query("device", &device_id)
-        .call()
-        .map_err(|e| {
-            if http_status(&e) == Some(403) {
-                Error::Invalid(
-                    "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
-                )
-            } else {
-                map_ureq(e)
-            }
-        })?;
-    if resp.status() != 200 {
-        return Err(Error::Invalid(format!(
-            "pull failed: HTTP {}",
-            resp.status()
-        )));
-    }
-    let value: serde_json::Value = resp
-        .into_json()
-        .map_err(|e| Error::Invalid(format!("pull json: {e}")))?;
-    let remote = value["events"].as_array().cloned().unwrap_or_default();
-    let mut pulled = 0usize;
-    let mut applied = 0usize;
-    let mut skipped = 0usize;
-    let mut max_seq = since;
-    for ev in remote {
-        pulled += 1;
-        if let Some(seq) = ev["seq"].as_i64() {
-            if seq > max_seq {
-                max_seq = seq;
-            }
+
+    loop {
+        let since = store.pull_seq()?;
+        let resp = sync_agent()
+            .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
+            .set("Authorization", &format!("Bearer {token}"))
+            .query("since", &since.to_string())
+            .query("limit", "20")
+            .query("device", &device_id)
+            .call()
+            .map_err(|e| {
+                if http_status(&e) == Some(403) {
+                    Error::Invalid(
+                        "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+                    )
+                } else {
+                    map_ureq(e)
+                }
+            })?;
+        if resp.status() != 200 {
+            return Err(Error::Invalid(format!(
+                "pull failed: HTTP {}",
+                resp.status()
+            )));
         }
-        let decoded = ev["payload"]
-            .as_str()
-            .ok_or(())
-            .and_then(|p| B64.decode(p).map_err(|_| ()));
-        let plain: Result<Vec<u8>, ()> = match decoded {
-            Ok(raw) => decrypt_blob(&raw, key).map_err(|_| ()),
-            Err(()) => Err(()),
-        };
-        let event: SyncEvent = match plain {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(e) => e,
-                Err(_) => {
-                    skipped += 1;
+        let value: serde_json::Value = resp
+            .into_json()
+            .map_err(|e| Error::Invalid(format!("pull json: {e}")))?;
+        let remote = value["events"].as_array().cloned().unwrap_or_default();
+        if remote.is_empty() {
+            break;
+        }
+
+        let mut max_seq = since;
+        for ev in &remote {
+            total_pulled += 1;
+            if let Some(seq) = ev["seq"].as_i64() {
+                if seq > max_seq {
+                    max_seq = seq;
+                }
+            }
+            let decoded = ev["payload"]
+                .as_str()
+                .ok_or(())
+                .and_then(|p| B64.decode(p).map_err(|_| ()));
+            let plain: Result<Vec<u8>, ()> = match decoded {
+                Ok(raw) => decrypt_blob(&raw, key).map_err(|_| ()),
+                Err(()) => Err(()),
+            };
+            let event: SyncEvent = match plain {
+                Ok(bytes) => match serde_json::from_slice(&bytes) {
+                    Ok(e) => e,
+                    Err(_) => {
+                        total_skipped += 1;
+                        continue;
+                    }
+                },
+                Err(()) => {
+                    total_skipped += 1;
                     continue;
                 }
-            },
-            Err(()) => {
-                skipped += 1;
-                continue;
+            };
+            match store.apply_remote_event(&event) {
+                Ok(true) => total_applied += 1,
+                Ok(false) => {}
+                // Invalid shape (decryptable but malformed) skips like poison;
+                // storage failures still abort — they may leave partial state.
+                Err(anamn_core::store::Error::Invalid(_)) => total_skipped += 1,
+                Err(e) => return Err(e),
             }
-        };
-        match store.apply_remote_event(&event) {
-            Ok(true) => applied += 1,
-            Ok(false) => {}
-            // Invalid shape (decryptable but malformed) skips like poison;
-            // storage failures still abort — they may leave partial state.
-            Err(anamn_core::store::Error::Invalid(_)) => skipped += 1,
-            Err(e) => return Err(e),
+        }
+        if max_seq > since {
+            store.set_pull_seq(max_seq)?;
+        }
+        // If we received fewer events than the page limit, we reached the end of the mailbox.
+        if remote.len() < 20 {
+            break;
         }
     }
-    if max_seq > since {
-        store.set_pull_seq(max_seq)?;
-    }
-    Ok((pulled, applied, skipped))
+
+    Ok((total_pulled, total_applied, total_skipped))
+}
+
+/// HTTP agent with explicit connect and read timeouts (30s).
+/// Prevents `sync now` from hanging indefinitely on network stalls.
+fn sync_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .timeout_write(std::time::Duration::from_secs(30))
+        .build()
 }
 
 fn map_ureq(e: ureq::Error) -> Error {
