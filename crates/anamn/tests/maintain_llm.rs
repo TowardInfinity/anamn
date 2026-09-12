@@ -108,6 +108,8 @@ fn serve(routes: HashMap<String, String>) -> String {
                 "HTTP/1.1 {code}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
+            let _ = s.flush();
+            let _ = s.shutdown(std::net::Shutdown::Write);
         }
     });
     format!("http://{addr}")

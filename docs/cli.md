@@ -176,6 +176,7 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   `/api/memory/<id>`, `/api/history/<id>`, `/api/conflicts`,
   `/api/review?older_than=90`, `/api/maintain?older_than=90`,
   `/api/graph?id=<id>` (1-hop nodes + edges). GET only; no mutations.
+  `/api/shutdown` stops the server from the browser (UI includes a "stop dash" button) or curl.
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
   If the key came from the OS keystore, the new key is written back there.

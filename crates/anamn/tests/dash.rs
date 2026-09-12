@@ -190,3 +190,56 @@ fn dash_manager_endpoints_cover_review_conflicts_history_graph() {
     let _ = child.wait();
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn dash_shutdown_endpoint_stops_server_cleanly() {
+    let db = tmp_db();
+    let remember = Command::new(bin())
+        .args(["remember", "--json", "--text", "dash shutdown fixture"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .output()
+        .expect("remember");
+    assert!(remember.status.success());
+
+    let mut child = Command::new(bin())
+        .args(["dash", "--json", "--port", "0"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("dash spawn");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("listen json");
+    let env: serde_json::Value = serde_json::from_str(&line).expect("json");
+    let addr = env["data"]["url"]
+        .as_str()
+        .expect("url")
+        .trim_start_matches("http://")
+        .to_string();
+
+    // Verify index page has the stop button
+    let (st, body) = http_get("/", &addr);
+    assert_eq!(st, 200);
+    assert!(body.contains("/api/shutdown"), "{body}");
+    assert!(body.contains("stop dash"), "{body}");
+
+    // Post to /api/shutdown
+    let mut s = TcpStream::connect(&addr).expect("connect shutdown");
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    s.write_all(b"POST /api/shutdown HTTP/1.1\r\nHost: loopback\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    assert!(buf.starts_with("HTTP/1.1 200"), "{buf}");
+    assert!(buf.contains("anamn dash stopped"), "{buf}");
+
+    // Wait for child to exit on its own with status 0
+    let status = child.wait().expect("child wait");
+    assert!(status.success(), "expected status 0, got {status:?}");
+    let _ = std::fs::remove_file(&db);
+}
