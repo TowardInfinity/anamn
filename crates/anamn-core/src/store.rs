@@ -24,9 +24,9 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, Result as SqliteResult, Transaction};
-
+#[cfg(unix)]
 use crate::fs::write_private_file;
+use rusqlite::{Connection, Result as SqliteResult, Transaction};
 
 /// SQLCipher key for tests and this VM. Never a default, never a file.
 pub const TEST_KEY_ENV: &str = "ANAMN_TEST_KEY";
@@ -1966,9 +1966,10 @@ pub fn now_secs() -> i64 {
 
 /// Best-effort 0600 on the database file (plus WAL/sidecar files when
 /// present). Unix-only; elsewhere a no-op.
-fn restrict_file_mode(path: &Path) -> Result<(), Error> {
+fn restrict_file_mode(_path: &Path) -> Result<(), Error> {
     #[cfg(unix)]
     {
+        let path = _path;
         use std::os::unix::fs::PermissionsExt;
         let perms = std::fs::Permissions::from_mode(0o600);
         std::fs::set_permissions(path, perms)?;
