@@ -260,9 +260,19 @@ pub fn http_sync_now(
     let device_id = store.device_id()?;
     let mut total_pushed = 0usize;
 
+    let total_pending = pending.len();
+    let num_chunks = pending.chunks(20).count();
     // Cloudflare D1 hard cap is 47 events per push invocation.
     // Batch outbox events into chunks of 20 (standard batch budget).
-    for chunk in pending.chunks(20) {
+    for (idx, chunk) in pending.chunks(20).enumerate() {
+        if total_pending > 20 {
+            eprintln!(
+                "anamn: pushing batch {} of {} ({} events)...",
+                idx + 1,
+                num_chunks,
+                chunk.len()
+            );
+        }
         let chunk_ids: Vec<String> = chunk.iter().map(|e| e.event_id.clone()).collect();
         let mut events = Vec::with_capacity(chunk.len());
         for ev in chunk {
@@ -324,6 +334,7 @@ pub fn http_pull_apply(
     let mut total_skipped = 0usize;
     let device_id = store.device_id()?;
 
+    let mut page = 1;
     loop {
         let since = store.pull_seq()?;
         let resp = sync_agent()
@@ -397,8 +408,10 @@ pub fn http_pull_apply(
         if max_seq > since {
             store.set_pull_seq(max_seq)?;
         }
-        // If we received fewer events than the page limit, we reached the end of the mailbox.
-        if remote.len() < 20 {
+        if remote.len() >= 20 {
+            page += 1;
+            eprintln!("anamn: pulling page {}...", page);
+        } else {
             break;
         }
     }
@@ -410,6 +423,7 @@ pub fn http_pull_apply(
 /// Prevents `sync now` from hanging indefinitely on network stalls.
 fn sync_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
+        .user_agent("anamn-sync/0.5.1")
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(std::time::Duration::from_secs(30))
         .timeout_write(std::time::Duration::from_secs(30))
