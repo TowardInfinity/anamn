@@ -303,6 +303,20 @@ cut | ship)
   if [ -d "$DOTS_DIR/Formula" ]; then
     echo "===> Updating Homebrew formula in $DOTS_DIR..."
     "$0" formula --dots "$DOTS_DIR" --tag "$TAG"
+    if [ -d "$DOTS_DIR/.git" ]; then
+      echo "===> Committing and pushing Homebrew formula in $DOTS_DIR..."
+      (
+        cd "$DOTS_DIR"
+        if git diff --quiet Formula/anamn.rb; then
+          echo "Formula/anamn.rb unchanged."
+        else
+          git add Formula/anamn.rb
+          git commit -m "chore(formula): bump anamn to $TAG"
+          git push origin main
+          echo "===> Pushed updated formula to TowardInfinity/dots-releases main!"
+        fi
+      )
+    fi
   else
     echo "release.sh cut: WARNING: no dots-releases checkout at $DOTS_DIR -- Homebrew formula NOT updated (brew will keep serving the old version)" >&2
     echo "release.sh cut: WARNING: clone it and run: $0 formula --dots <DIR> --tag $TAG" >&2
