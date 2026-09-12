@@ -541,6 +541,13 @@ impl Store {
         query: &str,
         prefer_harness: Option<&str>,
     ) -> Result<Vec<(Memory, f64)>, Error> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || trimmed == "*" {
+            let live = self.list_live()?;
+            let hits: Vec<(Memory, f64)> = live.into_iter().map(|m| (m, 0.0)).collect();
+            let hits = self.partition_by_trust(hits)?;
+            return self.apply_harness_prefer(hits, prefer_harness);
+        }
         const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
                     m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
                     bm25(memories_fts)
