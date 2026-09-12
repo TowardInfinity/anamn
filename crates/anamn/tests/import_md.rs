@@ -137,3 +137,99 @@ fn import_md_all_skipped_fails() {
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_md_vault_flag_produces_stable_cross_path_ids() {
+    // Simulate two different machines importing the same vault note from different host directories:
+    // Machine A: /tmp/machine-a/vault/acme/decisions/2026-09-12-test.md
+    // Machine B: /tmp/machine-b/vault/acme/decisions/2026-09-12-test.md
+    let base_a = std::env::temp_dir().join(format!("anamn-mach-a-{}", std::process::id()));
+    let base_b = std::env::temp_dir().join(format!("anamn-mach-b-{}", std::process::id()));
+
+    let note_rel = "acme/decisions/2026-09-12-test.md";
+    let note_a = base_a.join(note_rel);
+    let note_b = base_b.join(note_rel);
+
+    std::fs::create_dir_all(note_a.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(note_b.parent().unwrap()).unwrap();
+
+    let body = "---\ntitle: Test\n---\n# Test\n> TL;DR: identical note on two machines\n";
+    std::fs::write(&note_a, body).unwrap();
+    std::fs::write(&note_b, body).unwrap();
+
+    let db_a = tmp_db();
+    let db_b = tmp_db();
+
+    // Import with --vault on Machine A
+    let (code_a, out_a) = run(
+        &db_a,
+        &[
+            "import-md",
+            "--json",
+            "--vault",
+            base_a.to_str().unwrap(),
+            note_a.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code_a, 0, "{out_a}");
+    let env_a = envelope(&out_a);
+    let id_a = env_a["data"]["imported"][0].as_str().unwrap();
+
+    // Import with --vault on Machine B
+    let (code_b, out_b) = run(
+        &db_b,
+        &[
+            "import-md",
+            "--json",
+            "--vault",
+            base_b.to_str().unwrap(),
+            note_b.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code_b, 0, "{out_b}");
+    let env_b = envelope(&out_b);
+    let id_b = env_b["data"]["imported"][0].as_str().unwrap();
+
+    // The two IDs MUST be identical because they are derived from the vault-relative POSIX path!
+    assert_eq!(
+        id_a, id_b,
+        "vault-relative stable_id must match across different roots"
+    );
+
+    // Check provenance
+    let (code_get, out_get) = run(&db_a, &["get", "--json", id_a]);
+    assert_eq!(code_get, 0);
+    let mem = envelope(&out_get)["data"].clone();
+    assert_eq!(
+        mem["provenance"],
+        serde_json::json!("vault:acme/decisions/2026-09-12-test.md")
+    );
+
+    let _ = std::fs::remove_dir_all(&base_a);
+    let _ = std::fs::remove_dir_all(&base_b);
+    let _ = std::fs::remove_file(&db_a);
+    let _ = std::fs::remove_file(&db_b);
+}
+
+#[test]
+fn import_md_without_vault_flag_preserves_legacy_path_behavior() {
+    let base = std::env::temp_dir().join(format!("anamn-mach-legacy-{}", std::process::id()));
+    let note_path = base.join("legacy.md");
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(&note_path, "legacy note content\n").unwrap();
+
+    let db = tmp_db();
+    let (code, out) = run(&db, &["import-md", "--json", note_path.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    let id = env["data"]["imported"][0].as_str().unwrap();
+
+    let (code_get, out_get) = run(&db, &["get", "--json", id]);
+    assert_eq!(code_get, 0);
+    let mem = envelope(&out_get)["data"].clone();
+    // Legacy provenance is import:<filename>
+    assert_eq!(mem["provenance"], serde_json::json!("import:legacy.md"));
+
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_file(&db);
+}
