@@ -30,7 +30,7 @@ anamn init [--sync URL|invite] [--json]
 anamn extract --text ... [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
-anamn doctor [--json]
+anamn doctor [--vault DIR] [--json]
 anamn key rekey [--json]
 anamn key set [--json]
 anamn key status [--json]
@@ -130,6 +130,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
   and install method (`brew`, `cargo`, `script`, `unknown`).
+  `doctor --vault DIR` adds read-only vault-side note checks (dangling
+  pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
 - `setup --dry-run` prints a hook snippet and writes nothing. Without
   `--dry-run`, `setup` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
   (else `~/.config/anamn/hooks/setup.md`). Never MCP.

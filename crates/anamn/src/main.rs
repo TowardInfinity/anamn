@@ -17,6 +17,7 @@ mod dash;
 mod extract;
 mod import_md;
 mod judge;
+mod notes;
 mod update;
 
 #[derive(Parser, Debug)]
@@ -240,7 +241,11 @@ enum Cmd {
         port: u16,
     },
     /// Check the local store and report status (never prints the key).
-    Doctor,
+    Doctor {
+        /// Also run read-only vault-side note checks under DIR.
+        #[arg(long, value_name = "DIR")]
+        vault: Option<std::path::PathBuf>,
+    },
     /// Rewrite SQLCipher key material (`anamn key rekey`).
     Key {
         #[command(subcommand)]
@@ -1142,10 +1147,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 message: "internal: update must be handled before the store opens".to_string(),
             })
         }
-        Cmd::Doctor => {
-            let report = doctor_report(&path, &store, key_source.name()).map_err(Failure::new)?;
+        Cmd::Doctor { vault } => {
+            let report =
+                doctor_report(&path, &store, key_source.name(), vault).map_err(Failure::new)?;
             emit(json, &report, |r| {
-                format!(
+                let mut out = format!(
                     "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}",
                     r.db_path,
                     r.journal_mode,
@@ -1153,7 +1159,22 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     r.key_source,
                     r.install_method,
                     r.memories_live
-                )
+                );
+                if let Some(v) = r.vault.as_ref() {
+                    out.push_str(&format!(
+                        "\nvault: {} files, {} dangling, {} missing-ids, {} drift, {} oversize, {} crlf, {} case-collisions, {} backslash-links, {} unreadable",
+                        v.files_scanned,
+                        v.dangling_pointers.len(),
+                        v.missing_anamn_ids.len(),
+                        v.pointer_drift.len(),
+                        v.oversize_notes.len(),
+                        v.crlf_notes.len(),
+                        v.case_collisions.len(),
+                        v.backslash_links.len(),
+                        v.unreadable.len()
+                    ));
+                }
+                out
             });
         }
         Cmd::Key {
@@ -1707,6 +1728,7 @@ fn doctor_report(
     path: &std::path::Path,
     store: &Store,
     key_source: &str,
+    vault: Option<std::path::PathBuf>,
 ) -> Result<DoctorReport, Error> {
     #[cfg(unix)]
     let file_mode = {
@@ -1718,6 +1740,10 @@ fn doctor_report(
     };
     #[cfg(not(unix))]
     let file_mode = "n/a".to_string();
+    let vault_report = match vault {
+        Some(dir) => Some(notes::check_vault(&dir, store)?),
+        None => None,
+    };
     Ok(DoctorReport {
         db_path: path.display().to_string(),
         journal_mode: store.journal_mode()?,
@@ -1727,6 +1753,7 @@ fn doctor_report(
             .map(|exe| update::install_method(&exe).name().to_string())
             .unwrap_or_else(|_| "unknown".to_string()),
         memories_live: store.list_live()?.len(),
+        vault: vault_report,
     })
 }
 
@@ -1740,6 +1767,8 @@ struct DoctorReport {
     key_source: String,
     install_method: String,
     memories_live: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vault: Option<notes::VaultReport>,
 }
 
 fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
