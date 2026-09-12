@@ -45,18 +45,22 @@ shift || true
 case "$step" in
   build)
     need cargo
-    OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-    if [ "$OS" = "windows" ] || uname -s | grep -qi "mingw\|msys\|cygwin"; then
-      "$(dirname "$0")/package-windows.sh"
+    if [ "${1:-}" = "--all" ]; then
+      shift
+      "$(dirname "$0")/package-all.sh" "$@"
     else
-      "$(dirname "$0")/package-unix.sh" >/dev/null
+      OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+      if [ "$OS" = "windows" ] || uname -s | grep -qi "mingw\|msys\|cygwin"; then
+        "$(dirname "$0")/package-windows.sh"
+      else
+        "$(dirname "$0")/package-unix.sh" >/dev/null
+      fi
+      ASSET="$(ls -t dist/anamn-*.tar.gz dist/anamn-*.zip 2>/dev/null | head -1)"
+      [ -n "$ASSET" ] || die "no asset in dist/"
+      echo "$ASSET"
+      printf '%s  %s\n' "$(sha_of "$ASSET")" "$(basename "$ASSET")"
     fi
-    ASSET="$(ls -t dist/anamn-*.tar.gz dist/anamn-*.zip 2>/dev/null | head -1)"
-    [ -n "$ASSET" ] || die "no asset in dist/"
-    echo "$ASSET"
-    printf '%s  %s\n' "$(sha_of "$ASSET")" "$(basename "$ASSET")"
     ;;
-
   draft)
     need gh
     TAG="${1:?draft needs TAG}"
@@ -91,7 +95,7 @@ case "$step" in
         anamn-linux-aarch64.tar.gz anamn-windows-x86_64.zip anamn-darwin-aarch64.tar.gz; do
       echo "$HAVE" | grep -qxF "$want" || die "missing asset on $TAG: $want"
     done
-    gh release edit "$TAG" --draft=false --repo "$REPO"
+    gh release edit "$TAG" --draft=false --latest=false --repo "$REPO"
     ;;
 
   formula)
