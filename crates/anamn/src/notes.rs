@@ -86,6 +86,17 @@ pub fn check_vault(root: &Path, store: &Store) -> Result<VaultReport, Error> {
     Ok(rep)
 }
 
+/// True when no memory with this id exists. Any other store error is a
+/// real DB fault and propagates loudly instead of masquerading as a
+/// dangling vault pointer.
+fn is_missing(store: &Store, id: &str) -> Result<bool, Error> {
+    match store.get(id) {
+        Ok(_) => Ok(false),
+        Err(Error::NotFound(_)) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 fn rel_posix(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .map(|p| {
@@ -134,7 +145,7 @@ fn check_file(
     match &front_ids {
         Some(ids) if !ids.is_empty() => {
             for id in ids {
-                if store.get(id).is_err() {
+                if is_missing(store, id)? {
                     rep.dangling_pointers.push(format!("{rel} -> {id}"));
                 }
             }
@@ -144,13 +155,29 @@ fn check_file(
         }
     }
     if let Some((fence_vault, fence_ids)) = fence {
-        let fence_path = root.join(&fence_vault);
-        if !fence_path.is_file() {
+        // Confine the fence target to the vault root: absolute paths and
+        // `..` escapes are reported, never probed. `symlink_metadata`
+        // (not `is_file`) so symlinked targets do not resolve outside.
+        let confined = std::path::Path::new(&fence_vault);
+        let escapes = confined.is_absolute()
+            || confined
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+        if escapes {
             rep.dangling_pointers
-                .push(format!("{rel} fence -> {fence_vault}"));
+                .push(format!("{rel} fence escapes vault -> {fence_vault}"));
+        } else {
+            let fence_path = root.join(&fence_vault);
+            let is_plain_file = std::fs::symlink_metadata(&fence_path)
+                .map(|m| m.file_type().is_file())
+                .unwrap_or(false);
+            if !is_plain_file {
+                rep.dangling_pointers
+                    .push(format!("{rel} fence -> {fence_vault}"));
+            }
         }
         for id in &fence_ids {
-            if store.get(id).is_err() {
+            if is_missing(store, id)? {
                 rep.dangling_pointers.push(format!("{rel} fence -> {id}"));
             }
         }

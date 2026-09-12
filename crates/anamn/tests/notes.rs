@@ -208,3 +208,94 @@ fn doctor_vault_refuses_non_directory() {
     assert_eq!(env["ok"], false);
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn doctor_vault_edge_cases() {
+    let db = tmp_db();
+    let vault = tmp_vault();
+    // Non-UTF8 bytes: unreadable, not counted as scanned.
+    std::fs::create_dir_all(vault.join("notes")).unwrap();
+    std::fs::write(vault.join("notes/bin.md"), [0xff, 0xfe, 0x00, 0x41]).unwrap();
+    // Fence pointing at a missing file inside the vault.
+    write_note(
+        &vault,
+        "notes/ghost.md",
+        "---\ntitle: Ghost\ntype: note\nproject: t\nstatus: active\ndate: 2026-09-12\nupdated: 2026-09-12\nfacets: [idea]\ntags: [t]\nanamn_ids: []\n---\n# Ghost\n> TL;DR: points at air\n## Links\n```anamn\nvault: notes/nope.md\nids: []\n```\n",
+    );
+    // Fences escaping the vault root: reported, never probed.
+    write_note(
+        &vault,
+        "notes/escape.md",
+        "---\ntitle: Escape\ntype: note\nproject: t\nstatus: active\ndate: 2026-09-12\nupdated: 2026-09-12\nfacets: [idea]\ntags: [t]\nanamn_ids: []\n---\n# Escape\n> TL;DR: tries to leave\n## Links\n```anamn\nvault: /etc/hostname\nids: []\n```\n",
+    );
+    write_note(
+        &vault,
+        "notes/up.md",
+        "---\ntitle: Up\ntype: note\nproject: t\nstatus: active\ndate: 2026-09-12\nupdated: 2026-09-12\nfacets: [idea]\ntags: [t]\nanamn_ids: []\n---\n# Up\n> TL;DR: tries dotdot\n## Links\n```anamn\nvault: ../up.md\nids: []\n```\n",
+    );
+    // Skipped silently: dotfile, non-md, symlinked md.
+    write_note(
+        &vault,
+        "notes/.hidden.md",
+        "---\ntitle: H\nanamn_ids: []\n---\n# H\n",
+    );
+    std::fs::write(vault.join("notes/plain.txt"), "not markdown").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(vault.join("notes/ghost.md"), vault.join("notes/link.md")).ok();
+
+    let env = run(
+        &db,
+        &["doctor", "--json", "--vault", vault.to_str().unwrap()],
+    );
+    assert_eq!(env["ok"], true);
+    let v = &env["data"]["vault"];
+    // 3 real notes scanned (ghost, escape, up); bin.md unreadable; rest skipped.
+    assert_eq!(v["files_scanned"], 3, "{v}");
+    assert!(
+        v["unreadable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s.as_str().unwrap() == "notes/bin.md"),
+        "{v}"
+    );
+    assert!(
+        v["dangling_pointers"].as_array().unwrap().iter().any(|s| s
+            .as_str()
+            .unwrap()
+            .contains("notes/ghost.md fence -> notes/nope.md")),
+        "{v}"
+    );
+    assert_eq!(
+        v["dangling_pointers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s.as_str().unwrap().contains("escapes vault"))
+            .count(),
+        2,
+        "{v}"
+    );
+
+    // Human output carries the vault summary line only with the flag.
+    let out = Command::new(bin())
+        .args(["doctor", "--vault", vault.to_str().unwrap()])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-notes-key")
+        .output()
+        .expect("run anamn");
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("vault: 3 files"), "{text}");
+    let out = Command::new(bin())
+        .args(["doctor"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-notes-key")
+        .output()
+        .expect("run anamn");
+    assert!(out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("vault:"));
+
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_dir_all(&vault);
+}
