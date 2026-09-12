@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-09-12
+
+### Added
+
+- Modern dashboard UI (`anamn dash`):
+  - Responsive dark/light theme (auto-detects OS with manual toggle).
+  - Real-time client-side search bar (shortcut `/`).
+  - Interactive category filtering chips (`project`, `user`, `convention`, `tech`, `failure`).
+  - Interactive SVG memory relation graph explorer.
+  - History viewer modal with version timeline and diffs.
+  - In-dashboard "stop dash" button + `/api/shutdown` endpoint.
+- Cross-platform signal handling: `ctrlc` signal handler in `dash.rs` to reliably terminate on `SIGINT` (Ctrl+C) and `SIGTERM` even under inherited `SIG_IGN`.
+- Multi-target packaging (`scripts/package-all.sh`):
+  - Builds host-native package (Linux/macOS).
+  - Cross-builds Windows x86_64 via MinGW.
+  - Cross-builds Linux ARM64 and x86_64 via `cargo-zigbuild` with glibc 2.28 pinning when run from macOS.
+  - `--check` flag to inspect host compilation matrix.
+- Single-pass release command: `scripts/release.sh cut <TAG>` orchestrates the full release in one step.
+- Automated version bumper: `scripts/release.sh bump <VER> [--push]` updates manifests, lockfile, changelog, and tags.
+
+### Fixed
+
+- Flaky test stabilization: monotonic ULID ordering in `filesystem_sync.rs` and TCP shutdown flush in `maintain_llm.rs`.
+- Protected `dots-releases` latest tag: `release.sh publish` passes `--latest=false` so mirror releases do not hijack `dots` latest tags.
+
 ## [0.3.0] — 2026-09-11
 
 ### Added

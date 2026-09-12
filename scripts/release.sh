@@ -13,6 +13,8 @@
 #                          attached: 3 archives + sums + sig + install.sh)
 #   installer TAG          bump install.sh default + one-liners + README
 #                          binaries line in this checkout
+#   bump VER [--push]      bump Cargo.toml manifests, Cargo.lock, CHANGELOG.md,
+#                          validate, commit, and tag (optionally push)
 #   cut TAG [NOTES]        all-in-one single-pass release: build --all, draft,
 #                          upload, sums, sign, publish, and bump installer + formula
 #
@@ -182,6 +184,87 @@ open(path, 'w').write('\n'.join(lines))
 EOF
   echo "installer + README bumped $OLD -> $TAG (review with git diff)"
   ;;
+bump)
+  VER="${1:?bump needs VERSION (e.g. 0.4.0)}"
+  VER="$(printf '%s' "$VER" | sed 's/^v//')"
+  COMMIT=false
+  TAG=false
+  PUSH=false
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --commit)
+      COMMIT=true
+      shift
+      ;;
+    --tag)
+      TAG=true
+      shift
+      ;;
+    --push)
+      PUSH=true
+      COMMIT=true
+      TAG=true
+      shift
+      ;;
+    *) die "unknown option for bump: $1" ;;
+    esac
+  done
+  ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+  OLD_VER="$(grep -m1 '^version = "' "$ROOT/Cargo.toml" | cut -d'"' -f2)"
+  [ -n "$OLD_VER" ] || die "cannot find version in Cargo.toml"
+
+  if [ "$OLD_VER" = "$VER" ]; then
+    echo "version is already $VER in Cargo.toml"
+  else
+    echo "===> Bumping version $OLD_VER -> $VER in Cargo manifests..."
+    sed -i.bak "s/version = \"$OLD_VER\"/version = \"$VER\"/g" \
+      "$ROOT/Cargo.toml" \
+      "$ROOT/crates/anamn/Cargo.toml" \
+      "$ROOT/crates/anamn-sync/Cargo.toml"
+    rm -f "$ROOT/Cargo.toml.bak" "$ROOT/crates/anamn/Cargo.toml.bak" "$ROOT/crates/anamn-sync/Cargo.toml.bak"
+
+    echo "===> Updating Cargo.lock..."
+    cargo check -q
+
+    TODAY="$(date +%Y-%m-%d)"
+    if ! grep -q "## \[$VER\]" "$ROOT/CHANGELOG.md"; then
+      echo "===> Adding section for [$VER] to CHANGELOG.md..."
+      python3 - "$ROOT/CHANGELOG.md" "$VER" "$TODAY" <<'EOF'
+import sys
+path, ver, today = sys.argv[1], sys.argv[2], sys.argv[3]
+content = open(path).read()
+target = "## [Unreleased]\n"
+insert = f"## [Unreleased]\n\n## [{ver}] — {today}\n"
+if target in content:
+    open(path, "w").write(content.replace(target, insert, 1))
+EOF
+    fi
+
+    echo "===> Running validate.sh..."
+    "$ROOT/scripts/validate.sh"
+
+    if [ "$COMMIT" = "true" ]; then
+      echo "===> Committing version bump to git..."
+      git -C "$ROOT" add Cargo.toml Cargo.lock crates/anamn/Cargo.toml crates/anamn-sync/Cargo.toml CHANGELOG.md
+      git -C "$ROOT" commit -m "chore: bump version to $VER"
+    fi
+
+    if [ "$TAG" = "true" ]; then
+      echo "===> Creating git tag v$VER..."
+      git -C "$ROOT" tag -a "v$VER" -m "v$VER"
+    fi
+
+    if [ "$PUSH" = "true" ]; then
+      echo "===> Pushing main and tag v$VER to origin..."
+      git -C "$ROOT" push origin main
+      git -C "$ROOT" push origin "v$VER"
+    fi
+
+    echo "===> Version $VER bump complete!"
+  fi
+  ;;
+
 
 cut | ship)
   TAG="${1:?cut needs TAG (e.g. anamn-v0.4.0-1)}"
