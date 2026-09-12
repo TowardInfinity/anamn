@@ -1,11 +1,14 @@
 #!/bin/sh
 # Build release packages for all supported target platforms available on this host.
-# Supports native Unix (Linux / Darwin) and cross-building Windows (via MinGW).
+# On macOS: builds native Apple Silicon, macOS Intel, Linux ARM64 (via zigbuild),
+#           Linux x86_64 (via zigbuild), and Windows (via MinGW).
+# On Linux: builds native Linux and Windows (via MinGW).
 #
 # Usage:
 #   scripts/package-all.sh          Build all targets supported on this machine
 #   scripts/package-all.sh --check  Check which targets can be built here
 #   scripts/package-all.sh --native Build host-native package only
+#   scripts/package-all.sh --linux  Build Linux packages only
 #   scripts/package-all.sh --win    Build Windows package only
 set -eu
 
@@ -23,6 +26,10 @@ while [ $# -gt 0 ]; do
     MODE="native"
     shift
     ;;
+  --linux)
+    MODE="linux"
+    shift
+    ;;
   --win | --windows)
     MODE="windows"
     shift
@@ -32,7 +39,7 @@ while [ $# -gt 0 ]; do
     shift
     ;;
   -h | --help)
-    echo "Usage: $0 [--check | --native | --windows | --all]"
+    echo "Usage: $0 [--check | --native | --linux | --windows | --all]"
     exit 0
     ;;
   *)
@@ -83,6 +90,8 @@ has_target() {
 
 CAN_BUILD_DARWIN_X86=false
 CAN_BUILD_WINDOWS=false
+CAN_BUILD_LINUX_ARM=false
+CAN_BUILD_LINUX_X86=false
 
 if [ "$HOST_OS" = "darwin" ] && has_target "x86_64-apple-darwin"; then
   CAN_BUILD_DARWIN_X86=true
@@ -90,6 +99,15 @@ fi
 
 if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 && has_target "x86_64-pc-windows-gnu"; then
   CAN_BUILD_WINDOWS=true
+fi
+
+if command -v cargo-zigbuild >/dev/null 2>&1; then
+  if has_target "aarch64-unknown-linux-gnu"; then
+    CAN_BUILD_LINUX_ARM=true
+  fi
+  if has_target "x86_64-unknown-linux-gnu"; then
+    CAN_BUILD_LINUX_X86=true
+  fi
 fi
 
 if [ "$MODE" = "check" ]; then
@@ -104,6 +122,18 @@ if [ "$MODE" = "check" ]; then
   elif [ "$HOST_OS" = "darwin" ]; then
     echo "  [ ] macOS Intel (install: rustup target add x86_64-apple-darwin)"
   fi
+  if [ "$HOST_OS" != "linux" ]; then
+    if [ "$CAN_BUILD_LINUX_ARM" = "true" ]; then
+      echo "  [x] Linux ARM64 (aarch64-unknown-linux-gnu via zigbuild)"
+    else
+      echo "  [ ] Linux ARM64 (install: brew install zig cargo-zigbuild && rustup target add aarch64-unknown-linux-gnu)"
+    fi
+    if [ "$CAN_BUILD_LINUX_X86" = "true" ]; then
+      echo "  [x] Linux x86_64 (x86_64-unknown-linux-gnu via zigbuild)"
+    else
+      echo "  [ ] Linux x86_64 (install: rustup target add x86_64-unknown-linux-gnu)"
+    fi
+  fi
   if [ "$CAN_BUILD_WINDOWS" = "true" ]; then
     echo "  [x] Windows (x86_64-pc-windows-gnu via MinGW)"
   else
@@ -115,8 +145,8 @@ fi
 mkdir -p dist
 BUILT_FILES=""
 
-# 1. Native Build
-if [ "$MODE" = "all" ] || [ "$MODE" = "native" ]; then
+# 1. Native Build (Linux on Linux, or macOS on Mac)
+if [ "$MODE" = "all" ] || [ "$MODE" = "native" ] || { [ "$MODE" = "linux" ] && [ "$HOST_OS" = "linux" ]; }; then
   echo "==> Building native ($HOST_OS-$HOST_ARCH)..."
   "$ROOT/scripts/package-unix.sh" >/dev/null
   NATIVE_ASSET="dist/anamn-${HOST_OS}-${HOST_ARCH}.tar.gz"
@@ -130,14 +160,41 @@ if { [ "$MODE" = "all" ] || [ "$MODE" = "native" ]; } && [ "$CAN_BUILD_DARWIN_X8
   echo "==> Cross-compiling macOS Intel (x86_64-apple-darwin)..."
   cargo build --release -p anamn --target x86_64-apple-darwin
   STAGE="$(mktemp -d)"
-  cp target/x86_64-apple-darwin/release/anamn "$STAGE/anamn"
-  DARWIN_X86_ASSET="dist/anamn-darwin-x86_64.tar.gz"
-  tar -czf "$DARWIN_X86_ASSET" -C "$STAGE" anamn
+  if cp target/x86_64-apple-darwin/release/anamn "$STAGE/anamn"; then
+    DARWIN_X86_ASSET="dist/anamn-darwin-x86_64.tar.gz"
+    tar -czf "$DARWIN_X86_ASSET" -C "$STAGE" anamn
+    BUILT_FILES="$BUILT_FILES $DARWIN_X86_ASSET"
+  fi
   rm -rf "$STAGE"
-  BUILT_FILES="$BUILT_FILES $DARWIN_X86_ASSET"
 fi
 
-# 3. Windows cross-compile
+# 3. Linux ARM64 cross-compile (when running on non-Linux host via zigbuild)
+if { [ "$MODE" = "all" ] || [ "$MODE" = "linux" ]; } && [ "$HOST_OS" != "linux" ] && [ "$CAN_BUILD_LINUX_ARM" = "true" ]; then
+  echo "==> Cross-compiling Linux ARM64 (aarch64-unknown-linux-gnu via zigbuild)..."
+  cargo zigbuild --release -p anamn --target aarch64-unknown-linux-gnu.2.28
+  STAGE="$(mktemp -d)"
+  if cp target/aarch64-unknown-linux-gnu/release/anamn "$STAGE/anamn"; then
+    LINUX_ARM_ASSET="dist/anamn-linux-aarch64.tar.gz"
+    tar -czf "$LINUX_ARM_ASSET" -C "$STAGE" anamn
+    BUILT_FILES="$BUILT_FILES $LINUX_ARM_ASSET"
+  fi
+  rm -rf "$STAGE"
+fi
+
+# 4. Linux x86_64 cross-compile (when running on non-Linux host via zigbuild)
+if { [ "$MODE" = "all" ] || [ "$MODE" = "linux" ]; } && [ "$HOST_OS" != "linux" ] && [ "$CAN_BUILD_LINUX_X86" = "true" ]; then
+  echo "==> Cross-compiling Linux x86_64 (x86_64-unknown-linux-gnu via zigbuild)..."
+  cargo zigbuild --release -p anamn --target x86_64-unknown-linux-gnu.2.28
+  STAGE="$(mktemp -d)"
+  if cp target/x86_64-unknown-linux-gnu/release/anamn "$STAGE/anamn"; then
+    LINUX_X86_ASSET="dist/anamn-linux-x86_64.tar.gz"
+    tar -czf "$LINUX_X86_ASSET" -C "$STAGE" anamn
+    BUILT_FILES="$BUILT_FILES $LINUX_X86_ASSET"
+  fi
+  rm -rf "$STAGE"
+fi
+
+# 5. Windows cross-compile
 if [ "$MODE" = "all" ] || [ "$MODE" = "windows" ]; then
   if [ "$CAN_BUILD_WINDOWS" = "true" ]; then
     echo "==> Cross-compiling Windows (x86_64-pc-windows-gnu)..."
