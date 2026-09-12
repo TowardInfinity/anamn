@@ -559,6 +559,23 @@ fn smoke_version(bin: &Path) -> Result<(), Error> {
 
 /// Install over `target` with rollback. `--dir` targets land directly;
 /// self-replace keeps a backup until the new binary is in place.
+/// Move `src` onto `dst`, falling back to copy+remove when the two live
+/// on different filesystems. Plain `rename` fails with EXDEV there —
+/// exactly the `anamn update` layout where the stage sits under TMPDIR
+/// and the target under ~/.local/bin on another mount (seen on macOS).
+/// `std::fs::copy` preserves the permission bits set above, so the
+/// 0755 staged binary stays executable through the fallback path.
+fn rename_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            std::fs::copy(src, dst)?;
+            std::fs::remove_file(src)?;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
 fn install_binary(staged: &Path, target: &Path) -> Result<PathBuf, Error> {
     #[cfg(unix)]
     {
@@ -578,7 +595,7 @@ fn install_binary(staged: &Path, target: &Path) -> Result<PathBuf, Error> {
         .map(|cur| cur == *target)
         .unwrap_or(false);
     if !replacing_self {
-        std::fs::rename(staged, target).map_err(Error::from)?;
+        rename_or_copy(staged, target).map_err(Error::from)?;
         return Ok(target.to_path_buf());
     }
     // Windows cannot overwrite a running exe: rotate through .old.
@@ -587,7 +604,7 @@ fn install_binary(staged: &Path, target: &Path) -> Result<PathBuf, Error> {
         let old = target.with_extension("old.exe");
         let _ = std::fs::remove_file(&old);
         std::fs::rename(target, &old).map_err(Error::from)?;
-        if let Err(e) = std::fs::rename(staged, target) {
+        if let Err(e) = rename_or_copy(staged, target) {
             let _ = std::fs::rename(&old, target);
             return Err(Error::from(e));
         }
@@ -598,7 +615,7 @@ fn install_binary(staged: &Path, target: &Path) -> Result<PathBuf, Error> {
     {
         let bak = target.with_extension("bak");
         std::fs::rename(target, &bak).map_err(Error::from)?;
-        if let Err(e) = std::fs::rename(staged, target) {
+        if let Err(e) = rename_or_copy(staged, target) {
             let _ = std::fs::rename(&bak, target);
             return Err(Error::from(e));
         }
@@ -784,5 +801,34 @@ mod tests {
         .expect_err("tampered sums must refuse");
         assert!(matches!(err, Error::Invalid(_)));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// EXDEV regression (macOS `anamn update` failure): stage on one
+    /// filesystem, target on another. `/dev/shm` is tmpfs while the
+    /// temp dir is disk-backed on Linux CI, so a plain `rename`
+    /// across them fails with CrossesDevices and only the copy
+    /// fallback can succeed. Skips where `/dev/shm` is absent
+    /// (e.g. macOS) or unwritable.
+    #[cfg(unix)]
+    #[test]
+    fn rename_or_copy_survives_cross_device_move() {
+        let shm = std::path::Path::new("/dev/shm");
+        if !shm.is_dir() {
+            return;
+        }
+        let src = shm.join(format!("anamn-xdev-src-{}", std::process::id()));
+        let _ = std::fs::remove_file(&src);
+        if std::fs::write(&src, b"cross-device-payload").is_err() {
+            return;
+        }
+        let dst_dir = std::env::temp_dir().join(format!("anamn-xdev-{}-d", std::process::id()));
+        let _ = std::fs::create_dir_all(&dst_dir);
+        let dst = dst_dir.join("moved");
+        let _ = std::fs::remove_file(&dst);
+        rename_or_copy(&src, &dst).expect("cross-device move must succeed via copy fallback");
+        assert_eq!(std::fs::read(&dst).unwrap(), b"cross-device-payload");
+        assert!(!src.exists(), "source removed after copy fallback");
+        let _ = std::fs::remove_file(&dst);
+        let _ = std::fs::remove_dir(&dst_dir);
     }
 }

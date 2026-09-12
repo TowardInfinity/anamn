@@ -265,7 +265,6 @@ EOF
   fi
   ;;
 
-
 cut | ship)
   TAG="${1:?cut needs TAG (e.g. anamn-v0.4.0-1)}"
   NOTES="${2:-$TAG}"
@@ -304,6 +303,9 @@ cut | ship)
   if [ -d "$DOTS_DIR/Formula" ]; then
     echo "===> Updating Homebrew formula in $DOTS_DIR..."
     "$0" formula --dots "$DOTS_DIR" --tag "$TAG"
+  else
+    echo "release.sh cut: WARNING: no dots-releases checkout at $DOTS_DIR -- Homebrew formula NOT updated (brew will keep serving the old version)" >&2
+    echo "release.sh cut: WARNING: clone it and run: $0 formula --dots <DIR> --tag $TAG" >&2
   fi
 
   echo ""
