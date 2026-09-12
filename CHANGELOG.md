@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-09-13
+
+### Added
+
+- Obsidian vault integration:
+  - Read-only vault audit (`anamn doctor --vault <DIR>`): inspects markdown notes for UTF-8 validity, 256 KiB file cap, CRLF endings, backslash wikilinks, case collisions, pointer drift, and dangling pointers.
+  - Vault scaffolding (`anamn notes init <DIR>`): idempotently initializes `decisions/`, `flow/`, `refs/`, `notes/` and starter `README.md`.
+  - Note authoring (`anamn notes new <TYPE> <TITLE> --vault <DIR>`): generates compliant markdown notes conforming to the 9-key flat frontmatter schema, `> TL;DR:`, type-specific sections, and empty pointer fence.
+  - Pointer backfill (`anamn notes link <NOTE> <ID>... --vault <DIR>`): safely updates `anamn_ids` in frontmatter and `ids:` inside pointer fences without altering note body formatting.
+  - Cross-OS deterministic ingestion (`anamn import-md <PATHS>... --vault <DIR>`): derives stable memory IDs from canonical vault-relative POSIX paths (`vault:project/decisions/x.md`), guaranteeing identical memory IDs across macOS, Linux, and Windows.
+  - Note distillation (`anamn extract --file <PATH>`): distills full markdown notes into concise AI-memory index cards using a specialized architectural extraction prompt.
+
+### Fixed
+
+- Self-update cross-device moves: fallback from `fs::rename` to `fs::copy` + `fs::remove_file` in `update.rs` to support installs across different mount points or filesystems.
+
 ## [0.4.0] — 2026-09-12
 
 ### Added
