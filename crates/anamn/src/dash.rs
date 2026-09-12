@@ -30,6 +30,10 @@ pub fn serve(store: &Store, bind: &str, port: u16, json: bool) -> Result<(), Err
         println!("anamn dash {url} (loopback only; Ctrl-C to stop)");
     }
     let _ = std::io::stdout().flush();
+    let _ = ctrlc::set_handler(move || {
+        eprintln!("\nanamn dash stopped.");
+        std::process::exit(0);
+    });
     for incoming in listener.incoming() {
         let mut stream = match incoming {
             Ok(s) => s,
@@ -72,6 +76,25 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
             return Ok(());
         }
     };
+    let path = target.split('?').next().unwrap_or("/");
+    if path == "/api/shutdown" {
+        let is_json = target.contains("json");
+        if is_json {
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "application/json",
+                b"{\"ok\":true,\"message\":\"anamn dash stopped\"}",
+            );
+        } else {
+            let body = b"<!doctype html><html><head><meta charset=utf-8><title>anamn dash stopped</title>\
+<style>body{font:16px/1.4 system-ui;max-width:32rem;margin:4rem auto;text-align:center}</style></head>\
+<body><h1>anamn dash stopped</h1><p>The local dashboard server has shut down. You can close this tab.</p></body></html>";
+            let _ = write_res(stream, "200 OK", "text/html; charset=utf-8", body);
+        }
+        let _ = stream.flush();
+        std::process::exit(0);
+    }
     if method != "GET" {
         let _ = write_res(
             stream,
@@ -299,64 +322,486 @@ fn page(store: &Store, q: &str) -> Result<String, Error> {
     } else {
         store.search(q)?
     };
+    let review =
+        anamn_core::maintain::review_candidates(store, anamn_core::store::now_secs(), 90 * 86_400)
+            .unwrap_or_default();
+    let conflicts = store.all_open_conflicts().unwrap_or_default();
+    let sync_url = store
+        .sync_url()
+        .unwrap_or_default()
+        .unwrap_or_else(|| "(local only)".to_string());
+    let dev_id = store.device_id().unwrap_or_else(|_| "unknown".to_string());
+
     let mut rows = String::new();
+    let mut initial_nodes = Vec::new();
+    let mut initial_links = Vec::new();
+
     for m in &items {
-        let links = store
-            .neighbors(&m.id)
-            .unwrap_or_default()
+        let links = store.neighbors(&m.id).unwrap_or_default();
+        let link_texts: Vec<String> = links
             .iter()
             .map(|n| format!("{} [{}]", esc(&n.id), n.relation.name()))
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect();
         let link_line = if links.is_empty() {
             String::new()
         } else {
             format!(
-                " <small>linked: {} (<a href=\"/api/graph?id={}\">graph</a>)</small>",
-                links,
+                " <small class=\"card-links\">linked: {} (<a href=\"/api/graph?id={}\" class=\"graph-link\" data-id=\"{}\">graph</a>)</small>",
+                link_texts.join(", "),
+                esc(&m.id),
                 esc(&m.id)
             )
         };
+        let facets_html = m
+            .facets
+            .iter()
+            .map(|f| {
+                let cls = match f.as_str() {
+                    "project" => "badge-project",
+                    "user" => "badge-user",
+                    "convention" => "badge-convention",
+                    "tech" => "badge-tech",
+                    "failure" => "badge-failure",
+                    _ => "badge-default",
+                };
+                format!("<span class=\"badge {}\">{}</span>", cls, esc(f))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        let tags_html = m
+            .tags
+            .iter()
+            .map(|t| format!("<span class=\"tag-pill\">#{}</span>", esc(t)))
+            .collect::<Vec<_>>()
+            .join(" ");
+
         rows.push_str(&format!(
-            "<li><a href=\"/api/memory/{}\"><code>{}</code></a> <a href=\"/api/history/{}\">history</a> {} <small>{}</small>{}<pre>{}</pre></li>",
+            "<li class=\"memory-card\" data-id=\"{}\" data-facets=\"{}\" data-tags=\"{}\">\
+<div class=\"card-header\"><div class=\"card-badges\">{} {}</div>\
+<div class=\"card-meta\"><span class=\"card-ver\">v{}</span>\
+<a href=\"/api/memory/{}\" class=\"card-id\"><code>{}</code></a>\
+<a href=\"/api/history/{}\" class=\"hist-link\" data-id=\"{}\">history</a></div></div>\
+<pre class=\"card-body\">{}</pre>\
+<div class=\"card-footer\">{}<button class=\"copy-btn\" onclick=\"navigator.clipboard.writeText('{}');this.innerText='copied!';setTimeout(()=>this.innerText='copy id',1200)\">copy id</button></div></li>",
+            esc(&m.id),
+            esc(&m.facets.join(" ")),
+            esc(&m.tags.join(" ")),
+            facets_html,
+            tags_html,
+            m.version,
             esc(&m.id),
             esc(&m.id),
             esc(&m.id),
-            esc(&m.facets.join(",")),
-            esc(&m.tags.join(",")),
-            link_line,
+            esc(&m.id),
             esc(&m.body),
+            link_line,
+            esc(&m.id),
         ));
+
+        let facet_primary = m
+            .facets
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "project".to_string());
+        initial_nodes.push(serde_json::json!({
+            "id": m.id,
+            "facet": facet_primary,
+            "label": m.body.chars().take(28).collect::<String>()
+        }));
+        for n in &links {
+            initial_links.push(serde_json::json!({
+                "from": m.id,
+                "to": n.id,
+                "rel": n.relation.name()
+            }));
+        }
     }
-    let review =
-        anamn_core::maintain::review_candidates(store, anamn_core::store::now_secs(), 90 * 86_400)
-            .unwrap_or_default();
+
     let mut review_rows = String::new();
-    for c in review.iter().take(20) {
+    for c in review.iter().take(50) {
         review_rows.push_str(&format!(
-            "<li><code>{}</code> {} <small>{}</small></li>",
+            "<li class=\"review-card\"><div class=\"card-header\"><a href=\"/api/memory/{}\" class=\"card-id\"><code>{}</code></a>\
+<span class=\"badge badge-convention\">{:?}</span></div><p class=\"review-detail\">{}</p></li>",
             esc(&c.memory_id),
-            esc(&format!("{:?}", c.reason)),
+            esc(&c.memory_id),
+            c.reason,
             esc(&c.detail)
         ));
     }
-    let conflicts = store.all_open_conflicts().unwrap_or_default();
+
+    let mut conflict_rows = String::new();
+    if conflicts.is_empty() {
+        conflict_rows.push_str("<p class=\"empty-msg\">✓ No open conflicts. Store is healthy.</p>");
+    } else {
+        for c in &conflicts {
+            conflict_rows.push_str(&format!(
+                "<li class=\"conflict-card\"><div class=\"card-header\"><span class=\"badge badge-failure\">conflict</span>\
+<code>{}</code></div><p>Target Memory: <code>{}</code> (at version {})</p>\
+<pre class=\"card-body\">{}</pre>\
+<p><small>Resolve: <code>anamn resolve {} --prefer {}</code></small></p></li>",
+                esc(&c.id),
+                esc(&c.memory_id),
+                c.current_version,
+                esc(&c.body),
+                esc(&c.id),
+                esc(&c.memory_id),
+            ));
+        }
+    }
+
+    let graph_data_json = serde_json::json!({
+        "nodes": initial_nodes,
+        "links": initial_links
+    })
+    .to_string();
+
     Ok(format!(
-        "<!doctype html><html><head><meta charset=utf-8><title>anamn</title>\
-<style>body{{font:16px/1.4 system-ui;max-width:52rem;margin:2rem auto;padding:0 1rem}}\
-pre{{white-space:pre-wrap;background:#f4f4f4;padding:.6rem}}code{{font-size:.9em}}</style>\
-</head><body><h1>anamn</h1><p>loopback only. same key as the CLI. \
-<a href=\"/api/memories\">memories</a> · <a href=\"/api/conflicts\">conflicts</a> · \
-<a href=\"/api/review\">review</a> · <a href=\"/api/maintain\">maintain</a></p>\
-<form method=get action=/><input name=q value=\"{}\" placeholder=search> <button>search</button></form>\
-<p>{} live · {} open conflicts · {} review candidates (90d)</p><ul>{}</ul>\
-<h2>review queue</h2><ul>{}</ul></body></html>",
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>anamn dashboard</title>
+<style>
+:root {{
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-alt: #293548;
+  --border: #334155;
+  --text: #f8fafc;
+  --text-muted: #94a3b8;
+  --primary: #38bdf8;
+  --primary-hover: #0ea5e9;
+  --success: #10b981;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+  --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}}
+:root[data-theme="light"] {{
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-alt: #f1f5f9;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --text-muted: #64748b;
+  --primary: #0284c7;
+  --primary-hover: #0369a1;
+}}
+* {{ box-sizing: border-box; margin: 0; padding: 0; }}
+body {{ font-family: var(--font); background: var(--bg); color: var(--text); line-height: 1.5; min-height: 100vh; display: flex; flex-direction: column; }}
+header {{ background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; position: sticky; top: 0; z-index: 100; }}
+.brand {{ display: flex; align-items: center; gap: 0.75rem; }}
+.logo {{ font-size: 1.25rem; font-weight: 800; letter-spacing: -0.03em; color: var(--primary); text-decoration: none; }}
+.status-pill {{ font-size: 0.75rem; font-family: var(--font-mono); padding: 0.2rem 0.5rem; border-radius: 9999px; background: rgba(16,185,129,0.15); color: var(--success); display: flex; align-items: center; gap: 0.35rem; }}
+.pulse-dot {{ width: 6px; height: 6px; border-radius: 50%; background: currentColor; }}
+.nav-links {{ display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; }}
+.nav-tab {{ background: none; border: 1px solid transparent; color: var(--text-muted); padding: 0.35rem 0.75rem; border-radius: 6px; cursor: pointer; font-weight: 500; transition: all 0.15s; }}
+.nav-tab:hover {{ color: var(--text); background: var(--surface-alt); }}
+.nav-tab.active {{ color: var(--primary); background: rgba(56,189,248,0.1); border-color: rgba(56,189,248,0.3); }}
+.actions {{ display: flex; align-items: center; gap: 0.5rem; }}
+button.theme-btn, button.stop-btn, button.copy-btn {{ font-size: 0.75rem; padding: 0.3rem 0.6rem; border-radius: 6px; cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); transition: all 0.15s; }}
+button.theme-btn:hover, button.copy-btn:hover {{ background: var(--surface-alt); color: var(--text); }}
+button.stop-btn {{ border-color: rgba(239,68,68,0.4); color: var(--danger); background: none; text-decoration: underline; }}
+button.stop-btn:hover {{ background: rgba(239,68,68,0.15); }}
+main {{ max-width: 64rem; width: 100%; margin: 0 auto; padding: 1.5rem 1rem; flex: 1; }}
+.view-panel {{ display: none; }}
+.view-panel.active {{ display: block; }}
+.search-box {{ margin-bottom: 1rem; display: flex; gap: 0.5rem; }}
+.search-input {{ flex: 1; background: var(--surface); border: 1px solid var(--border); color: var(--text); padding: 0.6rem 1rem; border-radius: 8px; font-size: 0.95rem; outline: none; }}
+.search-input:focus {{ border-color: var(--primary); box-shadow: 0 0 0 2px rgba(56,189,248,0.2); }}
+.facet-chips {{ display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1.25rem; }}
+.chip {{ font-size: 0.75rem; padding: 0.25rem 0.65rem; border-radius: 9999px; background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); cursor: pointer; transition: all 0.15s; }}
+.chip:hover, .chip.active {{ background: var(--surface-alt); color: var(--text); border-color: var(--text-muted); }}
+.chip.active {{ border-color: var(--primary); color: var(--primary); }}
+.memory-list, .review-list, .conflict-list {{ list-style: none; display: flex; flex-direction: column; gap: 0.75rem; }}
+.memory-card, .review-card, .conflict-card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }}
+.card-header {{ display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem; font-size: 0.8rem; }}
+.card-badges {{ display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }}
+.badge {{ font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; padding: 0.15rem 0.45rem; border-radius: 4px; }}
+.badge-project {{ background: rgba(59,130,246,0.15); color: #60a5fa; }}
+.badge-user {{ background: rgba(168,85,247,0.15); color: #c084fc; }}
+.badge-convention {{ background: rgba(245,158,11,0.15); color: #fbbf24; }}
+.badge-tech {{ background: rgba(6,182,212,0.15); color: #22d3ee; }}
+.badge-failure {{ background: rgba(239,68,68,0.15); color: #f87171; }}
+.badge-default {{ background: var(--surface-alt); color: var(--text-muted); }}
+.tag-pill {{ font-size: 0.75rem; font-family: var(--font-mono); color: var(--text-muted); }}
+.card-ver {{ font-size: 0.7rem; background: var(--surface-alt); color: var(--text-muted); padding: 0.1rem 0.35rem; border-radius: 3px; }}
+.card-id {{ font-family: var(--font-mono); color: var(--primary); text-decoration: none; font-weight: 600; }}
+.card-id:hover {{ text-decoration: underline; }}
+.card-meta {{ display: flex; align-items: center; gap: 0.6rem; }}
+.card-body {{ font-size: 0.92rem; white-space: pre-wrap; word-break: break-word; background: var(--surface-alt); padding: 0.75rem; border-radius: 6px; font-family: var(--font-mono); margin-bottom: 0.5rem; border: 1px solid rgba(255,255,255,0.02); }}
+.card-footer {{ display: flex; align-items: center; justify-content: space-between; font-size: 0.8rem; color: var(--text-muted); }}
+.graph-container {{ width: 100%; height: 520px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; position: relative; overflow: hidden; }}
+svg.graph-svg {{ width: 100%; height: 100%; }}
+.modal-overlay {{ position: fixed; inset: 0; background: rgba(0,0,0,0.65); backdrop-filter: blur(2px); display: none; align-items: center; justify-content: center; z-index: 200; }}
+.modal-overlay.open {{ display: flex; }}
+.modal-box {{ background: var(--surface); border: 1px solid var(--border); border-radius: 12px; max-width: 48rem; width: 90%; max-height: 80vh; overflow-y: auto; padding: 1.5rem; }}
+.empty-msg {{ text-align: center; color: var(--text-muted); padding: 3rem 1rem; }}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <a href="/" class="logo">anamn</a>
+    <div class="status-pill"><span class="pulse-dot"></span>loopback only</div>
+  </div>
+  <nav class="nav-links" id="nav">
+    <button class="nav-tab active" onclick="setTab('memories')">Memories ({})</button>
+    <button class="nav-tab" onclick="setTab('graph')">Graph Explorer</button>
+    <button class="nav-tab" onclick="setTab('review')">Review Queue ({})</button>
+    <button class="nav-tab" onclick="setTab('conflicts')">Conflicts ({})</button>
+    <button class="nav-tab" onclick="setTab('sync')">Sync Status</button>
+  </nav>
+  <div class="actions">
+    <button class="theme-btn" onclick="toggleTheme()" title="Toggle theme">◐</button>
+    <form method="post" action="/api/shutdown" style="display:inline">
+      <button class="stop-btn" onclick="return confirm('Stop anamn dash?')">stop dash</button>
+    </form>
+  </div>
+</header>
+<main>
+  <div id="tab-memories" class="view-panel active">
+    <div class="search-box">
+      <form method="get" action="/" style="display:flex;width:100%;gap:0.5rem">
+        <input name="q" id="search-input" value="{}" placeholder="Search memories... (press / to focus)" class="search-input" autocomplete="off">
+        <button type="submit" class="theme-btn" style="padding:0.6rem 1rem;font-weight:600">Search</button>
+      </form>
+    </div>
+    <div class="facet-chips" id="facet-chips">
+      <button class="chip active" onclick="filterFacet('all')">All</button>
+      <button class="chip" onclick="filterFacet('project')">project</button>
+      <button class="chip" onclick="filterFacet('user')">user</button>
+      <button class="chip" onclick="filterFacet('convention')">convention</button>
+      <button class="chip" onclick="filterFacet('tech')">tech</button>
+      <button class="chip" onclick="filterFacet('failure')">failure</button>
+    </div>
+    <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:1rem">
+      {} live · {} open conflicts · {} review candidates (90d) · 
+      <a href="/api/memories" style="color:var(--primary)">memories</a> · 
+      <a href="/api/conflicts" style="color:var(--primary)">conflicts</a> · 
+      <a href="/api/review" style="color:var(--primary)">review</a> · 
+      <a href="/api/maintain" style="color:var(--primary)">maintain</a>
+    </p>
+    <ul class="memory-list" id="memory-list">{}</ul>
+  </div>
+
+  <div id="tab-graph" class="view-panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem">
+      <h2 style="font-size:1.1rem">Memory Relation Graph</h2>
+      <small style="color:var(--text-muted)">Click a node to view connections</small>
+    </div>
+    <div class="graph-container" id="graph-container">
+      <svg class="graph-svg" id="graph-svg"></svg>
+    </div>
+  </div>
+
+  <div id="tab-review" class="view-panel">
+    <h2 style="font-size:1.1rem;margin-bottom:1rem">review queue</h2>
+    <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem">Memories untouched for >90 days or pending maintenance:</p>
+    <ul class="review-list">{}</ul>
+  </div>
+
+  <div id="tab-conflicts" class="view-panel">
+    <h2 style="font-size:1.1rem;margin-bottom:1rem">Open Conflicts</h2>
+    <ul class="conflict-list">{}</ul>
+  </div>
+
+  <div id="tab-sync" class="view-panel">
+    <h2 style="font-size:1.1rem;margin-bottom:1rem">Sync Information</h2>
+    <div class="memory-card">
+      <p style="margin-bottom:0.5rem"><strong>Mailbox URL:</strong> <code>{}</code></p>
+      <p style="margin-bottom:0.5rem"><strong>Local Device ID:</strong> <code>{}</code></p>
+      <p style="color:var(--text-muted);font-size:0.85rem">Use <code>anamn sync now</code> to sync or <code>anamn sync invite</code> to pair a new device.</p>
+    </div>
+  </div>
+</main>
+
+<div class="modal-overlay" id="hist-modal" onclick="if(event.target===this)closeModal()">
+  <div class="modal-box">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem">
+      <h3 style="font-size:1.1rem" id="modal-title">Memory History</h3>
+      <button class="theme-btn" onclick="closeModal()">✕ Close</button>
+    </div>
+    <div id="modal-content">Loading...</div>
+  </div>
+</div>
+
+<script>
+const graphData = {};
+function setTab(name) {{
+  document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
+  const targetBtn = Array.from(document.querySelectorAll('.nav-tab')).find(b => b.innerText.toLowerCase().includes(name));
+  if (targetBtn) targetBtn.classList.add('active');
+  const panel = document.getElementById('tab-' + name);
+  if (panel) panel.classList.add('active');
+  if (name === 'graph') renderGraph();
+}}
+function toggleTheme() {{
+  const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+  const next = cur === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('anamn-theme', next);
+}}
+const savedTheme = localStorage.getItem('anamn-theme');
+if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
+
+function filterFacet(facet) {{
+  document.querySelectorAll('#facet-chips .chip').forEach(c => c.classList.remove('active'));
+  event.target.classList.add('active');
+  const cards = document.querySelectorAll('.memory-card');
+  cards.forEach(c => {{
+    if (facet === 'all') {{ c.style.display = 'block'; return; }}
+    const facets = (c.getAttribute('data-facets') || '').split(' ');
+    c.style.display = facets.includes(facet) ? 'block' : 'none';
+  }});
+}}
+
+document.addEventListener('keydown', e => {{
+  if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {{
+    e.preventDefault();
+    document.getElementById('search-input')?.focus();
+  }}
+}});
+
+// History modal opener
+document.addEventListener('click', async e => {{
+  if (e.target.matches('.hist-link')) {{
+    e.preventDefault();
+    const id = e.target.getAttribute('data-id');
+    openHistoryModal(id);
+  }}
+  if (e.target.matches('.graph-link')) {{
+    e.preventDefault();
+    setTab('graph');
+  }}
+}});
+
+async function openHistoryModal(id) {{
+  const modal = document.getElementById('hist-modal');
+  const title = document.getElementById('modal-title');
+  const content = document.getElementById('modal-content');
+  title.innerText = 'History for ' + id;
+  content.innerHTML = '<p style="color:var(--text-muted)">Loading versions...</p>';
+  modal.classList.add('open');
+  try {{
+    const res = await fetch('/api/history/' + encodeURIComponent(id));
+    const data = await res.json();
+    if (!data.versions) {{ content.innerHTML = '<p>No history found.</p>'; return; }}
+    let html = '<div style="display:flex;flex-direction:column;gap:1rem">';
+    data.versions.forEach(v => {{
+      const d = new Date(v.created_at * 1000).toLocaleString();
+      const t = v.tombstone ? '<span style="color:var(--danger)">[TOMBSTONE]</span>' : '';
+      html += '<div style="background:var(--surface-alt);padding:1rem;border-radius:8px">' +
+        '<div style="display:flex;justify-content:space-between;margin-bottom:0.5rem;font-size:0.8rem;color:var(--text-muted)">' +
+          '<span><strong>v' + v.version + '</strong> ' + t + '</span>' +
+          '<span>' + d + '</span>' +
+        '</div>' +
+        '<pre style="white-space:pre-wrap;font-family:var(--font-mono);font-size:0.9rem">' + v.body + '</pre>' +
+      '</div>';
+    }});
+    html += '</div>';
+    content.innerHTML = html;
+  }} catch (err) {{
+    content.innerHTML = '<p style="color:var(--danger)">Failed to load history: ' + err + '</p>';
+  }}
+}}
+function closeModal() {{
+  document.getElementById('hist-modal').classList.remove('open');
+}}
+
+// SVG Graph renderer
+function renderGraph() {{
+  const svg = document.getElementById('graph-svg');
+  if (!svg || !graphData.nodes || graphData.nodes.length === 0) return;
+  const w = svg.clientWidth || 800;
+  const h = svg.clientHeight || 520;
+  svg.innerHTML = '';
+  const cx = w / 2;
+  const cy = h / 2;
+  const r = Math.min(w, h) * 0.38;
+  const n = graphData.nodes.length;
+  
+  const nodeMap = {{}};
+  graphData.nodes.forEach((node, i) => {{
+    const angle = (i / n) * 2 * Math.PI - (Math.PI / 2);
+    nodeMap[node.id] = {{
+      x: cx + r * Math.cos(angle),
+      y: cy + r * Math.sin(angle),
+      label: node.label,
+      facet: node.facet
+    }};
+  }});
+
+  // Draw links
+  (graphData.links || []).forEach(l => {{
+    const s = nodeMap[l.from];
+    const t = nodeMap[l.to];
+    if (!s || !t) return;
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', s.x);
+    line.setAttribute('y1', s.y);
+    line.setAttribute('x2', t.x);
+    line.setAttribute('y2', t.y);
+    line.setAttribute('stroke', 'rgba(148,163,184,0.4)');
+    line.setAttribute('stroke-width', '1.5');
+    svg.appendChild(line);
+  }});
+
+  // Draw nodes
+  const colorMap = {{
+    project: '#60a5fa',
+    user: '#c084fc',
+    convention: '#fbbf24',
+    tech: '#22d3ee',
+    failure: '#f87171'
+  }};
+
+  Object.entries(nodeMap).forEach(([id, pt]) => {{
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.style.cursor = 'pointer';
+    g.onclick = () => openHistoryModal(id);
+    
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', pt.x);
+    circle.setAttribute('cy', pt.y);
+    circle.setAttribute('r', '14');
+    circle.setAttribute('fill', colorMap[pt.facet] || '#38bdf8');
+    circle.setAttribute('stroke', '#0f172a');
+    circle.setAttribute('stroke-width', '2');
+    
+    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    text.setAttribute('x', pt.x);
+    text.setAttribute('y', pt.y + 24);
+    text.setAttribute('text-anchor', 'middle');
+    text.setAttribute('fill', 'currentColor');
+    text.setAttribute('font-size', '11px');
+    text.setAttribute('font-family', 'system-ui');
+    text.textContent = id.substring(0, 8);
+    
+    g.appendChild(circle);
+    g.appendChild(text);
+    svg.appendChild(g);
+  }});
+}}
+</script>
+</body>
+</html>"#,
+        items.len(),
+        review.len(),
+        conflicts.len(),
         esc(q),
         items.len(),
         conflicts.len(),
         review.len(),
         rows,
-        review_rows
+        review_rows,
+        conflict_rows,
+        esc(&sync_url),
+        esc(&dev_id),
+        graph_data_json
     ))
 }
 

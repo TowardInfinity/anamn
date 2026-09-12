@@ -180,6 +180,7 @@ fn link_edges_converge_then_unlink() {
         anamn_core::store::WriteResult::Created(m) => m.id,
         anamn_core::store::WriteResult::Conflict(_) => panic!("conflict"),
     };
+    std::thread::sleep(std::time::Duration::from_millis(5));
     a.link(&x, &y, LinkRelation::Follows).expect("link on A");
     // Two creates + one link event.
     assert_eq!(anamn_sync::push(&mut a, &mailbox).expect("push A"), 3);
