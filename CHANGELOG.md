@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-09-13
+
+### Fixed
+
+- Sync outbox batching: chunk pending outbox events into batches of 20 when pushing to the HTTP mailbox, staying safely within the Cloudflare D1 Free statement limit (hard cap 47). Fixes `anamn sync now` hanging when devices have hundreds of pending events.
+- Sync pull pagination: loop with `since` pagination until the entire mailbox tail is consumed.
+- Sync HTTP network safety: enforce 15s connect and 30s read/write socket timeouts on all HTTP sync operations, eliminating unbounded socket hangs.
+- Search empty query: running `anamn search ""` or `"*"` now returns all live non-tombstoned memories rather than an empty set.
+
 ## [0.5.0] — 2026-09-13
 
 ### Added
