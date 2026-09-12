@@ -31,5 +31,8 @@ linux unix:
 windows:
 	$(ROOT)scripts/package-windows.sh
 
+package-all all-dist:
+	$(ROOT)scripts/package-all.sh
+
 install:
 	$(ROOT)install.sh
