@@ -295,6 +295,43 @@ enum Cmd {
         #[command(subcommand)]
         action: SyncAction,
     },
+    /// Obsidian vault note scaffolding and template operations.
+    Notes {
+        #[command(subcommand)]
+        action: NotesAction,
+    },
+}
+
+/// Note operations under `anamn notes ...`.
+#[derive(Subcommand, Debug)]
+enum NotesAction {
+    /// Initialize standard project note folders (decisions, flow, refs, notes).
+    Init {
+        /// Target directory under vault (e.g. `Notes/Tech/Side Project/foo` or vault root).
+        dir: std::path::PathBuf,
+        /// Project name (defaults to dir name).
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Create a new compliant markdown note under vault.
+    New {
+        /// Note type: decision, flow, ref, or note.
+        note_type: notes::NoteType,
+        /// Note title.
+        title: String,
+        /// Vault root directory.
+        #[arg(long)]
+        vault: std::path::PathBuf,
+        /// Project name (defaults to 'project').
+        #[arg(long)]
+        project: Option<String>,
+        /// Facet (repeatable; defaults to note type standard).
+        #[arg(long = "facet")]
+        facets: Vec<String>,
+        /// Tag (repeatable; project name added automatically).
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+    },
 }
 
 /// Filesystem sync actions (`anamn sync ...`).
@@ -486,6 +523,42 @@ fn run(cli: Cli) -> Result<(), Failure> {
     // `open_with_resolved_key` before reaching init.
     if let Cmd::Init { sync } = &cli.cmd {
         return init_flow(cli.json, sync.clone());
+    }
+
+    // `notes` operations (init, new) operate purely on the Obsidian vault
+    // filesystem and do not require the encrypted database or key.
+    if let Cmd::Notes { action } = &cli.cmd {
+        match action {
+            NotesAction::Init { dir, project } => {
+                let rep = notes::init_project(dir, project.as_deref()).map_err(Failure::new)?;
+                emit(cli.json, &rep, |r| {
+                    format!(
+                        "initialized notes structure for '{}' at {}\ncreated folders: {}\ncreated files: {}",
+                        r.project,
+                        r.root,
+                        if r.created_dirs.is_empty() { "none (already present)".to_string() } else { r.created_dirs.join(", ") },
+                        if r.created_files.is_empty() { "none".to_string() } else { r.created_files.join(", ") }
+                    )
+                });
+                return Ok(());
+            }
+            NotesAction::New {
+                note_type,
+                title,
+                vault,
+                project,
+                facets,
+                tags,
+            } => {
+                let rep =
+                    notes::new_note(vault, project.as_deref(), *note_type, title, facets, tags)
+                        .map_err(Failure::new)?;
+                emit(cli.json, &rep, |r| {
+                    format!("created {} note: {}", r.note_type.as_str(), r.vault_rel)
+                });
+                return Ok(());
+            }
+        }
     }
 
     let path = Store::default_path().map_err(Failure::new)?;
@@ -1245,6 +1318,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: setup must be handled before the store opens".to_string(),
+            })
+        }
+        Cmd::Notes { .. } => {
+            return Err(Failure {
+                code: "internal".to_string(),
+                message: "internal: notes operations must be handled before the store opens"
+                    .to_string(),
             })
         }
         Cmd::Sync { action } => match action {

@@ -299,3 +299,181 @@ fn doctor_vault_edge_cases() {
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_dir_all(&vault);
 }
+
+#[test]
+fn notes_init_scaffolds_folders_and_readme() {
+    let vault = tmp_vault();
+    let target = vault.join("my-project");
+
+    // 1. First init creates folders and README.md
+    let out = Command::new(bin())
+        .args(["notes", "init", target.to_str().unwrap(), "--json"])
+        .output()
+        .expect("notes init");
+    assert!(out.status.success());
+    let env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("json");
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["project"], "my-project");
+    assert_eq!(env["data"]["created_dirs"].as_array().unwrap().len(), 4);
+    assert_eq!(env["data"]["created_files"].as_array().unwrap().len(), 1);
+
+    assert!(target.join("decisions").is_dir());
+    assert!(target.join("flow").is_dir());
+    assert!(target.join("refs").is_dir());
+    assert!(target.join("notes").is_dir());
+    assert!(target.join("README.md").is_file());
+
+    // 2. Second init is idempotent: no new dirs/files
+    let out2 = Command::new(bin())
+        .args(["notes", "init", target.to_str().unwrap(), "--json"])
+        .output()
+        .expect("notes init rerun");
+    assert!(out2.status.success());
+    let env2: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out2.stdout)).expect("json");
+    assert_eq!(env2["data"]["created_dirs"].as_array().unwrap().len(), 0);
+    assert_eq!(env2["data"]["created_files"].as_array().unwrap().len(), 0);
+
+    let _ = std::fs::remove_dir_all(&vault);
+}
+
+#[test]
+fn notes_new_creates_valid_notes_checked_by_doctor() {
+    let db = tmp_db();
+    let vault = tmp_vault();
+
+    // Scaffold project
+    let out = Command::new(bin())
+        .args([
+            "notes",
+            "init",
+            vault.join("acme").to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("notes init");
+    assert!(out.status.success());
+
+    // Create a decision note
+    let out_dec = Command::new(bin())
+        .args([
+            "notes",
+            "new",
+            "decision",
+            "Cutover to new cluster",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--project",
+            "acme",
+            "--tag",
+            "infra",
+            "--json",
+        ])
+        .output()
+        .expect("notes new decision");
+    assert!(out_dec.status.success());
+    let env_dec: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out_dec.stdout)).expect("json");
+    assert_eq!(env_dec["ok"], true);
+    assert_eq!(env_dec["data"]["note_type"], "decision");
+    assert!(env_dec["data"]["vault_rel"]
+        .as_str()
+        .unwrap()
+        .starts_with("acme/decisions/"));
+    assert!(env_dec["data"]["vault_rel"]
+        .as_str()
+        .unwrap()
+        .ends_with("-cutover-to-new-cluster.md"));
+
+    // Attempting to create the exact same note again fails (file already exists)
+    let out_dec_dup = Command::new(bin())
+        .args([
+            "notes",
+            "new",
+            "decision",
+            "Cutover to new cluster",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--project",
+            "acme",
+            "--json",
+        ])
+        .output()
+        .expect("notes new decision dup");
+    assert!(!out_dec_dup.status.success());
+
+    // Create a ref note
+    let out_ref = Command::new(bin())
+        .args([
+            "notes",
+            "new",
+            "ref",
+            "Cluster Topology",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--project",
+            "acme",
+            "--json",
+        ])
+        .output()
+        .expect("notes new ref");
+    assert!(out_ref.status.success());
+
+    // Create a flow note
+    let out_flow = Command::new(bin())
+        .args([
+            "notes",
+            "new",
+            "flow",
+            "Migration Sprint 1",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--project",
+            "acme",
+            "--json",
+        ])
+        .output()
+        .expect("notes new flow");
+    assert!(out_flow.status.success());
+
+    // Create a general note
+    let out_note = Command::new(bin())
+        .args([
+            "notes",
+            "new",
+            "note",
+            "Latency observations",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--project",
+            "acme",
+            "--json",
+        ])
+        .output()
+        .expect("notes new note");
+    assert!(out_note.status.success());
+
+    // Now run doctor --vault on this vault:
+    // - 5 files scanned: README.md, 1 decision, 1 ref, 1 flow, 1 note
+    // - 0 dangling pointers, 0 oversize, 0 crlf, 0 case collisions, 0 backslash links, 0 unreadable
+    // - All 5 notes have missing_anamn_ids because anamn_ids: []
+    let env_doc = run(
+        &db,
+        &["doctor", "--json", "--vault", vault.to_str().unwrap()],
+    );
+    assert_eq!(env_doc["ok"], true);
+    let v = &env_doc["data"]["vault"];
+    assert_eq!(v["files_scanned"], 5);
+    assert_eq!(v["dangling_pointers"].as_array().unwrap().len(), 0);
+    assert_eq!(v["oversize_notes"].as_array().unwrap().len(), 0);
+    assert_eq!(v["crlf_notes"].as_array().unwrap().len(), 0);
+    assert_eq!(v["case_collisions"].as_array().unwrap().len(), 0);
+    assert_eq!(v["backslash_links"].as_array().unwrap().len(), 0);
+    assert_eq!(v["pointer_drift"].as_array().unwrap().len(), 0);
+    assert_eq!(v["unreadable"].as_array().unwrap().len(), 0);
+    assert_eq!(v["missing_anamn_ids"].as_array().unwrap().len(), 5);
+
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_dir_all(&vault);
+}

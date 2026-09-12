@@ -270,3 +270,260 @@ fn parse_id_list(val: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .collect()
 }
+
+/// Supported note types under the note contract.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteType {
+    Decision,
+    Flow,
+    Ref,
+    Note,
+}
+
+impl NoteType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            NoteType::Decision => "decision",
+            NoteType::Flow => "flow",
+            NoteType::Ref => "ref",
+            NoteType::Note => "note",
+        }
+    }
+
+    pub fn subfolder(&self) -> &'static str {
+        match self {
+            NoteType::Decision => "decisions",
+            NoteType::Flow => "flow",
+            NoteType::Ref => "refs",
+            NoteType::Note => "notes",
+        }
+    }
+}
+
+/// Report of scaffolding created by `anamn notes init`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NotesInitReport {
+    pub project: String,
+    pub root: String,
+    pub created_dirs: Vec<String>,
+    pub created_files: Vec<String>,
+}
+
+/// Report of note created by `anamn notes new`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NotesNewReport {
+    pub path: String,
+    pub vault_rel: String,
+    pub note_type: NoteType,
+    pub title: String,
+    pub project: String,
+}
+
+/// Initialize the standard project folder structure (decisions, flow, refs, notes).
+pub fn init_project(
+    target_dir: &Path,
+    project_name: Option<&str>,
+) -> Result<NotesInitReport, Error> {
+    let project = match project_name {
+        Some(p) => sanitize_slug(p),
+        None => target_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(sanitize_slug)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "project".to_string()),
+    };
+
+    if project.is_empty() {
+        return Err(Error::Invalid("invalid empty project name".to_string()));
+    }
+
+    let proj_dir = if target_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_lowercase())
+        == Some(project.clone())
+    {
+        target_dir.to_path_buf()
+    } else {
+        target_dir.join(&project)
+    };
+
+    let mut created_dirs = Vec::new();
+    let mut created_files = Vec::new();
+
+    for folder in ["decisions", "flow", "refs", "notes"] {
+        let d = proj_dir.join(folder);
+        if !d.exists() {
+            std::fs::create_dir_all(&d).map_err(Error::from)?;
+            created_dirs.push(folder.to_string());
+        }
+    }
+
+    let readme_path = proj_dir.join("README.md");
+    if !readme_path.exists() {
+        let today = utc_today_ymd();
+        let readme_content = format!(
+            "---\ntitle: {project}\ntype: note\nproject: {project}\nstatus: active\ndate: {today}\nupdated: {today}\nfacets: [project]\ntags: [{project}]\nanamn_ids: []\n---\n# {project}\n> TL;DR: Project notes and architectural memory for {project}.\n\n## Overview\nProject overview and index.\n\n## Links\n```anamn\nvault: {project}/README.md\nids: []\n```\n"
+        );
+        std::fs::write(&readme_path, readme_content).map_err(Error::from)?;
+        created_files.push("README.md".to_string());
+    }
+
+    Ok(NotesInitReport {
+        project,
+        root: proj_dir.display().to_string(),
+        created_dirs,
+        created_files,
+    })
+}
+
+/// Create a new compliant markdown note under the given vault directory.
+pub fn new_note(
+    vault_root: &Path,
+    project_name: Option<&str>,
+    note_type: NoteType,
+    title: &str,
+    custom_facets: &[String],
+    custom_tags: &[String],
+) -> Result<NotesNewReport, Error> {
+    if !vault_root.is_dir() {
+        return Err(Error::Invalid(format!(
+            "vault root is not a directory: {}",
+            vault_root.display()
+        )));
+    }
+    let trimmed_title = title.trim();
+    if trimmed_title.is_empty() {
+        return Err(Error::Invalid("note title cannot be empty".to_string()));
+    }
+
+    let slug = sanitize_slug(trimmed_title);
+    if slug.is_empty() {
+        return Err(Error::Invalid(format!(
+            "title produces empty slug: {trimmed_title}"
+        )));
+    }
+
+    let today = utc_today_ymd();
+    let project = project_name
+        .map(sanitize_slug)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "project".to_string());
+
+    let filename = match note_type {
+        NoteType::Decision | NoteType::Flow => format!("{today}-{slug}.md"),
+        NoteType::Ref | NoteType::Note => format!("{slug}.md"),
+    };
+
+    let rel_subfolder = format!("{}/{}", project, note_type.subfolder());
+    let target_folder = vault_root.join(&rel_subfolder);
+    if !target_folder.exists() {
+        std::fs::create_dir_all(&target_folder).map_err(Error::from)?;
+    }
+
+    let target_file = target_folder.join(&filename);
+    if target_file.exists() {
+        return Err(Error::Invalid(format!(
+            "note file already exists: {}",
+            target_file.display()
+        )));
+    }
+
+    let vault_rel = format!("{rel_subfolder}/{filename}");
+
+    let mut facets = if custom_facets.is_empty() {
+        vec![match note_type {
+            NoteType::Decision => "project",
+            NoteType::Flow => "project",
+            NoteType::Ref => "tech",
+            NoteType::Note => "idea",
+        }
+        .to_string()]
+    } else {
+        custom_facets.to_vec()
+    };
+    facets.sort();
+    facets.dedup();
+
+    let mut tags = vec![project.clone()];
+    for t in custom_tags {
+        let clean = sanitize_slug(t);
+        if !clean.is_empty() && !tags.contains(&clean) {
+            tags.push(clean);
+        }
+    }
+    if tags.len() > 5 {
+        tags.truncate(5);
+    }
+
+    let facets_str = format!("[{}]", facets.join(", "));
+    let tags_str = format!("[{}]", tags.join(", "));
+
+    let body = match note_type {
+        NoteType::Decision => format!(
+            "---\ntitle: {trimmed_title}\ntype: decision\nproject: {project}\nstatus: active\ndate: {today}\nupdated: {today}\nfacets: {facets_str}\ntags: {tags_str}\nanamn_ids: []\n---\n# {trimmed_title}\n> TL;DR: Concise summary of decision (<=280 chars).\n\n## Context\nBackground and rationale.\n\n## Decision\nImperative statement of decision.\n\n## Alternatives considered\n- Alternative 1: Trade-off.\n\n## Consequences\n- Positive / negative impacts.\n\n## Links\n```anamn\nvault: {vault_rel}\nids: []\n```\n"
+        ),
+        NoteType::Flow => format!(
+            "---\ntitle: {trimmed_title}\ntype: flow\nproject: {project}\nstatus: active\ndate: {today}\nupdated: {today}\nfacets: {facets_str}\ntags: {tags_str}\nanamn_ids: []\n---\n# {trimmed_title}\n> TL;DR: Daily log / current flow state.\n\n## State\nActive progress.\n\n## Next steps\n- [ ] Task 1\n\n## Log\n- {today}: Work started.\n\n## Links\n```anamn\nvault: {vault_rel}\nids: []\n```\n"
+        ),
+        NoteType::Ref => format!(
+            "---\ntitle: {trimmed_title}\ntype: ref\nproject: {project}\nstatus: active\ndate: {today}\nupdated: {today}\nfacets: {facets_str}\ntags: {tags_str}\nanamn_ids: []\n---\n# {trimmed_title}\n> TL;DR: Reference spec or documentation summary.\n\n## Summary\nKey points for memory indexing.\n\n## Details\nFull specifications.\n\n## Sources\n- Documentation link\n\n## Links\n```anamn\nvault: {vault_rel}\nids: []\n```\n"
+        ),
+        NoteType::Note => format!(
+            "---\ntitle: {trimmed_title}\ntype: note\nproject: {project}\nstatus: active\ndate: {today}\nupdated: {today}\nfacets: {facets_str}\ntags: {tags_str}\nanamn_ids: []\n---\n# {trimmed_title}\n> TL;DR: Fleeting note / idea.\n\n## Note\nObservations.\n\n## Relations\nConnections to other systems.\n\n## Open questions\n- Question 1\n\n## Links\n```anamn\nvault: {vault_rel}\nids: []\n```\n"
+        ),
+    };
+
+    std::fs::write(&target_file, body).map_err(Error::from)?;
+
+    Ok(NotesNewReport {
+        path: target_file.display().to_string(),
+        vault_rel,
+        note_type,
+        title: trimmed_title.to_string(),
+        project,
+    })
+}
+
+/// Turn an arbitrary string into a lowercase ASCII kebab-case slug.
+fn sanitize_slug(s: &str) -> String {
+    let mut slug = String::with_capacity(s.len());
+    let mut prev_dash = false;
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+            prev_dash = false;
+        } else if (c == '-' || c == '_' || c.is_whitespace()) && !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    if slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+/// Format current UTC date as `YYYY-MM-DD` without adding third-party date dependencies.
+fn utc_today_ymd() -> String {
+    let secs = anamn_core::store::now_secs();
+    let days = secs.div_euclid(86400);
+    // Gregorian cycle algorithm (Hinnant/Neri-Schneider)
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{m:02}-{d:02}")
+}
