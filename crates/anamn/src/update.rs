@@ -430,9 +430,12 @@ fn apply_update(
         tag,
         &[asset, &sums_name, &format!("{sums_name}.sig")],
     )?;
+    eprintln!("anamn: downloading release {tag} ({asset})...");
     let asset_bytes = download(&urls[0])?;
+    eprintln!("anamn: downloading checksums and signature...");
     let sums_bytes = download(&urls[1])?;
     let sig_bytes = download(&urls[2])?;
+    eprintln!("anamn: verifying Ed25519 signature and sha256 checksum...");
     let pem = opts
         .trust_pem
         .clone()
@@ -472,6 +475,7 @@ fn install_from_stage(
     }
     let staged = extract_member(asset_bytes, asset, member, stage)?;
     smoke_version(&staged)?;
+    eprintln!("anamn: installing new binary into {}...", target.display());
     install_binary(&staged, target)
 }
 
