@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-09-13
+
+### Added
+
+- Progress visibility: real-time batch logging (`anamn: pushing batch X of Y...`) during large sync flushes and page indicators during pull.
+- Self-update progress: step-by-step progress output in `anamn update` (downloading assets, verifying Ed25519 signature, installing binary) eliminating silent hangs.
+
+### Fixed
+
+- Cloudflare edge WAF compatibility: configure explicit `User-Agent: anamn-sync/<version>` on all HTTP sync calls, eliminating Cloudflare Error 1010 blocks.
+- Release automation: automated clean `main` checkout and `PRE_PUSH_ALLOW=1` bypass when pushing the Homebrew formula in `./scripts/release.sh cut`.
+
 ## [0.5.1] — 2026-09-13
 
 ### Fixed
