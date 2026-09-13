@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Apple FM probe parses the live `/health` shape (`models: [{name, available}]`, skipping unavailable entries) instead of misclassifying a healthy server as modeless and falling through to Ollama.
 - Chat-completions requests send explicit `"stream": false` (`fm serve` streams SSE when the key is omitted, breaking JSON parsing).
-
+- Release automation: prepare `main` before rewriting the Homebrew formula, preserve local commits, reject dirty checkouts, and stop on checkout or pull failures. Verify the pushed commit and formula tag before reporting a successful formula push.
 
 ## [0.5.2] — 2026-09-13
 
