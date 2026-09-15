@@ -307,9 +307,11 @@ cut | ship)
       echo "===> Committing and pushing Homebrew formula in $DOTS_DIR..."
       (
         cd "$DOTS_DIR"
-        # Ensure we are on clean main branch tracking origin
-        git checkout main 2>/dev/null || git checkout -b main origin/main
-        git pull --ff-only origin main 2>/dev/null || true
+        # Ensure we are on clean main branch tracking origin. -B resets an
+        # existing stale branch instead of fataling (plain -b dies with
+        # "a branch named 'main' already exists", killing cut post-publish).
+        git checkout -q main 2>/dev/null || git checkout -q -B main origin/main
+        git pull -q --ff-only origin main 2>/dev/null || true
         # Re-apply the formula rewrite in case checkout overwrote it
         "$ROOT/scripts/release.sh" formula --dots "$DOTS_DIR" --tag "$TAG" >/dev/null
         if git diff --quiet Formula/anamn.rb; then
