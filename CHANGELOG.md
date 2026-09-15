@@ -5,7 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] — 2026-09-15
+
+### Added
+
+- Apple Foundation Models judge rung for `maintain --with-llm`: zero-setup auto-discovery probes live `fm serve` first (`system` model, on-device, no keys), then Ollama. Verified live on macOS 27 (unpinned auto-pick verdict in ~1s). Explicit `--provider` (apple-fm, ollama, opencode-zen, openrouter, openai-compatible) always wins; cloud presets stay opt-in per run with an off-device warning.
+
+### Fixed
+
+- Apple FM probe parses the live `/health` shape (`models: [{name, available}]`, skipping unavailable entries) instead of misclassifying a healthy server as modeless and falling through to Ollama.
+- Chat-completions requests send explicit `"stream": false` (`fm serve` streams SSE when the key is omitted, breaking JSON parsing).
+
 
 ## [0.5.2] — 2026-09-13
 
