@@ -144,9 +144,11 @@ pub fn judge_pair(settings: &ExtractSettings, a: &str, b: &str) -> Result<Verdic
     parse_verdict(&content)
 }
 
-/// Probe Apple `fm serve`: health endpoint reports status and models.
-/// Returns Ready with the first listed model (or the override), Down
-/// when nothing answers, or UpButEmpty when healthy but modeless.
+/// Probe Apple `fm serve`: health endpoint reports status and models as
+/// `{"status": "fm serve is running", "models": [{"name": "system",
+/// "available": true}]}`. Returns Ready with the first available model (or
+/// the override), Down when nothing answers, or UpButEmpty when healthy
+/// but modeless/unavailable.
 fn probe_apple(model_override: Option<String>) -> Result<AppleProbe, Error> {
     let base = std::env::var("ANAMN_APPLE_FM_BASE_URL")
         .ok()
@@ -163,16 +165,28 @@ fn probe_apple(model_override: Option<String>) -> Result<AppleProbe, Error> {
         Some(v) => v,
         None => return Ok(AppleProbe::Down),
     };
-    let Some(model) = model_override.or_else(|| {
-        body.get("models")
-            .and_then(|m| m.as_array())
-            .and_then(|a| a.first())
-            .and_then(|m| m.as_str().map(str::to_string))
-            .or_else(|| {
-                body.get("model")
-                    .and_then(|m| m.as_str().map(str::to_string))
+    let discovered = body
+        .get("models")
+        .and_then(|m| m.as_array())
+        .and_then(|a| {
+            a.iter().find_map(|m| {
+                if let Some(s) = m.as_str() {
+                    Some(s.to_string())
+                } else {
+                    let available = m.get("available").and_then(|v| v.as_bool()).unwrap_or(true);
+                    if !available {
+                        return None;
+                    }
+                    m.get("name").and_then(|n| n.as_str()).map(str::to_string)
+                }
             })
-    }) else {
+        })
+        .or_else(|| {
+            body.get("model")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        });
+    let Some(model) = model_override.or(discovered) else {
         return Ok(AppleProbe::UpButEmpty);
     };
     Ok(AppleProbe::Ready(ExtractSettings {

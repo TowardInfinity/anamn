@@ -70,6 +70,65 @@ fn cleanup(db: &std::path::Path) {
     }
 }
 
+/// Read headers + Content-Length body from one connection.
+/// Returns (request path, header end offset, raw request bytes).
+fn read_request(s: &mut std::net::TcpStream) -> Option<(String, usize, Vec<u8>)> {
+    let mut req = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    while let Ok(n) = s.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        req.extend_from_slice(&buf[..n]);
+        if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = Some(pos + 4);
+            break;
+        }
+        if req.len() > 16384 {
+            break;
+        }
+    }
+    let header_end = header_end?;
+    // Drain the POST body before responding: closing with an
+    // unread body risks RST (client sees reset/truncated JSON),
+    // flaky under parallel load.
+    let content_len: usize = String::from_utf8_lossy(&req[..header_end])
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .find_map(|(k, v)| {
+            k.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse().unwrap_or(0))
+        })
+        .unwrap_or(0);
+    while req.len() < header_end + content_len {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => req.extend_from_slice(&buf[..n]),
+            Err(_) => break,
+        }
+    }
+    let path = String::from_utf8_lossy(&req)
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("/")
+        .to_string();
+    Some((path, header_end, req))
+}
+
+fn reply(s: &mut std::net::TcpStream, code: &str, body: &str) {
+    let _ = write!(
+        s,
+        "HTTP/1.1 {code}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = s.flush();
+    let _ = s.shutdown(std::net::Shutdown::Write);
+}
+
 /// Serve fixed routes (path → body) on loopback; returns base URL.
 /// Unknown paths 404. Enough connections for probe + verdicts.
 fn serve(routes: HashMap<String, String>) -> String {
@@ -81,35 +140,14 @@ fn serve(routes: HashMap<String, String>) -> String {
                 Ok(s) => s,
                 Err(_) => continue,
             };
-            let mut req = Vec::new();
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = s.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                req.extend_from_slice(&buf[..n]);
-                if req.windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let text = String::from_utf8_lossy(&req);
-            let path = text
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/")
-                .to_string();
+            let Some((path, _, _)) = read_request(&mut s) else {
+                continue;
+            };
             let (code, body) = match routes.get(&path) {
                 Some(b) => ("200 OK".to_string(), b.clone()),
                 None => ("404 Not Found".to_string(), String::new()),
             };
-            let _ = write!(
-                s,
-                "HTTP/1.1 {code}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = s.flush();
-            let _ = s.shutdown(std::net::Shutdown::Write);
+            reply(&mut s, &code, &body);
         }
     });
     format!("http://{addr}")
@@ -121,7 +159,6 @@ fn chat_body(verdict_json: &str) -> String {
     })
     .to_string()
 }
-
 fn seed_dup_pair(db: &std::path::Path) {
     for _ in 0..2 {
         let r = run(
@@ -181,16 +218,20 @@ fn apple_discovery_confirms_duplicate() {
     let mut routes = HashMap::new();
     routes.insert(
         "/health".to_string(),
-        r#"{"status": "ok", "models": ["test-fm"]}"#.to_string(),
+        r#"{"status": "fm serve is running", "models": [{"name": "system", "available": true}]}"#
+            .to_string(),
     );
     routes.insert("/v1/chat/completions".to_string(), chat_body(verdict));
     let base = serve(routes);
     let r = run(
         &db,
         &["maintain", "--with-llm", "--json"],
-        &[("ANAMN_APPLE_FM_BASE_URL", &format!("{base}/v1"))],
+        &[
+            ("ANAMN_APPLE_FM_BASE_URL", &format!("{base}/v1")),
+            ("ANAMN_OLLAMA_BASE_URL", "http://127.0.0.1:1"),
+        ],
     );
-    assert_eq!(r.code, 0, "judge: {}", r.stderr);
+    assert_eq!(r.code, 0, "judge stdout: {} stderr: {}", r.stdout, r.stderr);
     let d = data(&r.stdout);
     assert_eq!(d["dry_run"], true);
     let verdicts = d["verdicts"].as_array().expect("verdicts").clone();

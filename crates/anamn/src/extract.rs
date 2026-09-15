@@ -44,6 +44,7 @@ pub(crate) fn complete(
             let url = format!("{}/chat/completions", settings.base_url);
             let mut body = serde_json::json!({
                 "model": settings.model,
+                "stream": false,
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
