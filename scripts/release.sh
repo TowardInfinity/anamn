@@ -283,21 +283,21 @@ cut | ship)
     fi
   done
 
-  echo "===> 4/8 Generating canonical checksums..."
+  echo "===> 4/8 Rewriting installer and README default tag..."
+  "$0" installer "$TAG"
+
+  echo "===> 5/8 Generating canonical checksums..."
   "$0" sums "$TAG" >"$ROOT/anamn-sha256sums.txt"
 
-  echo "===> 5/8 Signing checksums with release key..."
+  echo "===> 6/8 Signing checksums with release key..."
   "$ROOT/scripts/sign-release.sh" --yes "$ROOT/anamn-sha256sums.txt"
 
-  echo "===> 6/8 Uploading manifest, signature, and installer..."
+  echo "===> 7/8 Uploading manifest, signature, and installer..."
   "$0" upload "$TAG" "$ROOT/anamn-sha256sums.txt" "$ROOT/anamn-sha256sums.txt.sig" "$ROOT/install.sh"
   rm -f "$ROOT/anamn-sha256sums.txt" "$ROOT/anamn-sha256sums.txt.sig"
 
-  echo "===> 7/8 Publishing release $TAG..."
+  echo "===> 8/8 Publishing release $TAG..."
   "$0" publish "$TAG"
-
-  echo "===> 8/8 Updating installer and README default tag..."
-  "$0" installer "$TAG"
 
   DOTS_DIR="${ROOT}/../dots-releases"
   if [ -d "$DOTS_DIR/Formula" ]; then
