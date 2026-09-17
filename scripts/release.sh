@@ -302,28 +302,46 @@ cut | ship)
   DOTS_DIR="${ROOT}/../dots-releases"
   if [ -d "$DOTS_DIR/Formula" ]; then
     echo "===> Updating Homebrew formula in $DOTS_DIR..."
-    "$0" formula --dots "$DOTS_DIR" --tag "$TAG"
     if [ -d "$DOTS_DIR/.git" ]; then
       echo "===> Committing and pushing Homebrew formula in $DOTS_DIR..."
       (
         cd "$DOTS_DIR"
-        # Ensure we are on clean main branch tracking origin. -B resets an
-        # existing stale branch instead of fataling (plain -b dies with
-        # "a branch named 'main' already exists", killing cut post-publish).
-        git checkout -q main 2>/dev/null || git checkout -q -B main origin/main
-        git pull -q --ff-only origin main 2>/dev/null || true
-        # Re-apply the formula rewrite in case checkout overwrote it
+        # Check before rewriting the formula so checkout cannot hide user edits.
+        STATUS="$(git status --porcelain --untracked-files=all)"
+        [ -z "$STATUS" ] || {
+          echo "release.sh cut: $DOTS_DIR has uncommitted changes; commit or stash them first" >&2
+          exit 1
+        }
+        git fetch origin main
+        git checkout main || git checkout -b main origin/main
+        [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] || {
+          echo "release.sh cut: not on main after checkout" >&2
+          exit 1
+        }
+        git pull --ff-only origin main
+        # Rewrite the formula only after the branch is clean and current.
         "$ROOT/scripts/release.sh" formula --dots "$DOTS_DIR" --tag "$TAG" >/dev/null
         if git diff --quiet Formula/anamn.rb; then
-          echo "Formula/anamn.rb unchanged."
+          echo "Formula/anamn.rb already at $TAG; nothing to push."
         else
           git add Formula/anamn.rb
           git commit -m "chore(formula): bump anamn to $TAG"
           # Allow push past local branch protection hook if configured (PRE_PUSH_ALLOW=1)
-          PRE_PUSH_ALLOW=1 git push origin main
+          PRE_PUSH_ALLOW=1 git push origin HEAD:main
+          git fetch origin main
+          [ "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)" ] || {
+            echo "release.sh cut: origin/main does not match pushed commit" >&2
+            exit 1
+          }
+          git show origin/main:Formula/anamn.rb | grep -Fq -- "$TAG" || {
+            echo "release.sh cut: origin/main formula missing $TAG after push" >&2
+            exit 1
+          }
           echo "===> Pushed updated formula to TowardInfinity/dots-releases main!"
         fi
       )
+    else
+      "$0" formula --dots "$DOTS_DIR" --tag "$TAG"
     fi
   else
     echo "release.sh cut: WARNING: no dots-releases checkout at $DOTS_DIR -- Homebrew formula NOT updated (brew will keep serving the old version)" >&2
