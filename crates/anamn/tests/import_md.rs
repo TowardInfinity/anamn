@@ -233,3 +233,54 @@ fn import_md_without_vault_flag_preserves_legacy_path_behavior() {
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn import_md_scrub_redacts_and_blocks() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("anamn-scrub-vault-{}-{}", std::process::id(), n));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("secret.md"),
+        format!("api key sk-{} here\n", "a".repeat(20)),
+    )
+    .unwrap();
+    std::fs::write(dir.join("clean.md"), "just a normal note\n").unwrap();
+    let dir_s = dir.to_string_lossy().to_string();
+
+    // redact (default): both import; the raw secret is gone from the row.
+    let db = tmp_db();
+    let (code, out) = run(&db, &["import-md", "--json", "--scrub=redact", &dir_s]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["imported"].as_array().unwrap().len(), 2);
+    assert_eq!(env["data"]["scrubbed"], serde_json::json!(["openai"]));
+    let (code, out) = run(&db, &["search", "--json", "api"]);
+    assert_eq!(code, 0, "{out}");
+    let hits = envelope(&out)["data"].as_array().unwrap().clone();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let body = hits[0]["body"].as_str().unwrap();
+    assert!(body.contains("[redacted:openai]"), "{body}");
+    assert!(!body.contains("sk-"), "{body}");
+
+    // block: the offending file is skipped, the clean one still imports.
+    let db2 = tmp_db();
+    let (code, out) = run(&db2, &["import-md", "--json", "--scrub=block", &dir_s]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["imported"].as_array().unwrap().len(), 1);
+    let reasons: Vec<String> = env["data"]["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["reason"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("scrub:blocked")),
+        "{reasons:?}"
+    );
+    assert!(!out.contains("sk-"), "must not echo secret: {out}");
+
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(&db2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
