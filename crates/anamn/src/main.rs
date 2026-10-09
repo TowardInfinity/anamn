@@ -56,6 +56,15 @@ enum Cmd {
         /// `ANAMN_SESSION`. Recorded alongside harness, same caveat.
         #[arg(long)]
         session: Option<String>,
+        /// Validity window start: unix seconds, or a duration from now
+        /// like `7d`/`12h`. Optional.
+        #[arg(long)]
+        valid_from: Option<String>,
+        /// Validity window end (expiry): unix seconds, or a duration from
+        /// now like `30d`. Once it passes, `review`/`maintain` list the
+        /// memory as expired validity. Optional.
+        #[arg(long)]
+        valid_until: Option<String>,
     },
     /// Import markdown files as memories (symlinks never followed).
     ImportMd {
@@ -620,6 +629,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             id,
             harness,
             session,
+            valid_from,
+            valid_until,
         } => {
             // ADR-0003: no explicit facet means `project`.
             let facets = if facets.is_empty() {
@@ -627,6 +638,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
             } else {
                 facets
             };
+            let valid_from = valid_from
+                .as_deref()
+                .map(parse_when)
+                .transpose()
+                .map_err(Failure::new)?;
+            let valid_to = valid_until
+                .as_deref()
+                .map(parse_when)
+                .transpose()
+                .map_err(Failure::new)?;
+            if matches!((valid_from, valid_to), (Some(from), Some(to)) if from > to) {
+                return Err(Failure::new(Error::Invalid(
+                    "valid-from is after valid-until".to_string(),
+                )));
+            }
             match store
                 .remember(NewMemory {
                     id,
@@ -634,7 +660,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     facets,
                     tags,
                     provenance: compose_provenance(harness.as_deref(), session.as_deref()),
-                    ..Default::default()
+                    valid_from,
+                    valid_to,
                 })
                 .map_err(Failure::new)?
             {
@@ -2405,6 +2432,38 @@ fn setup_text(claude: bool, codex: bool, opencode: bool, omp: bool, pi: bool, ag
     }
     out.push(HOOK.to_string());
     out.join("\n\n")
+}
+
+/// Parse a validity bound: absolute unix seconds, or a duration from now
+/// (`30s`/`5m`/`12h`/`7d`/`2w`). Local only — nothing here needs a
+/// network or a provider.
+fn parse_when(s: &str) -> Result<i64, Error> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err(Error::Invalid("empty time value".to_string()));
+    }
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return s
+            .parse::<i64>()
+            .map_err(|_| Error::Invalid(format!("bad unix timestamp: {s}")));
+    }
+    let (num, unit) = s.split_at(s.len() - 1);
+    let n: i64 = num
+        .parse()
+        .map_err(|_| Error::Invalid(format!("bad time `{s}` (want <n>s|m|h|d|w)")))?;
+    let scale: i64 = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        "w" => 604_800,
+        _ => {
+            return Err(Error::Invalid(format!(
+                "unknown time unit in `{s}` (want s|m|h|d|w)"
+            )))
+        }
+    };
+    Ok(store::now_secs().saturating_add(n.max(0).saturating_mul(scale)))
 }
 
 fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {
