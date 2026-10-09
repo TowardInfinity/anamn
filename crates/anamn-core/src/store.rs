@@ -318,6 +318,24 @@ pub struct Store {
     conn: Connection,
 }
 
+/// One page of ranked search results plus the full match count, so a
+/// caller can tell "50 matches" from "50 of 72" (issue #65). `hits` is
+/// the `offset..offset+limit` slice, trust-partitioned like live search.
+#[derive(Debug, Clone)]
+pub struct SearchPage {
+    /// The page's hits (already trust-partitioned / harness-preferred).
+    pub hits: Vec<(Memory, f64)>,
+    /// Total matches before `limit`/`offset` were applied.
+    pub total: usize,
+}
+
+impl SearchPage {
+    /// True when rows exist beyond `offset + hits.len()`.
+    pub fn truncated(&self, offset: usize) -> bool {
+        offset + self.hits.len() < self.total
+    }
+}
+
 impl Store {
     /// Open (creating if needed) the encrypted store at `path` with `key`.
     ///
@@ -541,13 +559,35 @@ impl Store {
         query: &str,
         prefer_harness: Option<&str>,
     ) -> Result<Vec<(Memory, f64)>, Error> {
+        Ok(self
+            .search_ranked_preferring_page(query, prefer_harness, 50, 0)?
+            .hits)
+    }
+
+    /// Like [`Store::search_ranked_preferring`], but paginated and
+    /// returning the full match count. A `*`/empty query returns the
+    /// whole live set unchanged and reports `total == hits.len()`.
+    pub fn search_ranked_preferring_page(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<SearchPage, Error> {
         let trimmed = query.trim();
         if trimmed.is_empty() || trimmed == "*" {
             let live = self.list_live()?;
+            let total = live.len();
             let hits: Vec<(Memory, f64)> = live.into_iter().map(|m| (m, 0.0)).collect();
             let hits = self.partition_by_trust(hits)?;
-            return self.apply_harness_prefer(hits, prefer_harness);
+            let hits = self.apply_harness_prefer(hits, prefer_harness)?;
+            return Ok(SearchPage { hits, total });
         }
+        const COUNT_SQL: &str = "SELECT COUNT(*)
+             FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
+             WHERE memories_fts MATCH ?1
+               AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0";
         const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
                     m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
                     bm25(memories_fts)
@@ -556,24 +596,37 @@ impl Store {
                AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
                AND m.tombstone = 0
              ORDER BY bm25(memories_fts)
-             LIMIT 50";
-        let run = |q: &str| -> Result<Vec<(Memory, f64)>, Error> {
+             LIMIT ?2 OFFSET ?3";
+        let run = |q: &str| -> Result<SearchPage, Error> {
+            let total: i64 = self.conn.query_row(COUNT_SQL, [q], |row| row.get(0))?;
             let mut stmt = self.conn.prepare_cached(SQL)?;
-            let rows = stmt.query_map([q], |row| {
-                Ok((memory_from_row(row)?, row.get::<_, f64>(12)?))
-            })?;
-            rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+            let rows = stmt
+                .query_map(rusqlite::params![q, limit as i64, offset as i64], |row| {
+                    Ok((memory_from_row(row)?, row.get::<_, f64>(12)?))
+                })?;
+            let hits = rows.collect::<SqliteResult<Vec<_>>>()?;
+            Ok(SearchPage {
+                hits,
+                total: total.max(0) as usize,
+            })
         };
-        let hits = match run(query) {
-            Ok(hits) => hits,
+        let page = match run(query) {
+            Ok(page) => page,
             Err(Error::Sqlite(_)) => {
                 let quoted = format!("\"{}\"", query.replace('"', "\"\""));
-                run(&quoted).unwrap_or_default()
+                run(&quoted).unwrap_or(SearchPage {
+                    hits: Vec::new(),
+                    total: 0,
+                })
             }
             Err(e) => return Err(e),
         };
-        let hits = self.partition_by_trust(hits)?;
-        self.apply_harness_prefer(hits, prefer_harness)
+        let hits = self.partition_by_trust(page.hits)?;
+        let hits = self.apply_harness_prefer(hits, prefer_harness)?;
+        Ok(SearchPage {
+            hits,
+            total: page.total,
+        })
     }
 
     /// Full-text search over the live set as of `as_of` (unix seconds).
@@ -596,13 +649,31 @@ impl Store {
         as_of: i64,
         prefer_harness: Option<&str>,
     ) -> Result<Vec<(Memory, f64)>, Error> {
+        Ok(self
+            .search_ranked_as_of_page(query, as_of, prefer_harness, 50, 0)?
+            .hits)
+    }
+
+    /// Like [`Store::search_ranked_as_of`], but paginated and returning
+    /// the full match count before `limit`/`offset` (issue #65).
+    pub fn search_ranked_as_of_page(
+        &self,
+        query: &str,
+        as_of: i64,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<SearchPage, Error> {
         let terms: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
             .map(|t| t.to_lowercase())
             .filter(|t| t.chars().count() >= 3)
             .collect();
         if terms.is_empty() {
-            return Ok(Vec::new());
+            return Ok(SearchPage {
+                hits: Vec::new(),
+                total: 0,
+            });
         }
         let live = self.list_live_as_of(as_of)?;
         let mut hits: Vec<(Memory, f64)> = live
@@ -620,9 +691,11 @@ impl Store {
             .collect();
         // Most overlap first; id order breaks ties deterministically.
         hits.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.id.cmp(&b.0.id)));
-        hits.truncate(50);
+        let total = hits.len();
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
         let hits = self.partition_by_trust(hits)?;
-        self.apply_harness_prefer(hits, prefer_harness)
+        let hits = self.apply_harness_prefer(hits, prefer_harness)?;
+        Ok(SearchPage { hits, total })
     }
 
     /// Live set as of `as_of`: newest version per id whose row existed

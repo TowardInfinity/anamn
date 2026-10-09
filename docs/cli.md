@@ -17,7 +17,7 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--json]
 anamn resolve <conflict> --prefer <id> [--json]
@@ -109,6 +109,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   `--as-of TS` searches the live set as of then (token-overlap ranking,
   not BM25 — FTS indexes live rows only). `--prefer-harness H` (else
   `ANAMN_HARNESS`) sorts the caller's agent rows first within each tier.
+  `--limit N` (default 50) and `--offset N` page the ranked set, so a
+  plain `search <q>` returns at most 50 rows. `--json` adds top-level
+  `total` (the full match count) and `truncated`, so a caller can tell
+  "50 matches" from "50 of 72" and fetch the rest with `--offset`.
+  `search "*"` returns the whole live set and ignores `--limit`.
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to stdout or
@@ -232,6 +237,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 ## JSON envelope (v1)
 
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
+`search --json` additionally carries top-level `total` and `truncated`
+(see `search` above); every other command's envelope is exactly these keys.
 Exit codes: 0 ok, 2 usage, 1 failure. Error codes: `missing-key`,
 `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`,
 `abstain`, `unsupported` (`sync on` on Windows), `extract-error`,

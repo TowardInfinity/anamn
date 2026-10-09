@@ -92,6 +92,13 @@ enum Cmd {
         /// Defaults to `ANAMN_HARNESS` when set.
         #[arg(long)]
         prefer_harness: Option<String>,
+        /// Maximum rows to return (default 50). `*` returns the whole
+        /// live set and ignores this. `--json` reports `total`/`truncated`.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Skip this many ranked rows before returning (paging).
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
     },
     /// All versions of a memory, oldest first, plus open conflicts.
     History {
@@ -709,24 +716,38 @@ fn run(cli: Cli) -> Result<(), Failure> {
             query,
             as_of,
             prefer_harness,
+            limit,
+            offset,
         } => {
             let prefer = caller_harness(prefer_harness);
-            let hits = match as_of {
-                Some(ts) => store.search_as_of(&query, ts).map_err(Failure::new)?,
-                None => store
-                    .search_ranked_preferring(&query, prefer.as_deref())
-                    .map(|hits| hits.into_iter().map(|(m, _)| m).collect::<Vec<_>>())
-                    .map_err(Failure::new)?,
-            };
-            emit(json, &hits, |h| {
-                if h.is_empty() {
-                    return "no matches".to_string();
+            let page = match as_of {
+                Some(ts) => {
+                    store.search_ranked_as_of_page(&query, ts, prefer.as_deref(), limit, offset)
                 }
-                h.iter()
-                    .map(|m| format!("{} (v{}): {}", m.id, m.version, m.body))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            });
+                None => {
+                    store.search_ranked_preferring_page(&query, prefer.as_deref(), limit, offset)
+                }
+            }
+            .map_err(Failure::new)?;
+            let total = page.total;
+            let truncated = page.truncated(offset);
+            let hits: Vec<store::Memory> = page.hits.into_iter().map(|(m, _)| m).collect();
+            if json {
+                print_search_json(&hits, total, truncated);
+            } else if hits.is_empty() {
+                println!("no matches");
+            } else {
+                for m in &hits {
+                    println!("{} (v{}): {}", m.id, m.version, m.body);
+                }
+                if truncated {
+                    println!(
+                        "(showing {} of {}; page with --offset/--limit)",
+                        hits.len(),
+                        total
+                    );
+                }
+            }
         }
         Cmd::History { id, as_of } => {
             let versions = match as_of {
@@ -2391,6 +2412,26 @@ fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> Str
         print_json(true, data);
     } else {
         println!("{}", human(data));
+    }
+}
+
+/// `search --json`: the standard envelope plus `total`/`truncated`, so a
+/// caller can distinguish "50 matches" from "50 of 72" and page with
+/// `--offset`/`--limit` (issue #65). `data` stays the memory array.
+fn print_search_json(hits: &[store::Memory], total: usize, truncated: bool) {
+    let envelope = serde_json::json!({
+        "ok": true,
+        "schema": store::SCHEMA_VERSION,
+        "data": hits,
+        "total": total,
+        "truncated": truncated,
+    });
+    match serde_json::to_string(&envelope) {
+        Ok(s) => println!("{s}"),
+        Err(_) => println!(
+            "{{\"ok\":false,\"schema\":{},\"error\":{{\"code\":\"internal\",\"message\":\"internal: failed to serialize response\"}}}}",
+            store::SCHEMA_VERSION
+        ),
     }
 }
 
