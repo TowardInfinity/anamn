@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Extract default Zen model stays the bare `muse-spark-1.3-contributor-free` (official Zen `/responses` model ID per `opencode.ai/docs/zen`); the `opencode/` prefix from `opencode models`/TUI config is not sent to Zen, which rejects it as unsupported. `docs/cli.md` now calls this out so a pasted prefixed slug is not misread as "model lost".
+- `link` help no longer claims edges are "Local-only, never synced": `link`/`unlink` queue sync events and converge across devices (see `docs/sync-selfhost.md`).
+- `sync on` help and the `sync` group line now mention both mailbox kinds (`file:///...` dir and `https://...` Worker); invite/accept/enroll/devices/revoke are HTTPS-only.
+
 ## [0.6.0] — 2026-09-15
 
 ### Added

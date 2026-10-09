@@ -55,9 +55,22 @@ pub trait SecretStore {
 /// The real OS keystore (Keychain / Secret Service / Credential Manager).
 pub struct OsStore;
 
+/// Test isolation gate: when `ANAMN_TEST_KEYSTORE=off`, [`OsStore`]
+/// performs no keyring traffic at all (`get_key` reports absent,
+/// `set_key` refuses loudly). Hermetic CLI tests set this so a real
+/// login-keychain entry can never leak into assertions. Production
+/// default (flag absent or any other value) is byte-identical behavior.
+#[cfg(feature = "os-keystore")]
+fn test_keystore_off() -> bool {
+    matches!(std::env::var("ANAMN_TEST_KEYSTORE").as_deref(), Ok("off"))
+}
+
 #[cfg(feature = "os-keystore")]
 impl SecretStore for OsStore {
     fn get_key(&self) -> Result<Option<String>, StoreFault> {
+        if test_keystore_off() {
+            return Ok(None);
+        }
         let entry = keyring::Entry::new(SERVICE, ACCOUNT).map_err(map_fault)?;
         match entry.get_password() {
             Ok(pw) => Ok(Some(pw)),
@@ -67,6 +80,11 @@ impl SecretStore for OsStore {
     }
 
     fn set_key(&self, secret: &str) -> Result<(), StoreFault> {
+        if test_keystore_off() {
+            return Err(StoreFault::Denied(
+                "ANAMN_TEST_KEYSTORE=off: OS keystore disabled for tests".to_string(),
+            ));
+        }
         let entry = keyring::Entry::new(SERVICE, ACCOUNT).map_err(map_fault)?;
         entry.set_password(secret).map_err(map_fault)
     }

@@ -123,7 +123,8 @@ enum Cmd {
     },
     /// Record a typed edge between two memories (both must exist).
     /// Relations: follows (temporal chain), relates, duplicates
-    /// (feeds maintain proposals). Local-only, never synced.
+    /// (feeds maintain proposals). Edges queue sync events and
+    /// converge across devices.
     Link {
         from: String,
         to: String,
@@ -132,7 +133,8 @@ enum Cmd {
         as_: String,
     },
     /// Remove edges between two memories (both directions). With
-    /// `--as`, only that relation. Idempotent.
+    /// `--as`, only that relation. Idempotent. Queues sync events
+    /// like `link`, so removals converge across devices.
     Unlink {
         from: String,
         to: String,
@@ -298,7 +300,8 @@ enum Cmd {
         #[arg(long)]
         dir: Option<std::path::PathBuf>,
     },
-    /// Filesystem sync: share origin-device events via a local mailbox dir.
+    /// Sync via a mailbox: a local dir (`file:///...`) or a Worker
+    /// (`https://...`); invite/enroll/devices/revoke are HTTPS-only.
     Sync {
         #[command(subcommand)]
         action: SyncAction,
@@ -352,15 +355,15 @@ enum NotesAction {
     },
 }
 
-/// Filesystem sync actions (`anamn sync ...`).
+/// Sync actions (`anamn sync ...`): `file://` dir or `https://` Worker mailbox.
 #[derive(Subcommand, Debug)]
 enum SyncAction {
     /// Show sync state: device id, mailbox URL, pending outbox events.
     Status,
-    /// Enable sync with a local mailbox dir URL like
-    /// `file:///path/to/mailbox`. Refused on Windows (`unsupported`).
+    /// Enable sync with a mailbox URL: `file:///path/to/mailbox`
+    /// or a Worker `https://...`. Refused on Windows (`unsupported`).
     On {
-        /// Mailbox URL, e.g. `file:///path/to/mailbox`.
+        /// Mailbox URL: `file:///path/to/mailbox` or `https://...` Worker.
         url: String,
     },
     /// Disable sync (keeps the stored URL for `status`).

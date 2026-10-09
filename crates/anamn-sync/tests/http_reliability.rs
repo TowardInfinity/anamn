@@ -33,13 +33,46 @@ fn remember(store: &mut Store, body: &str) {
     }
 }
 
+/// Read a full HTTP request (request line + headers + `Content-Length`
+/// body) before answering. Replying while the client is still writing
+/// its body can RST the connection, which surfaces client-side as a
+/// spurious `Invalid argument (os error 22)` when the JSON body is read.
+fn read_request(s: &mut std::net::TcpStream) -> String {
+    let mut req = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = s.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        req.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&req);
+        let done = match text.find("\r\n\r\n") {
+            Some(h) => {
+                let len: usize = text
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("Content-Length:")
+                            .or_else(|| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                    })
+                    .unwrap_or(0);
+                req.len() >= h + 4 + len
+            }
+            None => false,
+        };
+        if done || req.len() > 1_048_576 {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&req).into_owned()
+}
+
 fn serve(status: u16, body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     thread::spawn(move || {
         if let Ok((mut s, _)) = listener.accept() {
-            let mut buf = [0u8; 2048];
-            let _ = s.read(&mut buf);
+            let _ = read_request(&mut s);
             let resp = format!(
                 "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -59,37 +92,8 @@ fn serve_poison_pull(pull_body: String) -> String {
     let addr = listener.local_addr().expect("addr");
     thread::spawn(move || {
         for incoming in listener.incoming().take(8) {
-            let Ok(s) = incoming else { continue };
-            let mut s = s;
-            // Read the full request (headers + Content-Length body) so
-            // large push bodies don't RST before we answer.
-            let mut req = Vec::new();
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = s.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                req.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&req);
-                let done = match text.find("\r\n\r\n") {
-                    Some(h) => {
-                        let len: usize = text
-                            .lines()
-                            .find_map(|l| {
-                                l.strip_prefix("Content-Length:")
-                                    .or_else(|| l.strip_prefix("content-length:"))
-                                    .and_then(|v| v.trim().parse().ok())
-                            })
-                            .unwrap_or(0);
-                        req.len() >= h + 4 + len
-                    }
-                    None => false,
-                };
-                if done || req.len() > 1_048_576 {
-                    break;
-                }
-            }
-            let req = String::from_utf8_lossy(&req).into_owned();
+            let Ok(mut s) = incoming else { continue };
+            let req = read_request(&mut s);
             let body = if req.starts_with("POST") {
                 r#"{"ok":true}"#.to_string()
             } else {
@@ -234,9 +238,7 @@ fn serve_devices(mode: &'static str) -> String {
     thread::spawn(move || {
         for incoming in listener.incoming().take(16) {
             let Ok(mut s) = incoming else { continue };
-            let mut buf = [0u8; 2048];
-            let _ = s.read(&mut buf);
-            let req = String::from_utf8_lossy(&buf).into_owned();
+            let req = read_request(&mut s);
             let line = req.lines().next().unwrap_or("");
             let (status, body) = if line.starts_with("GET /v1/devices") {
                 match mode {

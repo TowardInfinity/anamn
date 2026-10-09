@@ -108,13 +108,25 @@ fn doctor_vault_reports_findings_and_leaves_default_output_untouched() {
         );
     }
 
+    // Case probe (extensionless, so the `.md`-only vault scan ignores it):
+    // on case-insensitive filesystems (default macOS APFS) `dup.md` and
+    // `DUP.md` below are one file and no collision is observable.
+    // Probe BEFORE the doctor run and clean up immediately.
+    let probe_a = vault.join("caseprobe_a");
+    let probe_b = vault.join("CASEPROBE_A");
+    std::fs::write(&probe_a, "a").unwrap();
+    std::fs::write(&probe_b, "b").unwrap();
+    let case_sensitive = std::fs::read_to_string(&probe_a).unwrap_or_default() == "a";
+    let _ = std::fs::remove_file(&probe_a);
+    let _ = std::fs::remove_file(&probe_b);
+
     let env = run(
         &db,
         &["doctor", "--json", "--vault", vault.to_str().unwrap()],
     );
     assert_eq!(env["ok"], true);
     let v = &env["data"]["vault"];
-    assert_eq!(v["files_scanned"], 9);
+    assert_eq!(v["files_scanned"], if case_sensitive { 9 } else { 8 });
     assert!(
         v["dangling_pointers"]
             .as_array()
@@ -136,10 +148,15 @@ fn doctor_vault_reports_findings_and_leaves_default_output_untouched() {
         "notes/fresh.md",
         "notes/winlink.md",
         "notes/dup.md",
+        // The `DUP.md` twin only exists as a separate file on
+        // case-sensitive filesystems (see case probe above).
         "notes/DUP.md",
         "notes/crlf.md",
         "notes/big.md",
     ] {
+        if name == "notes/DUP.md" && !case_sensitive {
+            continue;
+        }
         assert!(
             v["missing_anamn_ids"]
                 .as_array()
@@ -173,7 +190,13 @@ fn doctor_vault_reports_findings_and_leaves_default_output_untouched() {
             .any(|s| s.as_str().unwrap() == "notes/crlf.md"),
         "{v}"
     );
-    assert_eq!(v["case_collisions"].as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(
+        v["case_collisions"].as_array().unwrap().len(),
+        // One pair pushes both names; on case-insensitive filesystems the
+        // twin collapses to a single file and no collision is observable.
+        if case_sensitive { 2 } else { 0 },
+        "{v}"
+    );
     assert!(
         v["backslash_links"]
             .as_array()
