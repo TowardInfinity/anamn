@@ -33,6 +33,23 @@ fn remember(store: &mut Store, body: &str) {
     }
 }
 
+/// `Content-Length` from an HTTP header block. Header names are
+/// case-insensitive (RFC 9110 §5.1), so `content-length:` and
+/// `CONTENT-LENGTH:` count too. Callers pass only the header block, so a
+/// body line that happens to look like a header cannot be miscounted.
+fn content_length(headers: &str) -> usize {
+    headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if !name.eq_ignore_ascii_case("content-length") {
+                return None;
+            }
+            value.trim().parse().ok()
+        })
+        .unwrap_or(0)
+}
+
 /// Read a full HTTP request (request line + headers + `Content-Length`
 /// body) before answering. Replying while the client is still writing
 /// its body can RST the connection, which surfaces client-side as a
@@ -47,17 +64,7 @@ fn read_request(s: &mut std::net::TcpStream) -> String {
         req.extend_from_slice(&buf[..n]);
         let text = String::from_utf8_lossy(&req);
         let done = match text.find("\r\n\r\n") {
-            Some(h) => {
-                let len: usize = text
-                    .lines()
-                    .find_map(|l| {
-                        l.strip_prefix("Content-Length:")
-                            .or_else(|| l.strip_prefix("content-length:"))
-                            .and_then(|v| v.trim().parse().ok())
-                    })
-                    .unwrap_or(0);
-                req.len() >= h + 4 + len
-            }
+            Some(h) => req.len() >= h + 4 + content_length(&text[..h]),
             None => false,
         };
         if done || req.len() > 1_048_576 {
@@ -65,6 +72,15 @@ fn read_request(s: &mut std::net::TcpStream) -> String {
         }
     }
     String::from_utf8_lossy(&req).into_owned()
+}
+
+#[test]
+fn content_length_header_is_case_insensitive() {
+    assert_eq!(content_length("POST / HTTP/1.1\r\nContent-Length: 12"), 12);
+    assert_eq!(content_length("POST / HTTP/1.1\r\ncontent-length: 7"), 7);
+    assert_eq!(content_length("POST / HTTP/1.1\r\nCONTENT-LENGTH: 7"), 7);
+    assert_eq!(content_length("POST / HTTP/1.1\r\nX-Other: 7"), 0);
+    assert_eq!(content_length("Content-Length: not-a-number"), 0);
 }
 
 fn serve(status: u16, body: &'static str) -> String {
