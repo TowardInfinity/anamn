@@ -558,3 +558,77 @@ fn search_json_reports_total_and_truncation_and_pages() {
 
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn remember_scrub_redacts_blocks_and_is_off_by_default() {
+    let db = tmp_db();
+    let secret = format!("ghp_{}", "a".repeat(24));
+
+    // No flag: stored verbatim, no scrubbed key.
+    let (code, out, _) = run(
+        &db,
+        &["remember", "--json", "--text", &format!("key {secret} end")],
+    );
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert!(env.get("scrubbed").is_none(), "no flag => no scrubbed key");
+    let id = env["data"]["id"].as_str().unwrap().to_string();
+    let (code, out, _) = run(&db, &["get", "--json", &id]);
+    assert_eq!(code, 0);
+    assert!(envelope(&out)["data"]["body"]
+        .as_str()
+        .unwrap()
+        .contains(secret.as_str()));
+
+    // --scrub (default redact): marker stored, raw secret gone, label reported.
+    let (code, out, _) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--scrub",
+            "--text",
+            &format!("key {secret} end"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["scrubbed"], serde_json::json!(["github"]));
+    let id2 = env["data"]["id"].as_str().unwrap().to_string();
+    let (code, out, _) = run(&db, &["get", "--json", &id2]);
+    assert_eq!(code, 0);
+    let body = envelope(&out)["data"]["body"].as_str().unwrap().to_string();
+    assert!(body.contains("[redacted:github]"), "{body}");
+    assert!(!body.contains(secret.as_str()), "{body}");
+
+    // --scrub=block: non-zero, nothing written, label not secret.
+    let (code, out, _) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--scrub=block",
+            "--text",
+            &format!("key {secret} x"),
+        ],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("github"), "{out}");
+    assert!(
+        !out.contains(secret.as_str()),
+        "must not echo the secret: {out}"
+    );
+
+    // The refused write and the bad mode both left the store untouched:
+    // exactly the verbatim row and the redacted row exist.
+    let (code, out, _) = run(&db, &["search", "--json", "*"]);
+    assert_eq!(code, 0, "{out}");
+    let rows = envelope(&out)["data"].as_array().expect("rows").len();
+    assert_eq!(rows, 2, "block must write nothing: {out}");
+
+    // Unknown mode is a clean usage error.
+    let (code, _, _) = run(&db, &["remember", "--json", "--scrub=bogus", "--text", "x"]);
+    assert_ne!(code, 0);
+
+    let _ = std::fs::remove_file(&db);
+}

@@ -9,6 +9,7 @@
 use anamn_core::keystore::SecretStore;
 use anamn_core::portable::{self, export_passphrase};
 use anamn_core::recommend::{self, CtxError};
+use anamn_core::scrub::ScrubMode;
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 use clap::{Parser, Subcommand};
 
@@ -65,6 +66,11 @@ enum Cmd {
         /// memory as expired validity. Optional.
         #[arg(long)]
         valid_until: Option<String>,
+        /// Opt-in secret scrub: rewrite known token shapes (`redact`,
+        /// the default) or refuse the write (`block`). Omit to store
+        /// the body as-is. Only the matched pattern labels are reported.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
+        scrub: Option<String>,
     },
     /// Import markdown files as memories (symlinks never followed).
     ImportMd {
@@ -83,6 +89,10 @@ enum Cmd {
         /// Print what would import; write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Opt-in secret scrub (`redact` default, or `block`). Blocked
+        /// files are skipped and reported; omit to store bodies as-is.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
+        scrub: Option<String>,
     },
     /// Fetch the current version of a memory.
     Get {
@@ -633,6 +643,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             session,
             valid_from,
             valid_until,
+            scrub,
         } => {
             // ADR-0003: no explicit facet means `project`.
             let facets = if facets.is_empty() {
@@ -655,10 +666,30 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     "valid-from is after valid-until".to_string(),
                 )));
             }
+            // Opt-in secret scrub (#63): rewrite or refuse before storing.
+            let (body, scrub_labels): (String, Option<Vec<&'static str>>) = match scrub.as_deref() {
+                None => (text, None),
+                Some(mode_str) => {
+                    let mode = ScrubMode::parse(mode_str).ok_or_else(|| {
+                        Failure::new(Error::Invalid(format!(
+                            "unknown --scrub value `{mode_str}` (want redact|block)"
+                        )))
+                    })?;
+                    let s = anamn_core::scrub::scrub(&text, mode);
+                    if mode == ScrubMode::Block && s.hits() > 0 {
+                        return Err(Failure::new(Error::Invalid(format!(
+                            "scrub: refusing to store {} secret(s): {}",
+                            s.hits(),
+                            s.labels.join(", ")
+                        ))));
+                    }
+                    (s.text, Some(s.labels))
+                }
+            };
             match store
                 .remember(NewMemory {
                     id,
-                    body: text,
+                    body,
                     facets,
                     tags,
                     provenance: compose_provenance(harness.as_deref(), session.as_deref()),
@@ -668,9 +699,25 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 .map_err(Failure::new)?
             {
                 WriteResult::Created(mem) => {
-                    emit(json, &mem, |m| {
-                        format!("remembered {} (v{})", m.id, m.version)
-                    });
+                    if json {
+                        let mut env = serde_json::json!({
+                            "ok": true,
+                            "schema": store::SCHEMA_VERSION,
+                            "data": mem,
+                        });
+                        if let Some(labels) = &scrub_labels {
+                            env["scrubbed"] = serde_json::json!(labels);
+                        }
+                        print_envelope(&env);
+                    } else {
+                        let mut msg = format!("remembered {} (v{})", mem.id, mem.version);
+                        if let Some(labels) = &scrub_labels {
+                            if !labels.is_empty() {
+                                msg.push_str(&format!(" (scrubbed: {})", labels.join(", ")));
+                            }
+                        }
+                        println!("{msg}");
+                    }
                 }
                 WriteResult::Conflict(c) => {
                     let msg = format!(
@@ -1165,6 +1212,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             tags,
             vault,
             dry_run,
+            scrub,
         } => {
             // Empty facets fall through to the per-memory project default below.
             let (files, mut skipped) = import_md::collect(&paths).map_err(Failure::new)?;
@@ -1173,6 +1221,18 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let mut imported: Vec<String> = Vec::new();
             let mut conflict_ids: Vec<String> = Vec::new();
             let mut bytes = 0u64;
+            let mut scrubbed: std::collections::BTreeSet<&'static str> =
+                std::collections::BTreeSet::new();
+            // Parse the mode once, before the loop: a bad `--scrub` value is a
+            // usage error even when there is no file to import.
+            let scrub_mode = match scrub.as_deref() {
+                None => None,
+                Some(mode_str) => Some(ScrubMode::parse(mode_str).ok_or_else(|| {
+                    Failure::new(Error::Invalid(format!(
+                        "unknown --scrub value `{mode_str}` (want redact|block)"
+                    )))
+                })?),
+            };
             for path in &files {
                 let cand = match import_md::read_candidate(path, &mut budget) {
                     Ok(c) => c,
@@ -1188,6 +1248,25 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
                 let body = String::from_utf8(cand.bytes)
                     .map_err(|e| Failure::new(Error::Invalid(format!("import-md: {e}"))))?;
+                // Opt-in secret scrub (#63): redact, or skip the file on
+                // `block`. Only labels are reported, never the secret.
+                let body = match scrub_mode {
+                    None => body,
+                    Some(mode) => {
+                        let s = anamn_core::scrub::scrub(&body, mode);
+                        if mode == ScrubMode::Block && s.hits() > 0 {
+                            skipped.push(import_md::Skipped {
+                                path: cand.display.clone(),
+                                reason: format!("scrub:blocked ({})", s.labels.join(", ")),
+                            });
+                            continue;
+                        }
+                        for label in s.labels {
+                            scrubbed.insert(label);
+                        }
+                        s.text
+                    }
+                };
                 let facets = if facets.is_empty() {
                     vec!["project".to_string()]
                 } else {
@@ -1244,6 +1323,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 "conflict_ids": conflict_ids,
                 "skipped": skipped,
                 "bytes": bytes,
+                "scrubbed": scrubbed.iter().copied().collect::<Vec<_>>(),
                 "dry_run": dry_run,
             });
             emit(json, &report, |r| {
@@ -2513,9 +2593,14 @@ fn print_json<T: serde::Serialize>(ok: bool, data: &T) {
     } else {
         serde_json::json!({"ok": false, "schema": store::SCHEMA_VERSION, "error": data})
     };
-    // This prints the failure envelope itself: never panic here. A
-    // serialization failure falls back to a hardcoded minimal envelope.
-    match serde_json::to_string(&envelope) {
+    print_envelope(&envelope);
+}
+
+/// Print an already-built envelope. This prints the failure envelope
+/// itself, so it never panics: a serialization failure falls back to a
+/// hardcoded minimal envelope rather than an empty line.
+fn print_envelope(envelope: &serde_json::Value) {
+    match serde_json::to_string(envelope) {
         Ok(s) => println!("{s}"),
         Err(_) => println!(
             "{{\"ok\":false,\"schema\":{},\"error\":{{\"code\":\"internal\",\"message\":\"internal: failed to serialize response\"}}}}",

@@ -13,7 +13,7 @@ anamn --json <command>   # versioned envelope instead of human output
 
 ## Commands (WP1)
 
-anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--json]
+anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--scrub[=MODE]] [--json]
 anamn link <from> <to> [--as follows|relates|duplicates] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
@@ -25,7 +25,7 @@ anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--json
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
-anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--json]
+anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
@@ -65,6 +65,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   `2w`). Once `valid-until` passes, `review` and `maintain` surface the
   memory under expired validity (offline; no reaper). The window is
   stored on the row and round-trips through sync/export.
+  `--scrub[=redact|block]` scans the body for known token shapes (OpenAI
+  `sk-`, Anthropic `sk-ant-`, GitHub `ghp_`/`gho_`, AWS `AKIA`, PEM
+  private-key blocks) before storing: `redact` (the default when the flag
+  is bare) rewrites each hit to `[redacted:<label>]`; `block` refuses the
+  write (exit 1) when any hit is found. The `--json` envelope reports the
+  matched labels only — never the secret. Omit the flag to store verbatim.
 - `promote <id>` lifts a memory out of quarantine (trust becomes user-tier,
   local only, idempotent); `--drop` removes it. Unknown ids are `not-found`.
 - `review` lists stale candidates (untouched past `--older-than`, default
@@ -142,7 +148,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   (hardlinks count as regular files, like standard tools); dotfiles,
   non-UTF-8, NUL-containing, empty, and >256 KiB files are skipped
   with reasons; exit is nonzero only if nothing imported. `--dry-run` writes
-  nothing.
+  nothing. `--scrub[=redact|block]` applies the same secret scan as
+  `remember`; under `block` an offending file is skipped with reason
+  `scrub:blocked (<labels>)` while the rest still import.
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
   and install method (`brew`, `cargo`, `script`, `unknown`).
