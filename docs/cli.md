@@ -27,6 +27,7 @@ anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
+anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
@@ -166,6 +167,13 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   on its source file and text, so an edited entry arrives as a new row; an OMH
   record uses `record_id` when it carries one). Symlinks are never followed,
   and a non-`MEMORY.md`/`USER.md` L1 input is refused.
+- `capture-turn` is the opt-in Hermes turn capture the `setup --hermes`
+  hook calls: `--user` plus an optional `--assistant`, and the turn's
+  `--agent-context`. `cron`, `subagent`, and `flush` turns are dropped and
+  counted (`--json` → `stored: false, skipped: true`); only `primary` turns
+  are stored, as quarantined `experience` rows (`import:capture`
+  provenance; `promote` to use). A body over 8000 chars is refused
+  (`oversize`). Nothing is captured unless the hook calls it.
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
   and install method (`brew`, `cargo`, `script`, `unknown`).

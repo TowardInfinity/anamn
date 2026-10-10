@@ -115,6 +115,26 @@ enum Cmd {
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
     },
+    /// Opt-in Hermes turn capture: drops cron/subagent/flush turns and stores
+    /// `primary` turns as quarantined experience rows (`promote` to use).
+    CaptureTurn {
+        /// User turn text.
+        #[arg(long)]
+        user: String,
+        /// Assistant turn text (optional).
+        #[arg(long)]
+        assistant: Option<String>,
+        /// Session id within the harness.
+        #[arg(long)]
+        session: Option<String>,
+        /// Hermes `agent_context`: `primary` (default), `cron`, `subagent`,
+        /// or `flush`. Anything but `primary` is dropped and counted.
+        #[arg(long, default_value = "primary")]
+        agent_context: String,
+        /// Opt-in secret scrub (`redact` default, or `block`).
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
+        scrub: Option<String>,
+    },
     /// Fetch the current version of a memory.
     Get {
         id: String,
@@ -1477,6 +1497,91 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 )
             });
         }
+        Cmd::CaptureTurn {
+            user,
+            assistant,
+            session,
+            agent_context,
+            scrub,
+        } => {
+            // #62: opt-in capture. Skip anything that is not a primary turn
+            // (never copy Hindsight's bug of retaining cron/subagent runs).
+            const CAPTURE_MAX_CHARS: usize = 8000;
+            let ctx = agent_context.trim().to_ascii_lowercase();
+            let body = match assistant.as_deref() {
+                Some(a) if !a.trim().is_empty() => format!("{user}\n\n{a}"),
+                _ => user.clone(),
+            };
+            let chars = body.chars().count();
+            if ctx != "primary" || chars > CAPTURE_MAX_CHARS {
+                let reason = if ctx != "primary" {
+                    format!("agent_context={ctx}")
+                } else {
+                    format!("oversize ({chars} > {CAPTURE_MAX_CHARS} chars)")
+                };
+                let report = serde_json::json!({
+                    "stored": false,
+                    "skipped": true,
+                    "reason": reason,
+                });
+                emit(json, &report, |r| {
+                    format!("capture: skipped ({})", r["reason"].as_str().unwrap_or(""))
+                });
+            } else {
+                let (body, scrub_labels): (String, Option<Vec<&'static str>>) =
+                    match scrub.as_deref() {
+                        None => (body, None),
+                        Some(m) => {
+                            let mode = ScrubMode::parse(m).ok_or_else(|| {
+                                Failure::new(Error::Invalid(format!(
+                                    "unknown --scrub value `{m}` (want redact|block)"
+                                )))
+                            })?;
+                            let s = anamn_core::scrub::scrub(&body, mode);
+                            if mode == ScrubMode::Block && s.hits() > 0 {
+                                return Err(Failure::new(Error::Invalid(format!(
+                                    "scrub: refusing to store {} secret(s): {}",
+                                    s.hits(),
+                                    s.labels.join(", ")
+                                ))));
+                            }
+                            (s.text, Some(s.labels))
+                        }
+                    };
+                let prov = match session.as_deref().filter(|s| !s.trim().is_empty()) {
+                    Some(s) => format!("import:capture:{s}"),
+                    None => "import:capture".to_string(),
+                };
+                match store
+                    .remember(NewMemory {
+                        id: None,
+                        body,
+                        facets: vec!["experience".to_string()],
+                        tags: vec!["capture".to_string()],
+                        provenance: Some(prov),
+                        valid_from: None,
+                        valid_to: None,
+                    })
+                    .map_err(Failure::new)?
+                {
+                    WriteResult::Created(mem) => {
+                        let report = serde_json::json!({
+                            "stored": true,
+                            "id": mem.id,
+                            "scrubbed": scrub_labels,
+                        });
+                        emit(json, &report, |r| {
+                            format!(
+                                "captured {} (quarantined; promote to use)",
+                                r["id"].as_str().unwrap_or("?")
+                            )
+                        });
+                    }
+                    // id is None, so a new row is always Created.
+                    WriteResult::Conflict(_) => {}
+                }
+            }
+        }
         Cmd::Init { .. } => {
             return Err(Failure {
                 code: "internal".to_string(),
@@ -2654,7 +2759,8 @@ fn setup_text(
         #   export ANAMN_HARNESS=hermes  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"   # abstain when the pack is empty\n\
         #   anamn remember --json --text \"…\" --facet project  # durable facts only, never chatter\n\
-        #   Never send cron, subagent, or flush turns (skip unless agent_context is primary).";
+        #   Never send cron, subagent, or flush turns (skip unless agent_context is primary).\n\
+        #   Capture is off by default; opt in with `anamn capture-turn` (never on Stop).";
     const HOOK: &str =
         "# capture hook (any shell, explicit only — do not auto-remember on Stop):\n\
         anamn remember --text \"...\" --facet global";
