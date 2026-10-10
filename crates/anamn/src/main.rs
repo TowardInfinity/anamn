@@ -93,10 +93,12 @@ enum Cmd {
         #[arg(long)]
         prefer_harness: Option<String>,
         /// Maximum rows to return (default 50). `*` returns the whole
-        /// live set and ignores this. `--json` reports `total`/`truncated`.
+        /// live set and ignores `--limit`/`--offset`. `--json` reports
+        /// `total`/`truncated`.
         #[arg(long, default_value_t = 50)]
         limit: usize,
         /// Skip this many ranked rows before returning (paging).
+        /// Ignored by `*`, which returns the whole live set.
         #[arg(long, default_value_t = 0)]
         offset: usize,
     },
@@ -736,6 +738,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 print_search_json(&hits, total, truncated);
             } else if hits.is_empty() {
                 println!("no matches");
+                if offset > 0 && total > 0 {
+                    println!(
+                        "(no rows at offset {}; {} matches total; page with --offset/--limit)",
+                        offset, total
+                    );
+                }
             } else {
                 for m in &hits {
                     println!("{} (v{}): {}", m.id, m.version, m.body);

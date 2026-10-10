@@ -529,5 +529,32 @@ fn search_json_reports_total_and_truncation_and_pages() {
     assert_eq!(env["total"], serde_json::json!(60));
     assert_eq!(env["truncated"], serde_json::json!(false));
 
+    // Human output carries the same contract, not just the JSON envelope.
+    let (code, out, _) = run(&db, &["search", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("(showing 50 of 60; page with --offset/--limit)"),
+        "{out}"
+    );
+
+    // A complete final page prints no notice.
+    let (code, out, _) = run(&db, &["search", "--offset", "50", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out.lines().filter(|l| l.contains("token")).count(),
+        10,
+        "{out}"
+    );
+    assert!(!out.contains("showing"), "{out}");
+
+    // Past the end: still say how many matches exist in total.
+    let (code, out, _) = run(&db, &["search", "--offset", "60", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no matches"), "{out}");
+    assert!(
+        out.contains("(no rows at offset 60; 60 matches total; page with --offset/--limit)"),
+        "{out}"
+    );
+
     let _ = std::fs::remove_file(&db);
 }
