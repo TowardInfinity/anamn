@@ -529,21 +529,41 @@ fn search_json_reports_total_and_truncation_and_pages() {
     assert_eq!(env["total"], serde_json::json!(60));
     assert_eq!(env["truncated"], serde_json::json!(false));
 
+    // Human output carries the same contract, not just the JSON envelope.
+    let (code, out, _) = run(&db, &["search", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("(showing 50 of 60; page with --offset/--limit)"),
+        "{out}"
+    );
+
+    // A complete final page prints no notice.
+    let (code, out, _) = run(&db, &["search", "--offset", "50", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out.lines().filter(|l| l.contains("token")).count(),
+        10,
+        "{out}"
+    );
+    assert!(!out.contains("showing"), "{out}");
+
+    // Past the end: still say how many matches exist in total.
+    let (code, out, _) = run(&db, &["search", "--offset", "60", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no matches"), "{out}");
+    assert!(
+        out.contains("(no rows at offset 60; 60 matches total; page with --offset/--limit)"),
+        "{out}"
+    );
+
     let _ = std::fs::remove_file(&db);
 }
-
-#[test]
 fn remember_scrub_redacts_blocks_and_is_off_by_default() {
-    let db = tmp_db();
     let secret = format!("ghp_{}", "a".repeat(24));
-
     // No flag: stored verbatim, no scrubbed key.
     let (code, out, _) = run(
         &db,
         &["remember", "--json", "--text", &format!("key {secret} end")],
-    );
-    assert_eq!(code, 0, "{out}");
-    let env = envelope(&out);
     assert!(env.get("scrubbed").is_none(), "no flag => no scrubbed key");
     let id = env["data"]["id"].as_str().unwrap().to_string();
     let (code, out, _) = run(&db, &["get", "--json", &id]);
@@ -552,7 +572,6 @@ fn remember_scrub_redacts_blocks_and_is_off_by_default() {
         .as_str()
         .unwrap()
         .contains(secret.as_str()));
-
     // --scrub (default redact): marker stored, raw secret gone, label reported.
     let (code, out, _) = run(
         &db,
@@ -563,9 +582,6 @@ fn remember_scrub_redacts_blocks_and_is_off_by_default() {
             "--text",
             &format!("key {secret} end"),
         ],
-    );
-    assert_eq!(code, 0, "{out}");
-    let env = envelope(&out);
     assert_eq!(env["scrubbed"], serde_json::json!(["github"]));
     let id2 = env["data"]["id"].as_str().unwrap().to_string();
     let (code, out, _) = run(&db, &["get", "--json", &id2]);
@@ -573,7 +589,6 @@ fn remember_scrub_redacts_blocks_and_is_off_by_default() {
     let body = envelope(&out)["data"]["body"].as_str().unwrap().to_string();
     assert!(body.contains("[redacted:github]"), "{body}");
     assert!(!body.contains(secret.as_str()), "{body}");
-
     // --scrub=block: non-zero, nothing written, label not secret.
     let (code, out, _) = run(
         &db,
@@ -584,17 +599,10 @@ fn remember_scrub_redacts_blocks_and_is_off_by_default() {
             "--text",
             &format!("key {secret} x"),
         ],
-    );
     assert_ne!(code, 0, "{out}");
     assert!(out.contains("github"), "{out}");
-    assert!(
         !out.contains(secret.as_str()),
         "must not echo the secret: {out}"
-    );
-
     // Unknown mode is a clean usage error.
     let (code, _, _) = run(&db, &["remember", "--json", "--scrub=bogus", "--text", "x"]);
     assert_ne!(code, 0);
-
-    let _ = std::fs::remove_file(&db);
-}

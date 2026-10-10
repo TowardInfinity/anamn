@@ -55,14 +55,27 @@ pub trait SecretStore {
 /// The real OS keystore (Keychain / Secret Service / Credential Manager).
 pub struct OsStore;
 
-/// Test isolation gate: when `ANAMN_TEST_KEYSTORE=off`, [`OsStore`]
-/// performs no keyring traffic at all (`get_key` reports absent,
-/// `set_key` refuses loudly). Hermetic CLI tests set this so a real
-/// login-keychain entry can never leak into assertions. Production
-/// default (flag absent or any other value) is byte-identical behavior.
+/// Env var that silences the OS keystore for hermetic CLI tests.
+#[cfg(feature = "os-keystore")]
+const TEST_KEYSTORE_ENV: &str = "ANAMN_TEST_KEYSTORE";
+
+/// Test isolation gate: `ANAMN_TEST_KEYSTORE=off` makes [`OsStore`] perform no
+/// keyring traffic at all (`get_key` reports absent, `set_key` refuses
+/// loudly), so a real login-keychain entry can never leak into assertions.
+/// Only the literal `off` matches, and only in a debug build: a release binary
+/// ignores the flag, so no shipped anamn can have its keystore silenced by a
+/// stray env var. With the flag absent, behavior is byte-identical.
+#[cfg(feature = "os-keystore")]
+fn test_keystore_off_from(debug_build: bool, value: Option<&str>) -> bool {
+    debug_build && value == Some("off")
+}
+
 #[cfg(feature = "os-keystore")]
 fn test_keystore_off() -> bool {
-    matches!(std::env::var("ANAMN_TEST_KEYSTORE").as_deref(), Ok("off"))
+    test_keystore_off_from(
+        cfg!(debug_assertions),
+        std::env::var(TEST_KEYSTORE_ENV).ok().as_deref(),
+    )
 }
 
 #[cfg(feature = "os-keystore")]
@@ -263,5 +276,26 @@ mod tests {
             assert!(matches!(os_key_state(&mock), OsKeyState::Fault(_)));
             assert!(!os_key_present(&mock));
         });
+    }
+
+    /// The gate is the literal `off` and exists only in debug builds: a
+    /// release binary must not let a stray env var silence the keystore.
+    #[cfg(feature = "os-keystore")]
+    #[test]
+    fn test_keystore_gate_is_literal_off_and_debug_only() {
+        assert!(test_keystore_off_from(true, Some("off")));
+        assert!(!test_keystore_off_from(false, Some("off")));
+        for other in [
+            None,
+            Some(""),
+            Some("OFF"),
+            Some("Off"),
+            Some("0"),
+            Some("1"),
+            Some("false"),
+            Some("on"),
+        ] {
+            assert!(!test_keystore_off_from(true, other), "{other:?}");
+        }
     }
 }
