@@ -18,13 +18,44 @@ fn tmp_db() -> PathBuf {
     std::env::temp_dir().join(format!("anamn-ex-{}-{}.db", std::process::id(), n))
 }
 
+/// Read the full request (headers + `Content-Length` body) before
+/// answering. Replying while the client is still writing its body can RST
+/// the connection, which surfaces client-side as a spurious read error.
+fn read_request(s: &mut std::net::TcpStream) {
+    let mut req = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = s.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        req.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&req);
+        let done = match text.find("\r\n\r\n") {
+            Some(h) => {
+                let len: usize = text
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("Content-Length:")
+                            .or_else(|| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                    })
+                    .unwrap_or(0);
+                req.len() >= h + 4 + len
+            }
+            None => false,
+        };
+        if done || req.len() > 1_048_576 {
+            break;
+        }
+    }
+}
+
 fn serve_json(body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
         if let Ok((mut s, _)) = listener.accept() {
-            let mut buf = [0u8; 8192];
-            let _ = s.read(&mut buf);
+            read_request(&mut s);
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
