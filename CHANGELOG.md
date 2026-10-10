@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `search` no longer caps results silently: `--limit`/`--offset` page the ranked set and `--json` carries top-level `total` and `truncated`, so a caller can tell "50 matches" from "50 of 72" (#65).
-- Extract default Zen model stays the bare `muse-spark-1.3-contributor-free` (official Zen `/responses` model ID per `opencode.ai/docs/zen`); the `opencode/` prefix from `opencode models`/TUI config is not sent to Zen, which rejects it as unsupported. `docs/cli.md` now calls this out so a pasted prefixed slug is not misread as "model lost".
 - `link` help no longer claims edges are "Local-only, never synced": `link`/`unlink` queue sync events and converge across devices (see `docs/sync-selfhost.md`).
 - `sync on` help and the `sync` group line now mention both mailbox kinds (`file:///...` dir and `https://...` Worker); invite/accept/enroll/devices/revoke are HTTPS-only.
 
