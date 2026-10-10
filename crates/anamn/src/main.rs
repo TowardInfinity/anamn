@@ -331,6 +331,9 @@ enum Cmd {
         /// Shell snippet labelled for agy.
         #[arg(long)]
         agy: bool,
+        /// Hermes hook snippet (CLI hook; does not occupy `memory.provider`).
+        #[arg(long)]
+        hermes: bool,
     },
     /// Self-update from signed release artifacts (or just check).
     Update {
@@ -515,9 +518,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
         omp,
         pi,
         agy,
+        hermes,
     } = &cli.cmd
     {
-        let text = setup_text(*claude, *codex, *opencode, *omp, *pi, *agy);
+        let text = setup_text(*claude, *codex, *opencode, *omp, *pi, *agy, *hermes);
         if *dry_run {
             if cli.json {
                 print_json(true, &serde_json::json!({"snippets": text}));
@@ -2598,7 +2602,15 @@ fn init_finish(
 
 /// Harness setup snippets. Pure strings: `setup` prints them and writes
 /// nothing. Each harness shells out to `anamn --json` / `anamn remember`.
-fn setup_text(claude: bool, codex: bool, opencode: bool, omp: bool, pi: bool, agy: bool) -> String {
+fn setup_text(
+    claude: bool,
+    codex: bool,
+    opencode: bool,
+    omp: bool,
+    pi: bool,
+    agy: bool,
+    hermes: bool,
+) -> String {
     const CLAUDE: &str = "# target: .claude/settings.json SessionStart / UserPromptSubmit\n\
         #   export ANAMN_HARNESS=claude ANAMN_SESSION=\"$SESSION_ID\"  # session id when the hook provides one\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
@@ -2623,6 +2635,13 @@ fn setup_text(claude: bool, codex: bool, opencode: bool, omp: bool, pi: bool, ag
         #   export ANAMN_HARNESS=agy  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"<task>\"\n\
         #   anamn remember --text \"…\" --facet project";
+    const HERMES: &str = "# target: Hermes Agent hooks or AGENTS.md (shell out to the CLI)\n\
+        #   This is a CLI hook. It does NOT occupy Hermes `memory.provider`\n\
+        #   and does not replace the OMH plugin tools; no MCP server is added.\n\
+        #   export ANAMN_HARNESS=hermes  # plus ANAMN_SESSION=<id> when known\n\
+        #   anamn --json context --budget 2000 -- \"$PROMPT\"   # abstain when the pack is empty\n\
+        #   anamn remember --json --text \"…\" --facet project  # durable facts only, never chatter\n\
+        #   Never send cron, subagent, or flush turns (skip unless agent_context is primary).";
     const HOOK: &str =
         "# capture hook (any shell, explicit only — do not auto-remember on Stop):\n\
         anamn remember --text \"...\" --facet global";
@@ -2634,6 +2653,7 @@ fn setup_text(claude: bool, codex: bool, opencode: bool, omp: bool, pi: bool, ag
         (omp, "omp", OMP),
         (pi, "pi", PI),
         (agy, "agy", AGY),
+        (hermes, "hermes", HERMES),
     ];
     let any = selected.iter().any(|(on, _, _)| *on);
     let mut out = Vec::new();

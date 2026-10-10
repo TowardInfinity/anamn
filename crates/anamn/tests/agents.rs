@@ -167,6 +167,53 @@ fn setup_without_dry_run_writes_hooks_under_config() {
 }
 
 #[test]
+fn setup_hermes_dry_run_names_context_and_remember() {
+    let home = tmp("hhome", "d");
+    let work = tmp("hwork", "d");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let home_s = home.to_str().unwrap().to_string();
+    let before = snapshot(&home);
+    let out = Command::new(bin())
+        .args(["setup", "--dry-run", "--hermes"])
+        .env("HOME", &home_s)
+        .env("ANAMN_TEST_KEY", "wp4-agent-key")
+        .current_dir(&work)
+        .output()
+        .expect("run anamn");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(stdout.contains("hermes"), "{stdout}");
+    assert!(stdout.contains("context"), "names context: {stdout}");
+    assert!(stdout.contains("remember"), "names remember: {stdout}");
+    assert!(
+        stdout.contains("memory.provider"),
+        "must state it does not occupy the provider slot: {stdout}"
+    );
+    assert!(!stdout.contains("mcpServers"), "{stdout}");
+    assert!(!stdout.contains("anamn mcp"), "{stdout}");
+    // Dry-run still writes nothing.
+    assert_eq!(snapshot(&home), before, "HOME unchanged");
+    std::fs::remove_dir_all(&home).ok();
+    std::fs::remove_dir_all(&work).ok();
+}
+
+#[test]
+fn setup_help_lists_hermes() {
+    let out = Command::new(bin())
+        .args(["setup", "--help"])
+        .output()
+        .expect("run anamn");
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(help.contains("--hermes"), "{help}");
+}
+
+#[test]
 fn help_does_not_advertise_mcp() {
     let out = Command::new(bin())
         .arg("--help")

@@ -53,7 +53,7 @@ anamn sync revoke <device-id> [--json]
 anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
 anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
-anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
+anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
   existing id never overwrites: it records a conflict and prints how to
@@ -180,7 +180,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   LLM (specialized note distillation prompt for `--file`). Mutually exclusive.
 - `setup --dry-run` prints a hook snippet and writes nothing. Without
   `--dry-run`, `setup` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
-  (else `~/.config/anamn/hooks/setup.md`). Never MCP.
+  (else `~/.config/anamn/hooks/setup.md`). Never MCP. Harnesses:
+  `--claude`, `--codex`, `--opencode`, `--omp`, `--pi`, `--agy`, and
+  `--hermes` — a CLI hook that tells Hermes to run `context` before a turn
+  and `remember` only durable facts (skipping cron/subagent/flush turns).
+  It is CLI-only: it does not occupy `memory.provider` and does not replace
+  the OMH plugin tools.
 - `sync on <file://...|https://...>` enables sync with a local mailbox
   dir or a Worker mailbox (see `docs/sync-selfhost.md`). Invite, accept,
   enroll, devices, and revoke are HTTPS-only. Refused on Windows
