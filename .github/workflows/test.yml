@@ -69,3 +69,10 @@ jobs:
         run: make ci
       - name: env-only build (no OS keystore)
         run: cargo check -p anamn-core --no-default-features
+      # Compiles the #[cfg(windows)] paths (config.rs, update.rs, sync refusal) that the
+      # Linux/macOS jobs never build. Runs on the free self-hosted runner; needs no Windows
+      # machine and no linker (check does not link). Kept off the ubuntu job to save CI minutes.
+      - name: cross-target compile check (windows-gnu)
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          cargo check --workspace --target x86_64-pc-windows-gnu
