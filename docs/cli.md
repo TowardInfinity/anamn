@@ -26,6 +26,7 @@ anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--json]
+anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
@@ -151,6 +152,20 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   nothing. `--scrub[=redact|block]` applies the same secret scan as
   `remember`; under `block` an offending file is skipped with reason
   `scrub:blocked (<labels>)` while the rest still import.
+- `import-hermes` seeds anamn from Hermes' own stores: `--l1 PATH` reads a
+  `MEMORY.md`/`USER.md` file or a directory holding them (entries split on
+  the `\n§\n` delimiter; `USER.md` → facet `preference`, `MEMORY.md` →
+  facet `convention`), and `--omh DIR` reads an OMH records directory
+  (`*.json`, `record_type` kept as a `omh:<type>` tag, facet `project`).
+  Everything lands quarantined (`import:` provenance): `search` and
+  `context` down-rank it below local rows until `promote` lifts it.
+  `--dry-run` prints
+  counts and proposed facets and writes nothing; `--include-volatile` keeps
+  volatile-retention OMH records (skipped by default). Re-importing unchanged
+  content records conflicts instead of duplicating (an L1 entry's id is keyed
+  on its source file and text, so an edited entry arrives as a new row; an OMH
+  record uses `record_id` when it carries one). Symlinks are never followed,
+  and a non-`MEMORY.md`/`USER.md` L1 input is refused.
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
   and install method (`brew`, `cargo`, `script`, `unknown`).

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `remember --valid-from <ts|duration>` / `--valid-until <ts|duration>` set a validity window (#66): a unix-second integer or a duration from now (`30s`/`12h`/`7d`/`2w`). Once `valid-until` passes, `review` and `maintain` list the memory under expired validity; the window round-trips through sync. Offline, no new dependencies.
 - Opt-in secret scrub on `remember --scrub[=redact|block]` and `import-md --scrub` (#63): known token shapes (OpenAI `sk-`, Anthropic `sk-ant-`, GitHub `ghp_`/`gho_`, AWS `AKIA`, PEM private-key blocks) are rewritten to `[redacted:<label>]` or, with `block`, refused. Default off; only pattern labels are reported, never the secret. No network, no new dependencies.
+- `anamn import-hermes --l1 PATH [--omh DIR]` quarantine-imports Hermes L1 (`MEMORY.md`/`USER.md`, split on the `\n§\n` delimiter) and/or OMH records (#59). Rows land `import:`-quarantined (down-ranked in `search`/`context` until `promote`, the existing trust behavior); `--dry-run` reports counts + facets and writes nothing; `--include-volatile` keeps volatile OMH records; ids are stable per source so re-imports conflict, not duplicate.
 
 ### Fixed
 
