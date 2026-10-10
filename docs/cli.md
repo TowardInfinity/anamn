@@ -3,6 +3,10 @@
 Key: `ANAMN_TEST_KEY` (test key only; missing/empty aborts). Database:
 `$ANAMN_DB`, else XDG data `anamn/memory.db`.
 
+Run `anamn init` first — it creates the store and the key. Every other
+command fails until it has run once (it reports the missing store, not a
+generic error).
+
 ## Global
 
 ```text

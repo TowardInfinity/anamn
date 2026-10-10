@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- `docs/sync-selfhost.md`: added the missing pairing step 3 (`anamn sync invite` — the docs jumped 2 → 4 with no command producing the invite string), added a "What each party can see" table (server sees ids/timestamps/device ids/ops/ciphertext; never bodies or `MAILBOX_KEY`), and documented the tombstone convergence limit (drops are local-only, deletion is not convergent across devices) (#146, #86, #112, #198, #113, #130, #116, #155).
+- `SECURITY.md`: supported-versions now covers 0.6.x (was 0.1.x-only for a 0.6.0 release), and the Windows note matches reality — Git Bash install works, local ops work, `sync on` / `sync accept` are refused there (#198).
+- `README.md`: `doctor` claim trimmed to the fields it actually reports (db path, journal mode, file mode, key source, install method; sync health is roadmap), first-run now names `anamn init` explicitly and states the recovery value is shown once and unrecoverable if lost, and a `--json` example block shows the envelope and exit codes (#95, #84, #102).
+- `docs/cli.md`: first-run note names `anamn init` (#84, #102).
+
 ### Added
 
 - Keyless retrieval eval harness: `crates/anamn-core/tests/eval_retrieval.rs` runs inside `make validate` (#196, #105, #120) — 155-memory committed fixture (151 live: 8 tagged entities, project facts, superseded/dropped/conflict rows that must not surface, link edges), 32 labeled recall queries + 10 zero-overlap abstain queries, baseline in `crates/anamn-core/tests/eval-baseline.txt` (fixture digest + metrics; `recall@5 >= baseline - 0.02`, abstention exactly 1.0). Baseline (anamn-core 0.6.0, keyless BM25 path, 2026-10-11): recall@1 1.0000, recall@5 1.0000, abstention 1.0000; eval runtime ~0.1 s (report-only, never gates). Re-record with `EVAL_RECORD=1 cargo test -p anamn-core --test eval_retrieval` (local only, refused under CI, reviewed diff). No network, no keys, no new CLI surface; `--semantic` out of scope.
