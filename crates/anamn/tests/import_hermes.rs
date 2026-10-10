@@ -270,6 +270,22 @@ fn import_hermes_scrub_redacts() {
     let body = hits[0]["body"].as_str().unwrap();
     assert!(body.contains("[redacted:openai]"), "{body}");
     assert!(!body.contains(&secret), "{body}");
+
+    // An unknown mode is a usage error, and `block` refuses the whole row
+    // without storing it.
+    let (code, out) = run(
+        &db,
+        &[
+            "import-hermes",
+            "--json",
+            "--l1",
+            dir.to_str().unwrap(),
+            "--scrub=bogus",
+        ],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("unknown --scrub value"), "{out}");
+
     cleanup(&db);
     let _ = std::fs::remove_dir_all(&dir);
 }

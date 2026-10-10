@@ -115,7 +115,7 @@ fn context_entity_packs_tagged_memories_and_abstains_elsewhere() {
 #[test]
 fn entity_lists_and_explicit_alias_roundtrips() {
     let db = tmp_db();
-    let _a = remember(
+    let a = remember(
         &db,
         &[
             "remember",
@@ -138,6 +138,19 @@ fn entity_lists_and_explicit_alias_roundtrips() {
     assert!(
         ents.iter().any(|e| e["name"] == "alice" && e["count"] == 1),
         "{ents:?}"
+    );
+
+    // The same memory explicitly aliased to the name it is already tagged
+    // with stays one member, not two.
+    let (code, out) = run(&db, &["entity", "--json", "alice", &a]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(data(&out)["aliased"], true);
+    let (code, out) = run(&db, &["entity", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let ents = data(&out)["entities"].as_array().unwrap().clone();
+    assert!(
+        ents.iter().any(|e| e["name"] == "alice" && e["count"] == 1),
+        "tagged + aliased must count once: {ents:?}"
     );
 
     // Explicit alias maps the unrelated memory to a new entity.

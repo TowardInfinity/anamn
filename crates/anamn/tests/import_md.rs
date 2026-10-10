@@ -280,6 +280,23 @@ fn import_md_scrub_redacts_and_blocks() {
     );
     assert!(!out.contains("sk-"), "must not echo secret: {out}");
 
+    // Bare `--scrub` keeps the default mode and leaves the path positional;
+    // an optional-value flag must not swallow the directory as its mode.
+    let db3 = tmp_db();
+    let (code, out) = run(&db3, &["import-md", "--json", "--scrub", &dir_s]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["data"]["imported"].as_array().unwrap().len(),
+        2,
+        "path must stay positional: {out}"
+    );
+
+    // A bad mode is a usage error even when there is nothing to import.
+    let (code, out) = run(&db3, &["import-md", "--json", "--scrub=bogus", &dir_s]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("unknown --scrub value"), "{out}");
+
+    let _ = std::fs::remove_file(&db3);
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_file(&db2);
     let _ = std::fs::remove_dir_all(&dir);

@@ -571,21 +571,31 @@ impl Store {
     }
 
     /// Canonical entity names with counts, derived from `entity:<name>` tags
-    /// plus explicit aliases. Names are sorted (BTreeMap).
+    /// plus explicit aliases. Each live memory counts once per entity, so a
+    /// memory that is both tagged `entity:<name>` and explicitly aliased to
+    /// that name is one, not two. Names are sorted (BTreeMap).
     pub fn entity_names(&self) -> Result<Vec<(String, usize)>, Error> {
+        let mut aliased: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for (entity, memory_id) in self.aliases()? {
+            aliased.entry(memory_id).or_default().push(entity);
+        }
         let mut counts: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         for m in self.list_live()? {
-            for t in &m.tags {
-                if let Some(name) = t.strip_prefix("entity:") {
-                    if !name.is_empty() {
-                        *counts.entry(name.to_string()).or_insert(0) += 1;
-                    }
-                }
+            let mut names: std::collections::BTreeSet<String> = m
+                .tags
+                .iter()
+                .filter_map(|t| t.strip_prefix("entity:"))
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .collect();
+            if let Some(extra) = aliased.get(&m.id) {
+                names.extend(extra.iter().cloned());
             }
-        }
-        for (entity, _) in self.aliases()? {
-            *counts.entry(entity).or_insert(0) += 1;
+            for name in names {
+                *counts.entry(name).or_insert(0) += 1;
+            }
         }
         Ok(counts.into_iter().collect())
     }
