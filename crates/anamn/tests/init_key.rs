@@ -36,7 +36,10 @@ fn run(db: &std::path::Path, args: &[&str], key: Option<&str>) -> Child {
     let mut cmd = Command::new(bin());
     cmd.args(args)
         .env("ANAMN_DB", db)
-        .env_remove("ANAMN_TEST_KEY");
+        .env("ANAMN_TEST_KEYSTORE", "off")
+        .env_remove("ANAMN_TEST_KEY")
+        .env_remove("ANAMN_HARNESS")
+        .env_remove("ANAMN_SESSION");
     if let Some(k) = key {
         cmd.env("ANAMN_TEST_KEY", k);
     }

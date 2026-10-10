@@ -150,6 +150,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
 - `setup --dry-run` prints a hook snippet and writes nothing. Without
   `--dry-run`, `setup` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
   (else `~/.config/anamn/hooks/setup.md`). Never MCP.
+- `sync on <file://...|https://...>` enables sync with a local mailbox
+  dir or a Worker mailbox (see `docs/sync-selfhost.md`). Invite, accept,
+  enroll, devices, and revoke are HTTPS-only. Refused on Windows
+  (`unsupported`); `sync off` disables while keeping the stored URL for
+  `status`, and `sync now` pushes origin events then pulls/applies.
 - `sync snapshot --out PATH` writes an age-encrypted snapshot of the live
   set (same ciphertext as `export --out`). Over 128 KiB it chunks into raw
   `<out>.000`, `<out>.001`, ... files that concatenate back exactly.
@@ -182,6 +187,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   `remember`/`search`/`context` never call it. Config:
   `$XDG_CONFIG_HOME/anamn/config.toml`. Keys are env vars only.
   Zen default model is `muse-spark-1.3-contributor-free` (`/responses`).
+  Use the bare slug for `--model`: the `opencode/` prefix shown by
+  `opencode models` is TUI-config-only and Zen rejects it as unsupported.
   OpenRouter has no default: set `--model` to a pinned `:free` slug for
   latency, or `openrouter/free` for the pool. Flags > env > file.
   Non-loopback `http://` is refused when a key is set. POST times out at 30s.

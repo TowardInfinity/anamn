@@ -26,6 +26,11 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        // Strip harness env so shell-exported ANAMN_HARNESS/ANAMN_SESSION
+        // cannot promote bare rows into agent tiers and break tier-order
+        // assertions (e.g. export_md_as_of_and_prefer_flags).
+        .env_remove("ANAMN_HARNESS")
+        .env_remove("ANAMN_SESSION")
         .output()
         .expect("run anamn");
     (
@@ -261,6 +266,9 @@ fn key_status_missing_without_env_or_store() {
         .args(["key", "status", "--json"])
         .env("ANAMN_DB", &db)
         .env_remove("ANAMN_TEST_KEY")
+        // Isolate from the real login keychain: without this, a genuine
+        // `anamn`/`default` entry reports source=os-keystore, not missing.
+        .env("ANAMN_TEST_KEYSTORE", "off")
         .output()
         .expect("key status");
     // status never fails: it reports missing instead.
