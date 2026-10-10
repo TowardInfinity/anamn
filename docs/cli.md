@@ -125,7 +125,7 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   plain `search <q>` returns at most 50 rows. `--json` adds top-level
   `total` (the full match count) and `truncated`, so a caller can tell
   "50 matches" from "50 of 72" and fetch the rest with `--offset`.
-  `search "*"` returns the whole live set and ignores `--limit`.
+  `search "*"` returns the whole live set and ignores `--limit`/`--offset`.
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to stdout or
