@@ -20,3 +20,7 @@
 
 # Wrangler local state (deploy output, never commit)
 .wrangler/
+
+# Agent tooling dirs (local scratch, never commit)
+.opencode/
+.pi/
