@@ -209,3 +209,74 @@ fn plain_context_has_no_semantic_key() {
     );
     cleanup(&db);
 }
+
+#[test]
+fn semantic_arm_honours_as_of_and_does_not_hide_quarantined_rows() {
+    let db = tmp_db();
+    let _ = remember(&db, "redact tokens before storing them");
+    let url = serve_embed();
+
+    // `--as-of` must reach the semantic arm: at t=1 the bank was empty, so
+    // the pack abstains instead of ranking today's live set.
+    let (code, out) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--budget",
+            "4000",
+            "--semantic",
+            &url,
+            "--as-of",
+            "1",
+            "keep",
+            "secrets",
+            "out",
+            "logs",
+        ],
+    );
+    assert_ne!(code, 0, "as-of before any write must abstain: {out}");
+    assert!(out.contains("abstain"), "{out}");
+
+    // An imported (quarantined) row is down-ranked, never hidden: the stub
+    // matches it, so the semantic arm still returns it.
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let vault = std::env::temp_dir().join(format!("anamn-sem-vault-{}-{}", std::process::id(), n));
+    std::fs::create_dir_all(&vault).unwrap();
+    std::fs::write(vault.join("note.md"), "secrets must never reach the log\n").unwrap();
+    let vault_s = vault.to_string_lossy().to_string();
+    let (code, out) = run(&db, &["import-md", "--json", &vault_s]);
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--budget",
+            "4000",
+            "--semantic",
+            &url,
+            "keep",
+            "secrets",
+            "out",
+            "logs",
+        ],
+    );
+    assert_eq!(code, 0, "quarantined rows stay visible: {out}");
+    let d = data(&out);
+    assert_eq!(d["semantic"], "ran", "{d}");
+    assert!(
+        d["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["provenance"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("import:"))),
+        "imported row down-ranked, not hidden: {d}"
+    );
+
+    cleanup(&db);
+    let _ = std::fs::remove_dir_all(&vault);
+}

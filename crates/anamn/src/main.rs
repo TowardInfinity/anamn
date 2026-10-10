@@ -2304,6 +2304,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     &store,
                     &question.join(" "),
                     budget,
+                    as_of,
                     prefer.as_deref(),
                     &embedder,
                 )

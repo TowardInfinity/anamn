@@ -294,6 +294,7 @@ pub fn context_with_semantic(
     store: &Store,
     question: &str,
     budget: usize,
+    as_of: Option<i64>,
     prefer_harness: Option<&str>,
     embedder: &dyn Embedder,
 ) -> Result<Pack, CtxError> {
@@ -303,11 +304,18 @@ pub fn context_with_semantic(
     // BM25 relevance per id (0.0 when the query does not match a row).
     let mut bm25: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     if let Some(q) = match_query(question) {
-        for (m, rank) in store.search_ranked_preferring(&q, prefer_harness)? {
+        let ranked = match as_of {
+            Some(ts) => store.search_ranked_as_of(&q, ts, prefer_harness)?,
+            None => store.search_ranked_preferring(&q, prefer_harness)?,
+        };
+        for (m, rank) in ranked {
             bm25.insert(m.id, (-rank).max(0.0));
         }
     }
-    let live = store.list_live()?;
+    let live = match as_of {
+        Some(ts) => store.list_live_as_of(ts)?,
+        None => store.list_live()?,
+    };
     if live.is_empty() {
         return Err(CtxError::Abstain("no matches".to_string()));
     }
@@ -318,7 +326,7 @@ pub fn context_with_semantic(
         Ok(v) if v.len() == texts.len() => v,
         _ => {
             // Endpoint down or a bad payload: BM25 only, flagged.
-            let mut pack = context_with(store, question, budget, None, prefer_harness)?;
+            let mut pack = context_with(store, question, budget, as_of, prefer_harness)?;
             pack.semantic = Some("fallback");
             return Ok(pack);
         }
@@ -326,17 +334,16 @@ pub fn context_with_semantic(
     let qv = &vectors[0];
     let mut scored: Vec<(Memory, f64)> = Vec::new();
     for (i, memory) in live.into_iter().enumerate() {
-        // Same quarantine rule as `context`: imported rows are excluded.
-        if store
-            .trust_tier(&memory)
-            .map(|t| t == store::TrustTier::Imported)
-            .unwrap_or(false)
-        {
-            continue;
-        }
+        // Same tier rule as `context_with`: quarantined and foreign rows are
+        // down-ranked, never hidden.
+        let penalty = match store.trust_tier(&memory) {
+            Ok(store::TrustTier::Imported) => PENALTY_IMPORTED,
+            Ok(store::TrustTier::Foreign) => PENALTY_FOREIGN,
+            _ => 0.0,
+        };
         let rel = bm25.get(&memory.id).copied().unwrap_or(0.0);
         let sim = cosine(qv, &vectors[i + 1]);
-        scored.push((memory, W_BM25 * rel + W_SEMANTIC * sim));
+        scored.push((memory, W_BM25 * rel + W_SEMANTIC * sim - penalty));
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
     if scored.is_empty() || scored[0].1 <= 0.0 {
