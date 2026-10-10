@@ -212,6 +212,40 @@ pub fn context_with(
     })
 }
 
+/// Pack the memories carrying `entity` (explicit alias or `entity:<name>`
+/// tag) within `budget` body characters. Abstains when none match. This is
+/// a curated set, not a query: deterministic id order, no BM25.
+pub fn context_entity(store: &Store, entity: &str, budget: usize) -> Result<Pack, CtxError> {
+    let name = entity.trim();
+    if name.is_empty() {
+        return Err(CtxError::Abstain("empty entity".to_string()));
+    }
+    let tag = format!("entity:{name}");
+    let aliased = store.alias_ids(name)?;
+    let mut items = Vec::new();
+    let mut used_chars = 0usize;
+    for memory in store.list_live()? {
+        let matches =
+            memory.tags.iter().any(|t| t == &tag) || aliased.iter().any(|id| id == &memory.id);
+        if !matches {
+            continue;
+        }
+        let len: usize = memory.body.chars().count();
+        if used_chars + len <= budget {
+            used_chars += len;
+            items.push(Item { memory, score: 0.0 });
+        }
+    }
+    if items.is_empty() {
+        return Err(CtxError::Abstain("no memories for entity".to_string()));
+    }
+    Ok(Pack {
+        items,
+        budget,
+        used_chars,
+    })
+}
+
 /// Ids carrying any link edge (either direction). Failures degrade to
 /// no boost (ranking still works, links just nudge).
 fn linked_ids(store: &Store) -> std::collections::HashSet<String> {

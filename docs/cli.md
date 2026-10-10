@@ -21,13 +21,14 @@ anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] 
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--json]
 anamn resolve <conflict> --prefer <id> [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
+anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
@@ -107,7 +108,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   expansion, not relevance). `--as-of TS` packs over the live set as
   then (unix seconds); `--prefer-harness H` (else `ANAMN_HARNESS`)
   prefers the caller's agent rows within each trust tier — tiers never
-  mix. On weak signal it abstains: exit 1, error code `abstain`.
+  mix. `--entity NAME` packs only memories carrying that entity (an
+  explicit alias or an `entity:NAME` tag) in deterministic id order within
+  budget; it abstains (`abstain`) when the entity has no live memories.
+  On weak signal it abstains: exit 1, error code `abstain`.
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even
@@ -172,6 +176,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   are stored, as quarantined `experience` rows (`import:capture`
   provenance; `promote` to use). A body over 8000 chars is refused
   (`oversize`). Nothing is captured unless the hook calls it.
+- `entity` lists canonical entity names with counts, derived from
+  `entity:<name>` tags plus explicit aliases. `entity <name> <id>` records
+  an explicit alias for an existing memory (`--drop` removes it); merges
+  are always explicit — nothing is auto-merged on a fuzzy match. Aliases
+  are local to this device (not synced).
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
   and install method (`brew`, `cargo`, `script`, `unknown`).
