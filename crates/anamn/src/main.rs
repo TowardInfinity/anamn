@@ -708,7 +708,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         if let Some(labels) = &scrub_labels {
                             env["scrubbed"] = serde_json::json!(labels);
                         }
-                        println!("{}", serde_json::to_string(&env).unwrap_or_default());
+                        print_envelope(&env);
                     } else {
                         let mut msg = format!("remembered {} (v{})", mem.id, mem.version);
                         if let Some(labels) = &scrub_labels {
@@ -2588,9 +2588,14 @@ fn print_json<T: serde::Serialize>(ok: bool, data: &T) {
     } else {
         serde_json::json!({"ok": false, "schema": store::SCHEMA_VERSION, "error": data})
     };
-    // This prints the failure envelope itself: never panic here. A
-    // serialization failure falls back to a hardcoded minimal envelope.
-    match serde_json::to_string(&envelope) {
+    print_envelope(&envelope);
+}
+
+/// Print an already-built envelope. This prints the failure envelope
+/// itself, so it never panics: a serialization failure falls back to a
+/// hardcoded minimal envelope rather than an empty line.
+fn print_envelope(envelope: &serde_json::Value) {
+    match serde_json::to_string(envelope) {
         Ok(s) => println!("{s}"),
         Err(_) => println!(
             "{{\"ok\":false,\"schema\":{},\"error\":{{\"code\":\"internal\",\"message\":\"internal: failed to serialize response\"}}}}",
