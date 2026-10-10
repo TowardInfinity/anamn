@@ -2459,6 +2459,11 @@ fn parse_when(s: &str) -> Result<i64, Error> {
     let n: i64 = num
         .parse()
         .map_err(|_| Error::Invalid(format!("bad time `{s}` (want <n>s|m|h|d|w)")))?;
+    if n < 0 {
+        return Err(Error::Invalid(format!(
+            "negative duration `{s}` (use an absolute unix second to point at the past)"
+        )));
+    }
     let scale: i64 = match unit {
         "s" => 1,
         "m" => 60,
@@ -2471,7 +2476,7 @@ fn parse_when(s: &str) -> Result<i64, Error> {
             )))
         }
     };
-    Ok(store::now_secs().saturating_add(n.max(0).saturating_mul(scale)))
+    Ok(store::now_secs().saturating_add(n.saturating_mul(scale)))
 }
 
 fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {
@@ -2621,5 +2626,46 @@ mod tests {
         };
         assert_eq!(err.code, "missing-key");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// #66: a validity bound is either an absolute unix second or a
+    /// duration from now, and the offset is applied against the clock.
+    #[test]
+    fn parse_when_accepts_unix_seconds_and_durations() {
+        assert_eq!(parse_when("0").expect("epoch"), 0);
+        assert_eq!(parse_when("1700000000").expect("absolute"), 1_700_000_000);
+        for (spec, secs) in [
+            ("30s", 30),
+            ("5m", 300),
+            ("12h", 43_200),
+            ("7d", 604_800),
+            ("2w", 1_209_600),
+        ] {
+            let before = store::now_secs();
+            let got = parse_when(spec).expect(spec);
+            let after = store::now_secs();
+            assert!(
+                (before + secs..=after + secs).contains(&got),
+                "{spec}: {got} outside {}..={}",
+                before + secs,
+                after + secs
+            );
+        }
+    }
+
+    #[test]
+    fn parse_when_rejects_bad_input() {
+        for spec in [
+            "",
+            "  ",
+            "d",
+            "3q",
+            "1D",
+            "-5d",
+            "-1",
+            "99999999999999999999d",
+        ] {
+            assert!(parse_when(spec).is_err(), "{spec:?} must be refused");
+        }
     }
 }
