@@ -264,6 +264,21 @@ enum Cmd {
         /// Defaults to `ANAMN_HARNESS` when set.
         #[arg(long)]
         prefer_harness: Option<String>,
+        /// Pack only memories carrying this entity (explicit alias or an
+        /// `entity:<name>` tag). The question is ignored in this mode.
+        #[arg(long)]
+        entity: Option<String>,
+    },
+    /// List canonical entity names, or map a memory to one:
+    /// `entity <name> <id>` adds an explicit alias (`--drop` removes it).
+    Entity {
+        /// Canonical entity name (omit `name` and `id` to list all).
+        name: Option<String>,
+        /// Memory id to alias to `name`.
+        id: Option<String>,
+        /// Remove the alias instead of adding it.
+        #[arg(long)]
+        drop: bool,
     },
     /// Export live memories as an age-encrypted archive (stdout or --out).
     Export {
@@ -2236,6 +2251,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             question,
             as_of,
             prefer_harness,
+            entity,
         } => {
             if budget == 0 {
                 return Err(Failure {
@@ -2244,13 +2260,17 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
             let prefer = caller_harness(prefer_harness);
-            match recommend::context_with(
-                &store,
-                &question.join(" "),
-                budget,
-                as_of,
-                prefer.as_deref(),
-            ) {
+            let packed = match entity.as_deref() {
+                Some(name) => recommend::context_entity(&store, name, budget),
+                None => recommend::context_with(
+                    &store,
+                    &question.join(" "),
+                    budget,
+                    as_of,
+                    prefer.as_deref(),
+                ),
+            };
+            match packed {
                 Ok(pack) => emit(json, &pack, |p| {
                     if p.items.is_empty() {
                         return format!("no memories fit within {budget} chars");
@@ -2269,6 +2289,50 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 Err(CtxError::Store(e)) => return Err(Failure::new(e)),
             }
         }
+        Cmd::Entity { name, id, drop } => match (name, id) {
+            (None, None) => {
+                let names = store.entity_names().map_err(Failure::new)?;
+                let report = serde_json::json!({
+                    "entities": names
+                        .iter()
+                        .map(|(n, c)| serde_json::json!({"name": n, "count": c}))
+                        .collect::<Vec<_>>(),
+                });
+                emit(json, &report, |r| {
+                    let list = r["entities"].as_array().cloned().unwrap_or_default();
+                    if list.is_empty() {
+                        return "no entities".to_string();
+                    }
+                    list.iter()
+                        .map(|e| format!("{} ({})", e["name"].as_str().unwrap_or("?"), e["count"]))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+            }
+            (Some(n), Some(i)) => {
+                if drop {
+                    let removed = store.alias_remove(&n, &i).map_err(Failure::new)?;
+                    let report = serde_json::json!({"entity": n, "id": i, "removed": removed});
+                    emit(json, &report, |r| {
+                        format!(
+                            "removed alias {} <-> {} ({})",
+                            r["entity"].as_str().unwrap_or("?"),
+                            r["id"].as_str().unwrap_or("?"),
+                            r["removed"]
+                        )
+                    });
+                } else {
+                    store.alias_add(&n, &i).map_err(Failure::new)?;
+                    let report = serde_json::json!({"entity": n, "id": i, "aliased": true});
+                    emit(json, &report, |_| format!("aliased {n} <-> {i}"));
+                }
+            }
+            _ => {
+                return Err(Failure::new(Error::Invalid(
+                    "entity: pass both <name> and <id>, or neither to list".to_string(),
+                )));
+            }
+        },
     }
     Ok(())
 }

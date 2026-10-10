@@ -529,6 +529,77 @@ impl Store {
         rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
     }
 
+    /// Explicit entity aliases: `(entity, memory_id)` rows, sorted.
+    pub fn aliases(&self) -> Result<Vec<(String, String)>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT entity, memory_id FROM entity_aliases ORDER BY entity, memory_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    }
+
+    /// Memory ids explicitly aliased to `entity`.
+    pub fn alias_ids(&self, entity: &str) -> Result<Vec<String>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT memory_id FROM entity_aliases WHERE entity = ?1 ORDER BY memory_id",
+        )?;
+        let rows = stmt.query_map([entity], |r| r.get::<_, String>(0))?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    }
+
+    /// Add an explicit entity alias. The memory must exist. Idempotent.
+    pub fn alias_add(&mut self, entity: &str, memory_id: &str) -> Result<(), Error> {
+        let e = entity.trim();
+        if e.is_empty() {
+            return Err(Error::Invalid("entity name must not be empty".to_string()));
+        }
+        self.get(memory_id)?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO entity_aliases(entity, memory_id, created_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![e, memory_id, now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// Remove an explicit entity alias. Returns true when a row was removed.
+    pub fn alias_remove(&mut self, entity: &str, memory_id: &str) -> Result<bool, Error> {
+        let n = self.conn.execute(
+            "DELETE FROM entity_aliases WHERE entity = ?1 AND memory_id = ?2",
+            rusqlite::params![entity.trim(), memory_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Canonical entity names with counts, derived from `entity:<name>` tags
+    /// plus explicit aliases. Each live memory counts once per entity, so a
+    /// memory that is both tagged `entity:<name>` and explicitly aliased to
+    /// that name is one, not two. Names are sorted (BTreeMap).
+    pub fn entity_names(&self) -> Result<Vec<(String, usize)>, Error> {
+        let mut aliased: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for (entity, memory_id) in self.aliases()? {
+            aliased.entry(memory_id).or_default().push(entity);
+        }
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for m in self.list_live()? {
+            let mut names: std::collections::BTreeSet<String> = m
+                .tags
+                .iter()
+                .filter_map(|t| t.strip_prefix("entity:"))
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .collect();
+            if let Some(extra) = aliased.get(&m.id) {
+                names.extend(extra.iter().cloned());
+            }
+            for name in names {
+                *counts.entry(name).or_insert(0) += 1;
+            }
+        }
+        Ok(counts.into_iter().collect())
+    }
+
     /// Full-text search over current, non-tombstoned memory bodies.
     ///
     /// The raw query goes to FTS5 `MATCH` first; if it is a syntax error,
@@ -1670,6 +1741,12 @@ CREATE TABLE IF NOT EXISTS links(
     relation TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (from_id, to_id, relation)
+);
+CREATE TABLE IF NOT EXISTS entity_aliases(
+    entity TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (entity, memory_id)
 );
 ";
 
