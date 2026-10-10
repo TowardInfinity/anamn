@@ -1,11 +1,17 @@
 # GitHub Free private: 2000 min/month. Linux minutes 1x; Windows 2x; macOS 10x.
 # One ubuntu job only. No artifacts. No matrix. No wrangler.
+#
+# test-macos-arm64 runs on the self-hosted macOS/arm64 runner (mac-1) and is
+# deliberately NOT part of the required gate: a single self-hosted box can be
+# asleep or rebooting, and a hanging required check would block merges. It runs
+# on main pushes and manual dispatch only; promote it once it has proven stable.
 name: test
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,6 +38,33 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+      - name: make ci
+        run: make ci
+      - name: env-only build (no OS keystore)
+        run: cargo check -p anamn-core --no-default-features
+
+  test-macos-arm64:
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 20
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    env:
+      ANAMN_TEST_KEY: test-key-wp1a
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: install cargo-deny (not preinstalled on the self-hosted host)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: toolchain / PATH probe (self-hosted env differs from hosted images)
+        run: |
+          echo "PATH=$PATH"
+          rustup which cargo
+          cargo --version
+          make --version | head -1
+          xcode-select -p
+          shellcheck --version | head -2
       - name: make ci
         run: make ci
       - name: env-only build (no OS keystore)
