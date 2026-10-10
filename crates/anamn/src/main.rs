@@ -20,6 +20,7 @@ mod import_hermes;
 mod import_md;
 mod judge;
 mod notes;
+mod semantic;
 mod update;
 
 #[derive(Parser, Debug)]
@@ -266,6 +267,13 @@ enum Cmd {
         /// `entity:<name>` tag). The question is ignored in this mode.
         #[arg(long)]
         entity: Option<String>,
+        /// Optional embeddings endpoint (OpenAI-compatible `/embeddings`
+        /// shape). Enables the semantic arm; on failure it falls back to BM25.
+        #[arg(long)]
+        semantic: Option<String>,
+        /// Model name sent to the embeddings endpoint (optional).
+        #[arg(long)]
+        semantic_model: Option<String>,
     },
     /// List canonical entity names, or map a memory to one:
     /// `entity <name> <id>` adds an explicit alias (`--drop` removes it).
@@ -2258,6 +2266,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             as_of,
             prefer_harness,
             entity,
+            semantic,
+            semantic_model,
         } => {
             if budget == 0 {
                 return Err(Failure {
@@ -2266,15 +2276,32 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
             let prefer = caller_harness(prefer_harness);
-            let packed = match entity.as_deref() {
-                Some(name) => recommend::context_entity(&store, name, budget),
-                None => recommend::context_with(
+            let packed = if let Some(name) = entity.as_deref() {
+                recommend::context_entity(&store, name, budget)
+            } else if let Some(url) = semantic.as_deref() {
+                // Opt-in HTTP embeddings arm; core stays network-free.
+                let embedder = semantic::HttpEmbedder {
+                    url: url.to_string(),
+                    model: semantic_model.clone(),
+                    api_key: std::env::var("ANAMN_SEMANTIC_API_KEY")
+                        .ok()
+                        .filter(|k| !k.is_empty()),
+                };
+                recommend::context_with_semantic(
+                    &store,
+                    &question.join(" "),
+                    budget,
+                    prefer.as_deref(),
+                    &embedder,
+                )
+            } else {
+                recommend::context_with(
                     &store,
                     &question.join(" "),
                     budget,
                     as_of,
                     prefer.as_deref(),
-                ),
+                )
             };
             match packed {
                 Ok(pack) => emit(json, &pack, |p| {
@@ -2283,7 +2310,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     }
                     let mut out: Vec<String> =
                         p.items.iter().map(|i| i.memory.body.clone()).collect();
-                    out.push(format!("---\n{}/{} chars", p.used_chars, p.budget));
+                    let note = match p.semantic {
+                        Some(s) => format!(" ({s})"),
+                        None => String::new(),
+                    };
+                    out.push(format!("---\n{}/{} chars{note}", p.used_chars, p.budget));
                     out.join("\n")
                 }),
                 Err(CtxError::Abstain(reason)) => {
