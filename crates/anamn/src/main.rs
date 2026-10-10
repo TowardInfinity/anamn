@@ -278,6 +278,25 @@ enum Cmd {
         #[arg(long)]
         drop: bool,
     },
+    /// Reflect over the bank: read a context pack (or explicit ids) and, with
+    /// a provider, write one quarantined `observation` linked to the sources.
+    /// Without a provider it prints the pack and writes nothing.
+    Reflect {
+        /// Question to build the source pack from (ignored with `--ids`).
+        question: Vec<String>,
+        /// Explicit source ids (repeatable or comma-separated).
+        #[arg(long = "ids", value_delimiter = ',')]
+        ids: Vec<String>,
+        /// Budget for the source pack.
+        #[arg(long, default_value_t = 4000)]
+        budget: usize,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        base_url: Option<String>,
+    },
     /// Export live memories as an age-encrypted archive (stdout or --out).
     Export {
         /// Write to PATH instead of stdout.
@@ -2320,6 +2339,135 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 )));
             }
         },
+        Cmd::Reflect {
+            question,
+            ids,
+            budget,
+            provider,
+            model,
+            base_url,
+        } => {
+            // Never on the hot path and never a default cloud call: a model is
+            // reached only when a provider is explicitly configured.
+            const REFLECT_SYSTEM: &str = "You are given several stored memories. Write one short, durable observation (a belief) that synthesizes them. No preamble, no markdown fences.";
+            let sources: Vec<store::Memory> = if !ids.is_empty() {
+                let mut v = Vec::new();
+                for id in &ids {
+                    v.push(store.get(id).map_err(Failure::new)?);
+                }
+                v
+            } else {
+                if budget == 0 {
+                    return Err(Failure {
+                        code: "invalid".to_string(),
+                        message: "invalid: budget must be > 0".to_string(),
+                    });
+                }
+                match recommend::context_with(&store, &question.join(" "), budget, None, None) {
+                    Ok(pack) => pack.items.into_iter().map(|i| i.memory).collect(),
+                    Err(CtxError::Abstain(reason)) => {
+                        let report = serde_json::json!({"wrote": false, "reason": reason});
+                        emit(json, &report, |r| {
+                            format!(
+                                "reflect: nothing to reflect on ({})",
+                                r["reason"].as_str().unwrap_or("")
+                            )
+                        });
+                        return Ok(());
+                    }
+                    Err(CtxError::Store(e)) => return Err(Failure::new(e)),
+                }
+            };
+            let source_ids: Vec<String> = sources.iter().map(|m| m.id.clone()).collect();
+            let pack_text = sources
+                .iter()
+                .map(|m| m.body.clone())
+                .collect::<Vec<_>>()
+                .join("\n---\n");
+
+            let file = config::load_file().map_err(Failure::new)?;
+            let have_provider = provider.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || std::env::var("ANAMN_EXTRACT_PROVIDER")
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+                || file
+                    .extract
+                    .provider
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+            if !have_provider {
+                let report = serde_json::json!({
+                    "wrote": false,
+                    "ids": source_ids,
+                    "pack": pack_text,
+                });
+                emit(json, &report, |r| {
+                    format!(
+                        "reflect: no provider configured; pack only ({} source(s))\n{}",
+                        r["ids"].as_array().map(|a| a.len()).unwrap_or(0),
+                        r["pack"].as_str().unwrap_or("")
+                    )
+                });
+                return Ok(());
+            }
+            let settings =
+                config::resolve_extract(&file, provider, model, base_url).map_err(|e| Failure {
+                    code: "reflect-error".to_string(),
+                    message: e.to_string(),
+                })?;
+            let observation = extract::complete(
+                &settings,
+                REFLECT_SYSTEM,
+                &pack_text,
+                "reflect-error",
+                "reflect",
+                None,
+            )
+            .map_err(|e| Failure {
+                code: "reflect-error".to_string(),
+                message: e.to_string(),
+            })?;
+            let prov = format!("import:reflect:{}:{}", settings.provider, settings.model);
+            let mem = match store
+                .remember(NewMemory {
+                    id: None,
+                    body: observation,
+                    facets: vec!["observation".to_string()],
+                    tags: vec!["reflect".to_string()],
+                    provenance: Some(prov),
+                    valid_from: None,
+                    valid_to: None,
+                })
+                .map_err(Failure::new)?
+            {
+                WriteResult::Created(m) => m,
+                WriteResult::Conflict(_) => {
+                    return Err(Failure::new(Error::Invalid(
+                        "reflect: unexpected conflict".to_string(),
+                    )))
+                }
+            };
+            // Source ids ride as `relates` edges so a bad belief can be
+            // `review --drop`'d without losing the facts.
+            for id in &source_ids {
+                store
+                    .link(&mem.id, id, anamn_core::store::LinkRelation::Relates)
+                    .map_err(Failure::new)?;
+            }
+            let report = serde_json::json!({
+                "wrote": true,
+                "id": mem.id,
+                "ids": source_ids,
+                "provider": settings.provider,
+                "model": settings.model,
+            });
+            emit(json, &report, |r| {
+                format!(
+                    "reflected {} (observation; quarantined)",
+                    r["id"].as_str().unwrap_or("?")
+                )
+            });
+        }
     }
     Ok(())
 }

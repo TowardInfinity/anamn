@@ -31,6 +31,7 @@ anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-contex
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
+anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
 anamn doctor [--vault DIR] [--json]
@@ -245,6 +246,13 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   OpenRouter has no default: set `--model` to a pinned `:free` slug for
   latency, or `openrouter/free` for the pool. Flags > env > file.
   Non-loopback `http://` is refused when a key is set. POST times out at 30s.
+- `reflect [<question>...]` (or `--ids ID,...`) reads the current context pack
+  (or the named memories) and, **only when a provider is explicitly configured**
+  (flag / `ANAMN_EXTRACT_PROVIDER` / config; never a default cloud call), writes
+  one quarantined `observation` (`import:reflect` provenance, facet
+  `observation`) linked `relates` to every source id. With no provider it prints
+  the pack and writes nothing (`wrote: false`). Off the hot path — `search` and
+  `context` never call it.
 - `config-path` prints the resolved config.toml path (no secrets).
 - `dash` serves a read-only UI + `/api/*` on loopback only (default
   `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.
