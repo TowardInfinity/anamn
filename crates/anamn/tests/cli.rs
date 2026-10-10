@@ -478,3 +478,83 @@ fn export_md_as_of_and_prefer_flags() {
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_file(&md_path);
 }
+
+#[test]
+fn search_json_reports_total_and_truncation_and_pages() {
+    // #65: the 50-row cap was silent. The envelope must expose the full
+    // match count and a truncation flag, and --limit/--offset must page.
+    let db = tmp_db();
+    for i in 0..60 {
+        let (code, out, err) = run(
+            &db,
+            &[
+                "remember",
+                "--json",
+                "--text",
+                &format!("truncprobe token {i}"),
+            ],
+        );
+        assert_eq!(code, 0, "remember {i}: {out}{err}");
+    }
+
+    // Default page: capped at 50, but the envelope reports 60 total.
+    let (code, out, _) = run(&db, &["search", "--json", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"].as_array().expect("hits").len(), 50);
+    assert_eq!(env["total"], serde_json::json!(60));
+    assert_eq!(env["truncated"], serde_json::json!(true));
+
+    // --offset pages past the cap and reaches the remaining rows.
+    let (code, out, _) = run(&db, &["search", "--json", "--offset", "50", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"].as_array().expect("hits").len(), 10);
+    assert_eq!(env["total"], serde_json::json!(60));
+    assert_eq!(env["truncated"], serde_json::json!(false));
+
+    // --limit narrows the page without losing the total.
+    let (code, out, _) = run(&db, &["search", "--json", "--limit", "3", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"].as_array().expect("hits").len(), 3);
+    assert_eq!(env["total"], serde_json::json!(60));
+    assert_eq!(env["truncated"], serde_json::json!(true));
+
+    // `search *` keeps returning the whole live set (unchanged contract).
+    let (code, out, _) = run(&db, &["search", "--json", "*"]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"].as_array().expect("hits").len(), 60);
+    assert_eq!(env["total"], serde_json::json!(60));
+    assert_eq!(env["truncated"], serde_json::json!(false));
+
+    // Human output carries the same contract, not just the JSON envelope.
+    let (code, out, _) = run(&db, &["search", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("(showing 50 of 60; page with --offset/--limit)"),
+        "{out}"
+    );
+
+    // A complete final page prints no notice.
+    let (code, out, _) = run(&db, &["search", "--offset", "50", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out.lines().filter(|l| l.contains("token")).count(),
+        10,
+        "{out}"
+    );
+    assert!(!out.contains("showing"), "{out}");
+
+    // Past the end: still say how many matches exist in total.
+    let (code, out, _) = run(&db, &["search", "--offset", "60", "truncprobe"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no matches"), "{out}");
+    assert!(
+        out.contains("(no rows at offset 60; 60 matches total; page with --offset/--limit)"),
+        "{out}"
+    );
+
+    let _ = std::fs::remove_file(&db);
+}
