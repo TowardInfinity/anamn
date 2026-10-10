@@ -112,13 +112,13 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   mix. `--entity NAME` packs only memories carrying that entity (an
   explicit alias or an `entity:NAME` tag) in deterministic id order within
   budget; it abstains (`abstain`) when the entity has no live memories.
+  On weak signal it abstains: exit 1, error code `abstain`.
   `--semantic URL` adds an opt-in embeddings arm: the question and every live
   body are embedded via that OpenAI-compatible endpoint and each row is scored
   `bm25 + cosine` (`ANAMN_SEMANTIC_API_KEY` supplies the bearer token). The
   JSON gains `semantic: "ran"`; if the endpoint is unreachable it silently
   falls back to BM25 with `semantic: "fallback"`. Off by default — plain
   `context` output is byte-identical.
-  On weak signal it abstains: exit 1, error code `abstain`.
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even
@@ -137,7 +137,7 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   plain `search <q>` returns at most 50 rows. `--json` adds top-level
   `total` (the full match count) and `truncated`, so a caller can tell
   "50 matches" from "50 of 72" and fetch the rest with `--offset`.
-  `search "*"` returns the whole live set and ignores `--limit`.
+  `search "*"` returns the whole live set and ignores `--limit`/`--offset`.
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to stdout or
@@ -173,9 +173,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `context` down-rank it below local rows until `promote` lifts it.
   `--dry-run` prints
   counts and proposed facets and writes nothing; `--include-volatile` keeps
-  volatile-retention OMH records (skipped by default). Ids are stable per
-  source, so re-imports conflict instead of duplicating. Symlinks are never
-  followed, and a non-`MEMORY.md`/`USER.md` L1 input is refused.
+  volatile-retention OMH records (skipped by default). Re-importing unchanged
+  content records conflicts instead of duplicating (an L1 entry's id is keyed
+  on its source file and text, so an edited entry arrives as a new row; an OMH
+  record uses `record_id` when it carries one). Symlinks are never followed,
+  and a non-`MEMORY.md`/`USER.md` L1 input is refused.
 - `capture-turn` is the opt-in Hermes turn capture the `setup --hermes`
   hook calls: `--user` plus an optional `--assistant`, and the turn's
   `--agent-context`. `cron`, `subagent`, and `flush` turns are dropped and

@@ -71,7 +71,7 @@ enum Cmd {
         /// Opt-in secret scrub: rewrite known token shapes (`redact`,
         /// the default) or refuse the write (`block`). Omit to store
         /// the body as-is. Only the matched pattern labels are reported.
-        #[arg(long, num_args = 0..=1, default_missing_value = "redact")]
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
     },
     /// Import markdown files as memories (symlinks never followed).
@@ -93,7 +93,7 @@ enum Cmd {
         dry_run: bool,
         /// Opt-in secret scrub (`redact` default, or `block`). Blocked
         /// files are skipped and reported; omit to store bodies as-is.
-        #[arg(long, num_args = 0..=1, default_missing_value = "redact")]
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
     },
     /// Quarantine-import Hermes L1 (`MEMORY.md`/`USER.md`) and/or OMH
@@ -113,7 +113,7 @@ enum Cmd {
         #[arg(long)]
         include_volatile: bool,
         /// Opt-in secret scrub (`redact` default, or `block`).
-        #[arg(long, num_args = 0..=1, default_missing_value = "redact")]
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
     },
     /// Opt-in Hermes turn capture: drops cron/subagent/flush turns and stores
@@ -133,7 +133,7 @@ enum Cmd {
         #[arg(long, default_value = "primary")]
         agent_context: String,
         /// Opt-in secret scrub (`redact` default, or `block`).
-        #[arg(long, num_args = 0..=1, default_missing_value = "redact")]
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
     },
     /// Fetch the current version of a memory.
@@ -154,10 +154,12 @@ enum Cmd {
         #[arg(long)]
         prefer_harness: Option<String>,
         /// Maximum rows to return (default 50). `*` returns the whole
-        /// live set and ignores this. `--json` reports `total`/`truncated`.
+        /// live set and ignores `--limit`/`--offset`. `--json` reports
+        /// `total`/`truncated`.
         #[arg(long, default_value_t = 50)]
         limit: usize,
         /// Skip this many ranked rows before returning (paging).
+        /// Ignored by `*`, which returns the whole live set.
         #[arg(long, default_value_t = 0)]
         offset: usize,
     },
@@ -793,7 +795,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         if let Some(labels) = &scrub_labels {
                             env["scrubbed"] = serde_json::json!(labels);
                         }
-                        println!("{}", serde_json::to_string(&env).unwrap_or_default());
+                        print_envelope(&env);
                     } else {
                         let mut msg = format!("remembered {} (v{})", mem.id, mem.version);
                         if let Some(labels) = &scrub_labels {
@@ -897,6 +899,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 print_search_json(&hits, total, truncated);
             } else if hits.is_empty() {
                 println!("no matches");
+                if offset > 0 && total > 0 {
+                    println!(
+                        "(no rows at offset {}; {} matches total; page with --offset/--limit)",
+                        offset, total
+                    );
+                }
             } else {
                 for m in &hits {
                     println!("{} (v{}): {}", m.id, m.version, m.body);
@@ -1302,6 +1310,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let mut bytes = 0u64;
             let mut scrubbed: std::collections::BTreeSet<&'static str> =
                 std::collections::BTreeSet::new();
+            // Parse the mode once, before the loop: a bad `--scrub` value is a
+            // usage error even when there is no file to import.
+            let scrub_mode = match scrub.as_deref() {
+                None => None,
+                Some(mode_str) => Some(ScrubMode::parse(mode_str).ok_or_else(|| {
+                    Failure::new(Error::Invalid(format!(
+                        "unknown --scrub value `{mode_str}` (want redact|block)"
+                    )))
+                })?),
+            };
             for path in &files {
                 let cand = match import_md::read_candidate(path, &mut budget) {
                     Ok(c) => c,
@@ -1319,14 +1337,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .map_err(|e| Failure::new(Error::Invalid(format!("import-md: {e}"))))?;
                 // Opt-in secret scrub (#63): redact, or skip the file on
                 // `block`. Only labels are reported, never the secret.
-                let body = match scrub.as_deref() {
+                let body = match scrub_mode {
                     None => body,
-                    Some(mode_str) => {
-                        let mode = ScrubMode::parse(mode_str).ok_or_else(|| {
-                            Failure::new(Error::Invalid(format!(
-                                "unknown --scrub value `{mode_str}` (want redact|block)"
-                            )))
-                        })?;
+                    Some(mode) => {
                         let s = anamn_core::scrub::scrub(&body, mode);
                         if mode == ScrubMode::Block && s.hits() > 0 {
                             skipped.push(import_md::Skipped {
@@ -3032,6 +3045,11 @@ fn parse_when(s: &str) -> Result<i64, Error> {
     let n: i64 = num
         .parse()
         .map_err(|_| Error::Invalid(format!("bad time `{s}` (want <n>s|m|h|d|w)")))?;
+    if n < 0 {
+        return Err(Error::Invalid(format!(
+            "negative duration `{s}` (use an absolute unix second to point at the past)"
+        )));
+    }
     let scale: i64 = match unit {
         "s" => 1,
         "m" => 60,
@@ -3044,7 +3062,7 @@ fn parse_when(s: &str) -> Result<i64, Error> {
             )))
         }
     };
-    Ok(store::now_secs().saturating_add(n.max(0).saturating_mul(scale)))
+    Ok(store::now_secs().saturating_add(n.saturating_mul(scale)))
 }
 
 fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {
@@ -3081,9 +3099,14 @@ fn print_json<T: serde::Serialize>(ok: bool, data: &T) {
     } else {
         serde_json::json!({"ok": false, "schema": store::SCHEMA_VERSION, "error": data})
     };
-    // This prints the failure envelope itself: never panic here. A
-    // serialization failure falls back to a hardcoded minimal envelope.
-    match serde_json::to_string(&envelope) {
+    print_envelope(&envelope);
+}
+
+/// Print an already-built envelope. This prints the failure envelope
+/// itself, so it never panics: a serialization failure falls back to a
+/// hardcoded minimal envelope rather than an empty line.
+fn print_envelope(envelope: &serde_json::Value) {
+    match serde_json::to_string(envelope) {
         Ok(s) => println!("{s}"),
         Err(_) => println!(
             "{{\"ok\":false,\"schema\":{},\"error\":{{\"code\":\"internal\",\"message\":\"internal: failed to serialize response\"}}}}",
@@ -3194,5 +3217,46 @@ mod tests {
         };
         assert_eq!(err.code, "missing-key");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// #66: a validity bound is either an absolute unix second or a
+    /// duration from now, and the offset is applied against the clock.
+    #[test]
+    fn parse_when_accepts_unix_seconds_and_durations() {
+        assert_eq!(parse_when("0").expect("epoch"), 0);
+        assert_eq!(parse_when("1700000000").expect("absolute"), 1_700_000_000);
+        for (spec, secs) in [
+            ("30s", 30),
+            ("5m", 300),
+            ("12h", 43_200),
+            ("7d", 604_800),
+            ("2w", 1_209_600),
+        ] {
+            let before = store::now_secs();
+            let got = parse_when(spec).expect(spec);
+            let after = store::now_secs();
+            assert!(
+                (before + secs..=after + secs).contains(&got),
+                "{spec}: {got} outside {}..={}",
+                before + secs,
+                after + secs
+            );
+        }
+    }
+
+    #[test]
+    fn parse_when_rejects_bad_input() {
+        for spec in [
+            "",
+            "  ",
+            "d",
+            "3q",
+            "1D",
+            "-5d",
+            "-1",
+            "99999999999999999999d",
+        ] {
+            assert!(parse_when(spec).is_err(), "{spec:?} must be refused");
+        }
     }
 }
