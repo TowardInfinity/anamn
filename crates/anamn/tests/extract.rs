@@ -18,13 +18,50 @@ fn tmp_db() -> PathBuf {
     std::env::temp_dir().join(format!("anamn-ex-{}-{}.db", std::process::id(), n))
 }
 
+/// `Content-Length` from an HTTP header block. Header names are
+/// case-insensitive (RFC 9110 §5.1); callers pass only the header block, so
+/// a body line that looks like a header cannot be miscounted.
+fn content_length(headers: &str) -> usize {
+    headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if !name.eq_ignore_ascii_case("content-length") {
+                return None;
+            }
+            value.trim().parse().ok()
+        })
+        .unwrap_or(0)
+}
+
+/// Read the full request (headers + `Content-Length` body) before
+/// answering. Replying while the client is still writing its body can RST
+/// the connection, which surfaces client-side as a spurious read error.
+fn read_request(s: &mut std::net::TcpStream) {
+    let mut req = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = s.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        req.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&req);
+        let done = match text.find("\r\n\r\n") {
+            Some(h) => req.len() >= h + 4 + content_length(&text[..h]),
+            None => false,
+        };
+        if done || req.len() > 1_048_576 {
+            break;
+        }
+    }
+}
+
 fn serve_json(body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
         if let Ok((mut s, _)) = listener.accept() {
-            let mut buf = [0u8; 8192];
-            let _ = s.read(&mut buf);
+            read_request(&mut s);
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
