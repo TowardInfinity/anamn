@@ -182,3 +182,95 @@ fn maintain_nudges_never_auto_resolve() {
     assert_eq!(r.code, 0, "history: {}", r.stderr);
     cleanup(&db);
 }
+
+#[test]
+fn review_surfaces_expired_validity_window() {
+    let db = tmp_db("validity");
+    // A window that closed in the past is expired immediately.
+    let r = run(
+        &db,
+        &[
+            "remember",
+            "--text",
+            "expiring wisteria token",
+            "--valid-until",
+            "1",
+            "--json",
+        ],
+    );
+    assert_eq!(r.code, 0, "seed: {}", r.stderr);
+    let id = data(&r.stdout)["id"].as_str().expect("id").to_string();
+    // The window is persisted and visible via get.
+    let r = run(&db, &["get", "--json", &id]);
+    assert_eq!(r.code, 0, "get: {}", r.stderr);
+    assert_eq!(data(&r.stdout)["valid_to"], serde_json::json!(1));
+
+    // review surfaces it as expired (expiry needs no age gate).
+    let r = run(&db, &["review", "--json"]);
+    assert_eq!(r.code, 0, "review: {}", r.stderr);
+    let cands = data(&r.stdout)["candidates"]
+        .as_array()
+        .expect("list")
+        .clone();
+    assert_eq!(cands.len(), 1, "one expired: {cands:?}");
+    assert_eq!(cands[0]["reason"], "expired");
+    assert_eq!(cands[0]["id"].as_str().unwrap(), id);
+
+    // A still-open window (duration form) is not expired.
+    let r = run(
+        &db,
+        &[
+            "remember",
+            "--text",
+            "open wisteria window",
+            "--valid-until",
+            "30d",
+            "--json",
+        ],
+    );
+    assert_eq!(r.code, 0, "seed2: {}", r.stderr);
+    let r = run(&db, &["review", "--json"]);
+    let cands = data(&r.stdout)["candidates"]
+        .as_array()
+        .expect("list")
+        .clone();
+    assert_eq!(cands.len(), 1, "only the expired one: {cands:?}");
+
+    // maintain dry-run proposes the expiry (deterministic, writes nothing).
+    let r = run(&db, &["maintain", "--json"]);
+    assert_eq!(r.code, 0, "maintain: {}", r.stderr);
+    let props = data(&r.stdout)["proposals"]
+        .as_array()
+        .expect("proposals")
+        .clone();
+    assert!(
+        props
+            .iter()
+            .any(|p| p["kind"] == "expired" && p["ids"][0].as_str() == Some(id.as_str())),
+        "expired proposal present: {props:?}"
+    );
+
+    // Bad input is a clean usage error, not a panic.
+    let r = run(
+        &db,
+        &["remember", "--text", "bad", "--valid-until", "3q", "--json"],
+    );
+    assert_ne!(r.code, 0, "bad unit must fail: {}", r.stdout);
+    // Inverted window refused.
+    let r = run(
+        &db,
+        &[
+            "remember",
+            "--text",
+            "inverted",
+            "--valid-from",
+            "200",
+            "--valid-until",
+            "100",
+            "--json",
+        ],
+    );
+    assert_ne!(r.code, 0, "inverted window must fail: {}", r.stdout);
+
+    cleanup(&db);
+}

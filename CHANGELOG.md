@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `remember --valid-from <ts|duration>` / `--valid-until <ts|duration>` set a validity window (#66): a unix-second integer or a duration from now (`30s`/`12h`/`7d`/`2w`). Once `valid-until` passes, `review` and `maintain` list the memory under expired validity; the window round-trips through sync. Offline, no new dependencies.
+
 ### Fixed
 
 - `search` no longer caps results silently: `--limit`/`--offset` page the ranked set and `--json` carries top-level `total` and `truncated`, so a caller can tell "50 matches" from "50 of 72" (#65).
 - `link` help no longer claims edges are "Local-only, never synced": `link`/`unlink` queue sync events and converge across devices (see `docs/sync-selfhost.md`).
 - `sync on` help and the `sync` group line now mention both mailbox kinds (`file:///...` dir and `https://...` Worker); invite/accept/enroll/devices/revoke are HTTPS-only.
-
 ## [0.6.0] — 2026-09-15
 
 ### Added

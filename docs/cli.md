@@ -13,7 +13,7 @@ anamn --json <command>   # versioned envelope instead of human output
 
 ## Commands (WP1)
 
-anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--json]
+anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--json]
 anamn link <from> <to> [--as follows|relates|duplicates] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
@@ -60,6 +60,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy] [--json]
   `--harness`/`--session` (or `ANAMN_HARNESS`/`ANAMN_SESSION` env; flags win)
   record structured provenance (`harness:<name> session:<id> os:<os>`) for
   trust ranking; self-asserted, never auth. Bare writes keep `null`.
+  `--valid-from T`/`--valid-until T` set a validity window on the new
+  version; `T` is unix seconds or a duration from now (`30s`/`12h`/`7d`/
+  `2w`). Once `valid-until` passes, `review` and `maintain` surface the
+  memory under expired validity (offline; no reaper). The window is
+  stored on the row and round-trips through sync/export.
 - `promote <id>` lifts a memory out of quarantine (trust becomes user-tier,
   local only, idempotent); `--drop` removes it. Unknown ids are `not-found`.
 - `review` lists stale candidates (untouched past `--older-than`, default

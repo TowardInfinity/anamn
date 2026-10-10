@@ -56,6 +56,15 @@ enum Cmd {
         /// `ANAMN_SESSION`. Recorded alongside harness, same caveat.
         #[arg(long)]
         session: Option<String>,
+        /// Validity window start: unix seconds, or a duration from now
+        /// like `7d`/`12h`. Optional.
+        #[arg(long)]
+        valid_from: Option<String>,
+        /// Validity window end (expiry): unix seconds, or a duration from
+        /// now like `30d`. Once it passes, `review`/`maintain` list the
+        /// memory as expired validity. Optional.
+        #[arg(long)]
+        valid_until: Option<String>,
     },
     /// Import markdown files as memories (symlinks never followed).
     ImportMd {
@@ -622,6 +631,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             id,
             harness,
             session,
+            valid_from,
+            valid_until,
         } => {
             // ADR-0003: no explicit facet means `project`.
             let facets = if facets.is_empty() {
@@ -629,6 +640,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
             } else {
                 facets
             };
+            let valid_from = valid_from
+                .as_deref()
+                .map(parse_when)
+                .transpose()
+                .map_err(Failure::new)?;
+            let valid_to = valid_until
+                .as_deref()
+                .map(parse_when)
+                .transpose()
+                .map_err(Failure::new)?;
+            if matches!((valid_from, valid_to), (Some(from), Some(to)) if from > to) {
+                return Err(Failure::new(Error::Invalid(
+                    "valid-from is after valid-until".to_string(),
+                )));
+            }
             match store
                 .remember(NewMemory {
                     id,
@@ -636,7 +662,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     facets,
                     tags,
                     provenance: compose_provenance(harness.as_deref(), session.as_deref()),
-                    ..Default::default()
+                    valid_from,
+                    valid_to,
                 })
                 .map_err(Failure::new)?
             {
@@ -2415,6 +2442,43 @@ fn setup_text(claude: bool, codex: bool, opencode: bool, omp: bool, pi: bool, ag
     out.join("\n\n")
 }
 
+/// Parse a validity bound: absolute unix seconds, or a duration from now
+/// (`30s`/`5m`/`12h`/`7d`/`2w`). Local only — nothing here needs a
+/// network or a provider.
+fn parse_when(s: &str) -> Result<i64, Error> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err(Error::Invalid("empty time value".to_string()));
+    }
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return s
+            .parse::<i64>()
+            .map_err(|_| Error::Invalid(format!("bad unix timestamp: {s}")));
+    }
+    let (num, unit) = s.split_at(s.len() - 1);
+    let n: i64 = num
+        .parse()
+        .map_err(|_| Error::Invalid(format!("bad time `{s}` (want <n>s|m|h|d|w)")))?;
+    if n < 0 {
+        return Err(Error::Invalid(format!(
+            "negative duration `{s}` (use an absolute unix second to point at the past)"
+        )));
+    }
+    let scale: i64 = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        "w" => 604_800,
+        _ => {
+            return Err(Error::Invalid(format!(
+                "unknown time unit in `{s}` (want s|m|h|d|w)"
+            )))
+        }
+    };
+    Ok(store::now_secs().saturating_add(n.saturating_mul(scale)))
+}
+
 fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {
     if json {
         print_json(true, data);
@@ -2562,5 +2626,46 @@ mod tests {
         };
         assert_eq!(err.code, "missing-key");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// #66: a validity bound is either an absolute unix second or a
+    /// duration from now, and the offset is applied against the clock.
+    #[test]
+    fn parse_when_accepts_unix_seconds_and_durations() {
+        assert_eq!(parse_when("0").expect("epoch"), 0);
+        assert_eq!(parse_when("1700000000").expect("absolute"), 1_700_000_000);
+        for (spec, secs) in [
+            ("30s", 30),
+            ("5m", 300),
+            ("12h", 43_200),
+            ("7d", 604_800),
+            ("2w", 1_209_600),
+        ] {
+            let before = store::now_secs();
+            let got = parse_when(spec).expect(spec);
+            let after = store::now_secs();
+            assert!(
+                (before + secs..=after + secs).contains(&got),
+                "{spec}: {got} outside {}..={}",
+                before + secs,
+                after + secs
+            );
+        }
+    }
+
+    #[test]
+    fn parse_when_rejects_bad_input() {
+        for spec in [
+            "",
+            "  ",
+            "d",
+            "3q",
+            "1D",
+            "-5d",
+            "-1",
+            "99999999999999999999d",
+        ] {
+            assert!(parse_when(spec).is_err(), "{spec:?} must be refused");
+        }
     }
 }
