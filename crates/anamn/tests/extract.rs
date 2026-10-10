@@ -18,6 +18,22 @@ fn tmp_db() -> PathBuf {
     std::env::temp_dir().join(format!("anamn-ex-{}-{}.db", std::process::id(), n))
 }
 
+/// `Content-Length` from an HTTP header block. Header names are
+/// case-insensitive (RFC 9110 §5.1); callers pass only the header block, so
+/// a body line that looks like a header cannot be miscounted.
+fn content_length(headers: &str) -> usize {
+    headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if !name.eq_ignore_ascii_case("content-length") {
+                return None;
+            }
+            value.trim().parse().ok()
+        })
+        .unwrap_or(0)
+}
+
 /// Read the full request (headers + `Content-Length` body) before
 /// answering. Replying while the client is still writing its body can RST
 /// the connection, which surfaces client-side as a spurious read error.
@@ -31,17 +47,7 @@ fn read_request(s: &mut std::net::TcpStream) {
         req.extend_from_slice(&buf[..n]);
         let text = String::from_utf8_lossy(&req);
         let done = match text.find("\r\n\r\n") {
-            Some(h) => {
-                let len: usize = text
-                    .lines()
-                    .find_map(|l| {
-                        l.strip_prefix("Content-Length:")
-                            .or_else(|| l.strip_prefix("content-length:"))
-                            .and_then(|v| v.trim().parse().ok())
-                    })
-                    .unwrap_or(0);
-                req.len() >= h + 4 + len
-            }
+            Some(h) => req.len() >= h + 4 + content_length(&text[..h]),
             None => false,
         };
         if done || req.len() > 1_048_576 {
