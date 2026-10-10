@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `anamn setup --hermes` prints a Hermes CLI hook: `context` before a turn (abstain when empty), `remember` only durable facts, and never send cron/subagent/flush turns (#58). CLI-only — it does not occupy `memory.provider` and does not replace the OMH plugin tools.
 - `anamn capture-turn` — opt-in Hermes turn capture (#62): `primary` turns are stored as quarantined `experience` rows (promote to use); `cron`/`subagent`/`flush` turns are dropped and counted; bodies over 8000 chars are refused. Off unless the `setup --hermes` hook calls it.
 - `anamn entity` and `context --entity NAME` — explicit entity aliases (#64): memories tagged `entity:<name>` or explicitly aliased (`entity <name> <id>`) are packed together by `context --entity` in deterministic order within budget, abstaining when the entity has none. Merges are always explicit (no fuzzy auto-merge); aliases are device-local (not synced).
+- `anamn reflect [<question>...|--ids ID,...]` — explicit bank reflection, off the hot path (#61): with an explicit provider it writes one quarantined `observation` (`import:reflect`, linked `relates` to the sources); with no provider it prints the pack and writes nothing (`wrote:false`). `search`/`context` never call it.
 
 ### Fixed
 
