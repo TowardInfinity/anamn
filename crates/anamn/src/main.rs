@@ -16,6 +16,7 @@ use clap::{Parser, Subcommand};
 mod config;
 mod dash;
 mod extract;
+mod import_hermes;
 mod import_md;
 mod judge;
 mod notes;
@@ -91,6 +92,26 @@ enum Cmd {
         dry_run: bool,
         /// Opt-in secret scrub (`redact` default, or `block`). Blocked
         /// files are skipped and reported; omit to store bodies as-is.
+        #[arg(long, num_args = 0..=1, default_missing_value = "redact")]
+        scrub: Option<String>,
+    },
+    /// Quarantine-import Hermes L1 (`MEMORY.md`/`USER.md`) and/or OMH
+    /// records. Rows land quarantined; `promote` before `context` sees them.
+    ImportHermes {
+        /// Hermes L1 store: a `MEMORY.md`/`USER.md` file, or a directory
+        /// holding them.
+        #[arg(long)]
+        l1: Option<std::path::PathBuf>,
+        /// OMH records directory (`*.json`).
+        #[arg(long)]
+        omh: Option<std::path::PathBuf>,
+        /// Print what would import; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Include volatile-retention OMH records (skipped by default).
+        #[arg(long)]
+        include_volatile: bool,
+        /// Opt-in secret scrub (`redact` default, or `block`).
         #[arg(long, num_args = 0..=1, default_missing_value = "redact")]
         scrub: Option<String>,
     },
@@ -1320,6 +1341,122 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     r["conflicts"],
                     r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
                     r["bytes"]
+                )
+            });
+        }
+        Cmd::ImportHermes {
+            l1,
+            omh,
+            dry_run,
+            include_volatile,
+            scrub,
+        } => {
+            if l1.is_none() && omh.is_none() {
+                return Err(Failure::new(Error::Invalid(
+                    "import-hermes: pass --l1 and/or --omh".to_string(),
+                )));
+            }
+            let scrub_mode = match scrub.as_deref() {
+                None => None,
+                Some(m) => Some(ScrubMode::parse(m).ok_or_else(|| {
+                    Failure::new(Error::Invalid(format!(
+                        "unknown --scrub value `{m}` (want redact|block)"
+                    )))
+                })?),
+            };
+            let mut pending = Vec::new();
+            let mut skipped = Vec::new();
+            if let Some(p) = l1.as_deref() {
+                let (mut rows, mut s) =
+                    import_hermes::collect_l1(p).map_err(|e| Failure::new(Error::Invalid(e)))?;
+                pending.append(&mut rows);
+                skipped.append(&mut s);
+            }
+            if let Some(p) = omh.as_deref() {
+                let (mut rows, mut s) = import_hermes::collect_omh(p, include_volatile)
+                    .map_err(|e| Failure::new(Error::Invalid(e)))?;
+                pending.append(&mut rows);
+                skipped.append(&mut s);
+            }
+            // Proposed facet counts (the dry-run reports these).
+            let mut facets: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            let entries = pending.len();
+            let mut scrubbed: std::collections::BTreeSet<&'static str> =
+                std::collections::BTreeSet::new();
+            let mut to_store = Vec::new();
+            for mut row in pending {
+                for f in &row.facets {
+                    *facets.entry(f.clone()).or_insert(0) += 1;
+                }
+                if let Some(mode) = scrub_mode {
+                    let s = anamn_core::scrub::scrub(&row.body, mode);
+                    if mode == ScrubMode::Block && s.hits() > 0 {
+                        skipped.push(import_md::Skipped {
+                            path: row.source.clone(),
+                            reason: format!("scrub:blocked ({})", s.labels.join(", ")),
+                        });
+                        continue;
+                    }
+                    for label in s.labels {
+                        scrubbed.insert(label);
+                    }
+                    row.body = s.text;
+                }
+                to_store.push(row);
+            }
+            let mut imported: Vec<String> = Vec::new();
+            let mut conflict_ids: Vec<String> = Vec::new();
+            if !dry_run {
+                for row in to_store {
+                    match store
+                        .remember(NewMemory {
+                            id: Some(row.id),
+                            body: row.body,
+                            facets: row.facets,
+                            tags: row.tags,
+                            provenance: Some(row.provenance),
+                            valid_from: None,
+                            valid_to: None,
+                        })
+                        .map_err(Failure::new)?
+                    {
+                        WriteResult::Created(mem) => imported.push(mem.id),
+                        WriteResult::Conflict(c) => conflict_ids.push(c.id),
+                    }
+                }
+            }
+            let skipped_json: Vec<serde_json::Value> = skipped
+                .iter()
+                .map(|s| serde_json::json!({"path": s.path, "reason": s.reason}))
+                .collect();
+            let report = serde_json::json!({
+                "dry_run": dry_run,
+                "entries": entries,
+                "facets": facets,
+                "imported": imported,
+                "conflicts": conflict_ids.len(),
+                "conflict_ids": conflict_ids,
+                "skipped": skipped_json,
+                "scrubbed": scrubbed.iter().copied().collect::<Vec<_>>(),
+            });
+            emit(json, &report, |r| {
+                format!(
+                    "import-hermes: {} entr{}, {} imported, {} conflicts, {} skipped{}",
+                    r["entries"].as_u64().unwrap_or(0),
+                    if r["entries"].as_u64() == Some(1) {
+                        "y"
+                    } else {
+                        "ies"
+                    },
+                    r["imported"].as_array().map(|a| a.len()).unwrap_or(0),
+                    r["conflicts"],
+                    r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
+                    if r["dry_run"] == serde_json::json!(true) {
+                        " (dry-run)"
+                    } else {
+                        ""
+                    }
                 )
             });
         }
