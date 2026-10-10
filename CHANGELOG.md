@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `anamn capture-turn` — opt-in Hermes turn capture (#62): `primary` turns are stored as quarantined `experience` rows (promote to use); `cron`/`subagent`/`flush` turns are dropped and counted; bodies over 8000 chars are refused. Off unless the `setup --hermes` hook calls it.
 - `anamn entity` and `context --entity NAME` — explicit entity aliases (#64): memories tagged `entity:<name>` or explicitly aliased (`entity <name> <id>`) are packed together by `context --entity` in deterministic order within budget, abstaining when the entity has none. Merges are always explicit (no fuzzy auto-merge); aliases are device-local (not synced).
 - `anamn reflect [<question>...|--ids ID,...]` — explicit bank reflection, off the hot path (#61): with an explicit provider it writes one quarantined `observation` (`import:reflect`, linked `relates` to the sources); with no provider it prints the pack and writes nothing (`wrote:false`). `search`/`context` never call it.
+- `context --semantic URL [--semantic-model M]` — optional semantic recall arm (#60): the question and every live body are embedded via an OpenAI-compatible endpoint (`ANAMN_SEMANTIC_API_KEY`) and scored `bm25 + cosine`; the JSON reports `semantic: "ran"`, or `"fallback"` when the endpoint is down (BM25 pack still returned). Off by default; no provider SDK, no new dependencies.
 
 ### Fixed
 

@@ -39,6 +39,11 @@ const LINK_BOOST: f64 = 0.05;
 /// its own agent's rows rank first within a trust tier. Smaller than
 /// the link boost so chains still beat authorship.
 const HARNESS_BOOST: f64 = 0.02;
+/// Semantic-arm weight added to `W_BM25 * relevance` when an embedder is
+/// supplied. Cosine similarity is in `[-1, 1]`, so this dominates the tiny
+/// BM25 magnitudes for a paraphrase that shares no content words, while
+/// BM25 still leads on an exact term hit.
+const W_SEMANTIC: f64 = 4.0;
 
 /// Tokens too common to carry signal for MATCH queries.
 const STOPWORDS: &[&str] = &[
@@ -63,6 +68,10 @@ pub struct Pack {
     pub budget: usize,
     /// Characters of body text actually packed. Always `<= budget`.
     pub used_chars: usize,
+    /// `Some("ran"|"fallback")` only when the optional semantic arm was
+    /// requested. Absent (byte-identical output) for plain `context`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<&'static str>,
 }
 
 /// Failure modes: abstention (empty pack, caller reports code `abstain`)
@@ -209,6 +218,7 @@ pub fn context_with(
         items,
         budget,
         used_chars,
+        semantic: None,
     })
 }
 
@@ -243,6 +253,119 @@ pub fn context_entity(store: &Store, entity: &str, budget: usize) -> Result<Pack
         items,
         budget,
         used_chars,
+        semantic: None,
+    })
+}
+
+/// Text embedder for the optional semantic recall arm. Implemented by the
+/// CLI over HTTP; core stays network-free and dependency-free.
+pub trait Embedder {
+    /// Embed each text, same order out. `Err` → the caller falls back to BM25.
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String>;
+}
+
+/// Cosine similarity in `[-1, 1]`; `0.0` on a dimension mismatch or a
+/// zero-length vector.
+fn cosine(a: &[f32], b: &[f32]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let (mut dot, mut na, mut nb) = (0.0f64, 0.0f64, 0.0f64);
+    for (x, y) in a.iter().zip(b) {
+        let (x, y) = (*x as f64, *y as f64);
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        dot / (na.sqrt() * nb.sqrt())
+    }
+}
+
+/// Like [`context_with`], plus the optional semantic arm (issue #60): the
+/// query and every live body are embedded through `embedder`, and each row is
+/// scored `W_BM25 * bm25_relevance + W_SEMANTIC * cosine`. If the embedder
+/// fails, the pack falls back to BM25 and is tagged `semantic: "fallback"`;
+/// a successful arm is tagged `semantic: "ran"`. Off by default — callers opt
+/// in per run, and `remember` never calls it.
+pub fn context_with_semantic(
+    store: &Store,
+    question: &str,
+    budget: usize,
+    as_of: Option<i64>,
+    prefer_harness: Option<&str>,
+    embedder: &dyn Embedder,
+) -> Result<Pack, CtxError> {
+    if budget == 0 {
+        return Err(CtxError::Abstain("budget must be > 0".to_string()));
+    }
+    // BM25 relevance per id (0.0 when the query does not match a row).
+    let mut bm25: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    if let Some(q) = match_query(question) {
+        let ranked = match as_of {
+            Some(ts) => store.search_ranked_as_of(&q, ts, prefer_harness)?,
+            None => store.search_ranked_preferring(&q, prefer_harness)?,
+        };
+        for (m, rank) in ranked {
+            bm25.insert(m.id, (-rank).max(0.0));
+        }
+    }
+    let live = match as_of {
+        Some(ts) => store.list_live_as_of(ts)?,
+        None => store.list_live()?,
+    };
+    if live.is_empty() {
+        return Err(CtxError::Abstain("no matches".to_string()));
+    }
+    let mut texts = Vec::with_capacity(live.len() + 1);
+    texts.push(question.to_string());
+    texts.extend(live.iter().map(|m| m.body.clone()));
+    let vectors = match embedder.embed(&texts) {
+        Ok(v) if v.len() == texts.len() => v,
+        _ => {
+            // Endpoint down or a bad payload: BM25 only, flagged.
+            let mut pack = context_with(store, question, budget, as_of, prefer_harness)?;
+            pack.semantic = Some("fallback");
+            return Ok(pack);
+        }
+    };
+    let qv = &vectors[0];
+    let mut scored: Vec<(Memory, f64)> = Vec::new();
+    for (i, memory) in live.into_iter().enumerate() {
+        // Same tier rule as `context_with`: quarantined and foreign rows are
+        // down-ranked, never hidden.
+        let penalty = match store.trust_tier(&memory) {
+            Ok(store::TrustTier::Imported) => PENALTY_IMPORTED,
+            Ok(store::TrustTier::Foreign) => PENALTY_FOREIGN,
+            _ => 0.0,
+        };
+        let rel = bm25.get(&memory.id).copied().unwrap_or(0.0);
+        let sim = cosine(qv, &vectors[i + 1]);
+        scored.push((memory, W_BM25 * rel + W_SEMANTIC * sim - penalty));
+    }
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if scored.is_empty() || scored[0].1 <= 0.0 {
+        return Err(CtxError::Abstain("no matches".to_string()));
+    }
+    let mut items = Vec::new();
+    let mut used_chars = 0usize;
+    for (memory, score) in scored {
+        let len: usize = memory.body.chars().count();
+        if used_chars + len <= budget {
+            used_chars += len;
+            items.push(Item { memory, score });
+        }
+    }
+    if items.is_empty() {
+        return Err(CtxError::Abstain("nothing fits the budget".to_string()));
+    }
+    Ok(Pack {
+        items,
+        budget,
+        used_chars,
+        semantic: Some("ran"),
     })
 }
 
