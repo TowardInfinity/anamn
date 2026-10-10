@@ -69,7 +69,7 @@ enum Cmd {
         /// Opt-in secret scrub: rewrite known token shapes (`redact`,
         /// the default) or refuse the write (`block`). Omit to store
         /// the body as-is. Only the matched pattern labels are reported.
-        #[arg(long, num_args = 0..=1, default_missing_value = "redact")]
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
     },
     /// Import markdown files as memories (symlinks never followed).
@@ -91,7 +91,7 @@ enum Cmd {
         dry_run: bool,
         /// Opt-in secret scrub (`redact` default, or `block`). Blocked
         /// files are skipped and reported; omit to store bodies as-is.
-        #[arg(long, num_args = 0..=1, default_missing_value = "redact")]
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
     },
     /// Fetch the current version of a memory.
@@ -1223,6 +1223,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let mut bytes = 0u64;
             let mut scrubbed: std::collections::BTreeSet<&'static str> =
                 std::collections::BTreeSet::new();
+            // Parse the mode once, before the loop: a bad `--scrub` value is a
+            // usage error even when there is no file to import.
+            let scrub_mode = match scrub.as_deref() {
+                None => None,
+                Some(mode_str) => Some(ScrubMode::parse(mode_str).ok_or_else(|| {
+                    Failure::new(Error::Invalid(format!(
+                        "unknown --scrub value `{mode_str}` (want redact|block)"
+                    )))
+                })?),
+            };
             for path in &files {
                 let cand = match import_md::read_candidate(path, &mut budget) {
                     Ok(c) => c,
@@ -1240,14 +1250,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .map_err(|e| Failure::new(Error::Invalid(format!("import-md: {e}"))))?;
                 // Opt-in secret scrub (#63): redact, or skip the file on
                 // `block`. Only labels are reported, never the secret.
-                let body = match scrub.as_deref() {
+                let body = match scrub_mode {
                     None => body,
-                    Some(mode_str) => {
-                        let mode = ScrubMode::parse(mode_str).ok_or_else(|| {
-                            Failure::new(Error::Invalid(format!(
-                                "unknown --scrub value `{mode_str}` (want redact|block)"
-                            )))
-                        })?;
+                    Some(mode) => {
                         let s = anamn_core::scrub::scrub(&body, mode);
                         if mode == ScrubMode::Block && s.hits() > 0 {
                             skipped.push(import_md::Skipped {
