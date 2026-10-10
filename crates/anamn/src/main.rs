@@ -112,7 +112,7 @@ enum Cmd {
         #[arg(long)]
         include_volatile: bool,
         /// Opt-in secret scrub (`redact` default, or `block`).
-        #[arg(long, num_args = 0..=1, default_missing_value = "redact")]
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
     },
     /// Fetch the current version of a memory.
