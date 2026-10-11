@@ -42,7 +42,7 @@ until it drops the memory itself. Deletion is not convergent across devices toda
 removing a memory everywhere means dropping it on every keeper and rotating.
 
 **Other local-only state:** explicit entity aliases (`anamn entity <name> <id>`)
-and trust promotions (`anamn promote`) are also stored on the device that made
+and trust promotions (`anamn promote <id>`) are also stored on the device that made
 them and never sync. A second device does not see the alias or the promotion
 until it repeats the command locally. `sync status` reports `diverged_risk: true`
 while any of this local-only state — tombstone, alias, or promotion — exists, so

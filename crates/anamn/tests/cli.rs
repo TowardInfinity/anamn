@@ -1585,20 +1585,44 @@ fn sync_status_reports_convergence_counts() {
     let (code, out, _) = run(&db, &["sync", "status", "--json"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(envelope(&out)["data"]["conflicts_open"], 1, "{out}");
+    assert_eq!(
+        envelope(&out)["data"]["diverged_risk"],
+        false,
+        "an open conflict is not local-only divergence: {out}"
+    );
 
-    // An explicit entity alias is local-only state too (#155).
+    // Each local-only contributor flips diverged_risk on its own and
+    // clears on undo, so no assertion is masked by another contributor
+    // (#176 review).
+    let diverged = |db: &std::path::Path| -> bool {
+        let (code, out, _) = run(db, &["sync", "status", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        envelope(&out)["data"]["diverged_risk"] == true
+    };
     let (code, out, _) = run(&db, &["entity", "--json", "team-x", &id]);
     assert_eq!(code, 0, "{out}");
-    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert!(diverged(&db), "a local alias is divergence");
+    let (code, out, _) = run(&db, &["entity", "--json", "team-x", &id, "--drop"]);
     assert_eq!(code, 0, "{out}");
-    assert_eq!(envelope(&out)["data"]["diverged_risk"], true, "{out}");
+    assert!(!diverged(&db), "removing the alias clears it");
 
-    // Dropping the newest version is local-only, so divergence is flagged.
+    let (code, out, _) = run(&db, &["promote", "--json", &id]);
+    assert_eq!(code, 0, "{out}");
+    assert!(diverged(&db), "a local promotion is divergence");
+    let (code, out, _) = run(&db, &["promote", "--json", &id, "--drop"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!diverged(&db), "removing the promotion clears it");
+
     let (code, out, _) = run(&db, &["review", "--json", "--drop", &id]);
     assert_eq!(code, 0, "{out}");
-    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(envelope(&out)["data"]["diverged_risk"], true, "{out}");
+    assert!(diverged(&db), "a dropped newest version is divergence");
+
+    // The human form carries the three new lines too.
+    let (code, human, _) = run(&db, &["sync", "status"]);
+    assert_eq!(code, 0, "{human}");
+    assert!(human.contains("conflicts:"), "{human}");
+    assert!(human.contains("last sync:"), "{human}");
+    assert!(human.contains("diverged: yes"), "{human}");
     let _ = std::fs::remove_file(&db);
 }
 #[test]
