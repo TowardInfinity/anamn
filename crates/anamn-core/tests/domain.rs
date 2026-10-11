@@ -444,6 +444,55 @@ fn remote_supersede_appends_version_not_conflict() {
     cleanup(&path_b);
 }
 #[test]
+fn stale_base_remote_supersede_records_a_conflict() {
+    // #119: a remote supersede based on a version this device no longer
+    // holds is a concurrent edit, not a silent overwrite.
+    let path_a = tmp_path("stale-a");
+    let path_b = tmp_path("stale-b");
+    let mut a = Store::open(&path_a, "wp119-key-a").expect("open A");
+    let mut b = Store::open(&path_b, "wp119-key-b").expect("open B");
+
+    let mem = created(&mut a, new_memory(None, "base draft fern", &["tech"]));
+    let create = a.outbox_pending().expect("outbox");
+    assert!(b.apply_remote_event(&create[0]).expect("apply create"));
+    a.ack_outbox(&[create[0].event_id.clone()]).expect("ack");
+
+    // A supersedes v1 -> v2; B is still at v1, so the base matches.
+    a.supersede(&mem.id, "a second fern", None, None)
+        .expect("a sup");
+    let a2 = a.outbox_pending().expect("outbox");
+    assert_eq!(a2[0].base_version, Some(1));
+    assert!(b.apply_remote_event(&a2[0]).expect("apply a2"));
+    a.ack_outbox(&[a2[0].event_id.clone()]).expect("ack a2");
+
+    // B edits locally: v3 on B.
+    b.supersede(&mem.id, "b third fern", None, None)
+        .expect("b sup");
+
+    // A also edits from v2 to v3. B already holds a v3, so the bases
+    // differ and the remote edit must land as a conflict.
+    a.supersede(&mem.id, "a third fern", None, None)
+        .expect("a sup3");
+    let a3 = a.outbox_pending().expect("outbox");
+    assert_eq!(a3[0].base_version, Some(2));
+    assert!(b.apply_remote_event(&a3[0]).expect("apply a3"));
+
+    assert_eq!(
+        b.get(&mem.id).expect("get").body,
+        "b third fern",
+        "B keeps its local version"
+    );
+    let open = b.open_conflicts(&mem.id).expect("conflicts");
+    assert_eq!(open.len(), 1, "the remote edit is a conflict");
+    assert_eq!(open[0].body, "a third fern");
+    assert_eq!(open[0].base_version, Some(2));
+
+    drop(a);
+    drop(b);
+    cleanup(&path_a);
+    cleanup(&path_b);
+}
+#[test]
 fn sync_status_helpers_report_local_state() {
     // #176: the convergence helpers are local-only and need no mailbox.
     let path = tmp_path("status");
