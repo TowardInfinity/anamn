@@ -318,3 +318,32 @@ fn pair_budget_truncates_and_reports() {
     drop(store);
     cleanup(&path);
 }
+/// W3 review fix: a pair sharing many tokens is counted once, so it cannot
+/// eat the pair budget repeatedly and truncate unrelated pairs.
+#[test]
+fn repeated_token_pairs_count_once_against_the_budget() {
+    let path = tmp_path("dedupe");
+    let mut store = Store::open(&path, "wp-maintain-dedupe").expect("open");
+    for _ in 0..2 {
+        remember(&mut store, "shared token bramblewick lighthouse keeper");
+    }
+    // The two rows share four tokens; before the fix this single pair was
+    // pushed (and counted) once per shared token.
+    let props = anamn_core::maintain::maintain_proposals_with(&store, 0, DEFAULT_STALE_SECS, 2)
+        .expect("proposals");
+    assert_eq!(
+        props
+            .iter()
+            .filter(|p| p.kind == ProposalKind::Duplicate)
+            .count(),
+        1,
+        "one pair, not one per shared token"
+    );
+    assert!(
+        !props.iter().any(|p| p.kind == ProposalKind::Truncated),
+        "a single pair does not exhaust a budget of 2"
+    );
+
+    drop(store);
+    cleanup(&path);
+}

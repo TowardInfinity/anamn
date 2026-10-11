@@ -1662,8 +1662,10 @@ impl Store {
         Ok(score)
     }
 
-    /// Drop a memory's feedback. Returns whether anything was removed.
+    /// Drop a memory's feedback. Returns whether anything was removed;
+    /// an unknown id is `NotFound`, never a silent success.
     pub fn feedback_clear(&mut self, id: &str) -> Result<bool, Error> {
+        let _ = self.get(id)?;
         Ok(self
             .conn
             .execute("DELETE FROM feedback WHERE memory_id = ?1", [id])?
@@ -1692,6 +1694,7 @@ impl Store {
         Ok(rows.collect::<SqliteResult<std::collections::HashMap<_, _>>>()?)
     }
 
+    /// True when `id` carries a local promotion.
     pub fn is_promoted(&self, id: &str) -> Result<bool, Error> {
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM trust_promotions WHERE id = ?1",

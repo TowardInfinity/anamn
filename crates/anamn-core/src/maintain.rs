@@ -220,12 +220,18 @@ pub fn maintain_proposals_with(
     let mut tokens: Vec<&str> = postings.keys().copied().collect();
     tokens.sort_unstable();
     let mut pairs: Vec<(&str, &str)> = Vec::new();
+    // A pair shares many tokens, so without this a single pair could eat
+    // the whole budget many times over and truncate unrelated pairs.
+    let mut seen_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut truncated = false;
     'outer: for tok in tokens {
         let docs = &postings[tok];
         for (i, a) in docs.iter().enumerate() {
             for b in &docs[i + 1..] {
                 let (x, y) = if a < b { (*a, *b) } else { (*b, *a) };
+                if !seen_pairs.insert((x, y)) {
+                    continue;
+                }
                 pairs.push((x, y));
                 if pairs.len() >= pair_budget.max(1) {
                     truncated = true;
@@ -235,7 +241,6 @@ pub fn maintain_proposals_with(
         }
     }
     pairs.sort_unstable();
-    pairs.dedup();
     for (a, b) in &pairs {
         let a = *a;
         let b = *b;

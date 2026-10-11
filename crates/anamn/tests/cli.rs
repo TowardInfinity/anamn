@@ -1136,3 +1136,14 @@ fn search_recency_half_life_is_opt_in() {
 
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn feedback_clear_on_an_unknown_id_is_not_found() {
+    // W3 review fix: clearing feedback for a row that does not exist must
+    // be an error, not a silent success.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["feedback", "--json", "no-such-id", "clear"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "not-found", "{out}");
+    let _ = std::fs::remove_file(&db);
+}

@@ -317,3 +317,33 @@ fn pack_labels_stable_facts_and_recent_episodes() {
     drop(store);
     cleanup(&path);
 }
+/// W3 review fix: an alias-only query has no FTS match at all, so the
+/// candidates come from the alias. It must pack them (not abstain) and do
+/// so deterministically, ties by id.
+#[test]
+fn alias_only_query_packs_without_lexical_matches() {
+    let path = tmp_path("alias-only");
+    let mut store = Store::open(&path, "wp2-alias-only").expect("open");
+    // The alias name shares no tokens with the bodies, so there is no FTS
+    // match at all: the candidates can only come from the alias.
+    let second = remember(&mut store, "zephyr ledger one", &[]).id;
+    let first = remember(&mut store, "zephyr ledger two", &[]).id;
+    store
+        .alias_add("quixotic-corp", &second)
+        .expect("alias one");
+    store.alias_add("quixotic-corp", &first).expect("alias two");
+
+    let pack = context(&store, "quixotic-corp", 4000).expect("alias-only pack");
+    let mut want = vec![first.as_str(), second.as_str()];
+    want.sort();
+    let got: Vec<&str> = pack.items.iter().map(|i| i.memory.id.as_str()).collect();
+    assert_eq!(got, want, "both aliased rows pack, ties by id");
+
+    // Repeated calls agree: no hash-order dependence.
+    let again = context(&store, "quixotic-corp", 4000).expect("again");
+    let got2: Vec<&str> = again.items.iter().map(|i| i.memory.id.as_str()).collect();
+    assert_eq!(got, got2);
+
+    drop(store);
+    cleanup(&path);
+}

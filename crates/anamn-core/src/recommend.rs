@@ -177,8 +177,8 @@ fn query_entities(store: &Store, question: &str) -> Vec<String> {
 }
 
 /// Ids aliased to any of `names` (one query per name, not per row).
-fn aliased_ids(store: &Store, names: &[String]) -> std::collections::HashSet<String> {
-    let mut ids = std::collections::HashSet::new();
+fn aliased_ids(store: &Store, names: &[String]) -> std::collections::BTreeSet<String> {
+    let mut ids = std::collections::BTreeSet::new();
     for name in names {
         if let Ok(found) = store.alias_ids(name) {
             ids.extend(found);
@@ -191,7 +191,7 @@ fn aliased_ids(store: &Store, names: &[String]) -> std::collections::HashSet<Str
 fn entity_boost(
     memory: &Memory,
     names: &[String],
-    aliased: &std::collections::HashSet<String>,
+    aliased: &std::collections::BTreeSet<String>,
 ) -> f64 {
     if names.is_empty() {
         return 0.0;
@@ -229,10 +229,9 @@ pub fn context_with(
         Some(ts) => store.search_ranked_as_of(&match_query, ts, prefer_harness)?,
         None => store.search_ranked_preferring(&match_query, prefer_harness)?,
     };
-    if ranked.is_empty() {
-        return Err(CtxError::Abstain("no matches".to_string()));
-    }
-    let now = store::now_secs();
+    // An as-of pack judges validity and candidacy at the queried instant,
+    // not at wall-clock now.
+    let now = as_of.unwrap_or_else(store::now_secs);
     let linked = linked_ids(store);
     let want = prefer_harness.filter(|h| !h.trim().is_empty());
     let mentioned = query_entities(store, question);
@@ -240,7 +239,9 @@ pub fn context_with(
     let feedback = store.feedback_scores()?;
     // Aliases live outside the FTS index, so a row carrying only the alias
     // would never be a BM25 candidate: add those rows back (relevance 0)
-    // so the entity boost can rank them.
+    // so the entity boost can rank them. This happens *before* the
+    // emptiness check: an alias-only query has no FTS match at all and
+    // must still pack its rows.
     let mut ranked = ranked;
     if !aliased.is_empty() {
         let present: std::collections::HashSet<String> =
@@ -250,11 +251,14 @@ pub fn context_with(
                 continue;
             }
             if let Ok(mem) = store.get(id) {
-                if !mem.tombstone {
+                if !mem.tombstone && mem.created_at <= now {
                     ranked.push((mem, 0.0));
                 }
             }
         }
+    }
+    if ranked.is_empty() {
+        return Err(CtxError::Abstain("no matches".to_string()));
     }
     let mut scored: Vec<(Memory, f64, f64)> = ranked
         .into_iter()
@@ -289,12 +293,17 @@ pub fn context_with(
             (memory, relevance, score)
         })
         .collect();
-    scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+    // Score ties break by id, so packing is deterministic even for rows
+    // that only entered through an alias (relevance 0).
+    scored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.id.cmp(&b.0.id)));
 
     // Field-strength guard on relevance, not score order: trust penalties
     // reorder scores by design, so measuring the gap in score order would
-    // abstain on every penalty-flipped field — even a decisive one.
-    if scored.len() >= 2 {
+    // abstain on every penalty-flipped field — even a decisive one. It only
+    // applies when something matched lexically: an entity-named query whose
+    // candidates came from an alias is curated by that alias, not by BM25,
+    // and must not abstain just because every relevance is zero.
+    if scored.len() >= 2 && scored.iter().any(|(_, r, _)| *r > 0.0) {
         let mut rels: Vec<f64> = scored.iter().map(|(_, r, _)| *r).collect();
         rels.sort_by(|a, b| b.total_cmp(a));
         if rels[0] <= 0.0 || (rels[0] - rels[1]) / rels[0].max(f64::EPSILON) < MIN_REL_GAP {
@@ -517,10 +526,10 @@ pub fn context_with_semantic(
             W_BM25 * rel + W_SEMANTIC * sim - penalty
                 + entity_boost(memory, &mentioned, &aliased)
                 + FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64
-                - validity_penalty(memory, store::now_secs()),
+                - validity_penalty(memory, as_of.unwrap_or_else(store::now_secs)),
         ));
     }
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
     if scored.is_empty() || scored[0].1 <= 0.0 {
         return Err(CtxError::Abstain("no matches".to_string()));
     }
