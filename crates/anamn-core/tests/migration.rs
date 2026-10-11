@@ -5,7 +5,7 @@
 //! it once, under a version, and an unknown *newer* version must be
 //! refused instead of guessed at.
 
-use anamn_core::store::{Error, NewMemory, Store, WriteResult};
+use anamn_core::store::{Error, NewMemory, Store, WriteResult, DB_SCHEMA_VERSION};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -95,7 +95,11 @@ fn legacy_v0_store_is_migrated_once_and_keeps_its_rows() {
 
     // Stamped at the current version, not left at 0.
     let conn = raw(&path, key);
-    assert_eq!(user_version(&conn), 1, "migrated to the current version");
+    assert_eq!(
+        user_version(&conn),
+        DB_SCHEMA_VERSION as i64,
+        "migrated to the current version"
+    );
     // The columns the old probes added are present.
     assert!(columns(&conn, "memories").iter().any(|c| c == "origin"));
     for want in ["op", "link_to", "link_relation"] {
@@ -151,7 +155,7 @@ fn reopening_a_migrated_store_is_a_no_op() {
     drop(store);
 
     let store = Store::open(&path, key).expect("second open");
-    assert_eq!(user_version(&raw(&path, key)), 1);
+    assert_eq!(user_version(&raw(&path, key)), DB_SCHEMA_VERSION as i64);
     assert_eq!(
         store.get("legacy-1").expect("legacy row").body,
         "legacy row survives"

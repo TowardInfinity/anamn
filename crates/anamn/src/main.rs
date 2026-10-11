@@ -367,6 +367,9 @@ enum Cmd {
         /// Also run read-only vault-side note checks under DIR.
         #[arg(long, value_name = "DIR")]
         vault: Option<std::path::PathBuf>,
+        /// Rebuild the full-text index from the live rows, then report.
+        #[arg(long)]
+        rebuild_fts: bool,
     },
     /// Rewrite SQLCipher key material (`anamn key rekey`).
     Key {
@@ -1775,9 +1778,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 message: "internal: update must be handled before the store opens".to_string(),
             })
         }
-        Cmd::Doctor { vault } => {
-            let report =
-                doctor_report(&path, &store, key_source.name(), vault).map_err(Failure::new)?;
+        Cmd::Doctor { vault, rebuild_fts } => {
+            let report = doctor_report(&path, &store, key_source.name(), vault, rebuild_fts)
+                .map_err(Failure::new)?;
             emit(json, &report, |r| {
                 let mut out = format!(
                     "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}",
@@ -2563,7 +2566,13 @@ fn doctor_report(
     store: &Store,
     key_source: &str,
     vault: Option<std::path::PathBuf>,
+    rebuild_fts: bool,
 ) -> Result<DoctorReport, Error> {
+    let fts_rebuilt = if rebuild_fts {
+        Some(store.rebuild_fts()?)
+    } else {
+        None
+    };
     #[cfg(unix)]
     let file_mode = {
         use std::os::unix::fs::PermissionsExt;
@@ -2588,6 +2597,7 @@ fn doctor_report(
             .unwrap_or_else(|_| "unknown".to_string()),
         memories_live: store.list_live()?.len(),
         vault: vault_report,
+        fts_rebuilt,
     })
 }
 
@@ -2603,6 +2613,9 @@ struct DoctorReport {
     memories_live: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     vault: Option<notes::VaultReport>,
+    /// Present only when `--rebuild-fts` ran: rows now in the index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fts_rebuilt: Option<usize>,
 }
 
 fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {

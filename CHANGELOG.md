@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Search's full-text index now covers the stored tags and facets beside the body, so a tag or facet value is findable without appearing in the body; the v1 → v2 migration reindexes existing stores once, and `doctor --rebuild-fts` rebuilds a drifted index on demand (#166, #174).
 - The store now versions its own schema with SQLite's `PRAGMA user_version` and migrates once through a recorded `bring_to_current` step instead of probing `PRAGMA table_info` on every open. A store written by a *newer* anamn is refused with an actionable message rather than opened; a pre-versioning store (v0) migrates in place and keeps its rows (#193).
 - Weak-signal `context` abstention is now first-class: `error.code` is `abstained` (was `abstain`) and the process exits 3 (was 1), so agent hooks can distinguish "no memory" from breakage without parsing JSON; the human line no longer prints the code twice (#83, #100). Exit contract is now 0 ok · 1 failure · 2 usage · 3 abstained.
 - Sync precondition and deferral failures now carry stable `error.code` values instead of free-text `invalid` reasons: `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized` (HTTP 401), `sync-forbidden` (HTTP 403), `sync-quota` (HTTP 429, outbox kept), `sync-network` (transport failure, outbox kept), `sync-failed` (other unexpected mailbox failures, outbox kept) (#148, #168). Shell hooks matching on `invalid` for these paths must match the new codes.

@@ -40,7 +40,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// On-disk schema version, stored in SQLite's `PRAGMA user_version`.
 /// Bump this whenever `SCHEMA` changes and add the matching step in
 /// `bring_to_current`; version 0 means "created before versioning".
-pub const DB_SCHEMA_VERSION: u32 = 1;
+pub const DB_SCHEMA_VERSION: u32 = 2;
 
 /// Errors from opening or using the encrypted store.
 #[derive(Debug)]
@@ -538,6 +538,12 @@ impl Store {
         }
         restrict_file_mode(path)?;
         Ok(Store { conn })
+    }
+
+    /// Rebuild the full-text index from the stored rows and report how
+    /// many rows it now holds. Repair path for `doctor --rebuild-fts`.
+    pub fn rebuild_fts(&self) -> Result<usize, Error> {
+        rebuild_fts(&self.conn)
     }
 
     /// Open using the `ANAMN_TEST_KEY` env var. Errors when it is missing
@@ -1852,7 +1858,7 @@ CREATE TABLE IF NOT EXISTS memories(
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (id, version)
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(body);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(body, tags, facets);
 CREATE TABLE IF NOT EXISTS conflicts(
     id TEXT PRIMARY KEY,
     memory_id TEXT NOT NULL,
@@ -1985,10 +1991,30 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
         ensure_outbox_op_column(conn)?;
         ensure_outbox_edge_columns(conn)?;
     }
+    if from < 2 {
+        // v2 indexes tags/facets/provenance beside the body (issue #166).
+        rebuild_fts(conn)?;
+    }
     if from != DB_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", DB_SCHEMA_VERSION as i64)?;
     }
     Ok(())
+}
+
+/// Drop and repopulate the full-text index (body, tags, facets) from
+/// `memories`, reusing each
+/// row's existing `fts_rowid` so links survive. Also the manual repair
+/// path behind `doctor --rebuild-fts`. Returns the indexed row count.
+fn rebuild_fts(conn: &Connection) -> Result<usize, Error> {
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS memories_fts;
+         CREATE VIRTUAL TABLE memories_fts USING fts5(body, tags, facets);
+         INSERT INTO memories_fts(rowid, body, tags, facets)
+             SELECT fts_rowid, body, tags, facets
+             FROM memories WHERE fts_rowid IS NOT NULL;",
+    )?;
+    let n: i64 = conn.query_row("SELECT count(*) FROM memories_fts", [], |r| r.get(0))?;
+    Ok(n.max(0) as usize)
 }
 
 /// Drop the WP1a spike shape (`memories(id INTEGER PK, ...)` + content-sync
@@ -2094,7 +2120,10 @@ fn insert_version(
             now,
         ],
     )?;
-    tx.execute("INSERT INTO memories_fts(body) VALUES (?1)", [body])?;
+    tx.execute(
+        "INSERT INTO memories_fts(body, tags, facets) VALUES (?1, ?2, ?3)",
+        rusqlite::params![body, tags_json, facets_json],
+    )?;
     let fts_rowid = tx.last_insert_rowid();
     tx.execute(
         "UPDATE memories SET fts_rowid = ?1 WHERE id = ?2 AND version = ?3",

@@ -38,7 +38,7 @@ anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url 
 anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
-anamn doctor [--vault DIR] [--json]
+anamn doctor [--vault DIR] [--rebuild-fts] [--json]
 anamn notes init <DIR> [--project <NAME>] [--json]
 anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
 anamn notes link <NOTE> <ID>... --vault <DIR> [--json]
@@ -133,7 +133,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   nothing still exits 0 with `removed: 0`. Both queue sync events, so
   edges converge across devices (see `docs/sync-selfhost.md`).
 - `search` returns live versions partitioned by trust tier (user, agent,
-  imported, foreign); BM25 order holds within each tier. Lower tiers are
+  imported, foreign); BM25 order holds within each tier. The index covers
+  the body **plus** the stored tags and facets, so a tag or facet
+  value is findable without appearing in the body. Lower tiers are
   down-ranked, never hidden. Foreign means another device's origin;
   imported means vault provenance; both lift via `promote` (local only).
   `--as-of TS` searches the live set as of then (token-overlap ranking,
@@ -203,6 +205,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   and install method (`brew`, `cargo`, `script`, `unknown`).
   `doctor --vault DIR` adds read-only vault-side note checks (dangling
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
+  `doctor --rebuild-fts` drops and rebuilds the full-text index from the
+  stored rows (repair path for a drifted index) and reports the count as
+  `fts_rebuilt`.
 - `notes init DIR` scaffolds standard Obsidian project folders
   (`decisions`, `flow`, `refs`, `notes`) and root `README.md` (idempotent).
 - `notes new <type> <title> --vault DIR` creates a markdown note with the
