@@ -25,7 +25,7 @@ anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] 
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
@@ -139,12 +139,16 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   On weak signal it abstains: exit 3, error code `abstained` — "no
   memory", not breakage, so a pre-turn hook under `set -e` must not
   treat it as failure (exit 1 stays for real errors, 2 for usage).
-  `--semantic URL` adds an opt-in embeddings arm: the question and every live
-  body are embedded via that OpenAI-compatible endpoint and each row is scored
-  `bm25 + cosine` (`ANAMN_SEMANTIC_API_KEY` supplies the bearer token). The
-  JSON gains `semantic: "ran"`; if the endpoint is unreachable it silently
-  falls back to BM25 with `semantic: "fallback"`. Off by default — plain
-  `context` output is byte-identical.
+  `--semantic URL` adds an opt-in embeddings arm: the question and a bounded
+  candidate set are embedded via that OpenAI-compatible endpoint and each
+  candidate is scored `bm25 + cosine` (`ANAMN_SEMANTIC_API_KEY` supplies the
+  bearer token). The candidates are the best-BM25 matches, or the newest rows
+  when the query matches nothing lexically; `--semantic-candidates N`
+  (default 200) caps how many bodies are paid for, and the JSON reports the
+  count as `semantic_candidates`, so the arm is never O(whole bank) per call.
+  The JSON gains `semantic: "ran"`; if the endpoint is unreachable it
+  silently falls back to BM25 with `semantic: "fallback"`. Off by default —
+  plain `context` output is byte-identical.
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even

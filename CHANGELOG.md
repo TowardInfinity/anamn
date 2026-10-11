@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `context --semantic` now embeds a bounded candidate set (best-BM25 matches, or the newest rows when nothing matches lexically) instead of every live body; `--semantic-candidates N` (default 200) sets the cap and the JSON reports `semantic_candidates`. The arm was one HTTP round trip per live row per call (#136).
 - `maintain --prune` bounds a long-lived store: keep the newest `--keep-versions` (default 10) per id and drop resolved conflicts / `sync_applied` rows older than `--older-than` (default 90 days). Dry-run reports exact counts and deletes nothing until `--apply`; the current version, live rows, open conflicts and pending outbox events are never touched (#195).
 - `doctor --json` gained `db_bytes` and a `rows` census (versions, live, conflicts by state, sync_applied) (#195).
 - `history --json` carries a `journey` array: one entry per stored version plus each dismissed conflicting attempt, with `reason` (`current`/`superseded`/`conflict-won`/`conflict-lost`), the conflict `by` id when one caused it, and `at`. History now tells the story of a fact, not just its latest value (#172, #125).

@@ -72,7 +72,16 @@ pub struct Pack {
     /// requested. Absent (byte-identical output) for plain `context`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic: Option<&'static str>,
+    /// Bodies actually sent to the embedder by the semantic arm. The arm
+    /// is per-query billed, so the caller gets to see the cost (P3a #136).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic_candidates: Option<usize>,
 }
+
+/// Upper bound on bodies embedded in one `context --semantic` call. Without
+/// it the arm is O(whole bank) per query: one HTTP round trip per live row
+/// plus the user's token bill (P3a, #136). Callers can raise it.
+pub const SEMANTIC_CANDIDATE_CAP: usize = 200;
 
 /// Failure modes: abstention (empty pack, caller reports code `abstain`)
 /// or a storage error.
@@ -219,6 +228,7 @@ pub fn context_with(
         budget,
         used_chars,
         semantic: None,
+        semantic_candidates: None,
     })
 }
 
@@ -254,6 +264,7 @@ pub fn context_entity(store: &Store, entity: &str, budget: usize) -> Result<Pack
         budget,
         used_chars,
         semantic: None,
+        semantic_candidates: None,
     })
 }
 
@@ -296,6 +307,7 @@ pub fn context_with_semantic(
     budget: usize,
     as_of: Option<i64>,
     prefer_harness: Option<&str>,
+    candidate_cap: usize,
     embedder: &dyn Embedder,
 ) -> Result<Pack, CtxError> {
     if budget == 0 {
@@ -319,9 +331,30 @@ pub fn context_with_semantic(
     if live.is_empty() {
         return Err(CtxError::Abstain("no matches".to_string()));
     }
-    let mut texts = Vec::with_capacity(live.len() + 1);
+    // P3a (#136): embed a bounded candidate set, not the whole bank. With
+    // lexical matches, those come first, best-BM25 first; with no match at
+    // all (a pure paraphrase), the newest rows stand in so the arm can
+    // still recall something. Either way the count is reported.
+    let cap = candidate_cap.max(1);
+    let mut idx: Vec<usize> = (0..live.len()).collect();
+    if bm25.is_empty() {
+        idx.sort_by(|a, b| live[*b].created_at.cmp(&live[*a].created_at));
+    } else {
+        idx.retain(|i| bm25.contains_key(&live[*i].id));
+        idx.sort_by(|a, b| {
+            let (x, y) = (
+                bm25.get(&live[*a].id).copied().unwrap_or(0.0),
+                bm25.get(&live[*b].id).copied().unwrap_or(0.0),
+            );
+            y.total_cmp(&x)
+        });
+    }
+    idx.truncate(cap);
+    let candidates: Vec<&Memory> = idx.iter().map(|i| &live[*i]).collect();
+    let embedded = candidates.len();
+    let mut texts = Vec::with_capacity(embedded + 1);
     texts.push(question.to_string());
-    texts.extend(live.iter().map(|m| m.body.clone()));
+    texts.extend(candidates.iter().map(|m| m.body.clone()));
     let vectors = match embedder.embed(&texts) {
         Ok(v) if v.len() == texts.len() => v,
         _ => {
@@ -333,17 +366,17 @@ pub fn context_with_semantic(
     };
     let qv = &vectors[0];
     let mut scored: Vec<(Memory, f64)> = Vec::new();
-    for (i, memory) in live.into_iter().enumerate() {
+    for (i, memory) in candidates.into_iter().enumerate() {
         // Same tier rule as `context_with`: quarantined and foreign rows are
         // down-ranked, never hidden.
-        let penalty = match store.trust_tier(&memory) {
+        let penalty = match store.trust_tier(memory) {
             Ok(store::TrustTier::Imported) => PENALTY_IMPORTED,
             Ok(store::TrustTier::Foreign) => PENALTY_FOREIGN,
             _ => 0.0,
         };
         let rel = bm25.get(&memory.id).copied().unwrap_or(0.0);
         let sim = cosine(qv, &vectors[i + 1]);
-        scored.push((memory, W_BM25 * rel + W_SEMANTIC * sim - penalty));
+        scored.push((memory.clone(), W_BM25 * rel + W_SEMANTIC * sim - penalty));
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
     if scored.is_empty() || scored[0].1 <= 0.0 {
@@ -366,6 +399,7 @@ pub fn context_with_semantic(
         budget,
         used_chars,
         semantic: Some("ran"),
+        semantic_candidates: Some(embedded),
     })
 }
 

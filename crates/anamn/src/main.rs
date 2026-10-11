@@ -300,6 +300,10 @@ enum Cmd {
         /// shape). Enables the semantic arm; on failure it falls back to BM25.
         #[arg(long)]
         semantic: Option<String>,
+        /// Bodies embedded per `--semantic` call (default 200). Raise it to
+        /// widen recall; the JSON reports how many were actually embedded.
+        #[arg(long, default_value_t = recommend::SEMANTIC_CANDIDATE_CAP)]
+        semantic_candidates: usize,
         /// Model name sent to the embeddings endpoint (optional).
         #[arg(long)]
         semantic_model: Option<String>,
@@ -2459,6 +2463,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             entity,
             semantic,
             semantic_model,
+            semantic_candidates,
         } => {
             if budget == 0 {
                 return Err(Failure {
@@ -2484,6 +2489,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     budget,
                     as_of,
                     prefer.as_deref(),
+                    semantic_candidates,
                     &embedder,
                 )
             } else {
