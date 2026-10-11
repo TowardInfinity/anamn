@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The sync Worker's dev dependency tree no longer resolves the vulnerable `source-map-js` (Dependabot alert 2, high): the lockfile pins the patched 1.2.2, verified by `npm ci && npm test` (17 tests). The earlier `rustls` alert was already cleared by the transport major bump.
 - Backups can use an independent secret: set `ANAMN_EXPORT_PASSPHRASE` and `export`/`sync snapshot` encrypt with it instead of the store key, while `import` accepts either, so existing backups keep opening. Unset keeps the previous single-secret behaviour (#203).
 - `ANAMN_KEY` is now the preferred headless key variable and `init` prints that name; the legacy `ANAMN_TEST_KEY` still works and is documented as the test/CI name. `key set` and `key status` resolve both, so an env key can no longer shadow the store unnoticed (#203).
 - `SECURITY.md` now records what is actually in force: the SQLCipher parameters (4.x format, 256 000 KDF iterations, 4096-byte pages) with a smoke test that fails loudly if a dependency bump weakens them, the age scrypt work factor (calibrated to about one second, r=8/p=1), and the deliberate v1 reuse of one secret across the store key and export passphrase (#141, #169).
