@@ -180,7 +180,7 @@ mod error_code_docs {
             Error::Invalid("x".to_string()),
             Error::Sqlite(rusqlite::Error::QueryReturnedNoRows),
             Error::Crypto("x".to_string()),
-            Error::Io(std::io::Error::new(std::io::ErrorKind::Other, "x")),
+            Error::Io(std::io::Error::from(std::io::ErrorKind::Other)),
             Error::SyncNotOn("x".to_string()),
             Error::SyncOff("x".to_string()),
             Error::SyncCredentials("x".to_string()),
