@@ -1,15 +1,16 @@
 //! WP3 portability: age-encrypted export and import.
 //!
-//! - [`export_encrypted`] serializes the live set ([`Store::list_live`]) as a
-//!   JSON array and encrypts it with age (scrypt passphrase). No external age
-//!   binary is needed; the `age` crate does it in-process.
-//! - [`export_plaintext`] returns the same JSON array unencrypted. The CLI
-//!   only writes it with `--plaintext --confirm`; without `--confirm` it
-//!   refuses.
+//! - [`export_encrypted`] serializes the live set ([`Store::list_live`]) as
+//!   the `{"schema": N, "memories": [...]}` envelope and encrypts it with age
+//!   (scrypt passphrase). No external age binary is needed; the `age` crate
+//!   does it in-process.
+//! - [`export_plaintext`] returns the same envelope unencrypted. The CLI only
+//!   writes it with `--plaintext --confirm`; without `--confirm` it refuses.
 //! - [`import_bytes`] auto-detects age (`age-encryption.org` header) vs raw
 //!   JSON and replays each entry through [`Store::remember`], so an id that
 //!   already exists lands in the existing conflict rows — never last-write-
-//!   wins.
+//!   wins. Both the current envelope and the legacy bare array import; a
+//!   newer envelope schema is refused (`EXPORT_SCHEMA_VERSION`).
 //!
 //! Passphrase source: `ANAMN_EXPORT_PASSPHRASE` when set, else the DB key
 //! environment (`ANAMN_KEY`, or the legacy `ANAMN_TEST_KEY`).
@@ -21,6 +22,11 @@ use crate::store::{Error, NewMemory, Store, WriteResult};
 
 /// age file header; also the plaintext-vs-encrypted detector.
 const AGE_MAGIC: &[u8] = b"age-encryption.org";
+
+/// Export envelope version (item 8, #201). The document is
+/// `{"schema": N, "memories": [...]}`; a reader refuses `N` greater than
+/// this value instead of misreading a future format as v1.
+pub const EXPORT_SCHEMA_VERSION: u32 = 1;
 
 /// One exported live memory.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -166,11 +172,15 @@ pub fn export_markdown(store: &Store) -> Result<String, Error> {
     out.push_str("\n---\n");
     Ok(out)
 }
-/// Unencrypted JSON array of the live set. The CLI gates this behind
-/// `--plaintext --confirm`.
+/// Unencrypted versioned export of the live set. The CLI gates this
+/// behind `--plaintext --confirm`.
 pub fn export_plaintext(store: &Store) -> Result<String, Error> {
     let live = export_live(store)?;
-    serde_json::to_string_pretty(&live)
+    let document = serde_json::json!({
+        "schema": EXPORT_SCHEMA_VERSION,
+        "memories": live,
+    });
+    serde_json::to_string_pretty(&document)
         .map_err(|e| Error::Invalid(format!("cannot encode export: {e}")))
 }
 
@@ -320,6 +330,35 @@ pub fn import_bytes_scrubbed(
     Err(last.unwrap_or_else(|| Error::MissingKey))
 }
 
+/// Parse an export document: the current `{schema, memories}` envelope, or
+/// the legacy bare array written before the envelope (item 8, #201). A
+/// schema newer than [`EXPORT_SCHEMA_VERSION`] is refused, so a future
+/// format is never silently misread as v1.
+fn parse_export(json: &str) -> Result<Vec<ExportedMemory>, Error> {
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| Error::Invalid(format!("cannot parse export JSON: {e}")))?;
+    if value.is_array() {
+        return serde_json::from_value(value)
+            .map_err(|e| Error::Invalid(format!("cannot parse export JSON: {e}")));
+    }
+    let Some(schema) = value.get("schema").and_then(|s| s.as_u64()) else {
+        return Err(Error::Invalid(
+            "export JSON is neither an array nor a {schema, memories} envelope".to_string(),
+        ));
+    };
+    if schema > EXPORT_SCHEMA_VERSION as u64 {
+        return Err(Error::Invalid(format!(
+            "export schema {schema} is newer than this anamn (v{EXPORT_SCHEMA_VERSION}); upgrade anamn before importing"
+        )));
+    }
+    let memories = value
+        .get("memories")
+        .cloned()
+        .ok_or_else(|| Error::Invalid("export envelope has no memories array".to_string()))?;
+    serde_json::from_value(memories)
+        .map_err(|e| Error::Invalid(format!("cannot parse export JSON: {e}")))
+}
+
 /// Import a plaintext JSON export array.
 pub fn import_json(store: &mut Store, json: &str) -> Result<ImportReport, Error> {
     import_json_scrubbed(store, json, None)
@@ -333,8 +372,7 @@ pub fn import_json_scrubbed(
     json: &str,
     scrub_mode: Option<ScrubMode>,
 ) -> Result<ImportReport, Error> {
-    let entries: Vec<ExportedMemory> = serde_json::from_str(json)
-        .map_err(|e| Error::Invalid(format!("cannot parse export JSON: {e}")))?;
+    let entries = parse_export(json)?;
     let mut report = ImportReport {
         imported: 0,
         conflicts: 0,

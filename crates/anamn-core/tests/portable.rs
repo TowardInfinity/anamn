@@ -9,7 +9,7 @@
 
 use anamn_core::portable::{
     decrypt_export, export_encrypted, export_passphrase_candidates, export_plaintext, import_bytes,
-    import_bytes_with, import_json_scrubbed, EXPORT_PASSPHRASE_ENV,
+    import_bytes_with, import_json, import_json_scrubbed, EXPORT_PASSPHRASE_ENV,
 };
 use anamn_core::scrub::ScrubMode;
 use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
@@ -153,9 +153,10 @@ fn export_skips_replaced_versions() {
         "replaced version must not export"
     );
     assert!(json.contains("second draft apricot beacon"));
-    // ... and the JSON parses as an array of one.
+    // ... and the envelope parses with one memory.
     let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse");
-    assert_eq!(parsed.as_array().unwrap().len(), 1);
+    assert_eq!(parsed["schema"], 1);
+    assert_eq!(parsed["memories"].as_array().unwrap().len(), 1);
     drop(store);
     cleanup(&path);
 }
@@ -322,4 +323,37 @@ fn import_can_scrub_redact_and_block() {
     for p in [&path, &path_b, &path_c] {
         cleanup(p);
     }
+}
+/// Item 8 / #201: the export carries a schema; a newer major is refused
+/// and the legacy bare array still imports.
+#[test]
+fn import_refuses_a_newer_export_schema_and_accepts_the_legacy_array() {
+    let path = tmp_path("schema");
+    let mut store = Store::open(&path, PASS).expect("open");
+
+    let newer = serde_json::json!({"schema": 2, "memories": []}).to_string();
+    let err = import_json(&mut store, &newer).expect_err("newer schema refused");
+    assert!(err.to_string().contains("newer"), "{err}");
+
+    let legacy = serde_json::json!([{
+        "id": "legacy-1",
+        "body": "legacy array row",
+        "facets": [],
+        "tags": [],
+        "provenance": null,
+        "valid_from": null,
+        "valid_to": null
+    }])
+    .to_string();
+    let report = import_json(&mut store, &legacy).expect("legacy import");
+    assert_eq!(report.imported, 1);
+
+    // The current envelope exports and re-imports.
+    let exported = export_plaintext(&store).expect("export");
+    let parsed: serde_json::Value = serde_json::from_str(&exported).expect("parse");
+    assert_eq!(parsed["schema"], 1);
+    assert_eq!(parsed["memories"].as_array().unwrap().len(), 1);
+
+    drop(store);
+    cleanup(&path);
 }
