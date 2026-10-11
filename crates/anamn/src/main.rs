@@ -928,26 +928,34 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 return Ok(());
             }
             NotesAction::Link { note, ids, vault } => {
-                // Verify the ids when a store is reachable: a typo would
-                // otherwise write a dangling pointer that only
-                // `doctor --vault` notices later. Note editing works with
-                // no store or key, so a failed open is not an error here
-                // (P6g, #205).
-                if let Ok(path) = Store::default_path() {
-                    if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
-                        let unknown: Vec<&str> = ids
-                            .iter()
-                            .filter(|id| match store.get(id) {
-                                Ok(m) => m.tombstone,
-                                Err(_) => true,
-                            })
-                            .map(String::as_str)
-                            .collect();
-                        if !unknown.is_empty() {
-                            eprintln!(
-                                "anamn: warning: no live memory with id {} (linking anyway; `anamn doctor --vault` will keep flagging it)",
-                                unknown.join(", ")
-                            );
+                // Verify the ids when that is free: an existing store and
+                // a key already in the environment. `notes link` is
+                // documented to need neither, so it must not create a store
+                // as a side effect and must not touch the OS keystore (which
+                // can prompt) - a missing store or key simply skips the
+                // check (W6 review).
+                if store::key_from_env().is_some() {
+                    if let Ok(path) = Store::default_path() {
+                        if path.exists() {
+                            if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
+                                let unknown: Vec<&str> = ids
+                                    .iter()
+                                    .filter(|id| match store.get(id) {
+                                        Ok(m) => m.tombstone,
+                                        Err(Error::NotFound(_)) => true,
+                                        // A busy or corrupt store is not a
+                                        // verdict about the id: stay quiet.
+                                        Err(_) => false,
+                                    })
+                                    .map(String::as_str)
+                                    .collect();
+                                if !unknown.is_empty() {
+                                    eprintln!(
+                                        "anamn: warning: no live memory with id {} (linked anyway; the note will point at a missing or tombstoned memory)",
+                                        unknown.join(", ")
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -2507,8 +2515,8 @@ fn setup_text(
         #   anamn remember --json --text \"…\" --facet project  # durable facts only, never chatter\n\
         #   Never send cron, subagent, or flush turns (skip unless agent_context is primary).\n\
         #   Capture is off by default; opt in with `anamn capture-turn` (never on Stop).";
-    // A heading and a facet from the vocabulary this file uses elsewhere:
-    // `global` appeared in no other doc or test (P6g, #205).
+    // A heading, and the default facet the CLI applies to a bare remember,
+    // so the example matches what the command actually does (P6g, #205).
     const HOOK: &str = "## Generic capture hook (any shell)\n\
         #   Explicit only - never auto-remember on Stop.\n\
         #   Facets: project (default), idea, tech.\n\
