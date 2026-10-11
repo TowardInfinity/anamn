@@ -483,6 +483,9 @@ pub fn http_pull_apply(
 fn sync_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent("anamn-sync/0.5.1")
+        // ureq 3 reads proxies from the env by default (ureq 2 did not
+        // without its env-proxy feature): keep mailbox traffic direct.
+        .proxy(None)
         .timeout_connect(Some(std::time::Duration::from_secs(15)))
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .build()

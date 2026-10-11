@@ -332,6 +332,8 @@ fn is_canonical_gh_host(url: &str) -> bool {
 fn update_agent(timeout: std::time::Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent("anamn-update")
+        // ureq 2 without env-proxy ignored proxies; keep that contract.
+        .proxy(None)
         .timeout_global(Some(timeout))
         .build()
         .into()
@@ -381,7 +383,14 @@ fn download(url: &str) -> Result<Vec<u8>, Error> {
         .with_config()
         .limit(MAX_DOWNLOAD_BYTES + 1)
         .read_to_vec()
-        .map_err(|e| Error::Invalid(format!("update: read {url}: {e}")))?;
+        .map_err(|e| match e {
+            // The limit itself raises; keep the message the pre-bump
+            // reader produced instead of ureq's internal text.
+            ureq::Error::BodyExceedsLimit(_) => {
+                Error::Invalid(format!("update: {url} exceeds {MAX_DOWNLOAD_BYTES} bytes"))
+            }
+            other => Error::Invalid(format!("update: read {url}: {other}")),
+        })?;
     if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
         return Err(Error::Invalid(format!(
             "update: {url} exceeds {MAX_DOWNLOAD_BYTES} bytes"

@@ -126,6 +126,8 @@ pub(crate) fn complete(
 fn llm_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
+        // Never let an env proxy intercept loopback/self-hosted LLM traffic.
+        .proxy(None)
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .build()
         .into()

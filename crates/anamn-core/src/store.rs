@@ -481,9 +481,11 @@ impl SearchPage {
     }
 }
 
-/// Fresh ULID. ulid 3 generates through `Generator` (the old
-/// `Ulid::new()` is gone); an overflow needs 2^80 ids in one
-/// millisecond, so the expectation is unreachable in practice.
+/// Fresh ULID. ulid 3 generates through `Generator` (`Ulid::new()` is
+/// gone). A fresh generator per call matches the old behaviour: ulid 1's
+/// `Ulid::new()` was `from_datetime(now)`, i.e. random per call and not
+/// monotonic within a millisecond either. The overflow path needs 2^80
+/// ids in one millisecond and is unreachable here.
 fn new_ulid() -> String {
     ulid::Generator::default()
         .generate()
