@@ -35,7 +35,7 @@ anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-contex
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
-anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--json]
+anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--evidence] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
 anamn doctor [--vault DIR] [--rebuild-fts] [--json]
@@ -111,6 +111,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   refused before anything is written (#133, #161).
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).
+- `history <id> --json` carries a `journey` array beside `versions`: one
+  entry per stored version plus each dismissed conflicting attempt, each
+  with `version`, `body`, a `reason` (`current`, `superseded`,
+  `conflict-won`, `conflict-lost`), the conflict `by` id when one caused
+  it, and `at` (unix seconds). Under `--as-of` the journey is cut at that
+  timestamp. The human output is unchanged (#172, #125).
 - `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
   decay + facet boosts + small boost for chained memories + smaller
   same-harness boost, minus trust penalties for quarantined tiers)
@@ -287,7 +293,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   one quarantined `observation` (`import:reflect` provenance, facet
   `observation`) linked `relates` to every source id. With no provider it prints
   the pack and writes nothing (`wrote: false`). Off the hot path — `search` and
-  `context` never call it.
+  `context` never call it. `--evidence` adds an opt-in `evidence` block to
+  `--json`: `count`, `budget`, and one `{id, version, chars, quote}` per
+  source, so a verdict can be audited against what produced it. Default
+  off, so the default envelope is unchanged (#122).
 - `config-path` prints the resolved config.toml path (no secrets).
 - `dash` serves a read-only UI + `/api/*` on loopback only (default
   `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.

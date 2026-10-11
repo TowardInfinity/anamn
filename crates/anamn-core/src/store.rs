@@ -40,7 +40,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// On-disk schema version, stored in SQLite's `PRAGMA user_version`.
 /// Bump this whenever `SCHEMA` changes and add the matching step in
 /// `bring_to_current`; version 0 means "created before versioning".
-pub const DB_SCHEMA_VERSION: u32 = 2;
+pub const DB_SCHEMA_VERSION: u32 = 3;
 
 /// Which side of a conflict [`Store::resolve`] keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,6 +427,23 @@ pub struct Conflict {
     pub created_at: i64,
     pub status: String,
     pub resolved_version: Option<i64>,
+}
+
+/// One step of a memory's journey (P2d, #172): a stored version, or a
+/// conflicting attempt that was dismissed, with the reason it happened.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct JourneyStep {
+    /// Version number for a stored version; `None` for a dismissed attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+    pub body: String,
+    /// `current`, `superseded`, `conflict-won`, or `conflict-lost`.
+    pub reason: &'static str,
+    /// Trigger id: the resolved conflict, when one produced this step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// Unix seconds the step entered the record (order key).
+    pub at: i64,
 }
 
 /// Outcome of [`Store::remember`]: a fresh version, or a recorded conflict.
@@ -1068,6 +1085,79 @@ impl Store {
         Ok(out)
     }
 
+    /// Ordered journey of a memory (P2d, #172): every stored version plus
+    /// each conflicting attempt that was dismissed, with the reason and,
+    /// for conflict steps, the conflict id that caused them. Derived from
+    /// the version chain and the conflict rows — no body duplication.
+    pub fn journey(&self, id: &str) -> Result<Vec<JourneyStep>, Error> {
+        let versions = self.history(id)?;
+        // Conflicts resolved with 'promoted' produced a stored version;
+        // 'kept' ones are dismissed attempts that are still part of the
+        // story.
+        let mut won_by: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+        let mut steps: Vec<JourneyStep> = Vec::new();
+        {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT id, body, resolved_version, resolution, created_at
+                 FROM conflicts WHERE memory_id = ?1 AND status = 'resolved'",
+            )?;
+            let rows = stmt.query_map([id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (cid, body, resolved_version, resolution, at) = row?;
+                match (resolution.as_deref(), resolved_version) {
+                    (Some("promoted"), Some(v)) => {
+                        won_by.insert(v, cid);
+                    }
+                    (Some("kept"), _) => steps.push(JourneyStep {
+                        version: None,
+                        body,
+                        reason: "conflict-lost",
+                        by: Some(cid),
+                        at,
+                    }),
+                    // Resolved before the resolution column existed: the
+                    // outcome is unknowable, so the step is omitted rather
+                    // than guessed.
+                    _ => {}
+                }
+            }
+        }
+        let last = versions.len().saturating_sub(1);
+        for (i, m) in versions.into_iter().enumerate() {
+            let (reason, by) = match won_by.get(&m.version) {
+                Some(cid) => ("conflict-won", Some(cid.clone())),
+                None if i == last => ("current", None),
+                None => ("superseded", None),
+            };
+            steps.push(JourneyStep {
+                version: Some(m.version),
+                body: m.body,
+                reason,
+                by,
+                at: m.created_at,
+            });
+        }
+        // Same-second ties are common (and universal in tests): a stored
+        // version sorts before a dismissed attempt stamped in the same
+        // second, and versions keep their numeric order.
+        steps.sort_by_key(|s| {
+            (
+                s.at,
+                u8::from(s.version.is_none()),
+                s.version.unwrap_or(i64::MAX),
+            )
+        });
+        Ok(steps)
+    }
+
     /// Versions of a memory created at or before `as_of` (unix seconds),
     /// oldest first (tombstoned rows included, like [`Store::history`]).
     /// `NotFound` when nothing existed yet then.
@@ -1257,7 +1347,7 @@ impl Store {
                     tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [fts])?;
                 }
                 tx.execute(
-                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1
+                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1, resolution = 'promoted'
                  WHERE id = ?2",
                     rusqlite::params![mem.version, conflict.id],
                 )?;
@@ -1268,7 +1358,7 @@ impl Store {
                     .ok_or_else(|| Error::NotFound(conflict.memory_id.clone()))?;
                 let mem = cur.memory;
                 tx.execute(
-                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1
+                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1, resolution = 'kept'
                  WHERE id = ?2",
                     rusqlite::params![mem.version, conflict.id],
                 )?;
@@ -1899,7 +1989,10 @@ CREATE TABLE IF NOT EXISTS conflicts(
     provenance TEXT,
     created_at INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'open',
-    resolved_version INTEGER
+    resolved_version INTEGER,
+    -- how it was resolved: 'promoted' (attempt won) or 'kept' (current
+    -- version kept). NULL for rows resolved before this column existed.
+    resolution TEXT
 );
 CREATE INDEX IF NOT EXISTS conflicts_memory ON conflicts(memory_id, status);
 CREATE TABLE IF NOT EXISTS sync_meta(
@@ -2024,9 +2117,26 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
         // v2 indexes tags/facets/provenance beside the body (issue #166).
         rebuild_fts(conn)?;
     }
+    if from < 3 {
+        // v3 records how a conflict was resolved (issue #172).
+        ensure_conflicts_resolution_column(conn)?;
+    }
     if from != DB_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", DB_SCHEMA_VERSION as i64)?;
     }
+    Ok(())
+}
+
+/// Add `conflicts.resolution` to pre-P2d databases.
+fn ensure_conflicts_resolution_column(conn: &Connection) -> Result<(), Error> {
+    let mut stmt = conn.prepare("PRAGMA table_info(conflicts)")?;
+    let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for col in cols {
+        if col? == "resolution" {
+            return Ok(());
+        }
+    }
+    conn.execute("ALTER TABLE conflicts ADD COLUMN resolution TEXT", [])?;
     Ok(())
 }
 

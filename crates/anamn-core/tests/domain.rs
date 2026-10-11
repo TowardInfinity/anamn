@@ -238,6 +238,72 @@ fn validity_windows_survive_promotion_and_supersede() {
     cleanup(&path);
 }
 
+/// P2d (#172): history exposes the ordered journey — every version plus a
+/// dismissed attempt — with the reason and the trigger id.
+#[test]
+fn journey_records_supersede_and_conflict_outcomes() {
+    let path = tmp_path("journey");
+    let mut store = Store::open(&path, "wp1-key-journey").expect("open");
+    created(
+        &mut store,
+        new_memory(Some("mem-journey-1"), "first telling", &["project"]),
+    );
+    store
+        .supersede("mem-journey-1", "second telling", None, None)
+        .expect("supersede");
+
+    let promoted = match store
+        .remember(new_memory(
+            Some("mem-journey-1"),
+            "third telling",
+            &["project"],
+        ))
+        .expect("conflict")
+    {
+        WriteResult::Conflict(c) => c.id,
+        WriteResult::Created(_) => panic!("expected conflict"),
+    };
+    store
+        .resolve(&promoted, ResolvePreference::Promote)
+        .expect("promote");
+
+    let dismissed = match store
+        .remember(new_memory(
+            Some("mem-journey-1"),
+            "rejected telling",
+            &["project"],
+        ))
+        .expect("conflict")
+    {
+        WriteResult::Conflict(c) => c.id,
+        WriteResult::Created(_) => panic!("expected conflict"),
+    };
+    store
+        .resolve(&dismissed, ResolvePreference::KeepCurrent)
+        .expect("keep");
+
+    let journey = store.journey("mem-journey-1").expect("journey");
+    let got: Vec<(Option<i64>, &str, Option<&str>)> = journey
+        .iter()
+        .map(|s| (s.version, s.reason, s.by.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some(1), "superseded", None),
+            (Some(2), "superseded", None),
+            (Some(3), "conflict-won", Some(promoted.as_str())),
+            (None, "conflict-lost", Some(dismissed.as_str())),
+        ],
+        "journey order, reasons and triggers"
+    );
+    assert_eq!(journey[2].body, "third telling");
+    assert_eq!(journey[3].body, "rejected telling");
+
+    drop(store);
+    cleanup(&path);
+}
+
 #[test]
 fn supersede_bumps_version_and_history_shows_both() {
     let path = tmp_path("supersede");

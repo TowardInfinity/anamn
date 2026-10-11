@@ -4,7 +4,7 @@
 //! a tag value is findable without appearing in the body; a drifted or
 //! wiped index can be rebuilt from the rows.
 
-use anamn_core::store::{NewMemory, Store, WriteResult};
+use anamn_core::store::{NewMemory, Store, WriteResult, DB_SCHEMA_VERSION};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -148,7 +148,10 @@ fn a_v1_body_only_index_is_reindexed_on_open() {
     let version: i64 = raw(&path, key)
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 2, "migrated to the indexed-tags version");
+    assert_eq!(
+        version, DB_SCHEMA_VERSION as i64,
+        "migrated to the current schema version"
+    );
     assert!(
         store
             .search("v1")

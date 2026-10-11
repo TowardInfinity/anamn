@@ -319,6 +319,11 @@ enum Cmd {
         model: Option<String>,
         #[arg(long)]
         base_url: Option<String>,
+        /// Add an opt-in `evidence` block to `--json`: the source ids,
+        /// versions, sizes and a short quote for each. Default off, so the
+        /// default output is unchanged.
+        #[arg(long)]
+        evidence: bool,
     },
     /// Export live memories as an age-encrypted archive (stdout or --out).
     Export {
@@ -1015,7 +1020,25 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 ));
             }
             let msg = lines.join("\n");
-            let data = serde_json::json!({"versions": versions, "open_conflicts": conflicts, "linked": neighbors});
+            // Journey (P2d, #172): versions plus dismissed attempts, in
+            // order, with why each transition happened. Under --as-of the
+            // view is cut at that timestamp and the last version visible
+            // then is the current one for that view.
+            let mut journey = store.journey(&id).map_err(Failure::new)?;
+            if let Some(ts) = as_of {
+                journey.retain(|s| s.at <= ts);
+                if let Some(last) = journey.iter_mut().rev().find(|s| s.version.is_some()) {
+                    if last.reason == "superseded" {
+                        last.reason = "current";
+                    }
+                }
+            }
+            let data = serde_json::json!({
+                "versions": versions,
+                "open_conflicts": conflicts,
+                "linked": neighbors,
+                "journey": journey,
+            });
             emit(json, &data, |_| msg);
         }
         Cmd::Supersede {
@@ -2477,10 +2500,32 @@ fn run(cli: Cli) -> Result<(), Failure> {
             provider,
             model,
             base_url,
+            evidence,
         } => {
             // Never on the hot path and never a default cloud call: a model is
             // reached only when a provider is explicitly configured.
             const REFLECT_SYSTEM: &str = "You are given several stored memories. Write one short, durable observation (a belief) that synthesizes them. No preamble, no markdown fences.";
+            // P2d (#122): what the verdict was based on, opt-in so the
+            // default envelope stays byte-identical.
+            let evidence_block = |sources: &[store::Memory]| -> Option<serde_json::Value> {
+                evidence.then(|| {
+                    serde_json::json!({
+                        "count": sources.len(),
+                        "budget": budget,
+                        "sources": sources
+                            .iter()
+                            .map(|m| {
+                                serde_json::json!({
+                                    "id": m.id,
+                                    "version": m.version,
+                                    "chars": m.body.chars().count(),
+                                    "quote": m.body.chars().take(200).collect::<String>(),
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    })
+                })
+            };
             let sources: Vec<store::Memory> = if !ids.is_empty() {
                 let mut v = Vec::new();
                 for id in &ids {
@@ -2497,7 +2542,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 match recommend::context_with(&store, &question.join(" "), budget, None, None) {
                     Ok(pack) => pack.items.into_iter().map(|i| i.memory).collect(),
                     Err(CtxError::Abstain(reason)) => {
-                        let report = serde_json::json!({"wrote": false, "reason": reason});
+                        let mut report = serde_json::json!({"wrote": false, "reason": reason});
+                        if let Some(ev) = evidence_block(&[]) {
+                            report["evidence"] = ev;
+                        }
                         emit(json, &report, |r| {
                             format!(
                                 "reflect: nothing to reflect on ({})",
@@ -2527,11 +2575,14 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .as_deref()
                     .is_some_and(|s| !s.trim().is_empty());
             if !have_provider {
-                let report = serde_json::json!({
+                let mut report = serde_json::json!({
                     "wrote": false,
                     "ids": source_ids,
                     "pack": pack_text,
                 });
+                if let Some(ev) = evidence_block(&sources) {
+                    report["evidence"] = ev;
+                }
                 emit(json, &report, |r| {
                     format!(
                         "reflect: no provider configured; pack only ({} source(s))\n{}",
@@ -2585,13 +2636,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .link(&mem.id, id, anamn_core::store::LinkRelation::Relates)
                     .map_err(Failure::new)?;
             }
-            let report = serde_json::json!({
+            let mut report = serde_json::json!({
                 "wrote": true,
                 "id": mem.id,
                 "ids": source_ids,
                 "provider": settings.provider,
                 "model": settings.model,
             });
+            if let Some(ev) = evidence_block(&sources) {
+                report["evidence"] = ev;
+            }
             emit(json, &report, |r| {
                 format!(
                     "reflected {} (observation; quarantined)",
