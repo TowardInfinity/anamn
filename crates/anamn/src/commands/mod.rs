@@ -2,6 +2,7 @@
 //! keeps key resolution and dispatch; command bodies live here.
 
 pub mod completions;
+pub mod export;
 pub mod hook;
 pub mod key;
 pub mod maintain;
