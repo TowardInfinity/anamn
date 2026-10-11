@@ -37,6 +37,11 @@ pub const REKEY_ENV: &str = "ANAMN_REKEY";
 /// JSON envelope schema version (mirrors the CLI `--json` contract).
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// On-disk schema version, stored in SQLite's `PRAGMA user_version`.
+/// Bump this whenever `SCHEMA` changes and add the matching step in
+/// `bring_to_current`; version 0 means "created before versioning".
+pub const DB_SCHEMA_VERSION: u32 = 1;
+
 /// Errors from opening or using the encrypted store.
 #[derive(Debug)]
 pub enum Error {
@@ -521,11 +526,9 @@ impl Store {
         let setup = || -> Result<(), Error> {
             conn.pragma_update(None, "journal_mode", "WAL")?;
             conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
-            migrate_spike_schema(&conn)?;
-            conn.execute_batch(SCHEMA)?;
-            ensure_memories_origin_column(&conn)?;
-            ensure_outbox_op_column(&conn)?;
-            ensure_outbox_edge_columns(&conn)?;
+            // Version-gated migration, then the (idempotent) schema.
+            let from: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            bring_to_current(&conn, u32::try_from(from.max(0)).unwrap_or(u32::MAX))?;
             // Probe read: proves the key is correct (wrong key -> error here).
             let _: i64 = conn.query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
             Ok(())
@@ -1954,6 +1957,37 @@ fn ensure_memories_origin_column(conn: &Connection) -> Result<(), Error> {
         "ALTER TABLE memories ADD COLUMN origin TEXT NOT NULL DEFAULT ''",
         [],
     )?;
+    Ok(())
+}
+
+/// Bring a file to `DB_SCHEMA_VERSION`, in one recorded place.
+///
+/// Version 0 is every store created before versioning existed (and every
+/// fresh file). Step 0 -> 1 is exactly what the old ad-hoc probes did --
+/// drop the WP1a spike shape, create the schema idempotently, then add
+/// the columns that `CREATE TABLE IF NOT EXISTS` cannot add to an
+/// existing table -- but it now runs once, under a version, instead of
+/// guessing on every open. An unknown *newer* version is refused rather
+/// than opened.
+fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
+    if from > DB_SCHEMA_VERSION {
+        return Err(Error::Invalid(format!(
+            "store schema v{from} is newer than this anamn (v{DB_SCHEMA_VERSION}); upgrade anamn before opening it"
+        )));
+    }
+    if from < 1 {
+        // The spike shape must go before the schema is created over it.
+        migrate_spike_schema(conn)?;
+    }
+    conn.execute_batch(SCHEMA)?;
+    if from < 1 {
+        ensure_memories_origin_column(conn)?;
+        ensure_outbox_op_column(conn)?;
+        ensure_outbox_edge_columns(conn)?;
+    }
+    if from != DB_SCHEMA_VERSION {
+        conn.pragma_update(None, "user_version", DB_SCHEMA_VERSION as i64)?;
+    }
     Ok(())
 }
 
