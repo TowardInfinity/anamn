@@ -141,8 +141,6 @@ anamn get missing-id --json
 # {"ok":false,"schema":1,"error":{"code":"not-found","message":"not found: missing-id"}}
 ```
 
-Exit codes: 0 ok, 2 usage, 1 failure (including `abstain`).
-
 Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal
 `context`: no matches, not breakage).
 

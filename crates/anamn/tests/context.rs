@@ -93,6 +93,32 @@ fn context_flow_prefers_budget_abstains() {
 }
 
 #[test]
+fn context_human_abstain_exits_3_with_the_code_once() {
+    // P0b (#83): without --json the human line carries the code exactly
+    // once (the bare reason is not re-prefixed) and the process exits 3
+    // — abstention is "no memory", not breakage.
+    let db = tmp_db();
+    let out = Command::new(bin())
+        .args(["context", "anything at all"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp2-cli-key")
+        .output()
+        .expect("run anamn");
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code(), Some(3), "stderr: {err}");
+    assert!(out.stdout.is_empty(), "human abstain writes no stdout");
+    assert!(
+        err.contains("anamn: error [abstained]:"),
+        "human line names the code: {err}"
+    );
+    assert!(
+        !err.contains("[abstained]: abstained"),
+        "the code must not be printed twice: {err}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
 fn context_help_works() {
     let out = Command::new(bin())
         .args(["context", "--help"])

@@ -152,6 +152,55 @@ pub fn error_code(e: &Error) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod error_code_docs {
+    use super::*;
+
+    /// Every code `error_code` can return must appear in the documented
+    /// "Error codes:" line of `docs/cli.md` (the JSON-envelope section).
+    /// Pins the emitted set as a subset of the documented set, so a new
+    /// `Error` variant cannot ship undocumented (#156, #126).
+    #[test]
+    fn every_error_code_is_documented() {
+        let docs = include_str!("../../../docs/cli.md");
+        let line = docs
+            .lines()
+            .find(|l| l.starts_with("Error codes:"))
+            .expect("docs/cli.md documents an Error codes line");
+        let documented: Vec<&str> = line.split('`').skip(1).step_by(2).collect();
+        assert!(
+            documented.contains(&"sync-failed"),
+            "sanity: parsed the documented set: {line}"
+        );
+        let all = [
+            Error::MissingKey,
+            Error::EmptyKey,
+            Error::Keystore("x".to_string()),
+            Error::NotFound("x".to_string()),
+            Error::Invalid("x".to_string()),
+            Error::Sqlite(rusqlite::Error::QueryReturnedNoRows),
+            Error::Crypto("x".to_string()),
+            Error::Io(std::io::Error::new(std::io::ErrorKind::Other, "x")),
+            Error::SyncNotOn("x".to_string()),
+            Error::SyncOff("x".to_string()),
+            Error::SyncCredentials("x".to_string()),
+            Error::SyncBadUrl("x".to_string()),
+            Error::SyncUnauthorized("x".to_string()),
+            Error::SyncForbidden("x".to_string()),
+            Error::SyncQuota("x".to_string()),
+            Error::SyncNetwork("x".to_string()),
+            Error::SyncFailed("x".to_string()),
+        ];
+        for e in &all {
+            let code = error_code(e);
+            assert!(
+                documented.contains(&code),
+                "emitted code `{code}` is missing from docs/cli.md: {line}"
+            );
+        }
+    }
+}
+
 /// Trust tier for ranking: who vouches for a memory. Derived at read
 /// time from provenance + origin (never stored on the row), with an
 /// explicit local promotion overriding everything. Display only for

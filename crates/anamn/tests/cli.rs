@@ -879,3 +879,40 @@ fn envelope_top_level_keys_are_documented() {
 
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn sync_failures_carry_stable_codes() {
+    // P0b (#148, #168): sync failures branch on error.code, never prose.
+    let db = tmp_db();
+    let (code, out, err) = run(&db, &["init", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    // No mailbox stored yet.
+    let (code, out, _) = run(&db, &["sync", "now", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "sync-not-on");
+
+    // Cleartext non-loopback mailboxes are refused with a stable code.
+    let (code, out, _) = run(&db, &["sync", "on", "http://198.51.100.7", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "sync-bad-url");
+
+    // Configured, then disabled: the stored URL is kept.
+    let (code, out, _) = run(
+        &db,
+        &[
+            "sync",
+            "on",
+            "https://anamn-mailbox.example.workers.dev",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let (code, out, _) = run(&db, &["sync", "off", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out, _) = run(&db, &["sync", "now", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "sync-off");
+
+    let _ = std::fs::remove_file(&db);
+}

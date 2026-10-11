@@ -215,3 +215,36 @@ fn key_set_json_stdout_has_no_key_material() {
     );
     cleanup(&db);
 }
+
+/// P0e blocker: the store file is written before `init` finishes, so a
+/// later refusal (`--sync` to a cleartext non-loopback mailbox) must not
+/// swallow the generated key — otherwise the DB is orphaned forever.
+#[test]
+fn init_json_sync_refusal_still_prints_the_recovery_value() {
+    let db = tmp_db("sync-fail");
+    let r = run(
+        &db,
+        &["init", "--json", "--sync", "http://198.51.100.7"],
+        None,
+    );
+    assert_ne!(r.code, 0, "cleartext non-loopback sync must be refused");
+    assert!(db.exists(), "the store file is written before the refusal");
+    let key = export_of_stderr(&r.stderr);
+    assert!(!key.is_empty(), "stderr must carry the recovery value");
+    let r = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--text",
+            "recovered after sync refusal",
+        ],
+        Some(&key),
+    );
+    assert_eq!(
+        r.code, 0,
+        "the printed key must open the store: {}",
+        r.stderr
+    );
+    cleanup(&db);
+}

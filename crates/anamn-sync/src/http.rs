@@ -130,6 +130,12 @@ pub fn probe_mailbox_as(url: &str, token: &str, device_id: &str) -> Result<(), E
             Some(401) => Error::SyncUnauthorized(
                 "accept: mailbox probe failed: HTTP 401 (bad token)".to_string(),
             ),
+            Some(403) => Error::SyncForbidden(
+                "accept: mailbox probe failed: HTTP 403 (device not enrolled or revoked; owner runs `anamn sync enroll`)".to_string(),
+            ),
+            Some(429) => Error::SyncQuota(
+                "accept: mailbox probe failed: HTTP 429 (over quota); retry later".to_string(),
+            ),
             Some(status) => {
                 Error::SyncFailed(format!("accept: mailbox probe failed: HTTP {status}"))
             }
@@ -183,6 +189,9 @@ pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, E
         Err(e) if http_status(&e) == Some(401) => Err(Error::SyncUnauthorized(
             "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
                 .to_string(),
+        )),
+        Err(e) if http_status(&e) == Some(403) => Err(Error::SyncForbidden(
+            "mailbox refused the device: HTTP 403 (not enrolled or revoked; owner runs `anamn sync enroll`)".to_string(),
         )),
         Err(e) => Err(map_ureq(e)),
     }
@@ -446,6 +455,10 @@ fn map_ureq(e: ureq::Error) -> Error {
     match http_status(&e) {
         // Error::Status only reaches here from call sites without a
         // dedicated arm (e.g. a 429 on pull, a 500 anywhere).
+        Some(403) => Error::SyncForbidden(
+            "sync: HTTP 403 (device not enrolled or revoked); owner runs `anamn sync enroll`"
+                .to_string(),
+        ),
         Some(429) => Error::SyncQuota(
             "sync-deferred: quota-exceeded (HTTP 429); retry later, outbox kept".to_string(),
         ),

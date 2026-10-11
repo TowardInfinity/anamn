@@ -2928,13 +2928,11 @@ fn bootstrap_key(
     }
     let line = format!("export {}=\"{}\"", store::TEST_KEY_ENV, key);
     let store = Store::open(path, &key).map_err(Failure::new)?;
-    if !json {
-        // Secret channel (#79): stderr, never stdout, so a piped log
-        // cannot persist the key.
-        eprintln!(
-            "{line}\nno usable OS keystore here: set this in your shell before other commands"
-        );
-    }
+    // Secret channel (#79): stderr, never stdout, so a piped log cannot
+    // persist the key. Printed here — before any later step can fail —
+    // because the store above is already written: `init --sync <bad>`
+    // must never leave a written DB whose key was never shown.
+    eprintln!("{line}\nno usable OS keystore here: set this in your shell before other commands");
     Ok((store, "generated-printed".to_string(), json.then_some(line)))
 }
 
@@ -2986,11 +2984,10 @@ fn init_finish(
         "url": store.sync_url().map_err(Failure::new)?,
         "key_source": key_source,
     });
-    if let Some(line) = export_line {
-        // Secret channel (#79, #97): the key line goes to stderr (still
-        // visible in a terminal, never in a piped `--json` log); the
-        // envelope keeps a redacted pointer under the existing key.
-        eprintln!("{line}");
+    if export_line.is_some() {
+        // Secret channel (#79, #97): `bootstrap_key` already printed the
+        // key line to stderr, before any later step could fail; the
+        // envelope keeps only a redacted pointer under the existing key.
         report["export"] = serde_json::json!("redacted: see stderr");
     }
     emit(json, &report, |r| {
