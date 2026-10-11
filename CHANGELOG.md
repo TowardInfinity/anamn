@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `maintain`'s near-duplicate scan is now blocked by shared tokens instead of sweeping every live pair, and a hard pair budget stops a pathological bank with a `truncated` proposal rather than a silent hang. Verdicts are unchanged for ordinary stores (#167, #162).
 - `import-md` splits structured Markdown (1200 bytes and up) on ATX headings into one memory per section, with the heading chain in the stable id and provenance so re-imports conflict per section; content before the first heading becomes a `#preamble` section. Small files stay atomic and `--no-split` opts out entirely (#207).
 - `resolve` takes `--promote` or `--keep` instead of the ambiguous `--prefer <id>` (which meant "promote" for a conflict id and "keep" for a memory id); exactly one is required, and the old flag is a usage error (#164, #132).
 - `supersede` accepts `--valid-from`/`--valid-until` (unix seconds or a duration), replacing the new version's validity window; an omitted flag carries the current one over, and an inverted window is refused before anything is written (#161, #133).

@@ -241,3 +241,80 @@ fn all_open_conflicts_spans_memories() {
     drop(store);
     cleanup(&path);
 }
+
+/// P3e (#167/#162): the near-duplicate scan is blocked by shared tokens,
+/// so a pair hidden among unrelated rows is still found — and the result
+/// is the same as the old pairwise sweep would give.
+#[test]
+fn blocked_scan_finds_pairs_among_unrelated_rows() {
+    let path = tmp_path("blocked");
+    let mut store = Store::open(&path, "wp-maintain-block").expect("open");
+    // Unique tokens per filler row, so the only shared-token pair in the
+    // store is the planted one (digits alone would be stripped and the
+    // filler rows would all look identical).
+    for i in 0..60 {
+        remember(
+            &mut store,
+            &format!("kestrel{i:03} marmot{i:03} narwhal{i:03}"),
+        );
+    }
+    let a = remember(&mut store, "shared token bramblewick lighthouse keeper");
+    let b = remember(&mut store, "shared token bramblewick lighthouse keeper");
+    assert!(is_near_duplicate(
+        "shared token bramblewick lighthouse keeper",
+        "shared token bramblewick lighthouse keeper"
+    ));
+
+    let props = maintain_proposals(&store, 0, DEFAULT_STALE_SECS).expect("proposals");
+    let dups: Vec<_> = props
+        .iter()
+        .filter(|p| p.kind == ProposalKind::Duplicate)
+        .collect();
+    assert_eq!(
+        dups.len(),
+        1,
+        "exactly the planted pair, got {} duplicate proposals",
+        dups.len()
+    );
+    let ids = &dups[0].ids;
+    assert!(ids.contains(&a) && ids.contains(&b), "{ids:?}");
+    assert!(
+        !props.iter().any(|p| p.kind == ProposalKind::Truncated),
+        "a normal bank never truncates"
+    );
+
+    drop(store);
+    cleanup(&path);
+}
+
+/// The pair budget stops a pathological bank and says so, instead of
+/// pinning the CPU silently.
+#[test]
+fn pair_budget_truncates_and_reports() {
+    let path = tmp_path("budget");
+    let mut store = Store::open(&path, "wp-maintain-budget").expect("open");
+    for _ in 0..6 {
+        remember(&mut store, "identical body for the truncation probe");
+    }
+    // Six identical rows are 15 pairs; a budget of 4 has to stop early.
+    let props = anamn_core::maintain::maintain_proposals_with(&store, 0, DEFAULT_STALE_SECS, 4)
+        .expect("proposals");
+    let truncated: Vec<_> = props
+        .iter()
+        .filter(|p| p.kind == ProposalKind::Truncated)
+        .collect();
+    assert_eq!(truncated.len(), 1, "{props:?}");
+    assert!(truncated[0].detail.contains("stopped after 4"), "{props:?}");
+    assert!(
+        truncated[0].drop_id.is_none(),
+        "a truncation notice applies nothing"
+    );
+
+    // With room for every pair, nothing is truncated.
+    let full = anamn_core::maintain::maintain_proposals_with(&store, 0, DEFAULT_STALE_SECS, 100)
+        .expect("proposals");
+    assert!(!full.iter().any(|p| p.kind == ProposalKind::Truncated));
+
+    drop(store);
+    cleanup(&path);
+}

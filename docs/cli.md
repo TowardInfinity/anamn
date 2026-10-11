@@ -98,6 +98,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   Dry-run prints by default; `--apply` tombstones (nudges stay
   surface-only: resolve explicitly). Drops are local-only tombstones,
   like review.
+- Near-duplicate detection is **blocked** by shared tokens (a Jaccard
+  above the threshold needs one), so unrelated rows are never compared;
+  a pathological bank is stopped by a pair budget (`DUP_PAIR_BUDGET`,
+  250 000) and that truncation is reported as its own proposal instead of
+  silently pinning the CPU (#167, #162).
 - `maintain --prune` compacts instead of proposing: keep the newest
   `--keep-versions` (default 10) versions per id and drop resolved
   conflicts / `sync_applied` rows older than `--older-than` (default 90
