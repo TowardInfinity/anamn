@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `sync now` request is retried up to three times with exponential backoff and jitter on a transport error or a 5xx. A 4xx (and 429) surfaces immediately instead of being retried. Retries are safe because a push chunk is acked only after a 2xx and the Worker dedupes by event id, and pull resumes from the stored watermark (#204).
 - `context --entity` now matches the explicit alias and the `entity:<name>` tag in SQL and reads only the matching rows, instead of loading the whole live set and filtering in Rust. Output is byte-identical (#101).
 - A bare `anamn setup` (no harness flag) now prints every harness snippet and writes nothing; only an explicit `--claude`/`--codex`/`--opencode`/`--omp`/`--pi`/`--agy`/`--hermes` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`. It previously wrote the all-harness file silently, so a curious first run dropped a file into the config dir (#150, #165).
 

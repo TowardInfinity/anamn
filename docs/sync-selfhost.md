@@ -56,6 +56,14 @@ until it repeats the command locally. `sync status` reports `diverged_risk: true
 while any of this local-only state — tombstone, alias, or promotion — exists, so
 a keeper can tell it may differ from its peers without a network round-trip (#155).
 
+**Transient failures:** one `sync now` request is retried up to three times
+with exponential backoff and jitter on a transport error (refused, timeout,
+DNS) or a 5xx. A 4xx is a caller error and surfaces immediately, and a 429
+is surfaced as `sync-deferred` rather than hammered. Retries are safe
+because sync is at-least-once: a push chunk is acked only after a 2xx and
+the Worker dedupes by event id, while pull resumes from the stored
+watermark (#204).
+
 ## Devices (P7 membership)
 
 This supersedes the old no-registry stance: the Worker keeps a `devices`

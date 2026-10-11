@@ -119,14 +119,16 @@ pub fn probe_mailbox_as(url: &str, token: &str, device_id: &str) -> Result<(), E
     }
     // NB: ureq errors on any non-2xx status, so HTTP failures are
     // mapped here (the `resp` below is always 2xx).
-    sync_agent()
-        .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
-        .header("Authorization", &format!("Bearer {token}"))
-        .query("since", "0")
-        .query("limit", "1")
-        .query("device", device_id)
-        .call()
-        .map_err(|e| match http_status(&e) {
+    with_retry(|| {
+        sync_agent()
+            .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
+            .header("Authorization", &format!("Bearer {token}"))
+            .query("since", "0")
+            .query("limit", "1")
+            .query("device", device_id)
+            .call()
+    })
+    .map_err(|e| match http_status(&e) {
             Some(401) => Error::SyncUnauthorized(
                 "accept: mailbox probe failed: HTTP 401 (bad token)".to_string(),
             ),
@@ -314,11 +316,13 @@ pub fn http_sync_now(
         let body = serde_json::json!({ "events": events });
         // NB: ureq errors on any non-2xx status, so the `resp` below is
         // always 2xx — HTTP failures are mapped in the closure.
-        sync_agent()
-            .post(&format!("{}/v1/push", url.trim_end_matches('/')))
-            .header("Authorization", &format!("Bearer {token}"))
-            .send_json(body)
-            .map_err(|e| match http_status(&e) {
+        with_retry(|| {
+            sync_agent()
+                .post(&format!("{}/v1/push", url.trim_end_matches('/')))
+                .header("Authorization", &format!("Bearer {token}"))
+                .send_json(body.clone())
+        })
+        .map_err(|e| match http_status(&e) {
                 Some(401) => Error::SyncUnauthorized(
                     "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
                         .to_string(),
@@ -388,14 +392,16 @@ pub fn http_pull_apply(
         }
         let since = store.pull_seq()?;
         // NB: ureq errors on any non-2xx status (the `resp` below is 2xx).
-        let mut resp = sync_agent()
-            .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
-            .header("Authorization", &format!("Bearer {token}"))
-            .query("since", since.to_string())
-            .query("limit", "20")
-            .query("device", &device_id)
-            .call()
-            .map_err(|e| match http_status(&e) {
+        let mut resp = with_retry(|| {
+            sync_agent()
+                .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
+                .header("Authorization", &format!("Bearer {token}"))
+                .query("since", since.to_string())
+                .query("limit", "20")
+                .query("device", &device_id)
+                .call()
+        })
+        .map_err(|e| match http_status(&e) {
                 Some(401) => Error::SyncUnauthorized(
                     "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
                         .to_string(),
@@ -508,6 +514,49 @@ fn map_ureq(e: ureq::Error) -> Error {
         Some(_) => Error::SyncFailed(format!("http: {e}")),
         // Transport-level: refused, timeout, DNS. Never the credentials.
         None => Error::SyncNetwork(format!("http: {e}")),
+    }
+}
+
+/// Attempts for one HTTP request before a transient failure surfaces.
+const RETRY_ATTEMPTS: u32 = 3;
+
+/// True when a failed request is worth retrying: a transport error
+/// (refused/timeout/DNS) or a 5xx. 4xx is a caller error, and 429 is a
+/// quota signal the caller should surface rather than hammer (#204).
+fn retryable(e: &ureq::Error) -> bool {
+    match http_status(e) {
+        None => true,
+        Some(c) => (500..600).contains(&c),
+    }
+}
+
+/// 0..=20 ms of jitter from the clock; no RNG dependency.
+fn jitter_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.subsec_nanos() as u64) % 21)
+        .unwrap_or(0)
+}
+
+/// Bounded retry with exponential backoff and jitter for one request.
+/// Safe because sync is at-least-once: push acks a chunk only after a 2xx
+/// and the worker dedupes by event id, while pull resumes from the stored
+/// watermark, so a retry never duplicates or skips work (#204).
+fn with_retry<T>(mut attempt: impl FnMut() -> Result<T, ureq::Error>) -> Result<T, ureq::Error> {
+    let mut delay_ms: u64 = 25;
+    let mut tries = 0u32;
+    loop {
+        match attempt() {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                tries += 1;
+                if tries >= RETRY_ATTEMPTS || !retryable(&e) {
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms + jitter_ms()));
+                delay_ms = (delay_ms * 4).min(400);
+            }
+        }
     }
 }
 
