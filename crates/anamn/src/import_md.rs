@@ -9,6 +9,99 @@ use anamn_core::store::Error;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 /// Total budget per invocation; files past it are skipped as over-budget.
 pub const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+/// Below this size a file stays one memory: splitting a small note into
+/// fragments dilutes recall more than it helps (P2f, #207).
+pub const SPLIT_MIN_BYTES: usize = 1200;
+
+/// One importable piece of a markdown file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    /// Heading chain, outermost first. Empty for a preamble or for a file
+    /// that was not split.
+    pub chain: Vec<String>,
+    /// The section text, including its own heading line.
+    pub body: String,
+}
+
+/// `(level, title)` for an ATX heading line, else `None`. `#tag` (no
+/// space) is not a heading; trailing `#`s are decoration.
+fn atx_heading(line: &str) -> Option<(usize, &str)> {
+    let hashes = line.chars().take_while(|c| *c == '#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = &line[hashes..];
+    if !rest.starts_with(' ') && !rest.starts_with('\t') {
+        return None;
+    }
+    let title = rest.trim().trim_end_matches('#').trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some((hashes, title))
+}
+
+fn flush_section(chain: &[String], body: &mut String, out: &mut Vec<Section>) {
+    if body.trim().is_empty() {
+        body.clear();
+    } else {
+        out.push(Section {
+            chain: chain.to_vec(),
+            body: std::mem::take(body),
+        });
+    }
+}
+
+/// Split markdown on ATX headings, keeping each section's heading chain.
+/// Headings inside fenced code blocks (``` or ~~~) do not split. Content
+/// before the first heading becomes a preamble section (empty chain).
+pub fn split_sections(text: &str) -> Vec<Section> {
+    let mut out: Vec<Section> = Vec::new();
+    let mut chain: Vec<String> = Vec::new();
+    let mut body = String::new();
+    let mut in_fence = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            body.push_str(line);
+            continue;
+        }
+        if !in_fence {
+            if let Some((level, title)) = atx_heading(trimmed) {
+                flush_section(&chain, &mut body, &mut out);
+                chain.truncate(level - 1);
+                chain.push(title.to_string());
+                body.push_str(line);
+                continue;
+            }
+        }
+        body.push_str(line);
+    }
+    flush_section(&chain, &mut body, &mut out);
+    out
+}
+
+/// Sections for one file: the whole text as one atomic section when the
+/// file is small, when splitting is off, or when the headings yield a
+/// single section.
+pub fn sections_for(text: &str, split: bool) -> Vec<Section> {
+    let whole = |t: &str| {
+        vec![Section {
+            chain: Vec::new(),
+            body: t.to_string(),
+        }]
+    };
+    if !split || text.len() < SPLIT_MIN_BYTES {
+        return whole(text);
+    }
+    let parts = split_sections(text);
+    if parts.len() <= 1 {
+        whole(text)
+    } else {
+        parts
+    }
+}
 
 pub struct Candidate {
     pub path: PathBuf,
@@ -248,4 +341,79 @@ pub fn read_candidate(path: &Path, budget: &mut u64) -> Result<Candidate, Skippe
         display,
         bytes: text.into_bytes(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atx_heading_needs_a_space_and_a_title() {
+        assert_eq!(atx_heading("# Title"), Some((1, "Title")));
+        assert_eq!(atx_heading("### Deep ##"), Some((3, "Deep")));
+        assert_eq!(atx_heading("#tag"), None, "a hashtag is not a heading");
+        assert_eq!(atx_heading("####### too deep"), None);
+        assert_eq!(atx_heading("# "), None, "no title");
+        assert_eq!(atx_heading("plain text"), None);
+    }
+
+    #[test]
+    fn split_sections_keeps_the_heading_chain_and_skips_code_fences() {
+        let text = "preamble line
+                    # Alpha
+                    alpha body
+                    ## Inner
+                    inner body
+                    ```
+                    # not a heading
+                    ```
+                    # Beta
+                    beta body
+";
+        let sections = split_sections(text);
+        let chains: Vec<Vec<String>> = sections.iter().map(|s| s.chain.clone()).collect();
+        assert_eq!(
+            chains,
+            vec![
+                Vec::<String>::new(),
+                vec!["Alpha".to_string()],
+                vec!["Alpha".to_string(), "Inner".to_string()],
+                vec!["Beta".to_string()],
+            ]
+        );
+        assert!(sections[0].body.contains("preamble line"));
+        assert!(sections[1].body.contains("# Alpha"));
+        assert!(
+            sections[2].body.contains("# not a heading"),
+            "the fenced body stays with its section: {}",
+            sections[2].body
+        );
+        assert!(sections[3].body.contains("# Beta"));
+    }
+
+    #[test]
+    fn sections_for_keeps_small_files_and_no_split_atomic() {
+        let small = "# One
+body
+# Two
+more
+";
+        assert_eq!(sections_for(small, true).len(), 1, "small stays atomic");
+        assert!(sections_for(small, true)[0].chain.is_empty());
+        let big = format!(
+            "# One
+{}
+# Two
+{}
+",
+            "a".repeat(SPLIT_MIN_BYTES),
+            "b".repeat(100)
+        );
+        assert_eq!(sections_for(&big, true).len(), 2, "big splits");
+        assert_eq!(
+            sections_for(&big, false).len(),
+            1,
+            "--no-split keeps one memory"
+        );
+    }
 }

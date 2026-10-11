@@ -29,7 +29,7 @@ anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--enti
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
-anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--json]
+anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--no-split] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
 anamn entity [<name> <id>] [--drop] [--json]
@@ -194,6 +194,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   nothing. `--scrub[=redact|block]` applies the same secret scan as
   `remember`; under `block` an offending file is skipped with reason
   `scrub:blocked (<labels>)` while the rest still import.
+  A file of 1200 bytes or more is split on ATX headings (`#`…`######`;
+  headings inside fenced code blocks do not count) into one memory per
+  section, with the heading chain in the id and provenance
+  (`import:file.md#Section/Child`, same id scheme via `--vault`) so
+  re-imports conflict per section instead of one giant blob. Content
+  before the first heading becomes a `#preamble` section. Small files
+  stay atomic; `--no-split` keeps every file atomic. `--dry-run` previews
+  the resulting sections.
 - `import-hermes` seeds anamn from Hermes' own stores: `--l1 PATH` reads a
   `MEMORY.md`/`USER.md` file or a directory holding them (entries split on
   the `\n§\n` delimiter; `USER.md` → facet `preference`, `MEMORY.md` →

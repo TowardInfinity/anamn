@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `import-md` splits structured Markdown (1200 bytes and up) on ATX headings into one memory per section, with the heading chain in the stable id and provenance so re-imports conflict per section; content before the first heading becomes a `#preamble` section. Small files stay atomic and `--no-split` opts out entirely (#207).
 - `resolve` takes `--promote` or `--keep` instead of the ambiguous `--prefer <id>` (which meant "promote" for a conflict id and "keep" for a memory id); exactly one is required, and the old flag is a usage error (#164, #132).
 - `supersede` accepts `--valid-from`/`--valid-until` (unix seconds or a duration), replacing the new version's validity window; an omitted flag carries the current one over, and an inverted window is refused before anything is written (#161, #133).
 - Search's full-text index now covers the stored tags and facets beside the body, so a tag or facet value is findable without appearing in the body; the v1 → v2 migration reindexes existing stores once, and `doctor --rebuild-fts` rebuilds a drifted index on demand (#166, #174).

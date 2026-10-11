@@ -96,6 +96,11 @@ enum Cmd {
         /// files are skipped and reported; omit to store bodies as-is.
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
+        /// Import each file as one memory even when it has headings.
+        /// Default splits structured files on ATX headings above 1200
+        /// bytes, one memory per section with stable per-section ids.
+        #[arg(long)]
+        no_split: bool,
     },
     /// Quarantine-import Hermes L1 (`MEMORY.md`/`USER.md`) and/or OMH
     /// records. Rows land quarantined; `promote` before `context` sees them.
@@ -1448,6 +1453,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             tags,
             vault,
             dry_run,
+            no_split,
             scrub,
         } => {
             // Empty facets fall through to the per-memory project default below.
@@ -1478,10 +1484,6 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     }
                 };
                 bytes += cand.bytes.len() as u64;
-                if dry_run {
-                    imported.push(cand.display.clone());
-                    continue;
-                }
                 let body = String::from_utf8(cand.bytes)
                     .map_err(|e| Failure::new(Error::Invalid(format!("import-md: {e}"))))?;
                 // Opt-in secret scrub (#63): redact, or skip the file on
@@ -1509,37 +1511,58 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     facets.clone()
                 };
                 // Stable id per source path (hash): re-imports record
-                // conflicts instead of duplicating.
-                // When --vault is specified, compute stable_id and provenance
-                // from the canonical vault-relative POSIX path.
-                let (id, prov) = if let Some(vroot) = vault.as_deref() {
-                    if let Some(rel) = import_md::vault_relative_posix(vroot, &cand.path) {
-                        (import_md::stable_id_str(&rel), format!("vault:{rel}"))
-                    } else {
-                        (
-                            import_md::stable_id(&cand.path),
-                            format!("import:{}", import_md::provenance_name(&cand.path)),
-                        )
-                    }
-                } else {
-                    (
+                // conflicts instead of duplicating. With --vault the id and
+                // provenance come from the vault-relative POSIX path.
+                let (base_id, base_prov) = match vault
+                    .as_deref()
+                    .and_then(|vroot| import_md::vault_relative_posix(vroot, &cand.path))
+                {
+                    Some(rel) => (import_md::stable_id_str(&rel), format!("vault:{rel}")),
+                    None => (
                         import_md::stable_id(&cand.path),
                         format!("import:{}", import_md::provenance_name(&cand.path)),
-                    )
+                    ),
                 };
-                match store
-                    .remember(NewMemory {
-                        id: Some(id),
-                        body,
-                        facets,
-                        tags: tags.clone(),
-                        provenance: Some(prov),
-                        ..Default::default()
-                    })
-                    .map_err(Failure::new)?
-                {
-                    WriteResult::Created(mem) => imported.push(mem.id),
-                    WriteResult::Conflict(c) => conflict_ids.push(c.id),
+                // P2f (#207): a structured file becomes one memory per
+                // section, each with a stable id derived from the same base
+                // plus its heading chain, so re-imports conflict instead of
+                // duplicating. Small files stay atomic.
+                let sections = import_md::sections_for(&body, !no_split);
+                let split = sections.len() > 1;
+                for section in sections {
+                    let (id, prov, label) = if split {
+                        let key = if section.chain.is_empty() {
+                            "preamble".to_string()
+                        } else {
+                            section.chain.join("/")
+                        };
+                        (
+                            import_md::stable_id_str(&format!("{base_id}#{key}")),
+                            format!("{base_prov}#{key}"),
+                            format!("{}#{key}", cand.display),
+                        )
+                    } else {
+                        (base_id.clone(), base_prov.clone(), cand.display.clone())
+                    };
+                    if dry_run {
+                        // Preview the resulting memories (one per section).
+                        imported.push(label);
+                        continue;
+                    }
+                    match store
+                        .remember(NewMemory {
+                            id: Some(id),
+                            body: section.body,
+                            facets: facets.clone(),
+                            tags: tags.clone(),
+                            provenance: Some(prov),
+                            ..Default::default()
+                        })
+                        .map_err(Failure::new)?
+                    {
+                        WriteResult::Created(mem) => imported.push(mem.id),
+                        WriteResult::Conflict(c) => conflict_ids.push(c.id),
+                    }
                 }
             }
             let conflicts = conflict_ids.len();
