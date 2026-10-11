@@ -837,8 +837,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
     }
     if let Cmd::Key { action } = &cli.cmd {
         match action {
-            KeyAction::Set => return key_set(cli.json),
-            KeyAction::Status => return key_status(cli.json),
+            KeyAction::Set => return commands::key::set(cli.json),
+            KeyAction::Status => return commands::key::status(cli.json),
             KeyAction::Rekey => {}
         }
     }
@@ -2179,76 +2179,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Cmd::Key {
             action: KeyAction::Rekey,
         } => {
-            let new_key = std::env::var(store::REKEY_ENV).map_err(|_| Failure {
-                code: "missing-key".to_string(),
-                message: format!("missing key: set {} (never printed)", store::REKEY_ENV),
-            })?;
-            if new_key.is_empty() {
-                return Err(Failure {
-                    code: "missing-key".to_string(),
-                    message: "refusing empty key".to_string(),
-                });
-            }
-            // Pre-flight the OS write-back: the rekey itself cannot be
-            // undone, so prove the keystore accepts a write first. A
-            // failure here leaves the store openable with the old key
-            // (P5c, #145).
-            if matches!(key_source, anamn_core::keystore::KeySource::Os) {
-                anamn_core::keystore::OsStore
-                    .probe_write()
-                    .map_err(keystore_fault)
-                    .map_err(|f: Failure| Failure {
-                        code: f.code,
-                        message: format!(
-                            "{} (nothing rekeyed; the store still opens with the old key)",
-                            f.message
-                        ),
-                    })?;
-            }
-            // Unconditional recovery hint, before anything irreversible:
-            // no later failure can leave the user without the instruction.
-            eprintln!(
-                "anamn: rekeying; if the write-back fails, recover with `anamn key set` using {}",
-                store::REKEY_ENV
-            );
-            store.rekey(&new_key).map_err(Failure::new)?;
-            // The store was opened with the OLD key; route the NEW key to
-            // the source in use. Env-owned keys need a manual rc-file edit.
-            // A failed OS write-back is fatal here: the DB is already under
-            // the new key, so recovery is `anamn key set` with the ANAMN_REKEY
-            // value still in the environment.
-            let stored_in = match key_source {
-                anamn_core::keystore::KeySource::Os => {
-                    anamn_core::keystore::OsStore
-                        .set_key(&new_key)
-                        .map_err(keystore_fault)
-                        .map_err(|mut f: Failure| {
-                            f.message
-                                .push_str(" (DB already rekeyed; recover with `anamn key set`)");
-                            f
-                        })?;
-                    "os-keystore"
-                }
-                anamn_core::keystore::KeySource::Env => {
-                    if anamn_core::keystore::os_key_present(&anamn_core::keystore::OsStore) {
-                        eprintln!(
-                            "anamn: warning: OS keystore still holds the OLD key; update or remove it"
-                        );
-                    }
-                    "env-var (update it yourself)"
-                }
-            };
-            let report = serde_json::json!({
-                "rekeyed": true,
-                "key_source": store::REKEY_ENV,
-                "stored_in": stored_in,
-            });
-            emit(json, &report, |r| {
-                format!(
-                    "rekeyed (new key {})",
-                    r["stored_in"].as_str().unwrap_or("?")
-                )
-            });
+            commands::key::rekey(&mut store, key_source, json)?;
         }
         Cmd::Key {
             action: KeyAction::Set,
@@ -3136,92 +3067,6 @@ fn prompt_key(label: &str) -> Result<String, Failure> {
         code: "io-error".to_string(),
         message: format!("io error: {e}"),
     })
-}
-
-fn key_set(json: bool) -> Result<(), Failure> {
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        return Err(Failure {
-            code: "invalid".to_string(),
-            message: "invalid: refusing piped stdin for key set (type at a TTY)".to_string(),
-        });
-    }
-    if store::key_from_env().is_some() {
-        return Err(Failure {
-            code: "invalid".to_string(),
-            message: format!(
-                "invalid: {} (or the legacy {}) is set and shadows the keystore; unset it first so key set means the new key is live",
-                store::KEY_ENV,
-                store::TEST_KEY_ENV
-            ),
-        });
-    }
-    let first = prompt_key("new anamn key: ")?;
-    if first.is_empty() {
-        return Err(Failure {
-            code: "missing-key".to_string(),
-            message: "refusing empty key".to_string(),
-        });
-    }
-    let second = prompt_key("confirm anamn key: ")?;
-    if first != second {
-        return Err(Failure {
-            code: "invalid".to_string(),
-            message: "invalid: keys do not match".to_string(),
-        });
-    }
-    // Join safety: when a store already exists, the pasted value must
-    // open it before anything is stored. A wrong recovery value errors
-    // here; the old (or absent) keystore entry is left untouched.
-    let to_store = match Store::default_path() {
-        Ok(p) if p.exists() => verify_join_candidate(&p, &first)?,
-        _ => first,
-    };
-    anamn_core::keystore::OsStore
-        .set_key(&to_store)
-        .map_err(keystore_fault)?;
-    let report = serde_json::json!({"stored": true, "store": "os-keystore"});
-    emit(json, &report, |_| "key stored in OS keystore".to_string());
-    Ok(())
-}
-
-/// `anamn key status`: sources only, never values. Runs before the
-/// store opens, so it reports `missing` instead of failing. A faulted
-/// store (locked/transient) surfaces as `os_error`, never as `missing`.
-fn key_status(json: bool) -> Result<(), Failure> {
-    use anamn_core::keystore::OsKeyState;
-    let env_present = store::key_from_env().is_some();
-    let os_state = anamn_core::keystore::os_key_state(&anamn_core::keystore::OsStore);
-    let (os_present, os_error) = match &os_state {
-        OsKeyState::Present => (true, None),
-        OsKeyState::Absent => (false, None),
-        OsKeyState::Fault(msg) => (false, Some(msg.clone())),
-    };
-    let source = match (env_present, &os_state) {
-        (true, _) => "env",
-        (false, OsKeyState::Present) => "os-keystore",
-        (false, OsKeyState::Fault(_)) => "os-error",
-        (false, OsKeyState::Absent) => "missing",
-    };
-    let report = serde_json::json!({
-        "env_present": env_present,
-        "os_present": os_present,
-        "os_error": os_error,
-        "source": source,
-    });
-    emit(json, &report, |r| {
-        let mut s = format!(
-            "key source: {} (env: {}, os-keystore: {})",
-            r["source"].as_str().unwrap_or("?"),
-            r["env_present"],
-            r["os_present"]
-        );
-        if let Some(e) = r["os_error"].as_str() {
-            s.push_str(&format!(" [os store fault: {e}]"));
-        }
-        s
-    });
-    Ok(())
 }
 
 /// Fresh 32-byte DB key, base64-encoded. CSPRNG; never user-typed.

@@ -3,3 +3,4 @@
 
 pub mod completions;
 pub mod hook;
+pub mod key;
