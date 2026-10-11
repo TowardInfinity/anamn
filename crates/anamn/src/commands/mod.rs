@@ -6,5 +6,6 @@ pub mod export;
 pub mod hook;
 pub mod key;
 pub mod maintain;
+pub mod query;
 pub mod remember;
 pub mod sync;
