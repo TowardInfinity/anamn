@@ -347,8 +347,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   the OMH plugin tools.
 - `sync status` reports the device id, whether sync is enabled, the
   mailbox URL, pending outbox events, and `mailbox_creds`
-  (`stored`/`partial`/`missing`, or `not-required` for a `file://`
-  mailbox) — never the values. It also answers "is this device
+  (`stored`/`partial`/`missing`; a `file://` mailbox reports
+  `not-required` without a key or `stored` with one) — never the values. It also answers "is this device
   converged": `conflicts_open`, `last_sync_at` (the newest applied remote
   event, or `null`), and `diverged_risk`, which is true when local-only
   state exists (trust promotions, entity aliases, or a memory whose newest
@@ -358,7 +358,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   credentials and only fail at the first sync, so the human line points at
   `sync invite` when they are missing (P6g, #205).
 - `sync on <file://...|https://...>` enables sync with a local mailbox
-  dir or a Worker mailbox (see `docs/sync-selfhost.md`). Invite, accept,
+  dir or a Worker mailbox (see `docs/sync-selfhost.md`). A `file://`
+  mailbox is a shared directory: set `ANAMN_MAILBOX_KEY` to the same value
+  on every device and the event files it writes are age-encrypted; without
+  it they are plaintext on disk and `sync now` warns. Invite, accept,
   enroll, devices, and revoke are HTTPS-only. Refused on Windows
   (`unsupported`); `sync off` disables while keeping the stored URL for
   `status`, and `sync now` pushes origin events then pulls/applies.

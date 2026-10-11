@@ -73,6 +73,64 @@ fn same_project_converges_from_a_to_b() {
     drop(b);
     let _ = std::fs::remove_dir_all(&base);
 }
+#[test]
+fn file_mailbox_encrypts_when_a_key_is_set() {
+    // #115: a file:// mailbox is a shared medium, so with a mailbox key the
+    // event files must be ciphertext, not pretty JSON of the body.
+    let base = tmp_base();
+    std::fs::create_dir_all(&base).expect("temp dir");
+    let mailbox = base.join("mailbox");
+    let db_a = base.join("a.db");
+    let db_b = base.join("b.db");
+    let db_c = base.join("c.db");
+    let key = "mailbox-key-wp115";
+
+    let mut a = Store::open(&db_a, KEY).expect("open A");
+    let mut b = Store::open(&db_b, KEY).expect("open B");
+    let body = "encrypted file mailbox larkspur".to_string();
+    a.remember(NewMemory {
+        body: body.clone(),
+        facets: vec![],
+        ..Default::default()
+    })
+    .expect("remember");
+
+    assert_eq!(
+        anamn_sync::push_with_key(&mut a, &mailbox, Some(key)).expect("push"),
+        1
+    );
+    // Nothing on the medium is plaintext or JSON.
+    let mut files = 0;
+    for entry in std::fs::read_dir(&mailbox).expect("read mailbox") {
+        let path = entry.expect("entry").path();
+        files += 1;
+        let bytes = std::fs::read(&path).expect("read event");
+        assert!(
+            !bytes.windows(body.len()).any(|w| w == body.as_bytes()),
+            "plaintext body must not be on disk"
+        );
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).is_err(),
+            "event must not be plain JSON"
+        );
+    }
+    assert_eq!(files, 1);
+
+    // The key-holding peer decrypts and applies it.
+    let rep = anamn_sync::pull_apply_with_key(&mut b, &mailbox, Some(key)).expect("pull");
+    assert_eq!((rep.seen, rep.applied), (1, 1));
+    assert_eq!(b.search("larkspur").expect("search")[0].body, body);
+
+    // A peer without the key skips the ciphertext instead of crashing.
+    let mut c = Store::open(&db_c, KEY).expect("open C");
+    let rep = anamn_sync::pull_apply(&mut c, &mailbox).expect("pull without key");
+    assert_eq!((rep.seen, rep.applied), (0, 0), "ciphertext is skipped");
+
+    drop(a);
+    drop(b);
+    drop(c);
+    let _ = std::fs::remove_dir_all(&base);
+}
 
 /// A hostile mailbox (symlinked file + over-budget file) must not
 /// redirect the puller or OOM it: both are skipped, the real event

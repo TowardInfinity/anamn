@@ -28,6 +28,17 @@ queues); never upgrade to Paid to fix a miss.
 
 Windows: `sync on` / `sync accept` are refused (`unsupported`). Use export/import.
 
+## File transport (`file://`)
+
+A `file://` mailbox is a shared directory (USB stick, synced folder,
+airgap drive). It is otherwise unencrypted: set `ANAMN_MAILBOX_KEY` to the
+same value on every device and `sync now` / `catch-up` age-encrypt each
+event file and decrypt on read. Without it the files are plaintext JSON on
+disk and `sync now` prints a warning. Events written before the key was set
+still open (a file that does not decrypt is read as plaintext), so turning
+encryption on does not strand an existing mailbox. `sync invite` does not
+apply here: there is no Worker and no registry (#115).
+
 ## What each party can see
 
 | Party | Can see | Cannot see |

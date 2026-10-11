@@ -22,7 +22,13 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
             // A file:// mailbox is a shared directory: it uses neither the
             // token nor the key, so "missing" would be misleading there.
             let creds = if url.as_deref().is_some_and(|u| u.starts_with("file://")) {
-                "not-required"
+                // file:// needs no creds to work; a stored mailbox key just
+                // encrypts the events it writes (#115).
+                if has_key {
+                    "stored"
+                } else {
+                    "not-required"
+                }
             } else {
                 match (has_token, has_key) {
                     (true, true) => "stored",
@@ -114,6 +120,18 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 std::fs::create_dir_all(&dir)
                     .map_err(Error::from)
                     .map_err(Failure::new)?;
+                // A file:// mailbox needs no credentials to work, but a
+                // mailbox key encrypts the events it writes (#115). Accept
+                // the same env pair as an http mailbox so it can be set.
+                let token = std::env::var("ANAMN_MAILBOX_TOKEN")
+                    .ok()
+                    .filter(|s| !s.is_empty());
+                let key = std::env::var("ANAMN_MAILBOX_KEY")
+                    .ok()
+                    .filter(|s| !s.is_empty());
+                if let (Some(t), Some(k)) = (token, key) {
+                    store.set_mailbox_creds(&t, &k).map_err(Failure::new)?;
+                }
                 store.set_sync_url(&url).map_err(Failure::new)?;
             }
             store.set_sync_enabled(true).map_err(Failure::new)?;
@@ -170,7 +188,14 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 });
             } else {
                 let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                let report = anamn_sync::sync_now(store, &dir).map_err(Failure::new)?;
+                let key = store.mailbox_key().map_err(Failure::new)?;
+                if key.is_none() {
+                    eprintln!(
+                        "anamn: warning: file:// mailbox events are unencrypted on disk; set ANAMN_MAILBOX_KEY on every device to encrypt them (#115)"
+                    );
+                }
+                let report = anamn_sync::sync_now_with_key(store, &dir, key.as_deref())
+                    .map_err(Failure::new)?;
                 if report.skipped_over_budget > 0 {
                     eprintln!(
                         "anamn: warning: {} mailbox file(s) skipped for exceeding {} bytes",
@@ -449,7 +474,9 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 }
                 Some(url) if store.sync_enabled().map_err(Failure::new)? => {
                     let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                    anamn_sync::pull_apply(store, &dir).map_err(Failure::new)?
+                    let key = store.mailbox_key().map_err(Failure::new)?;
+                    anamn_sync::pull_apply_with_key(store, &dir, key.as_deref())
+                        .map_err(Failure::new)?
                 }
                 _ => anamn_sync::PullReport {
                     seen: 0,

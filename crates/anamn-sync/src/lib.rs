@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use anamn_core::fs::write_private_file;
+use anamn_core::portable::{decrypt_blob, encrypt_blob};
 use anamn_core::store::{Error, Store, SyncEvent};
 
 pub mod http;
@@ -107,13 +108,24 @@ fn refuse_symlink(path: &Path, what: &str) -> Result<(), Error> {
 /// hard error (it stays queued), never written-and-acked, because the
 /// puller would skip it — acking it would stall sync silently.
 pub fn push(store: &mut Store, dir: &Path) -> Result<usize, Error> {
+    push_with_key(store, dir, None)
+}
+
+/// Like [`push`], but age-encrypt each event when `key` is set (#115).
+/// The HTTP transport already encrypts every event; a `file://` mailbox
+/// is otherwise readable with `cat`.
+pub fn push_with_key(store: &mut Store, dir: &Path, key: Option<&str>) -> Result<usize, Error> {
     std::fs::create_dir_all(dir)?;
     let pending = store.outbox_pending()?;
     let ids: Vec<String> = pending.iter().map(|ev| ev.event_id.clone()).collect();
     for ev in &pending {
         let name = format!("{}.json", sanitize_event_id(&ev.event_id));
-        let bytes = serde_json::to_vec_pretty(ev)
+        let plain = serde_json::to_vec_pretty(ev)
             .map_err(|e| Error::Invalid(format!("cannot encode sync event: {e}")))?;
+        let bytes = match key {
+            Some(k) => encrypt_blob(&plain, k)?,
+            None => plain,
+        };
         if bytes.len() as u64 > MAX_MAILBOX_FILE_BYTES {
             return Err(Error::Invalid(format!(
                 "sync event exceeds {MAX_MAILBOX_FILE_BYTES} bytes; shrink the memory body"
@@ -140,6 +152,17 @@ pub struct PullReport {
 /// own echo, already-seen, identical, symlinked, and over-budget
 /// files; unparsable files are ignored.
 pub fn pull_apply(store: &mut Store, dir: &Path) -> Result<PullReport, Error> {
+    pull_apply_with_key(store, dir, None)
+}
+
+/// Like [`pull_apply`], but decrypt each event with `key` when set. A file
+/// that does not decrypt is retried as plaintext JSON, so a mailbox written
+/// before encryption still opens (#115).
+pub fn pull_apply_with_key(
+    store: &mut Store,
+    dir: &Path,
+    key: Option<&str>,
+) -> Result<PullReport, Error> {
     let mut report = PullReport {
         seen: 0,
         applied: 0,
@@ -181,7 +204,11 @@ pub fn pull_apply(store: &mut Store, dir: &Path) -> Result<PullReport, Error> {
                 "mailbox exceeds {MAX_MAILBOX_TOTAL_BYTES} bytes"
             )));
         }
-        let ev: SyncEvent = match serde_json::from_slice(&bytes) {
+        let plain = match key {
+            Some(k) => decrypt_blob(&bytes, k).unwrap_or(bytes),
+            None => bytes,
+        };
+        let ev: SyncEvent = match serde_json::from_slice(&plain) {
             Ok(ev) => ev,
             Err(_) => continue,
         };
@@ -205,8 +232,18 @@ pub struct SyncReport {
 
 /// Push origin events, then pull and apply remote ones.
 pub fn sync_now(store: &mut Store, dir: &Path) -> Result<SyncReport, Error> {
-    let pushed = push(store, dir)?;
-    let pull = pull_apply(store, dir)?;
+    sync_now_with_key(store, dir, None)
+}
+
+/// Like [`sync_now`], threading an optional mailbox key so a `file://`
+/// mailbox can be encrypted (#115).
+pub fn sync_now_with_key(
+    store: &mut Store,
+    dir: &Path,
+    key: Option<&str>,
+) -> Result<SyncReport, Error> {
+    let pushed = push_with_key(store, dir, key)?;
+    let pull = pull_apply_with_key(store, dir, key)?;
     Ok(SyncReport {
         pushed,
         pulled: pull.seen,
