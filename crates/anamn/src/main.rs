@@ -1001,41 +1001,23 @@ fn run(cli: Cli) -> Result<(), Failure> {
             valid_from,
             valid_until,
         } => {
-            let valid_from = valid_from
-                .as_deref()
-                .map(parse_when)
-                .transpose()
-                .map_err(Failure::new)?;
-            let valid_to = valid_until
-                .as_deref()
-                .map(parse_when)
-                .transpose()
-                .map_err(Failure::new)?;
-            let mem = store
-                .supersede(&old, &text, valid_from, valid_to)
-                .map_err(Failure::new)?;
-            emit(json, &mem, |m| {
-                format!("superseded {} -> v{}", m.id, m.version)
-            });
+            commands::transitions::supersede(
+                &mut store,
+                commands::transitions::SupersedeOptions {
+                    old,
+                    text,
+                    valid_from,
+                    valid_until,
+                },
+                json,
+            )?;
         }
         Cmd::Resolve {
             conflict,
             promote,
             keep,
         } => {
-            let preference = match (promote, keep) {
-                (true, false) => anamn_core::store::ResolvePreference::Promote,
-                (false, true) => anamn_core::store::ResolvePreference::KeepCurrent,
-                _ => {
-                    return Err(Failure::new(Error::Invalid(
-                        "resolve: pass exactly one of --promote or --keep".to_string(),
-                    )))
-                }
-            };
-            let mem = store.resolve(&conflict, preference).map_err(Failure::new)?;
-            emit(json, &mem, |m| {
-                format!("resolved -> {} v{}: {}", m.id, m.version, m.body)
-            });
+            commands::transitions::resolve(&mut store, conflict, promote, keep, json)?;
         }
         Cmd::Promote { id, drop } => {
             if drop {
