@@ -911,6 +911,29 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 return Ok(());
             }
             NotesAction::Link { note, ids, vault } => {
+                // Verify the ids when a store is reachable: a typo would
+                // otherwise write a dangling pointer that only
+                // `doctor --vault` notices later. Note editing works with
+                // no store or key, so a failed open is not an error here
+                // (P6g, #205).
+                if let Ok(path) = Store::default_path() {
+                    if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
+                        let unknown: Vec<&str> = ids
+                            .iter()
+                            .filter(|id| match store.get(id) {
+                                Ok(m) => m.tombstone,
+                                Err(_) => true,
+                            })
+                            .map(String::as_str)
+                            .collect();
+                        if !unknown.is_empty() {
+                            eprintln!(
+                                "anamn: warning: no live memory with id {} (linking anyway; `anamn doctor --vault` will keep flagging it)",
+                                unknown.join(", ")
+                            );
+                        }
+                    }
+                }
                 let rep = notes::link_note_id(vault, note, ids).map_err(Failure::new)?;
                 emit(cli.json, &rep, |r| {
                     format!(

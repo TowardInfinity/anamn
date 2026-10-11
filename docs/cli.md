@@ -314,6 +314,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   flat 9-key frontmatter schema, TL;DR quote block, and an empty pointer fence.
   Refuses to clobber existing files.
 - `notes link <note> <id>... --vault DIR` backfills memory IDs into a note's
+  frontmatter and pointer fence, warning on stderr for any id with no live
+  memory when a store is reachable (note editing itself needs no store or
+  key), so a typo is visible instead of becoming a silent dangling pointer
+  that only `doctor --vault` notices later (#205).
   `anamn_ids` frontmatter and `## Links` pointer fence, leaving body text
   untouched. `<note>` is vault-relative or an absolute path **inside** the
   vault: `..` components, paths that resolve outside the vault, and
