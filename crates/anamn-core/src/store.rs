@@ -156,10 +156,13 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::MissingKey => {
+                // Name the preferred variable (the legacy name still works)
+                // and the way out of a first run, not just the failure
+                // (P6g, #205).
                 write!(
                     f,
-                    "missing key: set {} or run `anamn key set`",
-                    TEST_KEY_ENV
+                    "missing key: nothing in {} / {} or the OS keystore; run `anamn init` to create a store, or `anamn key set` to store its key",
+                    KEY_ENV, TEST_KEY_ENV
                 )
             }
             Error::EmptyKey => write!(f, "refusing empty key"),
