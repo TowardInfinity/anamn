@@ -1147,3 +1147,30 @@ fn feedback_clear_on_an_unknown_id_is_not_found() {
     assert_eq!(envelope(&out)["error"]["code"], "not-found", "{out}");
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn empty_search_query_is_rejected_but_star_is_not() {
+    // P4d (#127): an empty query is a typo or an unquoted variable, not
+    // "everything"; only an explicit * means the whole live set.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "guard probe one"]);
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out, _) = run(&db, &["search", "--json", ""]);
+    assert_eq!(code, 1, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["error"]["code"], "invalid", "{out}");
+    assert!(
+        env["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("empty query"),
+        "{out}"
+    );
+
+    let (code, out, _) = run(&db, &["search", "--json", "*"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"].as_array().unwrap().len(), 1, "{out}");
+
+    let _ = std::fs::remove_file(&db);
+}

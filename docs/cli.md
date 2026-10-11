@@ -154,7 +154,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   prefers the caller's agent rows within each trust tier — tiers never
   mix. `--entity NAME` packs only memories carrying that entity (an
   explicit alias or an `entity:NAME` tag) in deterministic id order within
-  budget; it abstains (`abstained`) when the entity has no live memories.
+  budget; the positional question is ignored in this mode, and
+  `--as-of`/`--prefer-harness`/`--semantic` are **refused** (`invalid`,
+  naming the flag) instead of being silently dropped (#160). It abstains
+  (`abstained`) when the entity has no live memories.
   Each packed item carries a `section`: `stable` for durable facts,
   `recent` for captured episodes (rows facetted `experience`), so a
   consumer can separate them without guessing (#124).
@@ -197,7 +200,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   a plain `search <q>` returns at most 50 rows. `--json` adds top-level
   `total` (the full match count) and `truncated`, so a caller can tell
   "50 matches" from "50 of 72" and fetch the rest with `--offset`.
-  `search "*"` returns the whole live set and ignores `--limit`/`--offset`.
+  `search "*"` returns the whole live set and ignores `--limit`/`--offset`;
+  an **empty** query is refused (`invalid`) rather than treated as `*`, so
+  a typo or an unquoted shell variable cannot dump the bank (#127).
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to stdout or

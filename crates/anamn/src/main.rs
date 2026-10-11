@@ -2643,6 +2643,28 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     message: "invalid: budget must be > 0".to_string(),
                 });
             }
+            // `--entity` packs a curated, deterministic set; the ranking
+            // flags cannot apply to it. Refusing beats accepting them and
+            // quietly ignoring them (P4d, #160). Checked before the harness
+            // fallback consumes the flag.
+            if entity.is_some() {
+                let mut unsupported: Vec<&str> = Vec::new();
+                if as_of.is_some() {
+                    unsupported.push("--as-of");
+                }
+                if prefer_harness.is_some() {
+                    unsupported.push("--prefer-harness");
+                }
+                if semantic.is_some() {
+                    unsupported.push("--semantic");
+                }
+                if !unsupported.is_empty() {
+                    return Err(Failure::new(Error::Invalid(format!(
+                        "context --entity packs a curated set: {} cannot be combined with it",
+                        unsupported.join(", ")
+                    ))));
+                }
+            }
             let prefer = caller_harness(prefer_harness);
             let packed = if let Some(name) = entity.as_deref() {
                 recommend::context_entity(&store, name, budget)

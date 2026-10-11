@@ -946,7 +946,15 @@ impl Store {
         opts: RankingOptions,
     ) -> Result<SearchPage, Error> {
         let trimmed = query.trim();
-        if trimmed.is_empty() || trimmed == "*" {
+        // An empty query is a typo or an unquoted variable, not "everything":
+        // dumping the bank is a surprise and an information-leak class (P4d,
+        // #127). `*` stays the explicit whole-set request.
+        if trimmed.is_empty() {
+            return Err(Error::Invalid(
+                "search: empty query; use \"*\" for the whole live set".to_string(),
+            ));
+        }
+        if trimmed == "*" {
             let live = self.list_live()?;
             let total = live.len();
             let hits: Vec<(Memory, f64)> = live.into_iter().map(|m| (m, 0.0)).collect();
