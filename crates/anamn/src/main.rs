@@ -175,12 +175,13 @@ enum Cmd {
         #[arg(long, default_value_t = 0.0)]
         recency_half_life: f64,
         /// Only rows carrying every one of these facets (repeatable or
-        /// comma-separated). P6g, #205.
-        #[arg(long = "facet", value_delimiter = ',')]
+        /// comma-separated). Refused with `--as-of`, whose scan does not
+        /// carry the filter (P6g, #205).
+        #[arg(long = "facet", value_delimiter = ',', conflicts_with = "as_of")]
         facet: Vec<String>,
         /// Only rows carrying every one of these tags (repeatable or
-        /// comma-separated).
-        #[arg(long = "tag", value_delimiter = ',')]
+        /// comma-separated). Refused with `--as-of`.
+        #[arg(long = "tag", value_delimiter = ',', conflicts_with = "as_of")]
         tag: Vec<String>,
     },
     /// All versions of a memory, oldest first, plus open conflicts.

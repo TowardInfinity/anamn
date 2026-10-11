@@ -1426,6 +1426,22 @@ fn search_facet_and_tag_filters_are_wired() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(envelope(&out)["total"], 1, "{out}");
 
+    // --as-of uses a different scan that does not carry the filter, so the
+    // combination is refused rather than silently ignored (W6 review).
+    let (code, _, err) = run(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--as-of",
+            "1000",
+            "--facet",
+            "project",
+            "filter cli",
+        ],
+    );
+    assert_eq!(code, 2, "clap must refuse --as-of with --facet: {err}");
+
     let (code, out, _) = run(&db, &["search", "filter cli"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("facets: project"), "{out}");

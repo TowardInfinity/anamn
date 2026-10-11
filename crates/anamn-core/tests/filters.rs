@@ -95,3 +95,40 @@ fn facet_and_tag_filters_narrow_the_page_and_the_total() {
     drop(store);
     cleanup(&path);
 }
+/// Review fix: filter tokens are trimmed (a comma-separated list leaves
+/// spaces), empty tokens are no constraint, and case folding matches the
+/// Unicode lowercasing the writer applied.
+#[test]
+fn filter_tokens_are_trimmed_and_case_folded_like_the_writer() {
+    let path = tmp_path("tokens");
+    cleanup(&path);
+    let mut store = Store::open(&path, "filter-key-2").expect("open");
+    let accented = remember(&mut store, "trim probe accented", &["Café"], &["Note"]);
+    remember(&mut store, "trim probe plain", &["project"], &["todo"]);
+
+    let page = |facets: &[&str], tags: &[&str]| {
+        store
+            .search_ranked_preferring_page_with(
+                "trim probe",
+                None,
+                50,
+                0,
+                RankingOptions {
+                    require_facets: facets.iter().map(|s| s.to_string()).collect(),
+                    require_tags: tags.iter().map(|s| s.to_string()).collect(),
+                    ..Default::default()
+                },
+            )
+            .expect("page")
+    };
+
+    assert_eq!(page(&[" project "], &[]).total, 1, "surrounding space");
+    let p = page(&["café"], &[]);
+    assert_eq!(p.total, 1, "unicode case folding");
+    assert_eq!(p.hits[0].0.id, accented);
+    assert_eq!(page(&[], &["note"]).total, 1, "tags fold too");
+    assert_eq!(page(&[""], &[]).total, 2, "an empty token is no constraint");
+
+    drop(store);
+    cleanup(&path);
+}

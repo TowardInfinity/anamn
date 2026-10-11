@@ -72,7 +72,15 @@ build)
 smoke)
   ASSET="${1:-}"
   if [ -z "$ASSET" ]; then
-    ASSET="$(ls -t dist/anamn-*.tar.gz dist/anamn-*.zip 2>/dev/null | head -1)"
+    # Default to the host's own archive: with several platforms built into
+    # dist/, the newest may be a foreign one that cannot execute here (W6
+    # review).
+    case "$(uname -s)" in
+      Darwin) SMOKE_GLOB="dist/anamn-darwin-*.tar.gz" ;;
+      *) SMOKE_GLOB="dist/anamn-linux-*.tar.gz" ;;
+    esac
+    ASSET="$(ls -t $SMOKE_GLOB 2>/dev/null | head -1)"
+    [ -n "$ASSET" ] || ASSET="$(ls -t dist/anamn-*.tar.gz dist/anamn-*.zip 2>/dev/null | head -1)"
   fi
   [ -n "$ASSET" ] || die "smoke: no asset in dist/ (run 'build' first)"
   [ -f "$ASSET" ] || die "smoke: no such asset: $ASSET"

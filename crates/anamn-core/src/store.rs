@@ -566,10 +566,15 @@ pub struct RankingOptions {
 impl RankingOptions {
     /// True when the row satisfies every requested facet and tag.
     fn admits(&self, memory: &Memory) -> bool {
+        // Trim tokens (a comma-separated list leaves spaces) and compare with
+        // the same Unicode lowercasing the writer applies, so an accented
+        // facet matches either way. An empty token is no constraint.
         let has = |wanted: &[String], present: &[String]| {
             wanted
                 .iter()
-                .all(|w| present.iter().any(|p| p.eq_ignore_ascii_case(w)))
+                .map(|w| w.trim().to_lowercase())
+                .filter(|w| !w.is_empty())
+                .all(|w| present.iter().any(|p| p.to_lowercase() == w))
         };
         has(&self.require_facets, &memory.facets) && has(&self.require_tags, &memory.tags)
     }
