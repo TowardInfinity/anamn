@@ -327,27 +327,42 @@ fn is_canonical_gh_host(url: &str) -> bool {
         || host.ends_with(".githubusercontent.com")
 }
 
-fn auth_header(req: ureq::Request, url: &str) -> ureq::Request {
+/// Update agent factory: `timeout_global` covers the whole request, so
+/// the API calls get 30s and a single artifact download 120s.
+fn update_agent(timeout: std::time::Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent("anamn-update")
+        .timeout_global(Some(timeout))
+        .build()
+        .into()
+}
+
+fn auth_header(
+    req: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    url: &str,
+) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
     if !is_canonical_gh_host(url) {
         return req;
     }
     match std::env::var("GH_TOKEN").or_else(|_| std::env::var("GITHUB_TOKEN")) {
-        Ok(t) if !t.trim().is_empty() => req.set("Authorization", &format!("Bearer {}", t.trim())),
+        Ok(t) if !t.trim().is_empty() => {
+            req.header("Authorization", &format!("Bearer {}", t.trim()))
+        }
         _ => req,
     }
 }
 
 fn get_json(url: &str) -> Result<serde_json::Value, Error> {
-    let resp = auth_header(
-        ureq::get(url)
-            .timeout(std::time::Duration::from_secs(30))
-            .set("User-Agent", "anamn-update")
-            .set("Accept", "application/vnd.github+json"),
+    let mut resp = auth_header(
+        update_agent(std::time::Duration::from_secs(30))
+            .get(url)
+            .header("Accept", "application/vnd.github+json"),
         url,
     )
     .call()
     .map_err(|e| Error::Invalid(format!("update: GET {url}: {e}")))?;
-    resp.into_json()
+    resp.body_mut()
+        .read_json()
         .map_err(|e| Error::Invalid(format!("update: bad json from {url}: {e}")))
 }
 /// Hard cap on a single downloaded file: a hostile mirror must not
@@ -355,19 +370,17 @@ fn get_json(url: &str) -> Result<serde_json::Value, Error> {
 const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 fn download(url: &str) -> Result<Vec<u8>, Error> {
-    use std::io::Read as _;
-    let resp = auth_header(
-        ureq::get(url)
-            .timeout(std::time::Duration::from_secs(120))
-            .set("User-Agent", "anamn-update"),
+    let mut resp = auth_header(
+        update_agent(std::time::Duration::from_secs(120)).get(url),
         url,
     )
     .call()
     .map_err(|e| Error::Invalid(format!("update: download {url}: {e}")))?;
-    let mut bytes = Vec::new();
-    resp.into_reader()
-        .take(MAX_DOWNLOAD_BYTES + 1)
-        .read_to_end(&mut bytes)
+    let bytes = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_DOWNLOAD_BYTES + 1)
+        .read_to_vec()
         .map_err(|e| Error::Invalid(format!("update: read {url}: {e}")))?;
     if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
         return Err(Error::Invalid(format!(

@@ -20,4 +20,4 @@ getrandom = "0.4"
 serde = { version = "1" }
 serde_json = "1"
 ulid = "1"
-ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }
+ureq = { version = "3.4", default-features = false, features = ["json", "rustls"] }
