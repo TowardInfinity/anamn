@@ -8,10 +8,8 @@
 //! (`context` weak signal: no matches, not a failure).
 
 use anamn_core::keystore::SecretStore;
-use anamn_core::portable;
-use anamn_core::recommend::{self, CtxError};
-use anamn_core::scrub::ScrubMode;
-use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
+use anamn_core::recommend;
+use anamn_core::store::{self, Error, Store};
 use clap::{Parser, Subcommand};
 
 mod commands;
@@ -897,80 +895,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
     // `notes` operations (init, new) operate purely on the Obsidian vault
     // filesystem and do not require the encrypted database or key.
     if let Cmd::Notes { action } = &cli.cmd {
-        match action {
-            NotesAction::Init { dir, project } => {
-                let rep = notes::init_project(dir, project.as_deref()).map_err(Failure::new)?;
-                emit(cli.json, &rep, |r| {
-                    format!(
-                        "initialized notes structure for '{}' at {}\ncreated folders: {}\ncreated files: {}",
-                        r.project,
-                        r.root,
-                        if r.created_dirs.is_empty() { "none (already present)".to_string() } else { r.created_dirs.join(", ") },
-                        if r.created_files.is_empty() { "none".to_string() } else { r.created_files.join(", ") }
-                    )
-                });
-                return Ok(());
-            }
-            NotesAction::New {
-                note_type,
-                title,
-                vault,
-                project,
-                facets,
-                tags,
-            } => {
-                let rep =
-                    notes::new_note(vault, project.as_deref(), *note_type, title, facets, tags)
-                        .map_err(Failure::new)?;
-                emit(cli.json, &rep, |r| {
-                    format!("created {} note: {}", r.note_type.as_str(), r.vault_rel)
-                });
-                return Ok(());
-            }
-            NotesAction::Link { note, ids, vault } => {
-                // Verify the ids when that is free: an existing store and
-                // a key already in the environment. `notes link` is
-                // documented to need neither, so it must not create a store
-                // as a side effect and must not touch the OS keystore (which
-                // can prompt) - a missing store or key simply skips the
-                // check (W6 review).
-                if store::key_from_env().is_some() {
-                    if let Ok(path) = Store::default_path() {
-                        if path.exists() {
-                            if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
-                                let unknown: Vec<&str> = ids
-                                    .iter()
-                                    .filter(|id| match store.get(id) {
-                                        Ok(m) => m.tombstone,
-                                        Err(Error::NotFound(_)) => true,
-                                        // A busy or corrupt store is not a
-                                        // verdict about the id: stay quiet.
-                                        Err(_) => false,
-                                    })
-                                    .map(String::as_str)
-                                    .collect();
-                                if !unknown.is_empty() {
-                                    eprintln!(
-                                        "anamn: warning: no live memory with id {} (linked anyway; the note will point at a missing or tombstoned memory)",
-                                        unknown.join(", ")
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                let rep = notes::link_note_id(vault, note, ids).map_err(Failure::new)?;
-                emit(cli.json, &rep, |r| {
-                    format!(
-                        "linked [{}] to note {}: total [{}]",
-                        r.added_ids.join(", "),
-                        r.vault_rel,
-                        r.all_ids.join(", ")
-                    )
-                });
-                return Ok(());
-            }
-        }
+        return commands::notes::run(action, cli.json);
     }
 
     let path = Store::default_path().map_err(Failure::new)?;
@@ -1088,33 +1013,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         // completions likewise never touch the store.
         Cmd::Hook { .. } => return Ok(()),
         Cmd::Completions { .. } => return Ok(()),
-        Cmd::Feedback { id, action } => {
-            let score = match action.as_str() {
-                "up" => store
-                    .feedback_set(&id, store.feedback_of(&id).map_err(Failure::new)? + 1)
-                    .map_err(Failure::new)?,
-                "down" => store
-                    .feedback_set(&id, store.feedback_of(&id).map_err(Failure::new)? - 1)
-                    .map_err(Failure::new)?,
-                "clear" => {
-                    store.feedback_clear(&id).map_err(Failure::new)?;
-                    0
-                }
-                other => {
-                    return Err(Failure::new(Error::Invalid(format!(
-                        "unknown feedback action `{other}` (want up|down|clear)"
-                    ))))
-                }
-            };
-            let report = serde_json::json!({"id": id, "action": action, "feedback": score});
-            emit(json, &report, |r| {
-                format!(
-                    "{}: feedback {}",
-                    r["action"].as_str().unwrap_or("?"),
-                    r["feedback"]
-                )
-            });
-        }
+        Cmd::Feedback { id, action } => commands::review::feedback(&mut store, id, action, json)?,
         Cmd::Link { from, to, as_ } => {
             commands::links::link(&mut store, from, to, as_, json)?;
         }
@@ -1122,41 +1021,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             commands::links::unlink(&mut store, from, to, as_, json)?;
         }
         Cmd::Review { older_than, drop } => {
-            use anamn_core::maintain;
-            if let Some(id) = drop {
-                // Drops target memories only; open conflicts on the id
-                // stay open for explicit resolve (never auto-dismissed).
-                store.tombstone(&id).map_err(Failure::new)?;
-                let report = serde_json::json!({"id": id, "dropped": true});
-                emit(json, &report, |_| {
-                    format!("dropped {id} (tombstoned; recover via history + supersede)")
-                });
-            } else {
-                let now = store::now_secs();
-                let cands = maintain::review_candidates(
-                    &store,
-                    now,
-                    (older_than as i64).saturating_mul(86_400),
-                )
-                .map_err(Failure::new)?;
-                let report = serde_json::json!({"candidates": cands});
-                emit(json, &report, |r| {
-                    let list = r["candidates"].as_array().cloned().unwrap_or_default();
-                    if list.is_empty() {
-                        return "review: nothing stale".to_string();
-                    }
-                    let mut lines = vec![format!("review: {} candidate(s)", list.len())];
-                    for c in &list {
-                        lines.push(format!(
-                            "- {} [{}] {}",
-                            c["id"].as_str().unwrap_or("?"),
-                            c["reason"].as_str().unwrap_or("?"),
-                            c["detail"].as_str().unwrap_or("")
-                        ));
-                    }
-                    lines.join("\n")
-                });
-            }
+            commands::review::review(&mut store, older_than, drop, json)?
         }
         Cmd::Maintain {
             older_than,
@@ -1202,20 +1067,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             commands::export::markdown(&mut store, out, scrub, json)?;
         }
         Cmd::Import { path } => {
-            let bytes = std::fs::read(&path)
-                .map_err(Error::from)
-                .map_err(Failure::new)?;
-            // Plaintext imports need no key; age imports accept the
-            // dedicated export passphrase or the DB key (P5d, #203).
-            let report = portable::import_bytes_with(
-                &mut store,
-                &bytes,
-                &portable::export_passphrase_candidates(),
-            )
-            .map_err(Failure::new)?;
-            emit(json, &report, |r| {
-                format!("imported {}, conflicts {}", r.imported, r.conflicts)
-            });
+            commands::import::run(&mut store, path, json)?;
         }
         Cmd::ImportMd {
             paths,
@@ -1226,151 +1078,19 @@ fn run(cli: Cli) -> Result<(), Failure> {
             no_split,
             scrub,
         } => {
-            // Empty facets fall through to the per-memory project default below.
-            let (files, mut skipped) = import_md::collect(&paths).map_err(Failure::new)?;
-            let any_seen = !files.is_empty() || !skipped.is_empty();
-            let mut budget = import_md::MAX_TOTAL_BYTES;
-            let mut imported: Vec<String> = Vec::new();
-            let mut conflict_ids: Vec<String> = Vec::new();
-            let mut bytes = 0u64;
-            let mut scrubbed: std::collections::BTreeSet<&'static str> =
-                std::collections::BTreeSet::new();
-            // Parse the mode once, before the loop: a bad `--scrub` value is a
-            // usage error even when there is no file to import.
-            let scrub_mode = match scrub.as_deref() {
-                None => None,
-                Some(mode_str) => Some(ScrubMode::parse(mode_str).ok_or_else(|| {
-                    Failure::new(Error::Invalid(format!(
-                        "unknown --scrub value `{mode_str}` (want redact|block)"
-                    )))
-                })?),
-            };
-            for path in &files {
-                let cand = match import_md::read_candidate(path, &mut budget) {
-                    Ok(c) => c,
-                    Err(s) => {
-                        skipped.push(s);
-                        continue;
-                    }
-                };
-                bytes += cand.bytes.len() as u64;
-                let body = String::from_utf8(cand.bytes)
-                    .map_err(|e| Failure::new(Error::Invalid(format!("import-md: {e}"))))?;
-                // Opt-in secret scrub (#63): redact, or skip the file on
-                // `block`. Only labels are reported, never the secret.
-                let body = match scrub_mode {
-                    None => body,
-                    Some(mode) => {
-                        let s = anamn_core::scrub::scrub(&body, mode);
-                        if mode == ScrubMode::Block && s.hits() > 0 {
-                            skipped.push(import_md::Skipped {
-                                path: cand.display.clone(),
-                                reason: format!("scrub:blocked ({})", s.labels.join(", ")),
-                            });
-                            continue;
-                        }
-                        for label in s.labels {
-                            scrubbed.insert(label);
-                        }
-                        s.text
-                    }
-                };
-                let facets = if facets.is_empty() {
-                    vec!["project".to_string()]
-                } else {
-                    facets.clone()
-                };
-                // Stable id per source path (hash): re-imports record
-                // conflicts instead of duplicating. With --vault the id and
-                // provenance come from the vault-relative POSIX path.
-                let (base_id, base_prov) = match vault
-                    .as_deref()
-                    .and_then(|vroot| import_md::vault_relative_posix(vroot, &cand.path))
-                {
-                    Some(rel) => (import_md::stable_id_str(&rel), format!("vault:{rel}")),
-                    None => (
-                        import_md::stable_id(&cand.path),
-                        format!("import:{}", import_md::provenance_name(&cand.path)),
-                    ),
-                };
-                // P2f (#207): a structured file becomes one memory per
-                // section, each with a stable id derived from the same base
-                // plus its heading chain, so re-imports conflict instead of
-                // duplicating. Small files stay atomic.
-                let sections = import_md::sections_for(&body, !no_split);
-                let split = sections.len() > 1;
-                for section in sections {
-                    let (id, prov, label) = if split {
-                        let key = section.key.clone();
-                        (
-                            import_md::stable_id_str(&format!("{base_id}#{key}")),
-                            format!("{base_prov}#{key}"),
-                            format!("{}#{key}", cand.display),
-                        )
-                    } else {
-                        (base_id.clone(), base_prov.clone(), cand.display.clone())
-                    };
-                    if dry_run {
-                        // Preview the resulting memories (one per section).
-                        imported.push(label);
-                        continue;
-                    }
-                    match store
-                        .remember(NewMemory {
-                            id: Some(id),
-                            body: section.body,
-                            facets: facets.clone(),
-                            tags: tags.clone(),
-                            provenance: Some(prov),
-                            ..Default::default()
-                        })
-                        .map_err(Failure::new)?
-                    {
-                        WriteResult::Created(mem) => imported.push(mem.id),
-                        WriteResult::Conflict(c) => conflict_ids.push(c.id),
-                    }
-                }
-            }
-            let conflicts = conflict_ids.len();
-            // Exit nonzero only if nothing was imported at all.
-            if !dry_run && imported.is_empty() && conflicts == 0 && any_seen {
-                return Err(Failure::new(Error::Invalid(
-                    "import-md: all files skipped".to_string(),
-                )));
-            }
-            let skipped: Vec<serde_json::Value> = skipped
-                .iter()
-                .map(|s| serde_json::json!({"path": s.path, "reason": s.reason}))
-                .collect();
-            let report = serde_json::json!({
-                "imported": imported,
-                "conflicts": conflicts,
-                "conflict_ids": conflict_ids,
-                "skipped": skipped,
-                "bytes": bytes,
-                "scrubbed": scrubbed.iter().copied().collect::<Vec<_>>(),
-                "dry_run": dry_run,
-            });
-            emit(json, &report, |r| {
-                let mut out = format!(
-                    "import-md: {} imported, {} conflicts, {} skipped ({} bytes)",
-                    r["imported"].as_array().map(|a| a.len()).unwrap_or(0),
-                    r["conflicts"],
-                    r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
-                    r["bytes"]
-                );
-                // A dry run previews the resulting memories, one per line
-                // (a split file shows every section it would create).
-                if dry_run {
-                    if let Some(items) = r["imported"].as_array() {
-                        for item in items {
-                            out.push('\n');
-                            out.push_str(item.as_str().unwrap_or("?"));
-                        }
-                    }
-                }
-                out
-            });
+            commands::import::run_md(
+                &mut store,
+                commands::import::ImportMdOptions {
+                    paths,
+                    facets,
+                    tags,
+                    vault,
+                    dry_run,
+                    scrub,
+                    no_split,
+                },
+                json,
+            )?;
         }
         Cmd::ImportHermes {
             l1,
@@ -1379,114 +1099,17 @@ fn run(cli: Cli) -> Result<(), Failure> {
             include_volatile,
             scrub,
         } => {
-            if l1.is_none() && omh.is_none() {
-                return Err(Failure::new(Error::Invalid(
-                    "import-hermes: pass --l1 and/or --omh".to_string(),
-                )));
-            }
-            let scrub_mode = match scrub.as_deref() {
-                None => None,
-                Some(m) => Some(ScrubMode::parse(m).ok_or_else(|| {
-                    Failure::new(Error::Invalid(format!(
-                        "unknown --scrub value `{m}` (want redact|block)"
-                    )))
-                })?),
-            };
-            let mut pending = Vec::new();
-            let mut skipped = Vec::new();
-            if let Some(p) = l1.as_deref() {
-                let (mut rows, mut s) =
-                    import_hermes::collect_l1(p).map_err(|e| Failure::new(Error::Invalid(e)))?;
-                pending.append(&mut rows);
-                skipped.append(&mut s);
-            }
-            if let Some(p) = omh.as_deref() {
-                let (mut rows, mut s) = import_hermes::collect_omh(p, include_volatile)
-                    .map_err(|e| Failure::new(Error::Invalid(e)))?;
-                pending.append(&mut rows);
-                skipped.append(&mut s);
-            }
-            // Proposed facet counts (the dry-run reports these).
-            let mut facets: std::collections::BTreeMap<String, usize> =
-                std::collections::BTreeMap::new();
-            let entries = pending.len();
-            let mut scrubbed: std::collections::BTreeSet<&'static str> =
-                std::collections::BTreeSet::new();
-            let mut to_store = Vec::new();
-            for mut row in pending {
-                for f in &row.facets {
-                    *facets.entry(f.clone()).or_insert(0) += 1;
-                }
-                if let Some(mode) = scrub_mode {
-                    let s = anamn_core::scrub::scrub(&row.body, mode);
-                    if mode == ScrubMode::Block && s.hits() > 0 {
-                        skipped.push(import_md::Skipped {
-                            path: row.source.clone(),
-                            reason: format!("scrub:blocked ({})", s.labels.join(", ")),
-                        });
-                        continue;
-                    }
-                    for label in s.labels {
-                        scrubbed.insert(label);
-                    }
-                    row.body = s.text;
-                }
-                to_store.push(row);
-            }
-            let mut imported: Vec<String> = Vec::new();
-            let mut conflict_ids: Vec<String> = Vec::new();
-            if !dry_run {
-                for row in to_store {
-                    match store
-                        .remember(NewMemory {
-                            id: Some(row.id),
-                            body: row.body,
-                            facets: row.facets,
-                            tags: row.tags,
-                            provenance: Some(row.provenance),
-                            valid_from: None,
-                            valid_to: None,
-                        })
-                        .map_err(Failure::new)?
-                    {
-                        WriteResult::Created(mem) => imported.push(mem.id),
-                        WriteResult::Conflict(c) => conflict_ids.push(c.id),
-                    }
-                }
-            }
-            let skipped_json: Vec<serde_json::Value> = skipped
-                .iter()
-                .map(|s| serde_json::json!({"path": s.path, "reason": s.reason}))
-                .collect();
-            let report = serde_json::json!({
-                "dry_run": dry_run,
-                "entries": entries,
-                "facets": facets,
-                "imported": imported,
-                "conflicts": conflict_ids.len(),
-                "conflict_ids": conflict_ids,
-                "skipped": skipped_json,
-                "scrubbed": scrubbed.iter().copied().collect::<Vec<_>>(),
-            });
-            emit(json, &report, |r| {
-                format!(
-                    "import-hermes: {} entr{}, {} imported, {} conflicts, {} skipped{}",
-                    r["entries"].as_u64().unwrap_or(0),
-                    if r["entries"].as_u64() == Some(1) {
-                        "y"
-                    } else {
-                        "ies"
-                    },
-                    r["imported"].as_array().map(|a| a.len()).unwrap_or(0),
-                    r["conflicts"],
-                    r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
-                    if r["dry_run"] == serde_json::json!(true) {
-                        " (dry-run)"
-                    } else {
-                        ""
-                    }
-                )
-            });
+            commands::import::run_hermes(
+                &mut store,
+                commands::import::ImportHermesOptions {
+                    l1,
+                    omh,
+                    dry_run,
+                    include_volatile,
+                    scrub,
+                },
+                json,
+            )?;
         }
         Cmd::CaptureTurn {
             user,
@@ -1495,83 +1118,17 @@ fn run(cli: Cli) -> Result<(), Failure> {
             agent_context,
             scrub,
         } => {
-            // #62: opt-in capture. Skip anything that is not a primary turn
-            // (never copy Hindsight's bug of retaining cron/subagent runs).
-            const CAPTURE_MAX_CHARS: usize = 8000;
-            let ctx = agent_context.trim().to_ascii_lowercase();
-            let body = match assistant.as_deref() {
-                Some(a) if !a.trim().is_empty() => format!("{user}\n\n{a}"),
-                _ => user.clone(),
-            };
-            let chars = body.chars().count();
-            if ctx != "primary" || chars > CAPTURE_MAX_CHARS {
-                let reason = if ctx != "primary" {
-                    format!("agent_context={ctx}")
-                } else {
-                    format!("oversize ({chars} > {CAPTURE_MAX_CHARS} chars)")
-                };
-                let report = serde_json::json!({
-                    "stored": false,
-                    "skipped": true,
-                    "reason": reason,
-                });
-                emit(json, &report, |r| {
-                    format!("capture: skipped ({})", r["reason"].as_str().unwrap_or(""))
-                });
-            } else {
-                let (body, scrub_labels): (String, Option<Vec<&'static str>>) =
-                    match scrub.as_deref() {
-                        None => (body, None),
-                        Some(m) => {
-                            let mode = ScrubMode::parse(m).ok_or_else(|| {
-                                Failure::new(Error::Invalid(format!(
-                                    "unknown --scrub value `{m}` (want redact|block)"
-                                )))
-                            })?;
-                            let s = anamn_core::scrub::scrub(&body, mode);
-                            if mode == ScrubMode::Block && s.hits() > 0 {
-                                return Err(Failure::new(Error::Invalid(format!(
-                                    "scrub: refusing to store {} secret(s): {}",
-                                    s.hits(),
-                                    s.labels.join(", ")
-                                ))));
-                            }
-                            (s.text, Some(s.labels))
-                        }
-                    };
-                let prov = match session.as_deref().filter(|s| !s.trim().is_empty()) {
-                    Some(s) => format!("import:capture:{s}"),
-                    None => "import:capture".to_string(),
-                };
-                match store
-                    .remember(NewMemory {
-                        id: None,
-                        body,
-                        facets: vec!["experience".to_string()],
-                        tags: vec!["capture".to_string()],
-                        provenance: Some(prov),
-                        valid_from: None,
-                        valid_to: None,
-                    })
-                    .map_err(Failure::new)?
-                {
-                    WriteResult::Created(mem) => {
-                        let report = serde_json::json!({
-                            "stored": true,
-                            "id": mem.id,
-                            "scrubbed": scrub_labels,
-                        });
-                        emit(json, &report, |r| {
-                            format!(
-                                "captured {} (quarantined; promote to use)",
-                                r["id"].as_str().unwrap_or("?")
-                            )
-                        });
-                    }
-                    // id is None, so a new row is always Created.
-                    WriteResult::Conflict(_) => {}
-                }
-            }
+            commands::capture::run(
+                &mut store,
+                commands::capture::CaptureTurnOptions {
+                    user,
+                    assistant,
+                    session,
+                    agent_context,
+                    scrub,
+                },
+                json,
+            )?;
         }
         Cmd::Init { .. } => {
             return Err(Failure {
@@ -1588,99 +1145,19 @@ fn run(cli: Cli) -> Result<(), Failure> {
             protocol,
             dry_run,
         } => {
-            let (input_text, is_note, prov_note) = match (text, file_path) {
-                (Some(t), None) => (t, false, None),
-                (None, Some(p)) => {
-                    let bytes = std::fs::read(&p)
-                        .map_err(Error::from)
-                        .map_err(Failure::new)?;
-                    let content = String::from_utf8(bytes).map_err(|_| {
-                        Failure::new(Error::Invalid(format!(
-                            "file is not valid UTF-8: {}",
-                            p.display()
-                        )))
-                    })?;
-                    let prov_str = format!(
-                        "extract:file:{}",
-                        p.file_name().and_then(|n| n.to_str()).unwrap_or("note")
-                    );
-                    (content, true, Some(prov_str))
-                }
-                (Some(_), Some(_)) => {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "extract: cannot pass both --text and --file".to_string(),
-                    });
-                }
-                (None, None) => {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "extract: either --text or --file is required".to_string(),
-                    });
-                }
-            };
-            let file = config::load_file().map_err(Failure::new)?;
-            let settings = config::resolve_extract(&file, provider, model, base_url, protocol)
-                .map_err(|e| Failure {
-                    code: "extract-error".to_string(),
-                    message: e.to_string(),
-                })?;
-            // P4f (#173): show what a call would do, send nothing.
-            if dry_run {
-                let report = extract_dry_run(&settings, input_text.chars().count());
-                emit(json, &report, |r| {
-                    format!(
-                        "dry run: POST {} ({}) model {} (key {})\ninput: {} chars; nothing sent",
-                        r["endpoint"].as_str().unwrap_or(""),
-                        r["protocol"].as_str().unwrap_or(""),
-                        r["model"].as_str().unwrap_or(""),
-                        r["api_key"].as_str().unwrap_or(""),
-                        r["input_chars"]
-                    )
-                });
-                return Ok(());
-            }
-            let prompt = if is_note {
-                Some(extract::note_system_prompt())
-            } else {
-                None
-            };
-            let distilled =
-                extract::distill(&settings, &input_text, prompt).map_err(|e| Failure {
-                    code: "extract-error".to_string(),
-                    message: e.to_string(),
-                })?;
-            let provenance = prov_note
-                .unwrap_or_else(|| format!("extract:{}:{}", settings.provider, settings.model));
-            match store
-                .remember(NewMemory {
-                    body: distilled,
-                    facets: vec!["idea".to_string()],
-                    provenance: Some(provenance),
-                    ..Default::default()
-                })
-                .map_err(Failure::new)?
-            {
-                WriteResult::Created(mem) => {
-                    let report = serde_json::json!({
-                        "id": mem.id,
-                        "body": mem.body,
-                        "provider": settings.provider,
-                        "model": settings.model,
-                    });
-                    emit(json, &report, |r| {
-                        format!(
-                            "extracted {} ({})",
-                            r["id"].as_str().unwrap_or("?"),
-                            settings.model
-                        )
-                    });
-                }
-                WriteResult::Conflict(c) => {
-                    let report = serde_json::json!({"status": "conflict", "conflict": c});
-                    emit(json, &report, |_| format!("conflict {}", c.id));
-                }
-            }
+            commands::extract::run(
+                &mut store,
+                commands::extract::ExtractOptions {
+                    text,
+                    file: file_path,
+                    provider,
+                    model,
+                    base_url,
+                    protocol,
+                    dry_run,
+                },
+                json,
+            )?;
         }
         Cmd::Dash { bind, port, token } => {
             // Token precedence: the flag (empty = mint one), then the env
@@ -1707,39 +1184,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             })
         }
         Cmd::Doctor { vault, rebuild_fts } => {
-            let report = doctor_report(&path, &store, key_source.name(), vault, rebuild_fts)
-                .map_err(Failure::new)?;
-            emit(json, &report, |r| {
-                let mut out = format!(
-                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}\ndb_bytes: {}\nversions: {} conflicts_open: {} sync_applied: {} fts_rows: {}",
-                    r.db_path,
-                    r.journal_mode,
-                    r.file_mode,
-                    r.key_source,
-                    r.install_method,
-                    r.memories_live,
-                    r.db_bytes,
-                    r.rows.versions,
-                    r.rows.conflicts_open,
-                    r.rows.sync_applied,
-                    r.rows.fts_rows
-                );
-                if let Some(v) = r.vault.as_ref() {
-                    out.push_str(&format!(
-                        "\nvault: {} files, {} dangling, {} missing-ids, {} drift, {} oversize, {} crlf, {} case-collisions, {} backslash-links, {} unreadable",
-                        v.files_scanned,
-                        v.dangling_pointers.len(),
-                        v.missing_anamn_ids.len(),
-                        v.pointer_drift.len(),
-                        v.oversize_notes.len(),
-                        v.crlf_notes.len(),
-                        v.case_collisions.len(),
-                        v.backslash_links.len(),
-                        v.unreadable.len()
-                    ));
-                }
-                out
-            });
+            commands::doctor::run(&store, &path, key_source, vault, rebuild_fts, json)?;
         }
         Cmd::Key {
             action: KeyAction::Rekey,
@@ -1788,138 +1233,26 @@ fn run(cli: Cli) -> Result<(), Failure> {
             facet,
             tag,
         } => {
-            if budget == 0 {
-                return Err(Failure {
-                    code: "invalid".to_string(),
-                    message: "invalid: budget must be > 0".to_string(),
-                });
-            }
-            // `--entity` packs a curated, deterministic set; the ranking
-            // flags cannot apply to it. Refusing beats accepting them and
-            // quietly ignoring them (P4d, #160). Checked before the harness
-            // fallback consumes the flag.
-            if entity.is_some() {
-                let mut unsupported: Vec<&str> = Vec::new();
-                if as_of.is_some() {
-                    unsupported.push("--as-of");
-                }
-                if prefer_harness.is_some() {
-                    unsupported.push("--prefer-harness");
-                }
-                if semantic.is_some() {
-                    unsupported.push("--semantic");
-                }
-                if !unsupported.is_empty() {
-                    return Err(Failure::new(Error::Invalid(format!(
-                        "context --entity packs a curated set: {} cannot be combined with it",
-                        unsupported.join(", ")
-                    ))));
-                }
-            }
-            let prefer = caller_harness(prefer_harness);
-            let packed = if let Some(name) = entity.as_deref() {
-                recommend::context_entity(&store, name, budget)
-            } else if let Some(url) = semantic.as_deref() {
-                // Opt-in HTTP embeddings arm; core stays network-free.
-                let embedder = semantic::HttpEmbedder {
-                    url: url.to_string(),
-                    model: semantic_model.clone(),
-                    api_key: std::env::var("ANAMN_SEMANTIC_API_KEY")
-                        .ok()
-                        .filter(|k| !k.is_empty()),
-                };
-                recommend::context_with_semantic(
-                    &store,
-                    &question.join(" "),
+            commands::context::run(
+                &store,
+                commands::context::ContextOptions {
                     budget,
+                    question,
                     as_of,
-                    prefer.as_deref(),
+                    prefer_harness,
+                    entity,
+                    semantic,
+                    semantic_model,
                     semantic_candidates,
-                    &embedder,
-                )
-            } else {
-                // Facet/tag filters narrow the eligible rows; with none
-                // set this is exactly `context_with` (P6g, #205).
-                recommend::context_with_filter(
-                    &store,
-                    &question.join(" "),
-                    budget,
-                    as_of,
-                    prefer.as_deref(),
-                    &facet,
-                    &tag,
-                )
-            };
-            match packed {
-                Ok(pack) => emit(json, &pack, |p| {
-                    if p.items.is_empty() {
-                        return format!("no memories fit within {budget} chars");
-                    }
-                    let mut out: Vec<String> =
-                        p.items.iter().map(|i| i.memory.body.clone()).collect();
-                    let note = match p.semantic {
-                        Some(s) => format!(" ({s})"),
-                        None => String::new(),
-                    };
-                    out.push(format!("---\n{}/{} chars{note}", p.used_chars, p.budget));
-                    out.join("\n")
-                }),
-                Err(CtxError::Abstain(reason)) => {
-                    // Bare reason: the human line already prints
-                    // `anamn: error [abstained]: ...`, so prefixing the
-                    // message again would double it (issue #83).
-                    return Err(Failure {
-                        code: ABSTAIN_CODE.to_string(),
-                        message: reason,
-                    });
-                }
-                Err(CtxError::Store(e)) => return Err(Failure::new(e)),
-            }
+                    facet,
+                    tag,
+                },
+                json,
+            )?;
         }
-        Cmd::Entity { name, id, drop } => match (name, id) {
-            (None, None) => {
-                let names = store.entity_names().map_err(Failure::new)?;
-                let report = serde_json::json!({
-                    "entities": names
-                        .iter()
-                        .map(|(n, c)| serde_json::json!({"name": n, "count": c}))
-                        .collect::<Vec<_>>(),
-                });
-                emit(json, &report, |r| {
-                    let list = r["entities"].as_array().cloned().unwrap_or_default();
-                    if list.is_empty() {
-                        return "no entities".to_string();
-                    }
-                    list.iter()
-                        .map(|e| format!("{} ({})", e["name"].as_str().unwrap_or("?"), e["count"]))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-            }
-            (Some(n), Some(i)) => {
-                if drop {
-                    let removed = store.alias_remove(&n, &i).map_err(Failure::new)?;
-                    let report = serde_json::json!({"entity": n, "id": i, "removed": removed});
-                    emit(json, &report, |r| {
-                        format!(
-                            "removed alias {} <-> {} ({})",
-                            r["entity"].as_str().unwrap_or("?"),
-                            r["id"].as_str().unwrap_or("?"),
-                            r["removed"]
-                        )
-                    });
-                } else {
-                    store.alias_add(&n, &i).map_err(Failure::new)?;
-                    let report = serde_json::json!({"entity": n, "id": i, "aliased": true});
-                    emit(json, &report, |_| format!("aliased {n} <-> {i}"));
-                }
-            }
-            _ => {
-                return Err(Failure::new(Error::Invalid(
-                    "entity: pass both <name> and <id>, or neither to list".to_string(),
-                )));
-            }
-        },
+        Cmd::Entity { name, id, drop } => {
+            commands::entity::run(&mut store, name, id, drop, json)?;
+        }
         Cmd::Reflect {
             question,
             ids,
@@ -1931,170 +1264,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
             dry_run,
             evidence,
         } => {
-            // Never on the hot path and never a default cloud call: a model is
-            // reached only when a provider is explicitly configured.
-            const REFLECT_SYSTEM: &str = "You are given several stored memories. Write one short, durable observation (a belief) that synthesizes them. No preamble, no markdown fences.";
-            // P2d (#122): what the verdict was based on, opt-in so the
-            // default envelope stays byte-identical.
-            let evidence_block = |sources: &[store::Memory]| -> Option<serde_json::Value> {
-                evidence.then(|| {
-                    serde_json::json!({
-                        "count": sources.len(),
-                        "budget": budget,
-                        "sources": sources
-                            .iter()
-                            .map(|m| {
-                                serde_json::json!({
-                                    "id": m.id,
-                                    "version": m.version,
-                                    "chars": m.body.chars().count(),
-                                    "quote": m.body.chars().take(200).collect::<String>(),
-                                })
-                            })
-                            .collect::<Vec<_>>(),
-                    })
-                })
-            };
-            let sources: Vec<store::Memory> = if !ids.is_empty() {
-                let mut v = Vec::new();
-                for id in &ids {
-                    v.push(store.get(id).map_err(Failure::new)?);
-                }
-                v
-            } else {
-                if budget == 0 {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "invalid: budget must be > 0".to_string(),
-                    });
-                }
-                match recommend::context_with(&store, &question.join(" "), budget, None, None) {
-                    Ok(pack) => pack.items.into_iter().map(|i| i.memory).collect(),
-                    Err(CtxError::Abstain(reason)) => {
-                        let mut report = serde_json::json!({"wrote": false, "reason": reason});
-                        if let Some(ev) = evidence_block(&[]) {
-                            report["evidence"] = ev;
-                        }
-                        emit(json, &report, |r| {
-                            format!(
-                                "reflect: nothing to reflect on ({})",
-                                r["reason"].as_str().unwrap_or("")
-                            )
-                        });
-                        return Ok(());
-                    }
-                    Err(CtxError::Store(e)) => return Err(Failure::new(e)),
-                }
-            };
-            let source_ids: Vec<String> = sources.iter().map(|m| m.id.clone()).collect();
-            let pack_text = sources
-                .iter()
-                .map(|m| m.body.clone())
-                .collect::<Vec<_>>()
-                .join("\n---\n");
-
-            let file = config::load_file().map_err(Failure::new)?;
-            let have_provider = provider.as_deref().is_some_and(|s| !s.trim().is_empty())
-                || std::env::var("ANAMN_EXTRACT_PROVIDER")
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
-                || file
-                    .extract
-                    .provider
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty());
-            if !have_provider {
-                let mut report = serde_json::json!({
-                    "wrote": false,
-                    "ids": source_ids,
-                    "pack": pack_text,
-                });
-                if let Some(ev) = evidence_block(&sources) {
-                    report["evidence"] = ev;
-                }
-                emit(json, &report, |r| {
-                    format!(
-                        "reflect: no provider configured; pack only ({} source(s))\n{}",
-                        r["ids"].as_array().map(|a| a.len()).unwrap_or(0),
-                        r["pack"].as_str().unwrap_or("")
-                    )
-                });
-                return Ok(());
-            }
-            let settings = config::resolve_extract(&file, provider, model, base_url, protocol)
-                .map_err(|e| Failure {
-                    code: "reflect-error".to_string(),
-                    message: e.to_string(),
-                })?;
-            if dry_run {
-                let report = extract_dry_run(&settings, pack_text.chars().count());
-                emit(json, &report, |r| {
-                    format!(
-                        "dry run: POST {} ({}) model {} (key {})\npack: {} chars; nothing sent",
-                        r["endpoint"].as_str().unwrap_or(""),
-                        r["protocol"].as_str().unwrap_or(""),
-                        r["model"].as_str().unwrap_or(""),
-                        r["api_key"].as_str().unwrap_or(""),
-                        r["input_chars"]
-                    )
-                });
-                return Ok(());
-            }
-            let observation = extract::complete(
-                &settings,
-                REFLECT_SYSTEM,
-                &pack_text,
-                "reflect-error",
-                "reflect",
-                None,
-            )
-            .map_err(|e| Failure {
-                code: "reflect-error".to_string(),
-                message: e.to_string(),
-            })?;
-            let prov = format!("import:reflect:{}:{}", settings.provider, settings.model);
-            let mem = match store
-                .remember(NewMemory {
-                    id: None,
-                    body: observation,
-                    facets: vec!["observation".to_string()],
-                    tags: vec!["reflect".to_string()],
-                    provenance: Some(prov),
-                    valid_from: None,
-                    valid_to: None,
-                })
-                .map_err(Failure::new)?
-            {
-                WriteResult::Created(m) => m,
-                WriteResult::Conflict(_) => {
-                    return Err(Failure::new(Error::Invalid(
-                        "reflect: unexpected conflict".to_string(),
-                    )))
-                }
-            };
-            // Source ids ride as `relates` edges so a bad belief can be
-            // `review --drop`'d without losing the facts.
-            for id in &source_ids {
-                store
-                    .link(&mem.id, id, anamn_core::store::LinkRelation::Relates)
-                    .map_err(Failure::new)?;
-            }
-            let mut report = serde_json::json!({
-                "wrote": true,
-                "id": mem.id,
-                "ids": source_ids,
-                "provider": settings.provider,
-                "model": settings.model,
-            });
-            if let Some(ev) = evidence_block(&sources) {
-                report["evidence"] = ev;
-            }
-            emit(json, &report, |r| {
-                format!(
-                    "reflected {} (observation; quarantined)",
-                    r["id"].as_str().unwrap_or("?")
-                )
-            });
+            commands::reflect::run(
+                &mut store,
+                commands::reflect::ReflectOptions {
+                    question,
+                    ids,
+                    budget,
+                    provider,
+                    model,
+                    base_url,
+                    protocol,
+                    dry_run,
+                    evidence,
+                },
+                json,
+            )?;
         }
     }
     Ok(())

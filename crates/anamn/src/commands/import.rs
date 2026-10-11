@@ -1,0 +1,324 @@
+//! `anamn import`, `import-md` and `import-hermes` (P5a slice 12): the
+//! write-side importers. Bodies moved verbatim from `main.rs` (#103).
+
+use std::path::PathBuf;
+
+use anamn_core::portable;
+use anamn_core::scrub::ScrubMode;
+use anamn_core::store::{Error, NewMemory, Store, WriteResult};
+
+use crate::{emit, import_hermes, import_md, Failure};
+
+/// `anamn import <path>`: replay an age archive or plaintext JSON.
+pub fn run(store: &mut Store, path: PathBuf, json: bool) -> Result<(), Failure> {
+    let bytes = std::fs::read(&path)
+        .map_err(Error::from)
+        .map_err(Failure::new)?;
+    // Plaintext imports need no key; age imports accept the
+    // dedicated export passphrase or the DB key (P5d, #203).
+    let report =
+        portable::import_bytes_with(store, &bytes, &portable::export_passphrase_candidates())
+            .map_err(Failure::new)?;
+    emit(json, &report, |r| {
+        format!("imported {}, conflicts {}", r.imported, r.conflicts)
+    });
+    Ok(())
+}
+
+/// The `import-md` flags; more than a handful, so they travel together.
+pub struct ImportMdOptions {
+    pub paths: Vec<PathBuf>,
+    pub facets: Vec<String>,
+    pub tags: Vec<String>,
+    pub vault: Option<PathBuf>,
+    pub dry_run: bool,
+    pub scrub: Option<String>,
+    pub no_split: bool,
+}
+
+/// `anamn import-md`: ingest markdown, one memory per headed section.
+pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<(), Failure> {
+    let ImportMdOptions {
+        paths,
+        facets,
+        tags,
+        vault,
+        dry_run,
+        scrub,
+        no_split,
+    } = opts;
+
+    // Empty facets fall through to the per-memory project default below.
+    let (files, mut skipped) = import_md::collect(&paths).map_err(Failure::new)?;
+    let any_seen = !files.is_empty() || !skipped.is_empty();
+    let mut budget = import_md::MAX_TOTAL_BYTES;
+    let mut imported: Vec<String> = Vec::new();
+    let mut conflict_ids: Vec<String> = Vec::new();
+    let mut bytes = 0u64;
+    let mut scrubbed: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+    // Parse the mode once, before the loop: a bad `--scrub` value is a
+    // usage error even when there is no file to import.
+    let scrub_mode = match scrub.as_deref() {
+        None => None,
+        Some(mode_str) => Some(ScrubMode::parse(mode_str).ok_or_else(|| {
+            Failure::new(Error::Invalid(format!(
+                "unknown --scrub value `{mode_str}` (want redact|block)"
+            )))
+        })?),
+    };
+    for path in &files {
+        let cand = match import_md::read_candidate(path, &mut budget) {
+            Ok(c) => c,
+            Err(s) => {
+                skipped.push(s);
+                continue;
+            }
+        };
+        bytes += cand.bytes.len() as u64;
+        let body = String::from_utf8(cand.bytes)
+            .map_err(|e| Failure::new(Error::Invalid(format!("import-md: {e}"))))?;
+        // Opt-in secret scrub (#63): redact, or skip the file on
+        // `block`. Only labels are reported, never the secret.
+        let body = match scrub_mode {
+            None => body,
+            Some(mode) => {
+                let s = anamn_core::scrub::scrub(&body, mode);
+                if mode == ScrubMode::Block && s.hits() > 0 {
+                    skipped.push(import_md::Skipped {
+                        path: cand.display.clone(),
+                        reason: format!("scrub:blocked ({})", s.labels.join(", ")),
+                    });
+                    continue;
+                }
+                for label in s.labels {
+                    scrubbed.insert(label);
+                }
+                s.text
+            }
+        };
+        let facets = if facets.is_empty() {
+            vec!["project".to_string()]
+        } else {
+            facets.clone()
+        };
+        // Stable id per source path (hash): re-imports record
+        // conflicts instead of duplicating. With --vault the id and
+        // provenance come from the vault-relative POSIX path.
+        let (base_id, base_prov) = match vault
+            .as_deref()
+            .and_then(|vroot| import_md::vault_relative_posix(vroot, &cand.path))
+        {
+            Some(rel) => (import_md::stable_id_str(&rel), format!("vault:{rel}")),
+            None => (
+                import_md::stable_id(&cand.path),
+                format!("import:{}", import_md::provenance_name(&cand.path)),
+            ),
+        };
+        // P2f (#207): a structured file becomes one memory per
+        // section, each with a stable id derived from the same base
+        // plus its heading chain, so re-imports conflict instead of
+        // duplicating. Small files stay atomic.
+        let sections = import_md::sections_for(&body, !no_split);
+        let split = sections.len() > 1;
+        for section in sections {
+            let (id, prov, label) = if split {
+                let key = section.key.clone();
+                (
+                    import_md::stable_id_str(&format!("{base_id}#{key}")),
+                    format!("{base_prov}#{key}"),
+                    format!("{}#{key}", cand.display),
+                )
+            } else {
+                (base_id.clone(), base_prov.clone(), cand.display.clone())
+            };
+            if dry_run {
+                // Preview the resulting memories (one per section).
+                imported.push(label);
+                continue;
+            }
+            match store
+                .remember(NewMemory {
+                    id: Some(id),
+                    body: section.body,
+                    facets: facets.clone(),
+                    tags: tags.clone(),
+                    provenance: Some(prov),
+                    ..Default::default()
+                })
+                .map_err(Failure::new)?
+            {
+                WriteResult::Created(mem) => imported.push(mem.id),
+                WriteResult::Conflict(c) => conflict_ids.push(c.id),
+            }
+        }
+    }
+    let conflicts = conflict_ids.len();
+    // Exit nonzero only if nothing was imported at all.
+    if !dry_run && imported.is_empty() && conflicts == 0 && any_seen {
+        return Err(Failure::new(Error::Invalid(
+            "import-md: all files skipped".to_string(),
+        )));
+    }
+    let skipped: Vec<serde_json::Value> = skipped
+        .iter()
+        .map(|s| serde_json::json!({"path": s.path, "reason": s.reason}))
+        .collect();
+    let report = serde_json::json!({
+        "imported": imported,
+        "conflicts": conflicts,
+        "conflict_ids": conflict_ids,
+        "skipped": skipped,
+        "bytes": bytes,
+        "scrubbed": scrubbed.iter().copied().collect::<Vec<_>>(),
+        "dry_run": dry_run,
+    });
+    emit(json, &report, |r| {
+        let mut out = format!(
+            "import-md: {} imported, {} conflicts, {} skipped ({} bytes)",
+            r["imported"].as_array().map(|a| a.len()).unwrap_or(0),
+            r["conflicts"],
+            r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
+            r["bytes"]
+        );
+        // A dry run previews the resulting memories, one per line
+        // (a split file shows every section it would create).
+        if dry_run {
+            if let Some(items) = r["imported"].as_array() {
+                for item in items {
+                    out.push('\n');
+                    out.push_str(item.as_str().unwrap_or("?"));
+                }
+            }
+        }
+        out
+    });
+    Ok(())
+}
+
+/// The `import-hermes` flags.
+pub struct ImportHermesOptions {
+    pub l1: Option<PathBuf>,
+    pub omh: Option<PathBuf>,
+    pub dry_run: bool,
+    pub include_volatile: bool,
+    pub scrub: Option<String>,
+}
+
+/// `anamn import-hermes`: ingest Hermes L1 and OMH memory files.
+pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> Result<(), Failure> {
+    let ImportHermesOptions {
+        l1,
+        omh,
+        dry_run,
+        include_volatile,
+        scrub,
+    } = opts;
+
+    if l1.is_none() && omh.is_none() {
+        return Err(Failure::new(Error::Invalid(
+            "import-hermes: pass --l1 and/or --omh".to_string(),
+        )));
+    }
+    let scrub_mode = match scrub.as_deref() {
+        None => None,
+        Some(m) => Some(ScrubMode::parse(m).ok_or_else(|| {
+            Failure::new(Error::Invalid(format!(
+                "unknown --scrub value `{m}` (want redact|block)"
+            )))
+        })?),
+    };
+    let mut pending = Vec::new();
+    let mut skipped = Vec::new();
+    if let Some(p) = l1.as_deref() {
+        let (mut rows, mut s) =
+            import_hermes::collect_l1(p).map_err(|e| Failure::new(Error::Invalid(e)))?;
+        pending.append(&mut rows);
+        skipped.append(&mut s);
+    }
+    if let Some(p) = omh.as_deref() {
+        let (mut rows, mut s) = import_hermes::collect_omh(p, include_volatile)
+            .map_err(|e| Failure::new(Error::Invalid(e)))?;
+        pending.append(&mut rows);
+        skipped.append(&mut s);
+    }
+    // Proposed facet counts (the dry-run reports these).
+    let mut facets: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let entries = pending.len();
+    let mut scrubbed: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+    let mut to_store = Vec::new();
+    for mut row in pending {
+        for f in &row.facets {
+            *facets.entry(f.clone()).or_insert(0) += 1;
+        }
+        if let Some(mode) = scrub_mode {
+            let s = anamn_core::scrub::scrub(&row.body, mode);
+            if mode == ScrubMode::Block && s.hits() > 0 {
+                skipped.push(import_md::Skipped {
+                    path: row.source.clone(),
+                    reason: format!("scrub:blocked ({})", s.labels.join(", ")),
+                });
+                continue;
+            }
+            for label in s.labels {
+                scrubbed.insert(label);
+            }
+            row.body = s.text;
+        }
+        to_store.push(row);
+    }
+    let mut imported: Vec<String> = Vec::new();
+    let mut conflict_ids: Vec<String> = Vec::new();
+    if !dry_run {
+        for row in to_store {
+            match store
+                .remember(NewMemory {
+                    id: Some(row.id),
+                    body: row.body,
+                    facets: row.facets,
+                    tags: row.tags,
+                    provenance: Some(row.provenance),
+                    valid_from: None,
+                    valid_to: None,
+                })
+                .map_err(Failure::new)?
+            {
+                WriteResult::Created(mem) => imported.push(mem.id),
+                WriteResult::Conflict(c) => conflict_ids.push(c.id),
+            }
+        }
+    }
+    let skipped_json: Vec<serde_json::Value> = skipped
+        .iter()
+        .map(|s| serde_json::json!({"path": s.path, "reason": s.reason}))
+        .collect();
+    let report = serde_json::json!({
+        "dry_run": dry_run,
+        "entries": entries,
+        "facets": facets,
+        "imported": imported,
+        "conflicts": conflict_ids.len(),
+        "conflict_ids": conflict_ids,
+        "skipped": skipped_json,
+        "scrubbed": scrubbed.iter().copied().collect::<Vec<_>>(),
+    });
+    emit(json, &report, |r| {
+        format!(
+            "import-hermes: {} entr{}, {} imported, {} conflicts, {} skipped{}",
+            r["entries"].as_u64().unwrap_or(0),
+            if r["entries"].as_u64() == Some(1) {
+                "y"
+            } else {
+                "ies"
+            },
+            r["imported"].as_array().map(|a| a.len()).unwrap_or(0),
+            r["conflicts"],
+            r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
+            if r["dry_run"] == serde_json::json!(true) {
+                " (dry-run)"
+            } else {
+                ""
+            }
+        )
+    });
+    Ok(())
+}
