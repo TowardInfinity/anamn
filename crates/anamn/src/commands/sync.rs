@@ -11,19 +11,38 @@ use crate::{emit, http_mailbox_creds, Failure, SyncAction};
 pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Failure> {
     match action {
         SyncAction::Status => {
+            // Whether the mailbox credentials are present - never their
+            // values. `sync on <url>` succeeds with no creds and only fails
+            // at the first sync, so the state has to be visible here
+            // (P6g, #205).
+            let has_token = store.mailbox_token().map_err(Failure::new)?.is_some();
+            let has_key = store.mailbox_key().map_err(Failure::new)?.is_some();
+            let creds = match (has_token, has_key) {
+                (true, true) => "stored",
+                (false, false) => "missing",
+                _ => "partial",
+            };
             let report = serde_json::json!({
                 "device_id": store.device_id().map_err(Failure::new)?,
                 "enabled": store.sync_enabled().map_err(Failure::new)?,
                 "url": store.sync_url().map_err(Failure::new)?,
                 "pending": store.outbox_pending().map_err(Failure::new)?.len(),
+                "mailbox_creds": creds,
             });
             emit(json, &report, |r| {
+                let hint = if r["mailbox_creds"] == "stored" {
+                    String::new()
+                } else {
+                    " (run `anamn sync invite` on the device that has the store)".to_string()
+                };
                 format!(
-                    "device: {}\nenabled: {}\nurl: {}\npending: {}",
+                    "device: {}\nenabled: {}\nurl: {}\npending: {}\nmailbox creds: {}{}",
                     r["device_id"].as_str().unwrap_or("?"),
                     r["enabled"],
                     r["url"].as_str().unwrap_or("(none)"),
-                    r["pending"]
+                    r["pending"],
+                    r["mailbox_creds"].as_str().unwrap_or("?"),
+                    hint
                 )
             });
         }

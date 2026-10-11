@@ -332,6 +332,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   and `remember` only durable facts (skipping cron/subagent/flush turns).
   It is CLI-only: it does not occupy `memory.provider` and does not replace
   the OMH plugin tools.
+- `sync status` reports the device id, whether sync is enabled, the
+  mailbox URL, pending outbox events, and `mailbox_creds`
+  (`stored`/`partial`/`missing`) — never the values. `sync on <url>` can
+  succeed with no credentials and only fail at the first sync, so the human
+  line points at `sync invite` when they are missing (P6g, #205).
 - `sync on <file://...|https://...>` enables sync with a local mailbox
   dir or a Worker mailbox (see `docs/sync-selfhost.md`). Invite, accept,
   enroll, devices, and revoke are HTTPS-only. Refused on Windows

@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sync status` reports `mailbox_creds` (`stored`/`partial`/`missing`, never the values) and the human line points at `sync invite` when they are absent; previously the gap only surfaced at the first sync (P6g, #205).
 - `notes link` warns on stderr for any id with no live memory (a typo used to become a silent dangling pointer that only `doctor --vault` noticed later). Note editing still needs no store or key, and the warning is skipped when the store cannot be opened (P6g, #205).
 - `search --facet F` / `--tag T` filter reads by the labels writes already carry (every listed value must be present, case-insensitive). The filter runs before paging, so `total` and `--offset` describe the filtered set (P6g, #205).
 - `search` human output now shows each hit's facets and tags beside its id and version, the same labels `get` prints (P6g, #205).
@@ -78,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `setup`'s generic capture-hook snippet has a heading and uses the `project` facet instead of `global`, which existed nowhere else in the docs or tests (P6g, #205).
 - `anamn key --help` describes the whole group instead of only `rekey`, and `key status` names `anamn init` as the next step when no key resolves (P6g, #205).
 - The test suite runs in parallel: only the handful of tests that touch the process environment self-serialize behind a per-binary lock, and the CLI integration tests pass env to their child processes (dead save/restore of `ANAMN_DB`/`ANAMN_TEST_KEY` removed). Measured on the reference host: 1m23s serial to 45s parallel (#204).
 - `make validate` now gates `cargo deny check advisories` (accepted advisories go in `deny.toml`'s `ignore` list). A host that cannot reach the advisory database gets a reported skip rather than a failure, so the gate never depends on the network (#204).

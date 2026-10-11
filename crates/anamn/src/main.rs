@@ -2484,9 +2484,12 @@ fn setup_text(
         #   anamn remember --json --text \"…\" --facet project  # durable facts only, never chatter\n\
         #   Never send cron, subagent, or flush turns (skip unless agent_context is primary).\n\
         #   Capture is off by default; opt in with `anamn capture-turn` (never on Stop).";
-    const HOOK: &str =
-        "# capture hook (any shell, explicit only — do not auto-remember on Stop):\n\
-        anamn remember --text \"...\" --facet global";
+    // A heading and a facet from the vocabulary this file uses elsewhere:
+    // `global` appeared in no other doc or test (P6g, #205).
+    const HOOK: &str = "## Generic capture hook (any shell)\n\
+        #   Explicit only - never auto-remember on Stop.\n\
+        #   Facets: project (default), idea, tech.\n\
+        anamn remember --text \"...\" --facet project";
 
     let selected = [
         (claude, "claude", CLAUDE),
