@@ -149,6 +149,17 @@ pub fn judge_pair(settings: &ExtractSettings, a: &str, b: &str) -> Result<Verdic
 /// "available": true}]}`. Returns Ready with the first available model (or
 /// the override), Down when nothing answers, or UpButEmpty when healthy
 /// but modeless/unavailable.
+/// Probe agent: short global timeout; a claim of failure is always a
+/// "not available" answer, never a fatal error.
+fn probe_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        // Probes are local by design: never via an env proxy.
+        .proxy(None)
+        .timeout_global(Some(PROBE_TIMEOUT))
+        .build()
+        .into()
+}
+
 /// Probe URLs obey the same TLS-or-loopback rule as the extraction
 /// transport: discovery must not reach a cleartext remote host either.
 fn guard_probe_base(what: &str, base: &str) -> Result<(), Error> {
@@ -168,14 +179,12 @@ fn probe_apple(model_override: Option<String>) -> Result<AppleProbe, Error> {
     let base = base.trim_end_matches('/').to_string();
     guard_probe_base("judge (apple-fm)", &base)?;
     let health_url = format!("{}/health", base.strip_suffix("/v1").unwrap_or(&base));
-    let body: serde_json::Value = match ureq::get(&health_url)
-        .timeout(PROBE_TIMEOUT)
-        .call()
-        .ok()
-        .and_then(|r| r.into_json().ok())
-    {
-        Some(v) => v,
-        None => return Ok(AppleProbe::Down),
+    let body: serde_json::Value = match probe_agent().get(&health_url).call() {
+        Ok(mut resp) => match resp.body_mut().read_json() {
+            Ok(v) => v,
+            Err(_) => return Ok(AppleProbe::Down),
+        },
+        Err(_) => return Ok(AppleProbe::Down),
     };
     let discovered = body
         .get("models")
@@ -219,14 +228,12 @@ fn probe_ollama(model_override: Option<String>) -> Result<Option<ExtractSettings
         .unwrap_or_else(|| OLLAMA_DEFAULT_BASE.to_string());
     let base = base.trim_end_matches('/').to_string();
     guard_probe_base("judge (ollama)", &base)?;
-    let tags: serde_json::Value = match ureq::get(&format!("{base}/api/tags"))
-        .timeout(PROBE_TIMEOUT)
-        .call()
-        .ok()
-        .and_then(|r| r.into_json().ok())
-    {
-        Some(v) => v,
-        None => return Ok(None),
+    let tags: serde_json::Value = match probe_agent().get(&format!("{base}/api/tags")).call() {
+        Ok(mut resp) => match resp.body_mut().read_json() {
+            Ok(v) => v,
+            Err(_) => return Ok(None),
+        },
+        Err(_) => return Ok(None),
     };
     let model = model_override
         .or_else(|| {

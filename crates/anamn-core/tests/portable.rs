@@ -43,6 +43,24 @@ fn remember(store: &mut Store, body: &str) -> Memory {
     }
 }
 
+/// Compatibility (P-dep2c, #211): an export written by age 0.11 must
+/// stay readable after the 0.12 bump. The fixture was produced by the
+/// 0.6.0-era code (age 0.11.5) with the passphrase below and one live
+/// memory ("age 0.11 era export fixture").
+#[test]
+fn age_0_11_export_stays_readable_after_the_major_bump() {
+    let bytes = include_bytes!("fixtures/export-age-0.11.age");
+    let json = decrypt_export(bytes, "compat-age-key").expect("pre-bump export must decrypt");
+    assert!(
+        json.contains("age 0.11 era export fixture"),
+        "the fixture payload survives: {json}"
+    );
+    assert!(
+        decrypt_export(bytes, "not-the-passphrase").is_err(),
+        "the wrong passphrase must still fail on the old file"
+    );
+}
+
 #[test]
 fn roundtrip_into_fresh_db_restores_search() {
     let src = tmp_path("src");

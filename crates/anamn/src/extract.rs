@@ -120,28 +120,42 @@ pub(crate) fn complete(
     }
 }
 
+/// LLM POST agent: one global 30s timeout, and non-2xx responses are
+/// returned rather than raised so the error message can still carry the
+/// truncated body (the pre-ureq-3 shape).
+fn llm_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        // Never let an env proxy intercept loopback/self-hosted LLM traffic.
+        .proxy(None)
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .into()
+}
+
 pub(crate) fn post_json_as(
     url: &str,
     api_key: Option<&str>,
     body: serde_json::Value,
     ns: &str,
 ) -> Result<serde_json::Value, Error> {
-    let mut req = ureq::post(url)
-        .timeout(std::time::Duration::from_secs(30))
-        .set("content-type", "application/json");
+    let mut req = llm_agent()
+        .post(url)
+        .header("content-type", "application/json");
     if let Some(k) = api_key {
-        req = req.set("Authorization", &format!("Bearer {k}"));
+        req = req.header("Authorization", &format!("Bearer {k}"));
     }
-    let resp = match req.send_json(body) {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, resp)) => {
-            let body = resp.into_string().unwrap_or_default();
-            let body: String = body.chars().take(512).collect();
-            return Err(Error::Invalid(format!("{ns}: HTTP {code}: {body}")));
-        }
-        Err(e) => return Err(Error::Invalid(format!("{ns}: {e}"))),
-    };
-    resp.into_json()
+    let mut resp = req
+        .send_json(body)
+        .map_err(|e| Error::Invalid(format!("{ns}: {e}")))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let body: String = body.chars().take(512).collect();
+        return Err(Error::Invalid(format!("{ns}: HTTP {status}: {body}")));
+    }
+    resp.body_mut()
+        .read_json()
         .map_err(|e| Error::Invalid(format!("{ns}: bad json: {e}")))
 }
 

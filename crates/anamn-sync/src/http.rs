@@ -59,7 +59,7 @@ pub fn mint_secrets() -> (String, String) {
 
 fn mint_token() -> String {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).expect("mint secrets needs OS randomness");
+    getrandom::fill(&mut bytes).expect("mint secrets needs OS randomness");
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -121,7 +121,7 @@ pub fn probe_mailbox_as(url: &str, token: &str, device_id: &str) -> Result<(), E
     // mapped here (the `resp` below is always 2xx).
     sync_agent()
         .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
-        .set("Authorization", &format!("Bearer {token}"))
+        .header("Authorization", &format!("Bearer {token}"))
         .query("since", "0")
         .query("limit", "1")
         .query("device", device_id)
@@ -165,12 +165,12 @@ pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, E
     }
     match sync_agent()
         .get(&format!("{}/v1/devices", url.trim_end_matches('/')))
-        .set("Authorization", &format!("Bearer {token}"))
+        .header("Authorization", &format!("Bearer {token}"))
         .call()
     {
-        Ok(resp) => {
+        Ok(mut resp) => {
             let value: serde_json::Value = resp
-                .into_json()
+                .body_mut().read_json()
                 .map_err(|e| Error::SyncFailed(format!("devices json: {e}")))?;
             let members = value["devices"]
                 .as_array()
@@ -207,9 +207,9 @@ pub fn enroll_device(url: &str, token: &str, device_id: &str) -> Result<bool, Er
     }
     // NB: ureq errors on any non-2xx status, so HTTP failures are
     // mapped in the closure (the `resp` below is always 2xx).
-    let resp = sync_agent()
+    let mut resp = sync_agent()
         .post(&format!("{}/v1/devices", url.trim_end_matches('/')))
-        .set("Authorization", &format!("Bearer {token}"))
+        .header("Authorization", &format!("Bearer {token}"))
         .send_json(serde_json::json!({ "device_id": device_id }))
         .map_err(|e| match http_status(&e) {
             Some(401) => Error::SyncUnauthorized(
@@ -222,7 +222,8 @@ pub fn enroll_device(url: &str, token: &str, device_id: &str) -> Result<bool, Er
             _ => map_ureq(e),
         })?;
     let value: serde_json::Value = resp
-        .into_json()
+        .body_mut()
+        .read_json()
         .map_err(|e| Error::SyncFailed(format!("enroll json: {e}")))?;
     Ok(value["enrolled"].as_bool().unwrap_or(true))
 }
@@ -236,9 +237,9 @@ pub fn revoke_device(url: &str, token: &str, device_id: &str) -> Result<bool, Er
         ));
     }
     // NB: ureq errors on any non-2xx status (the `resp` below is 2xx).
-    let resp = sync_agent()
+    let mut resp = sync_agent()
         .delete(&format!("{}/v1/devices", url.trim_end_matches('/')))
-        .set("Authorization", &format!("Bearer {token}"))
+        .header("Authorization", &format!("Bearer {token}"))
         .query("device_id", device_id)
         .call()
         .map_err(|e| match http_status(&e) {
@@ -252,14 +253,15 @@ pub fn revoke_device(url: &str, token: &str, device_id: &str) -> Result<bool, Er
             _ => map_ureq(e),
         })?;
     let value: serde_json::Value = resp
-        .into_json()
+        .body_mut()
+        .read_json()
         .map_err(|e| Error::SyncFailed(format!("revoke json: {e}")))?;
     Ok(value["revoked"].as_bool().unwrap_or(true))
 }
 
 fn http_status(e: &ureq::Error) -> Option<u16> {
     match e {
-        ureq::Error::Status(code, _) => Some(*code),
+        ureq::Error::StatusCode(code) => Some(*code),
         _ => None,
     }
 }
@@ -314,7 +316,7 @@ pub fn http_sync_now(
         // always 2xx — HTTP failures are mapped in the closure.
         sync_agent()
             .post(&format!("{}/v1/push", url.trim_end_matches('/')))
-            .set("Authorization", &format!("Bearer {token}"))
+            .header("Authorization", &format!("Bearer {token}"))
             .send_json(body)
             .map_err(|e| match http_status(&e) {
                 Some(401) => Error::SyncUnauthorized(
@@ -386,10 +388,10 @@ pub fn http_pull_apply(
         }
         let since = store.pull_seq()?;
         // NB: ureq errors on any non-2xx status (the `resp` below is 2xx).
-        let resp = sync_agent()
+        let mut resp = sync_agent()
             .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
-            .set("Authorization", &format!("Bearer {token}"))
-            .query("since", &since.to_string())
+            .header("Authorization", &format!("Bearer {token}"))
+            .query("since", since.to_string())
             .query("limit", "20")
             .query("device", &device_id)
             .call()
@@ -407,7 +409,8 @@ pub fn http_pull_apply(
                 _ => map_ureq(e),
             })?;
         let value: serde_json::Value = resp
-            .into_json()
+            .body_mut()
+            .read_json()
             .map_err(|e| Error::SyncFailed(format!("pull json: {e}")))?;
         let remote = value["events"].as_array().cloned().unwrap_or_default();
         if remote.is_empty() {
@@ -478,12 +481,15 @@ pub fn http_pull_apply(
 /// HTTP agent with explicit connect and read timeouts (30s).
 /// Prevents `sync now` from hanging indefinitely on network stalls.
 fn sync_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    ureq::Agent::config_builder()
         .user_agent("anamn-sync/0.5.1")
-        .timeout_connect(std::time::Duration::from_secs(15))
-        .timeout_read(std::time::Duration::from_secs(30))
-        .timeout_write(std::time::Duration::from_secs(30))
+        // ureq 3 reads proxies from the env by default (ureq 2 did not
+        // without its env-proxy feature): keep mailbox traffic direct.
+        .proxy(None)
+        .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
         .build()
+        .into()
 }
 
 fn map_ureq(e: ureq::Error) -> Error {

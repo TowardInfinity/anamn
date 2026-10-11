@@ -66,7 +66,11 @@ fn run(api_base: &str, args: &[&str]) -> Child {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
-    format!("{:x}", sha2::Sha256::digest(bytes))
+    // sha2 0.11's digest no longer implements LowerHex; render it here.
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Removes the dir on drop so a failing assert cannot leak 100MB+

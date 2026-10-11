@@ -327,27 +327,44 @@ fn is_canonical_gh_host(url: &str) -> bool {
         || host.ends_with(".githubusercontent.com")
 }
 
-fn auth_header(req: ureq::Request, url: &str) -> ureq::Request {
+/// Update agent factory: `timeout_global` covers the whole request, so
+/// the API calls get 30s and a single artifact download 120s.
+fn update_agent(timeout: std::time::Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent("anamn-update")
+        // ureq 2 without env-proxy ignored proxies; keep that contract.
+        .proxy(None)
+        .timeout_global(Some(timeout))
+        .build()
+        .into()
+}
+
+fn auth_header(
+    req: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    url: &str,
+) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
     if !is_canonical_gh_host(url) {
         return req;
     }
     match std::env::var("GH_TOKEN").or_else(|_| std::env::var("GITHUB_TOKEN")) {
-        Ok(t) if !t.trim().is_empty() => req.set("Authorization", &format!("Bearer {}", t.trim())),
+        Ok(t) if !t.trim().is_empty() => {
+            req.header("Authorization", &format!("Bearer {}", t.trim()))
+        }
         _ => req,
     }
 }
 
 fn get_json(url: &str) -> Result<serde_json::Value, Error> {
-    let resp = auth_header(
-        ureq::get(url)
-            .timeout(std::time::Duration::from_secs(30))
-            .set("User-Agent", "anamn-update")
-            .set("Accept", "application/vnd.github+json"),
+    let mut resp = auth_header(
+        update_agent(std::time::Duration::from_secs(30))
+            .get(url)
+            .header("Accept", "application/vnd.github+json"),
         url,
     )
     .call()
     .map_err(|e| Error::Invalid(format!("update: GET {url}: {e}")))?;
-    resp.into_json()
+    resp.body_mut()
+        .read_json()
         .map_err(|e| Error::Invalid(format!("update: bad json from {url}: {e}")))
 }
 /// Hard cap on a single downloaded file: a hostile mirror must not
@@ -355,20 +372,25 @@ fn get_json(url: &str) -> Result<serde_json::Value, Error> {
 const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 fn download(url: &str) -> Result<Vec<u8>, Error> {
-    use std::io::Read as _;
-    let resp = auth_header(
-        ureq::get(url)
-            .timeout(std::time::Duration::from_secs(120))
-            .set("User-Agent", "anamn-update"),
+    let mut resp = auth_header(
+        update_agent(std::time::Duration::from_secs(120)).get(url),
         url,
     )
     .call()
     .map_err(|e| Error::Invalid(format!("update: download {url}: {e}")))?;
-    let mut bytes = Vec::new();
-    resp.into_reader()
-        .take(MAX_DOWNLOAD_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| Error::Invalid(format!("update: read {url}: {e}")))?;
+    let bytes = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_DOWNLOAD_BYTES + 1)
+        .read_to_vec()
+        .map_err(|e| match e {
+            // The limit itself raises; keep the message the pre-bump
+            // reader produced instead of ureq's internal text.
+            ureq::Error::BodyExceedsLimit(_) => {
+                Error::Invalid(format!("update: {url} exceeds {MAX_DOWNLOAD_BYTES} bytes"))
+            }
+            other => Error::Invalid(format!("update: read {url}: {other}")),
+        })?;
     if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
         return Err(Error::Invalid(format!(
             "update: {url} exceeds {MAX_DOWNLOAD_BYTES} bytes"
@@ -453,7 +475,11 @@ fn sums_lookup(sums: &[u8], asset: &str) -> Result<String, Error> {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
-    format!("{:x}", sha2::Sha256::digest(bytes))
+    // sha2 0.11's digest no longer implements LowerHex; render it here.
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn stage_dir() -> Result<PathBuf, Error> {
@@ -755,6 +781,20 @@ mod tests {
         );
     }
 
+    /// P-dep2c: the hand-rolled hex render must match install.sh's
+    /// `sha256sum` format exactly (64 lowercase, zero-padded chars).
+    #[test]
+    fn sha256_hex_matches_install_sh_format() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
     #[test]
     fn sums_lookup_matches_install_rule() {
         let sums = b"abc123  anamn-linux-aarch64.tar.gz\ndef456  other.txt\n";
@@ -781,6 +821,28 @@ mod tests {
         );
         assert!(asset_names("windows", "aarch64").is_err());
         assert!(asset_names("freebsd", "x86_64").is_err());
+    }
+
+    /// Compatibility (P-dep2c, #211): a detached release signature
+    /// produced by ed25519-dalek 2.x must still verify after the 3.x
+    /// bump. The bytes below were produced with ed25519-dalek 2.2.0 from
+    /// the fixed test key `[42u8; 32]`; only the verifier changed.
+    #[cfg(unix)]
+    #[test]
+    fn v2_signed_sums_still_verify_after_the_major_bump() {
+        use ed25519_dalek::SigningKey;
+        const SIG_HEX: &str = "004f961c008722a52bf462260cc7e4716f01cab4878ea70f3e416d564df476e2b2e61996b864286cdb628b3f6c24ccf6d9d56bedc7cd2d16c1d942144a2e7b0b";
+        let sums = b"deadbeef  anamn-linux-aarch64.tar.gz\n";
+        let sig: Vec<u8> = (0..64)
+            .map(|i| u8::from_str_radix(&SIG_HEX[i * 2..i * 2 + 2], 16).expect("hex"))
+            .collect();
+        let key = SigningKey::from_bytes(&[42u8; 32]);
+        let pem = test_pem(&key.verifying_key());
+        verify_sums(sums, &sig, &pem).expect("a pre-bump signature must still verify");
+        // The check is real, not vacuous: a flipped byte must fail.
+        let mut bad = sig.clone();
+        bad[0] ^= 0xff;
+        assert!(verify_sums(sums, &bad, &pem).is_err());
     }
 
     /// Test-only SPKI PEM builder (mirrors [`trust_root`] parsing).
