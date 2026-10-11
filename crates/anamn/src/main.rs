@@ -353,8 +353,10 @@ enum Cmd {
     /// `entity <name> <id>` adds an explicit alias (`--drop` removes it).
     Entity {
         /// Canonical entity name (omit `name` and `id` to list all).
+        #[arg(requires = "id")]
         name: Option<String>,
         /// Memory id to alias to `name`.
+        #[arg(requires = "name")]
         id: Option<String>,
         /// Remove the alias instead of adding it.
         #[arg(long)]
