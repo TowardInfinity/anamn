@@ -291,6 +291,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   If the key came from the OS keystore, the new key is written back there.
   A failed write-back is fatal with recovery (`anamn key set`); if env
   shadows an OS key, rekey warns that the OS copy is stale.
+- A store opened with the wrong key (SQLCipher reports this as `file is
+  not a database`) fails with `crypto-error` and an actionable message:
+  it names the file, whether the file looks like an SQLCipher store at
+  all, and the recovery path (`key status`, `ANAMN_TEST_KEY`, `key set`).
+  A plaintext SQLite file or a truncated file is reported distinctly, not
+  as a wrong key.
 - `key set` stores the database key in the OS keystore (Keychain / Secret
   Service / Credential Manager) via a TTY prompt with confirm; each
   keystroke echoes `*` (length leaks, content never does). When a store

@@ -7,7 +7,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::store::{Error, NewMemory, Store, WriteResult};
+use anamn_core::store::{error_code, Error, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -114,6 +114,60 @@ fn wrong_and_empty_keys_error() {
         empty.map(|_| ())
     );
     cleanup(&path);
+}
+
+/// P1f (#192): the wrong-key failure must name the recovery path and
+/// keep a stable, documented code.
+#[test]
+fn wrong_key_error_names_recovery() {
+    let path = tmp_path("wrongkey-msg");
+    {
+        let mut store = Store::open(&path, "wp1a-right-key").expect("open");
+        created(&mut store, PHRASE);
+    }
+    let err = match Store::open(&path, "wp1a-WRONG-key") {
+        Ok(_) => panic!("wrong key must fail"),
+        Err(e) => e,
+    };
+    let msg = err.to_string();
+    assert!(msg.contains("key status"), "names key status: {msg}");
+    assert!(msg.contains("ANAMN_TEST_KEY"), "names the env key: {msg}");
+    assert!(msg.contains("key set"), "names key set: {msg}");
+    assert_eq!(error_code(&err), "crypto-error");
+    cleanup(&path);
+}
+
+/// A file that is not an SQLCipher store at all must not be blamed on a
+/// wrong key (P1f #192).
+#[test]
+fn non_store_file_is_not_reported_as_a_wrong_key() {
+    let path = tmp_path("garbage");
+    std::fs::write(&path, b"this is not a database at all").expect("write");
+    let err = match Store::open(&path, "any-key") {
+        Ok(_) => panic!("garbage must fail"),
+        Err(e) => e,
+    };
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("wrong key for"),
+        "must not claim a wrong key: {msg}"
+    );
+    assert!(msg.contains("not a usable anamn store"), "{msg}");
+    assert_eq!(error_code(&err), "crypto-error");
+
+    // A plaintext SQLite file (the standard header) is called out as such.
+    let plain = tmp_path("plaintext");
+    std::fs::write(&plain, b"SQLite format 3\0rest-of-a-plain-sqlite-file").expect("write");
+    let err = match Store::open(&plain, "any-key") {
+        Ok(_) => panic!("plaintext sqlite must fail"),
+        Err(e) => e,
+    };
+    let msg = err.to_string();
+    assert!(msg.contains("plaintext SQLite database"), "{msg}");
+    assert_eq!(error_code(&err), "crypto-error");
+
+    cleanup(&path);
+    cleanup(&plain);
 }
 
 #[test]

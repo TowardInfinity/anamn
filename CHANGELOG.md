@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Opening a store with the wrong key now fails with `crypto-error` and a message that names the file and the recovery path (`key status`, `ANAMN_TEST_KEY`, `key set`) instead of SQLCipher's bare `file is not a database`. A plaintext SQLite file or a truncated file is reported distinctly rather than blamed on a wrong key (#192).
 - `search --limit`/`--offset` now paginate the ranked, tier-partitioned sequence (score → tier partition → harness prefer → window) instead of windowing the raw BM25 union and re-partitioning afterwards. A user-tier hit behind 50 foreign rows is no longer hidden on page 1, and the tier order is page-stable; `total`/`truncated` describe the same sequence (#185, #118).
 - The HTTP pull loop is bounded: one `sync now` pulls at most 5000 pages, and a full page that does not advance the watermark stops the pull with a reported reason and counts instead of re-requesting it forever — a hostile or broken mailbox can no longer hang the CLI or burn the free-tier quota with retries (#183).
 - `notes link` now applies the read path's fence to the one write path: `..` components, paths resolving outside `--vault`, and symlinked notes are refused with `invalid`, so a note write can no longer escape the vault (#189).

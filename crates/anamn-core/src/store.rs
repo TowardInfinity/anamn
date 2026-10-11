@@ -201,6 +201,57 @@ mod error_code_docs {
     }
 }
 
+/// True for the "the key did not open this file" class: SQLCipher
+/// reports a wrong key as `file is not a database` on the first read.
+fn is_not_a_database(e: &Error) -> bool {
+    matches!(e, Error::Sqlite(_)) && e.to_string().contains("not a database")
+}
+
+/// First `n` bytes of `path`, if readable.
+fn first_bytes(path: &Path, n: usize) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; n];
+    let read = file.read(&mut buf).ok()?;
+    buf.truncate(read);
+    Some(buf)
+}
+
+/// Translate a failed open into an actionable story, naming the recovery
+/// path. A wrong key and a file that is not an anamn store both surface
+/// as `file is not a database`; the file's shape tells them apart where
+/// it can (a plaintext SQLite header, or a file too small to be an
+/// SQLCipher store) and both branches name the same recovery commands.
+fn explain_open_failure(path: &Path, e: Error) -> Error {
+    if !is_not_a_database(&e) {
+        return e;
+    }
+    let hint = "run `anamn key status` to see which key source is in use, set ANAMN_TEST_KEY to that store's key, or re-store the recovery value with `anamn key set`";
+    let shown = path.display();
+    let header = first_bytes(path, 16);
+    if header.as_deref() == Some(&b"SQLite format 3\0"[..]) {
+        return Error::Crypto(format!(
+            "{shown} is a plaintext SQLite database, not an anamn store: {hint} will not help here, this file was never an SQLCipher store"
+        ));
+    }
+    // An SQLCipher database is at least a page (>= 512 B) with a random
+    // salt header; a tiny or zero-filled file is something else entirely.
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let plausible = size >= 512
+        && header
+            .as_ref()
+            .map(|h| h.iter().any(|b| *b != 0))
+            .unwrap_or(false);
+    if !plausible {
+        return Error::Crypto(format!(
+            "{shown} is not a usable anamn store (empty, truncated, or not an SQLCipher database): re-copy it from a device that opens it, or point ANAMN_DB at the right file ({hint})"
+        ));
+    }
+    Error::Crypto(format!(
+        "wrong key for {shown}, or the file is damaged: this SQLCipher store does not open with the key in use; {hint}"
+    ))
+}
+
 /// Trust tier for ranking: who vouches for a memory. Derived at read
 /// time from provenance + origin (never stored on the row), with an
 /// explicit local promotion overriding everything. Display only for
@@ -452,15 +503,24 @@ impl Store {
         let conn = Connection::open(path)?;
         // Key must be set before any other database use.
         conn.pragma_update(None, "key", key)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
-        migrate_spike_schema(&conn)?;
-        conn.execute_batch(SCHEMA)?;
-        ensure_memories_origin_column(&conn)?;
-        ensure_outbox_op_column(&conn)?;
-        ensure_outbox_edge_columns(&conn)?;
-        // Probe read: proves the key is correct (wrong key -> error here).
-        let _: i64 = conn.query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
+        // Every statement from here on can be the file's first real read
+        // (the journal-mode pragma is), so run the setup as one step and
+        // translate its failure once (P1f, #192).
+        let setup = || -> Result<(), Error> {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+            conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
+            migrate_spike_schema(&conn)?;
+            conn.execute_batch(SCHEMA)?;
+            ensure_memories_origin_column(&conn)?;
+            ensure_outbox_op_column(&conn)?;
+            ensure_outbox_edge_columns(&conn)?;
+            // Probe read: proves the key is correct (wrong key -> error here).
+            let _: i64 = conn.query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
+            Ok(())
+        };
+        if let Err(e) = setup() {
+            return Err(explain_open_failure(path, e));
+        }
         restrict_file_mode(path)?;
         Ok(Store { conn })
     }
