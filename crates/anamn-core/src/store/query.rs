@@ -1,0 +1,578 @@
+//! Read and search methods for [`Store`] (issue #149): the query side moved
+//! out of `store.rs` as a pure move.
+
+use super::*;
+
+impl Store {
+    /// Fetch the current version of a memory.
+    pub fn get(&self, id: &str) -> Result<Memory, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, body, facets, tags, provenance, version, tombstone,
+                    valid_from, valid_to, origin, created_at, updated_at
+             FROM memories WHERE id = ?1 ORDER BY version DESC LIMIT 1",
+        )?;
+        stmt.query_row([id], memory_from_row).map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Error::NotFound(id.to_string()),
+            other => Error::Sqlite(other),
+        })
+    }
+
+    /// All current, non-tombstoned memories ordered by id. This is the
+    /// export set: live data only, no replaced versions.
+    pub fn list_live(&self) -> Result<Vec<Memory>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at
+             FROM memories m
+             WHERE m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0
+             ORDER BY m.id ASC",
+        )?;
+        let rows = stmt.query_map([], memory_from_row)?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    }
+
+    /// Explicit entity aliases: `(entity, memory_id)` rows, sorted.
+    pub fn aliases(&self) -> Result<Vec<(String, String)>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT entity, memory_id FROM entity_aliases ORDER BY entity, memory_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    }
+
+    /// Memory ids explicitly aliased to `entity`.
+    pub fn alias_ids(&self, entity: &str) -> Result<Vec<String>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT memory_id FROM entity_aliases WHERE entity = ?1 ORDER BY memory_id",
+        )?;
+        let rows = stmt.query_map([entity], |r| r.get::<_, String>(0))?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    }
+
+    /// Live memory ids carrying `entity`, from an explicit alias or an
+    /// `entity:<name>` tag, ordered by id. The match happens in SQL and only
+    /// the matching ids cross into Rust, so an entity pack does not
+    /// materialize the whole bank (#101). `json_each` parses the tags array
+    /// and compares whole values, so `entity:alice` matches neither
+    /// `entity:alicia` nor a tag that merely contains the same text.
+    pub fn entity_memory_ids(&self, entity: &str) -> Result<Vec<String>, Error> {
+        let name = entity.trim();
+        let tag = format!("entity:{name}");
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id FROM memories m
+             WHERE m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0
+               AND (
+                 EXISTS (SELECT 1 FROM entity_aliases a
+                         WHERE a.memory_id = m.id AND a.entity = ?1)
+                 OR EXISTS (SELECT 1 FROM json_each(m.tags) t WHERE t.value = ?2)
+               )
+             ORDER BY m.id ASC",
+        )?;
+        let rows = stmt.query_map([name, tag.as_str()], |r| r.get::<_, String>(0))?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    }
+
+    /// The live memories for [`Store::entity_memory_ids`], id order. Only
+    /// matching rows are read (bodies included), never the whole live set.
+    pub fn memories_for_entity(&self, entity: &str) -> Result<Vec<Memory>, Error> {
+        let ids = self.entity_memory_ids(entity)?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at
+             FROM memories m
+             WHERE m.id = ?1
+               AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0",
+        )?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(stmt.query_row([id], memory_from_row).map_err(Error::from)?);
+        }
+        Ok(out)
+    }
+
+    /// Canonical entity names with counts, derived from `entity:<name>` tags
+    /// plus explicit aliases. Each live memory counts once per entity, so a
+    /// memory that is both tagged `entity:<name>` and explicitly aliased to
+    /// that name is one, not two. Names are sorted (BTreeMap).
+    pub fn entity_names(&self) -> Result<Vec<(String, usize)>, Error> {
+        let mut aliased: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for (entity, memory_id) in self.aliases()? {
+            aliased.entry(memory_id).or_default().push(entity);
+        }
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for m in self.list_live()? {
+            let mut names: std::collections::BTreeSet<String> = m
+                .tags
+                .iter()
+                .filter_map(|t| t.strip_prefix("entity:"))
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .collect();
+            if let Some(extra) = aliased.get(&m.id) {
+                names.extend(extra.iter().cloned());
+            }
+            for name in names {
+                *counts.entry(name).or_insert(0) += 1;
+            }
+        }
+        Ok(counts.into_iter().collect())
+    }
+
+    /// Full-text search over current, non-tombstoned memory bodies.
+    ///
+    /// The raw query goes to FTS5 `MATCH` first; if it is a syntax error,
+    /// the whole query is retried as a quoted phrase; if that fails too,
+    /// the result is empty (never a crash).
+    pub fn search(&self, query: &str) -> Result<Vec<Memory>, Error> {
+        Ok(self
+            .search_ranked(query)?
+            .into_iter()
+            .map(|(mem, _)| mem)
+            .collect())
+    }
+
+    /// Like [`Store::search`], but each hit carries its FTS5 `bm25` rank
+    /// (more negative = more relevant). Exactly one FTS query per attempt.
+    /// Hits return partitioned by effective trust tier (user, agent,
+    /// imported, foreign); BM25 order holds within each tier.
+    pub fn search_ranked(&self, query: &str) -> Result<Vec<(Memory, f64)>, Error> {
+        self.search_ranked_preferring(query, None)
+    }
+
+    /// Like [`Store::search_ranked`], but rows whose provenance names
+    /// `prefer_harness` sort first *within* their trust tier (stable:
+    /// BM25 order otherwise preserved). Tiers never mix: precedence
+    /// breaks same-scope agent ties without overriding trust.
+    pub fn search_ranked_preferring(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+    ) -> Result<Vec<(Memory, f64)>, Error> {
+        Ok(self
+            .search_ranked_preferring_page(query, prefer_harness, 50, 0)?
+            .hits)
+    }
+
+    /// Like [`Store::search_ranked_preferring`], but paginated and
+    /// returning the full match count. A `*`/empty query returns the
+    /// whole live set unchanged and reports `total == hits.len()`.
+    pub fn search_ranked_preferring_page(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<SearchPage, Error> {
+        self.search_ranked_preferring_page_with(
+            query,
+            prefer_harness,
+            limit,
+            offset,
+            RankingOptions::default(),
+        )
+    }
+
+    /// Like [`Store::search_ranked_preferring_page`], with explicit ranking
+    /// options (P3d, #178). Default options are byte-identical to the
+    /// plain call: the recency blend only runs when asked for.
+    pub fn search_ranked_preferring_page_with(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        opts: RankingOptions,
+    ) -> Result<SearchPage, Error> {
+        let trimmed = query.trim();
+        // An empty query is a typo or an unquoted variable, not "everything":
+        // dumping the bank is a surprise and an information-leak class (P4d,
+        // #127). `*` stays the explicit whole-set request.
+        if trimmed.is_empty() {
+            return Err(Error::Invalid(
+                "search: empty query; use \"*\" for the whole live set".to_string(),
+            ));
+        }
+        if trimmed == "*" {
+            let live: Vec<Memory> = self
+                .list_live()?
+                .into_iter()
+                .filter(|m| opts.admits(m))
+                .collect();
+            let total = live.len();
+            let hits: Vec<(Memory, f64)> = live.into_iter().map(|m| (m, 0.0)).collect();
+            let hits = self.partition_by_trust(hits)?;
+            let hits = self.apply_harness_prefer(hits, prefer_harness)?;
+            return Ok(SearchPage { hits, total });
+        }
+        const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
+                    bm25(memories_fts)
+             FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
+             WHERE memories_fts MATCH ?1
+               AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0
+             ORDER BY bm25(memories_fts)";
+        // Rank in SQL, then partition by tier and apply the harness
+        // preference, and only then take the window. Paging the raw BM25
+        // union in SQL dropped rows that belong on page 1 and made the
+        // tier order page-dependent (issue #185).
+        let run = |q: &str| -> Result<Vec<(Memory, f64)>, Error> {
+            let mut stmt = self.conn.prepare_cached(SQL)?;
+            let rows = stmt.query_map([q], |row| {
+                Ok((memory_from_row(row)?, row.get::<_, f64>(12)?))
+            })?;
+            Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
+        };
+        let all = match run(query) {
+            Ok(all) => all,
+            Err(Error::Sqlite(_)) => {
+                let quoted = format!("\"{}\"", query.replace('"', "\"\""));
+                run(&quoted).unwrap_or_default()
+            }
+            Err(e) => return Err(e),
+        };
+        // Facet/tag filters apply to the ranked set before paging, so
+        // `total` counts only rows that can actually be returned and a
+        // filtered page-2 is not empty (P6g, #205).
+        let all: Vec<(Memory, f64)> =
+            if opts.require_facets.is_empty() && opts.require_tags.is_empty() {
+                all
+            } else {
+                all.into_iter().filter(|(m, _)| opts.admits(m)).collect()
+            };
+        // Recency blend (P3d, #178), opt-in: reorders the BM25 list before
+        // the tier partition, so tiers still dominate and ties fall back
+        // to id order.
+        let all = match opts.recency_half_life_days.filter(|h| *h > 0.0) {
+            Some(half_life) => blend_recency(all, half_life),
+            None => all,
+        };
+        let total = all.len();
+        let hits = self.partition_by_trust(all)?;
+        let hits = self.apply_harness_prefer(hits, prefer_harness)?;
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+        Ok(SearchPage { hits, total })
+    }
+
+    /// Full-text search over the live set as of `as_of` (unix seconds).
+    pub fn search_as_of(&self, query: &str, as_of: i64) -> Result<Vec<Memory>, Error> {
+        Ok(self
+            .search_ranked_as_of(query, as_of, None)?
+            .into_iter()
+            .map(|(mem, _)| mem)
+            .collect())
+    }
+
+    /// Ranked as-of search, with the same trust partition and optional
+    /// same-harness within-tier prefer as live search. Ranking is
+    /// token-overlap (matched distinct query terms), not BM25: the FTS
+    /// index holds live rows only, so history search scans the
+    /// version-at-time rows instead.
+    pub fn search_ranked_as_of(
+        &self,
+        query: &str,
+        as_of: i64,
+        prefer_harness: Option<&str>,
+    ) -> Result<Vec<(Memory, f64)>, Error> {
+        Ok(self
+            .search_ranked_as_of_page(query, as_of, prefer_harness, 50, 0)?
+            .hits)
+    }
+
+    /// Like [`Store::search_ranked_as_of`], but paginated and returning
+    /// the full match count before `limit`/`offset` (issue #65).
+    pub fn search_ranked_as_of_page(
+        &self,
+        query: &str,
+        as_of: i64,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<SearchPage, Error> {
+        let terms: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .map(|t| t.to_lowercase())
+            .filter(|t| t.chars().count() >= 3)
+            .collect();
+        if terms.is_empty() {
+            return Ok(SearchPage {
+                hits: Vec::new(),
+                total: 0,
+            });
+        }
+        let live = self.list_live_as_of(as_of)?;
+        let mut hits: Vec<(Memory, f64)> = live
+            .into_iter()
+            .filter_map(|m| {
+                let body = m.body.to_lowercase();
+                let matched = terms.iter().filter(|t| body.contains(t.as_str())).count();
+                if matched == 0 {
+                    None
+                } else {
+                    // Negative rank like BM25: relevance = -rank.
+                    Some((m, -(matched as f64)))
+                }
+            })
+            .collect();
+        // Most overlap first; id order breaks ties deterministically.
+        hits.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.id.cmp(&b.0.id)));
+        let total = hits.len();
+        // Same order as the live path: score -> tier partition -> harness
+        // prefer -> window (issue #185).
+        let hits = self.partition_by_trust(hits)?;
+        let hits = self.apply_harness_prefer(hits, prefer_harness)?;
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+        Ok(SearchPage { hits, total })
+    }
+
+    /// Live set as of `as_of`: newest version per id whose row existed
+    /// then, ordered by id. Deterministic projection input. Tombstones
+    /// are in-place flags, so a superseded (non-max) version counts as
+    /// live-then even though it reads tombstoned now; only a tombstoned
+    /// current-max version stays excluded.
+    pub fn list_live_as_of(&self, as_of: i64) -> Result<Vec<Memory>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at
+             FROM memories m
+             WHERE m.created_at <= ?1
+               AND m.version = (SELECT MAX(version) FROM memories m2
+                                WHERE m2.id = m.id AND m2.created_at <= ?1)
+               AND (m.tombstone = 0
+                    OR m.version < (SELECT MAX(version) FROM memories m3 WHERE m3.id = m.id))
+             ORDER BY m.id ASC",
+        )?;
+        let rows = stmt.query_map([as_of], memory_from_row)?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    }
+
+    /// Stable within-tier same-harness prefer shared by live and as-of
+    /// search. Tiers never mix.
+    fn apply_harness_prefer(
+        &self,
+        mut hits: Vec<(Memory, f64)>,
+        prefer_harness: Option<&str>,
+    ) -> Result<Vec<(Memory, f64)>, Error> {
+        let Some(want) = prefer_harness.filter(|h| !h.trim().is_empty()) else {
+            return Ok(hits);
+        };
+        let own = self.device_id()?;
+        let mut promoted = std::collections::HashSet::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT id FROM trust_promotions")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for id in rows {
+                promoted.insert(id?);
+            }
+        }
+        let tier_of = |m: &Memory| {
+            if promoted.contains(&m.id) {
+                TrustTier::User
+            } else {
+                derive_trust(m.provenance.as_deref(), &m.origin, &own)
+            }
+        };
+        let mut out: Vec<(Memory, f64)> = Vec::with_capacity(hits.len());
+        let mut idx = 0;
+        while idx < hits.len() {
+            let tier = tier_of(&hits[idx].0);
+            let mut j = idx;
+            while j < hits.len() && tier_of(&hits[j].0) == tier {
+                j += 1;
+            }
+            let (matching, rest): (Vec<_>, Vec<_>) = hits[idx..j]
+                .iter()
+                .cloned()
+                .partition(|(m, _)| provenance_harness(m.provenance.as_deref()) == Some(want));
+            out.extend(matching);
+            out.extend(rest);
+            idx = j;
+        }
+        hits = out;
+        Ok(hits)
+    }
+
+    /// Stable partition of BM25-ordered hits by effective trust tier
+    /// (user, agent, imported, foreign). BM25 order is preserved within
+    /// each tier; lower tiers are never hidden, only ranked below.
+    fn partition_by_trust(&self, hits: Vec<(Memory, f64)>) -> Result<Vec<(Memory, f64)>, Error> {
+        if hits.is_empty() {
+            return Ok(hits);
+        }
+        let own = self.device_id()?;
+        let mut promoted = std::collections::HashSet::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT id FROM trust_promotions")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for id in rows {
+                promoted.insert(id?);
+            }
+        }
+        let mut ranked: Vec<(u8, usize)> = hits
+            .iter()
+            .enumerate()
+            .map(|(i, (m, _))| {
+                let tier = if promoted.contains(&m.id) {
+                    TrustTier::User
+                } else {
+                    derive_trust(m.provenance.as_deref(), &m.origin, &own)
+                };
+                (tier.rank(), i)
+            })
+            .collect();
+        ranked.sort();
+        // Move each row once instead of cloning the whole match set:
+        // this partition runs on every search/context call, and search
+        // now ranks the full match list before the window (P1e).
+        let mut slots: Vec<Option<(Memory, f64)>> = hits.into_iter().map(Some).collect();
+        Ok(ranked
+            .into_iter()
+            .map(|(_, i)| slots[i].take().expect("ranked holds each index once"))
+            .collect())
+    }
+
+    /// All versions of a memory, oldest first (tombstoned rows included).
+    pub fn history(&self, id: &str) -> Result<Vec<Memory>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, body, facets, tags, provenance, version, tombstone,
+                    valid_from, valid_to, origin, created_at, updated_at
+             FROM memories WHERE id = ?1 ORDER BY version ASC",
+        )?;
+        let rows = stmt.query_map([id], memory_from_row)?;
+        let out = rows.collect::<SqliteResult<Vec<_>>>()?;
+        if out.is_empty() {
+            return Err(Error::NotFound(id.to_string()));
+        }
+        Ok(out)
+    }
+
+    /// Row census for `doctor`: total versions, live rows, conflicts by
+    /// state, and applied sync events.
+    pub fn row_counts(&self) -> Result<RowCounts, Error> {
+        let one =
+            |sql: &str| -> Result<i64, Error> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
+        Ok(RowCounts {
+            versions: one("SELECT COUNT(*) FROM memories")?,
+            live: one("SELECT COUNT(*) FROM memories m
+                 WHERE m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+                   AND m.tombstone = 0")?,
+            conflicts_open: one("SELECT COUNT(*) FROM conflicts WHERE status = 'open'")?,
+            conflicts_resolved: one("SELECT COUNT(*) FROM conflicts WHERE status = 'resolved'")?,
+            sync_applied: one("SELECT COUNT(*) FROM sync_applied")?,
+            fts_rows: one("SELECT COUNT(*) FROM memories_fts")?,
+        })
+    }
+
+    /// Versions of a memory created at or before `as_of` (unix seconds),
+    /// oldest first (tombstoned rows included, like [`Store::history`]).
+    /// `NotFound` when nothing existed yet then.
+    pub fn history_as_of(&self, id: &str, as_of: i64) -> Result<Vec<Memory>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, body, facets, tags, provenance, version, tombstone,
+                    valid_from, valid_to, origin, created_at, updated_at
+             FROM memories WHERE id = ?1 AND created_at <= ?2 ORDER BY version ASC",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![id, as_of], memory_from_row)?;
+        let out = rows.collect::<SqliteResult<Vec<_>>>()?;
+        if out.is_empty() {
+            return Err(Error::NotFound(id.to_string()));
+        }
+        Ok(out)
+    }
+
+    /// Latest version of a memory as of `as_of` (unix seconds).
+    pub fn get_as_of(&self, id: &str, as_of: i64) -> Result<Memory, Error> {
+        let mut versions = self.history_as_of(id, as_of)?;
+        versions
+            .pop()
+            .ok_or_else(|| Error::NotFound(id.to_string()))
+    }
+
+    /// Open (unresolved) conflicts for a memory, oldest first.
+    pub fn open_conflicts(&self, memory_id: &str) -> Result<Vec<Conflict>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, memory_id, base_version, current_version, body, facets,
+                    tags, provenance, created_at, status, resolved_version
+             FROM conflicts WHERE memory_id = ?1 AND status = 'open'
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([memory_id], conflict_from_row)?;
+        Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
+    }
+
+    /// Fetch one conflict by id.
+    pub fn get_conflict(&self, id: &str) -> Result<Conflict, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, memory_id, base_version, current_version, body, facets,
+                    tags, provenance, created_at, status, resolved_version
+             FROM conflicts WHERE id = ?1",
+        )?;
+        stmt.query_row([id], conflict_from_row)
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Error::NotFound(id.to_string()),
+                other => Error::Sqlite(other),
+            })
+    }
+
+    /// Every open conflict in the store, oldest first (cross-memory, for
+    /// review and maintain; [`Store::open_conflicts`] scopes to one id).
+    pub fn all_open_conflicts(&self) -> Result<Vec<Conflict>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, memory_id, base_version, current_version, body,
+                    facets, tags, provenance, created_at, status, resolved_version
+             FROM conflicts WHERE status = 'open'
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], conflict_from_row)?;
+        Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
+    }
+
+    /// Current feedback for one memory (0 when none was recorded).
+    pub fn feedback_of(&self, id: &str) -> Result<i64, Error> {
+        let _ = self.get(id)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT score FROM feedback WHERE memory_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0))
+    }
+
+    /// Neighbors of one memory, both directions, ordered by creation.
+    /// Does not resolve the neighbor rows (callers `get` what they show,
+    /// so tombstoned neighbors stay visible as linked history).
+    pub fn neighbors(&self, id: &str) -> Result<Vec<Neighbor>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT CASE WHEN from_id = ?1 THEN to_id ELSE from_id END AS other,
+                    relation,
+                    CASE WHEN from_id = ?1 THEN 'out' ELSE 'in' END AS dir
+             FROM links WHERE from_id = ?1 OR to_id = ?1
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([id], |row| {
+            let relation: String = row.get(1)?;
+            let dir: String = row.get(2)?;
+            Ok(Neighbor {
+                id: row.get(0)?,
+                relation: LinkRelation::parse(&relation).unwrap_or(LinkRelation::Relates),
+                direction: if dir == "out" {
+                    LinkDirection::Out
+                } else {
+                    LinkDirection::In
+                },
+            })
+        })?;
+        Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
+    }
+}
