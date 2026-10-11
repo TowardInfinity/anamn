@@ -262,7 +262,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `opencode models` is TUI-config-only and Zen rejects it as unsupported.
   OpenRouter has no default: set `--model` to a pinned `:free` slug for
   latency, or `openrouter/free` for the pool. Flags > env > file.
-  Non-loopback `http://` is refused when a key is set. POST times out at 30s.
+  Non-loopback `http://` is refused with **or without** a key: the memory
+  text and the prompt must not travel in the clear (`extract-error` /
+  `reflect-error`, exit 1). POST times out at 30s.
 - `reflect [<question>...]` (or `--ids ID,...`) reads the current context pack
   (or the named memories) and, **only when a provider is explicitly configured**
   (flag / `ANAMN_EXTRACT_PROVIDER` / config; never a default cloud call), writes

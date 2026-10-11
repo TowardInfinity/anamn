@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `README.md`: `doctor` claim trimmed to the fields it actually reports (db path, journal mode, file mode, key source, install method; sync health is roadmap), first-run now names `anamn init` explicitly and states the recovery value is shown once and unrecoverable if lost, and a `--json` example block shows the envelope and exit codes (#95, #84, #102).
 - `docs/cli.md`: first-run note names `anamn init` (#84, #102).
 
+### Security
+
+- The LLM transport (`extract`, `reflect`, `maintain --with-llm`) now enforces the same TLS-or-loopback rule as the sync transport: a non-loopback `http://` base URL is refused **with or without** an API key, so memory text and prompts cannot travel in the clear (`extract-error` / `reflect-error`, exit 1) (#182).
+
 ### Added
 
 - Keyless retrieval eval harness: `crates/anamn-core/tests/eval_retrieval.rs` runs inside `make validate` (#196, #105, #120) — 155-memory committed fixture (151 live: 8 tagged entities, project facts, superseded/dropped/conflict rows that must not surface, link edges), 32 labeled recall queries + 10 zero-overlap abstain queries, baseline in `crates/anamn-core/tests/eval-baseline.txt` (fixture digest + metrics; `recall@5 >= baseline - 0.02`, abstention exactly 1.0). Baseline (anamn-core 0.6.0, keyless BM25 path, 2026-10-11): recall@1 1.0000, recall@5 1.0000, abstention 1.0000; eval runtime ~0.1 s (report-only, never gates). Re-record with `EVAL_RECORD=1 cargo test -p anamn-core --test eval_retrieval` (local only, refused under CI, reviewed diff). No network, no keys, no new CLI surface; `--semantic` out of scope.

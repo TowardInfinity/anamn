@@ -240,3 +240,77 @@ fn extract_note_file_against_stub_remembers() {
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_dir_all(&note_dir);
 }
+
+/// P1a (#182): an LLM call to a cleartext non-loopback base is refused
+/// before any request — with or without a key configured. The payload
+/// (memory text, user prompt) must not leave the machine in the clear.
+fn extract_to(db: &std::path::Path, base_url: &str, key: Option<&str>) -> std::process::Output {
+    let mut cmd = Command::new(bin());
+    cmd.args([
+        "extract",
+        "--json",
+        "--provider",
+        // `ollama` needs no key, so the keyless path reaches the transport
+        // guard instead of stopping at the credential check.
+        if key.is_some() {
+            "openai-compatible"
+        } else {
+            "ollama"
+        },
+        "--model",
+        "stub-fast",
+        "--base-url",
+        base_url,
+        "--text",
+        "we should use uv not pip",
+    ])
+    .env("ANAMN_DB", db)
+    .env("ANAMN_TEST_KEY", "wp-extract-key")
+    .env_remove("ANAMN_LLM_API_KEY");
+    if let Some(k) = key {
+        cmd.env("ANAMN_LLM_API_KEY", k);
+    }
+    cmd.output().expect("extract")
+}
+
+fn assert_refused_cleartext(base_url: &str, key: Option<&str>) {
+    let db = tmp_db();
+    let started = std::time::Instant::now();
+    let out = extract_to(&db, base_url, key);
+    let elapsed = started.elapsed();
+    assert!(
+        !out.status.success(),
+        "cleartext remote base must be refused: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    // `--json` puts the failure envelope on stdout (nothing on stderr).
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let env: serde_json::Value = serde_json::from_str(&stdout).expect("error envelope");
+    // The shared transport guard fires inside `complete`, so the caller's
+    // documented namespace code applies (`extract-error` here; reflect and
+    // maintain label their own calls the same way) with exit 1.
+    assert_eq!(env["error"]["code"], "extract-error");
+    let msg = env["error"]["message"].as_str().expect("message");
+    assert!(
+        msg.contains("non-loopback"),
+        "message names the rule: {msg}"
+    );
+    assert!(msg.contains("https://"), "message names the fix: {msg}");
+    // 198.51.100.7 is TEST-NET-2: a real attempt would sit on the 30s
+    // request timeout. The guard must fail fast instead.
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "guard must fail before any request, took {elapsed:?}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn refuses_non_loopback_http_keyless() {
+    assert_refused_cleartext("http://198.51.100.7", None);
+}
+
+#[test]
+fn refuses_non_loopback_http_with_key() {
+    assert_refused_cleartext("http://198.51.100.7", Some("stub-key"));
+}
