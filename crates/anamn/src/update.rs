@@ -466,7 +466,11 @@ fn sums_lookup(sums: &[u8], asset: &str) -> Result<String, Error> {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
-    format!("{:x}", sha2::Sha256::digest(bytes))
+    // sha2 0.11's digest no longer implements LowerHex; render it here.
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn stage_dir() -> Result<PathBuf, Error> {
@@ -768,6 +772,20 @@ mod tests {
         );
     }
 
+    /// P-dep2c: the hand-rolled hex render must match install.sh's
+    /// `sha256sum` format exactly (64 lowercase, zero-padded chars).
+    #[test]
+    fn sha256_hex_matches_install_sh_format() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
     #[test]
     fn sums_lookup_matches_install_rule() {
         let sums = b"abc123  anamn-linux-aarch64.tar.gz\ndef456  other.txt\n";
@@ -794,6 +812,28 @@ mod tests {
         );
         assert!(asset_names("windows", "aarch64").is_err());
         assert!(asset_names("freebsd", "x86_64").is_err());
+    }
+
+    /// Compatibility (P-dep2c, #211): a detached release signature
+    /// produced by ed25519-dalek 2.x must still verify after the 3.x
+    /// bump. The bytes below were produced with ed25519-dalek 2.2.0 from
+    /// the fixed test key `[42u8; 32]`; only the verifier changed.
+    #[cfg(unix)]
+    #[test]
+    fn v2_signed_sums_still_verify_after_the_major_bump() {
+        use ed25519_dalek::SigningKey;
+        const SIG_HEX: &str = "004f961c008722a52bf462260cc7e4716f01cab4878ea70f3e416d564df476e2b2e61996b864286cdb628b3f6c24ccf6d9d56bedc7cd2d16c1d942144a2e7b0b";
+        let sums = b"deadbeef  anamn-linux-aarch64.tar.gz\n";
+        let sig: Vec<u8> = (0..64)
+            .map(|i| u8::from_str_radix(&SIG_HEX[i * 2..i * 2 + 2], 16).expect("hex"))
+            .collect();
+        let key = SigningKey::from_bytes(&[42u8; 32]);
+        let pem = test_pem(&key.verifying_key());
+        verify_sums(sums, &sig, &pem).expect("a pre-bump signature must still verify");
+        // The check is real, not vacuous: a flipped byte must fail.
+        let mut bad = sig.clone();
+        bad[0] ^= 0xff;
+        assert!(verify_sums(sums, &bad, &pem).is_err());
     }
 
     /// Test-only SPKI PEM builder (mirrors [`trust_root`] parsing).

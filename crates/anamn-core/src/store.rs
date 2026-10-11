@@ -481,6 +481,16 @@ impl SearchPage {
     }
 }
 
+/// Fresh ULID. ulid 3 generates through `Generator` (the old
+/// `Ulid::new()` is gone); an overflow needs 2^80 ids in one
+/// millisecond, so the expectation is unreachable in practice.
+fn new_ulid() -> String {
+    ulid::Generator::default()
+        .generate()
+        .expect("ulid generator overflow")
+        .to_string()
+}
+
 impl Store {
     /// Open (creating if needed) the encrypted store at `path` with `key`.
     ///
@@ -594,7 +604,7 @@ impl Store {
         let origin = device_id_tx(&tx)?;
         let id = match m.id {
             Some(id) => id,
-            None => ulid::Ulid::new().to_string(),
+            None => new_ulid(),
         };
         let current = current_version(&tx, &id)?;
         match current {
@@ -1269,7 +1279,7 @@ impl Store {
         if let Some(id) = self.meta_get("device_id")? {
             return Ok(id);
         }
-        let id = ulid::Ulid::new().to_string();
+        let id = new_ulid();
         self.conn.execute(
             "INSERT INTO sync_meta(k, v) VALUES ('device_id', ?1)
              ON CONFLICT(k) DO NOTHING",
@@ -2089,7 +2099,7 @@ fn insert_outbox(
     link_to: Option<&str>,
     link_relation: Option<&str>,
 ) -> Result<(), Error> {
-    let event_id = ulid::Ulid::new().to_string();
+    let event_id = new_ulid();
     let facets_json = encode_json_col(facets, "facets")?;
     let tags_json = encode_json_col(tags, "tags")?;
     tx.execute(
@@ -2122,7 +2132,7 @@ fn device_id_tx(tx: &Transaction<'_>) -> Result<String, Error> {
     if let Some(id) = meta_get_tx(tx, "device_id")? {
         return Ok(id);
     }
-    let id = ulid::Ulid::new().to_string();
+    let id = new_ulid();
     tx.execute(
         "INSERT INTO sync_meta(k, v) VALUES ('device_id', ?1)
          ON CONFLICT(k) DO NOTHING",
@@ -2154,7 +2164,7 @@ fn insert_conflict(
     provenance: Option<&str>,
     now: i64,
 ) -> Result<Conflict, Error> {
-    let id = ulid::Ulid::new().to_string();
+    let id = new_ulid();
     let facets_json = encode_json_col(facets, "facets")?;
     let tags_json = encode_json_col(tags, "tags")?;
     tx.execute(
