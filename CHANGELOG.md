@@ -70,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The test suite runs in parallel: only the handful of tests that touch the process environment self-serialize behind a per-binary lock, and the CLI integration tests pass env to their child processes (dead save/restore of `ANAMN_DB`/`ANAMN_TEST_KEY` removed). Measured on the reference host: 1m23s serial to 45s parallel (#204).
 - `make validate` now gates `cargo deny check advisories` (accepted advisories go in `deny.toml`'s `ignore` list). A host that cannot reach the advisory database gets a reported skip rather than a failure, so the gate never depends on the network (#204).
 - The LLM wire protocol is explicit: `--protocol chat|responses` on `extract`, `reflect` and `maintain --with-llm` (also `ANAMN_EXTRACT_PROTOCOL` or `protocol` under `[extract]` in `config.toml`). The old inference — anything matching `muse-spark` went to `/responses` — is gone; the opencode-zen preset still declares `responses` for its own default model. A bad value is an error, checked before any environment error (#158).
 - `extract` and `reflect` take `--dry-run`: resolve the settings and print the endpoint, protocol and key presence without sending anything (#173).
