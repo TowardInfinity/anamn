@@ -1580,6 +1580,28 @@ fn sync_on_file_mailbox_stores_a_key_without_a_token() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[test]
+fn link_accepts_typed_temporal_relations() {
+    // #201 item 5: extends/derives parse and round-trip; a bogus value
+    // names the whole vocabulary.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "typed older cedar"]);
+    assert_eq!(code, 0, "{out}");
+    let a = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "typed newer cedar"]);
+    assert_eq!(code, 0, "{out}");
+    let b = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+
+    for rel in ["extends", "derives"] {
+        let (code, out, _) = run(&db, &["link", &b, &a, "--as", rel, "--json"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(envelope(&out)["data"]["relation"], rel, "{out}");
+    }
+    let (code, out, _) = run(&db, &["link", &b, &a, "--as", "bogus", "--json"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("extends") && out.contains("derives"), "{out}");
+    let _ = std::fs::remove_file(&db);
+}
+#[test]
 fn sync_status_reports_convergence_counts() {
     // #176: status must answer "is this device converged", not just
     // "is sync on". Every field is local, so it works offline.
