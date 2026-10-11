@@ -40,6 +40,7 @@ anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url 
 anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--evidence] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
+anamn completions <bash|zsh|fish>
 anamn doctor [--vault DIR] [--rebuild-fts] [--json]
 anamn notes init <DIR> [--project <NAME>] [--json]
 anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
@@ -360,6 +361,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   source, so a verdict can be audited against what produced it. Default
   off, so the default envelope is unchanged (#122).
 - `config-path` prints the resolved config.toml path (no secrets).
+- `completions <bash|zsh|fish>` prints a completion script for the whole
+  command tree to stdout (generated from the clap definition, so it never
+  drifts from the CLI). Needs neither the store nor the key (#89).
 - `dash` serves a read-only UI + `/api/*` on loopback only (default
   `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.
   **Without `--token` every local user can read the served store** (loopback

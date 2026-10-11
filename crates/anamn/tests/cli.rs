@@ -1174,3 +1174,53 @@ fn empty_search_query_is_rejected_but_star_is_not() {
 
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn search_star_ignores_paging_by_design() {
+    // #108: the whole-live-set dump deliberately ignores --limit/--offset
+    // (documented); this pins it as intentional rather than accidental.
+    let db = tmp_db();
+    for i in 0..3 {
+        let (code, out, _) = run(
+            &db,
+            &["remember", "--json", "--text", &format!("star probe {i}")],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+    let (code, out, _) = run(&db, &["search", "--json", "--limit", "1", "*"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["data"].as_array().unwrap().len(),
+        3,
+        "documented behavior: * ignores --limit: {out}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn completions_print_a_script_per_shell() {
+    // P4c (#89): a completion script for the whole command tree.
+    let db = tmp_db();
+    for (shell, marker) in [
+        ("bash", "complete"),
+        ("zsh", "#compdef"),
+        ("fish", "complete -c anamn"),
+    ] {
+        let (code, out, err) = run(&db, &["completions", shell]);
+        assert_eq!(code, 0, "{shell}: {err}");
+        assert!(out.contains(marker), "{shell} script: {out:.200}");
+        assert!(out.contains("anamn"), "{shell} names the binary");
+        assert!(out.contains("remember"), "{shell} covers subcommands");
+    }
+
+    let (code, out, _) = run(&db, &["completions", "--json", "powershell"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        envelope(&out)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("bash|zsh|fish"),
+        "{out}"
+    );
+    let _ = std::fs::remove_file(&db);
+}

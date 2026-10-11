@@ -460,6 +460,11 @@ enum Cmd {
         #[command(subcommand)]
         action: HookAction,
     },
+    /// Print a shell completion script for the whole command tree.
+    Completions {
+        /// bash | zsh | fish
+        shell: String,
+    },
     /// Self-update from signed release artifacts (or just check).
     Update {
         /// Only report current vs latest; download nothing.
@@ -869,6 +874,24 @@ fn run(cli: Cli) -> Result<(), Failure> {
         }
     }
 
+    // Completions need neither the store nor the key: print and exit.
+    if let Cmd::Completions { shell } = &cli.cmd {
+        use clap::CommandFactory as _;
+        let generator = match shell.as_str() {
+            "bash" => clap_complete::Shell::Bash,
+            "zsh" => clap_complete::Shell::Zsh,
+            "fish" => clap_complete::Shell::Fish,
+            other => {
+                return Err(Failure::new(Error::Invalid(format!(
+                    "completions: unknown shell `{other}` (want bash|zsh|fish)"
+                ))))
+            }
+        };
+        let mut cmd = Cli::command();
+        clap_complete::generate(generator, &mut cmd, "anamn", &mut std::io::stdout());
+        return Ok(());
+    }
+
     // `notes` operations (init, new) operate purely on the Obsidian vault
     // filesystem and do not require the encrypted database or key.
     if let Cmd::Notes { action } = &cli.cmd {
@@ -1252,8 +1275,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
         }
-        // Handled before the store opens (silent-no-op contract).
+        // Handled before the store opens (silent-no-op contract), and
+        // completions likewise never touch the store.
         Cmd::Hook { .. } => return Ok(()),
+        Cmd::Completions { .. } => return Ok(()),
         Cmd::Feedback { id, action } => {
             let score = match action.as_str() {
                 "up" => store
