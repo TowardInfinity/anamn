@@ -9,6 +9,27 @@ Binaries: [mirror `anamn-v0.6.0-1`](https://github.com/TowardInfinity/dots-relea
 (linux-aarch64, darwin-aarch64, windows-x86_64), signed + checksummed.
 Windows `sync on` is refused.
 
+## Where this fits
+
+For a developer who wants an agent's memory to live on their own disk:
+no account, no server in the loop, and useful with no keys at all. It suits
+a laptop, a shared dev box, or a team that wants one encrypted store per
+person (or per repo) instead of a hosted tenant.
+
+| | anamn | hosted memory services | local embedding/graph stacks |
+| --- | --- | --- | --- |
+| Where memories live | one SQLCipher file you own | their cloud tenant | your infra, usually a vector DB |
+| Retrieval | BM25 + recency, entity, feedback and validity signals; no model needed | embeddings + rerank | embeddings and/or a graph |
+| Works offline | yes, by design | no | depends on the components |
+| Accounts and keys | none required; optional LLM arm is opt-in per call | account-bound | your own keys |
+| Network surface | loopback only; optional sync to a Worker you self-host | always on | varies |
+| Dependencies | no provider client crates (`deny.toml` bans them) | n/a | often a provider SDK |
+
+What it deliberately is not: a hosted service, a vector database, an MCP
+server (see [SECURITY.md](SECURITY.md)), or a cloud that reads your
+memories. Sync exists, is optional, and moves ciphertext plus metadata
+only.
+
 ## Install
 
 Three methods; each owns its files and its updater. They install to
@@ -122,12 +143,24 @@ changes):
 ```sh
 anamn key status                   # sources only, never values
 anamn key set                      # TTY prompt, `*` per keystroke; verifies when a store exists
+anamn key export-recovery          # prints the key to stderr, after a typed yes; refuses without a TTY
 anamn init                         # same join prompt when its DB exists but the key is missing
 ANAMN_REKEY="new-key" anamn key rekey   # re-encrypts; old key then fails
 ```
 
 Staying current. Each install method owns its updater:
 `brew upgrade anamn`, `cargo install anamn`, or `anamn update --yes`
+for the standalone binary. Exit codes for `anamn update`:
+
+- `0` — nothing newer, `--check` (report only), or `--dir` (stage a copy
+  elsewhere) when the command succeeded.
+- `1` with code `invalid` — a newer release exists but `--yes` was not
+  given (the refusal names the flag), a pinned `--version` is not newer, or
+  an externally managed install (brew, cargo) was asked to replace itself.
+- `2` — usage error from the argument parser.
+
+A report is not a failure: `anamn update --check` always exits `0` when it
+could reach the release index
 (script installs; `--check` only reports). `anamn doctor` shows the db
 path, journal mode, file mode, which key source is in use, and which
 install method actually runs (sync health is on the roadmap).

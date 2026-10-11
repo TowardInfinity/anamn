@@ -1378,3 +1378,74 @@ fn extract_dry_run_previews_without_sending() {
 
     let _ = std::fs::remove_file(&db);
 }
+#[test]
+fn search_facet_and_tag_filters_are_wired() {
+    // P6g (#205): --facet/--tag narrow the page, the total, and the human
+    // line that now names them.
+    let db = tmp_db();
+    for (text, facet, tag) in [
+        ("filter cli alpha", "project", "todo"),
+        ("filter cli beta", "project", "done"),
+    ] {
+        let (code, out, _) = run(
+            &db,
+            &[
+                "remember", "--json", "--text", text, "--facet", facet, "--tag", tag,
+            ],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+
+    let (code, out, _) = run(&db, &["search", "--json", "filter cli"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["total"], 2, "{out}");
+
+    let (code, out, _) = run(
+        &db,
+        &["search", "--json", "--facet", "project", "filter cli"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["total"], 2, "{out}");
+
+    let (code, out, _) = run(&db, &["search", "--json", "--tag", "todo", "filter cli"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["total"], 1, "{out}");
+
+    let (code, out, _) = run(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--facet",
+            "project",
+            "--tag",
+            "done",
+            "filter cli",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["total"], 1, "{out}");
+
+    // --as-of uses a different scan that does not carry the filter, so the
+    // combination is refused rather than silently ignored (W6 review).
+    let (code, _, err) = run(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--as-of",
+            "1000",
+            "--facet",
+            "project",
+            "filter cli",
+        ],
+    );
+    assert_eq!(code, 2, "clap must refuse --as-of with --facet: {err}");
+
+    let (code, out, _) = run(&db, &["search", "filter cli"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("facets: project"), "{out}");
+    assert!(out.contains("tags: todo"), "{out}");
+
+    let _ = std::fs::remove_file(&db);
+}

@@ -54,6 +54,44 @@ encryption fails the gate loudly instead of shipping silently.
   `ANAMN_TEST_KEY`: anything exported under a value like that is readable by
   anyone with the repository, so never make a real backup with a test key.
 
+## Release integrity (and its limits)
+
+The mirror is `TowardInfinity/dots-releases`, tagged `anamn-vX.Y.Z-N`.
+A release carries three archives (linux-aarch64, darwin-aarch64,
+windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and `install.sh`.
+
+- **Trust root.** An Ed25519 release key. The private half lives only on the
+  key machine (`~/.config/anamn/release-key.pem`, never printed, never in the
+  repo); the public half is `keys/release.pub`. `scripts/sign-release.sh`
+  signs the sums file and **fails closed** unless the signature verifies.
+- **What the installer actually checks.** `install.sh` downloads the sums
+  file and its `.sig`, then verifies the **Ed25519 signature** over the sums
+  with the public key embedded in the script — refusing to proceed if
+  `openssl` is missing or the signature does not verify — and only then
+  checks the archive's SHA-256 against that sums file. So the chain *is*
+  verified end to end; the residual trust is the embedded key itself (and
+  TLS when fetching). `anamn update` verifies against the copy compiled into
+  the binary (`crates/anamn/keys/release.pub`).
+- **Out-of-band publishing.** The release runbook requires the sums file's
+  SHA-256 to be published somewhere other than the release page. That is the
+  value to compare if you want to check that the embedded key has not been
+  swapped by a repository compromise; the key itself is public and lives in
+  `keys/release.pub`. Treat any release whose hash you cannot confirm out of
+  band as unverified.
+- **Rotating the trust root.** The public key exists in **three** places and
+  a rotation must update all of them in one reviewed change:
+  `keys/release.pub` (the repo's copy), `crates/anamn/keys/release.pub`
+  (compiled into the binary, used by `anamn update`), and the PEM block
+  embedded in `install.sh`. Then re-sign the current
+  `anamn-sha256sums.txt`, announce the rotation with the new key's hash out
+  of band, and keep the old public key available until no supported release
+  depends on it — old signatures stay verifiable with it.
+- **What the release scripts do not do.** `scripts/release.sh` refuses to
+  publish until the full asset set is attached (archives + sums + sig +
+  installer), and `smoke` exercises a built archive (binary `--version`, then
+  an offline-tolerant `update --check`). Neither signs for you: signing is a
+  separate, key-machine-only step on purpose.
+
 ## Platform notes
 
 - **Windows (x86_64):** installs and runs from Git Bash (the installer needs

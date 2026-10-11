@@ -75,6 +75,8 @@ pub struct SearchOptions {
     pub limit: usize,
     pub offset: usize,
     pub recency_half_life: f64,
+    pub facet: Vec<String>,
+    pub tag: Vec<String>,
 }
 
 /// `anamn search`: BM25 (optionally recency-blended), trust-partitioned,
@@ -87,6 +89,8 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
         limit,
         offset,
         recency_half_life,
+        facet,
+        tag,
     } = opts;
 
     let prefer = caller_harness(prefer_harness);
@@ -99,6 +103,8 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
             offset,
             anamn_core::store::RankingOptions {
                 recency_half_life_days: (recency_half_life > 0.0).then_some(recency_half_life),
+                require_facets: facet,
+                require_tags: tag,
             },
         ),
     }
@@ -118,7 +124,16 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
         }
     } else {
         for m in &hits {
-            println!("{} (v{}): {}", m.id, m.version, m.body);
+            // Facets and tags are part of what a row is: `get` shows them,
+            // so search does too (P6g, #205).
+            print!("{} (v{}", m.id, m.version);
+            if !m.facets.is_empty() {
+                print!(", facets: {}", m.facets.join(", "));
+            }
+            if !m.tags.is_empty() {
+                print!(", tags: {}", m.tags.join(", "));
+            }
+            println!("): {}", m.body);
         }
         if truncated {
             println!(

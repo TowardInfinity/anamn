@@ -59,6 +59,7 @@ fn ranked(store: &Store, half_life: Option<f64>) -> Vec<String> {
             0,
             RankingOptions {
                 recency_half_life_days: half_life,
+                ..Default::default()
             },
         )
         .expect("page"))

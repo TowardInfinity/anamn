@@ -174,6 +174,15 @@ enum Cmd {
         /// pure-BM25 order byte-identical.
         #[arg(long, default_value_t = 0.0)]
         recency_half_life: f64,
+        /// Only rows carrying every one of these facets (repeatable or
+        /// comma-separated). Refused with `--as-of`, whose scan does not
+        /// carry the filter (P6g, #205).
+        #[arg(long = "facet", value_delimiter = ',', conflicts_with = "as_of")]
+        facet: Vec<String>,
+        /// Only rows carrying every one of these tags (repeatable or
+        /// comma-separated). Refused with `--as-of`.
+        #[arg(long = "tag", value_delimiter = ',', conflicts_with = "as_of")]
+        tag: Vec<String>,
     },
     /// All versions of a memory, oldest first, plus open conflicts.
     History {
@@ -449,7 +458,8 @@ enum Cmd {
         #[arg(long)]
         rebuild_fts: bool,
     },
-    /// Rewrite SQLCipher key material (`anamn key rekey`).
+    /// Manage the database key: set it in the OS keystore, report where it
+    /// comes from, rekey the database, or print it for safekeeping.
     Key {
         #[command(subcommand)]
         action: KeyAction,
@@ -964,6 +974,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             limit,
             offset,
             recency_half_life,
+            facet,
+            tag,
         } => {
             commands::query::search(
                 &mut store,
@@ -974,6 +986,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     limit,
                     offset,
                     recency_half_life,
+                    facet,
+                    tag,
                 },
                 json,
             )?;

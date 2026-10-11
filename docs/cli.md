@@ -25,7 +25,7 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
@@ -191,6 +191,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   Idempotent. `unlink` removes one relation (`--as`) or all; removing
   nothing still exits 0 with `removed: 0`. Both queue sync events, so
   edges converge across devices (see `docs/sync-selfhost.md`).
+- `search` human output shows each hit's facets and tags beside its id and
+  version (the same labels `get` shows), so a row can be identified without a
+  second call (P6g, #205).
 - `search` returns live versions partitioned by trust tier (user, agent,
   imported, foreign); BM25 order holds within each tier. The index covers
   the body **plus** the stored tags and facets, so a tag or facet
@@ -200,6 +203,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--as-of TS` searches the live set as of then (token-overlap ranking,
   not BM25 — FTS indexes live rows only). `--prefer-harness H` (else
   `ANAMN_HARNESS`) sorts the caller's agent rows first within each tier.
+  `--facet F` / `--tag T` (repeatable or comma-separated) keep only rows
+  carrying **every** listed facet and tag (case-insensitive). The filter is
+  applied to the ranked set before paging, so `total` counts only rows that
+  can be returned and a filtered page is never spuriously empty (P6g, #205).
   `--recency-half-life DAYS` blends a decay into the ranking: rows are
   ordered by BM25 normalized to the best match minus
   `0.25 * 0.5^(age_days / half_life)`, ties by id. Off by default (0), so
@@ -428,6 +435,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   untouched.
   Refuses piped stdin and refuses while `ANAMN_TEST_KEY` is set (env would
   shadow it). Resolution order everywhere: env, then OS keystore.
+- `key status` says where the key came from, and when there is none it
+  names the next step (`anamn init`).
 - `key status` reports key sources only (`env_present`, `os_present`,
   `os_error`, `source` — `env`, `os-keystore`, `os-error`, or `missing`);
 - `doctor` reports the resolved key source (`env` or `os-keystore`).
