@@ -337,6 +337,26 @@ pub fn http_sync_now(
     Ok((total_pushed, pulled, applied, skipped))
 }
 
+/// Hard cap on pull pages in one `sync now`. The server GC ceiling is
+/// 50 000 rows at 20 events/page (`docs/sync-selfhost.md`), i.e. ~2 500
+/// pages, so this is well above any legitimate tail while still finite:
+/// a hostile or broken mailbox cannot spin the client forever (#183).
+pub const MAX_PULL_PAGES: usize = 5000;
+
+/// Effective page cap. `ANAMN_TEST_PULL_PAGE_CAP` may *lower* it in debug
+/// builds so the bound is testable without 5 000 round trips; a release
+/// binary always uses the constant (a stray env var cannot bound sync).
+fn pull_page_cap() -> usize {
+    if !cfg!(debug_assertions) {
+        return MAX_PULL_PAGES;
+    }
+    std::env::var("ANAMN_TEST_PULL_PAGE_CAP")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(MAX_PULL_PAGES)
+}
+
 /// Pull and apply the HTTP mailbox tail since the stored watermark.
 /// Returns `(pulled, applied, skipped)`. Undecryptable rows skip and
 /// count, never fatal; the watermark still advances past them.
@@ -356,8 +376,14 @@ pub fn http_pull_apply(
     let mut total_skipped = 0usize;
     let device_id = store.device_id()?;
 
+    let cap = pull_page_cap();
     let mut page = 1;
     loop {
+        if page > cap {
+            return Err(Error::SyncFailed(format!(
+                "sync: stopped after {cap} pull pages without reaching the tail (pulled {total_pulled}, applied {total_applied}, skipped {total_skipped}); re-run `anamn sync now` to resume"
+            )));
+        }
         let since = store.pull_seq()?;
         // NB: ureq errors on any non-2xx status (the `resp` below is 2xx).
         let resp = sync_agent()
@@ -430,6 +456,15 @@ pub fn http_pull_apply(
             store.set_pull_seq(max_seq)?;
         }
         if remote.len() >= 20 {
+            // A full page that did not advance the watermark would be
+            // re-requested forever (a server ignoring `since`, or rows
+            // with no usable seq): stop and report instead of spinning.
+            if max_seq <= since {
+                return Err(Error::SyncFailed(format!(
+                    "sync: page {page} returned {} events but advanced no watermark (no usable seq); stopping after {total_pulled} pulled, {total_applied} applied, {total_skipped} skipped",
+                    remote.len()
+                )));
+            }
             page += 1;
             eprintln!("anamn: pulling page {}...", page);
         } else {

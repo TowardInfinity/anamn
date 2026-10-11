@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The HTTP pull loop is bounded: one `sync now` pulls at most 5000 pages, and a full page that does not advance the watermark stops the pull with a reported reason and counts instead of re-requesting it forever — a hostile or broken mailbox can no longer hang the CLI or burn the free-tier quota with retries (#183).
 - `notes link` now applies the read path's fence to the one write path: `..` components, paths resolving outside `--vault`, and symlinked notes are refused with `invalid`, so a note write can no longer escape the vault (#189).
 - `ANAMN_RELEASE_BASE` is now validated like a mailbox URL — `https://` or an exact-loopback `http://` — and the `GH_TOKEN`/`GITHUB_TOKEN` bearer is attached only to canonical GitHub hosts. A cleartext remote base previously got the token and served bytes the Ed25519 check then vouched for (#191).
 - The LLM transport (`extract`, `reflect`, `maintain --with-llm`) now enforces the same TLS-or-loopback rule as the sync transport: a non-loopback `http://` base URL is refused **with or without** an API key, so memory text and prompts cannot travel in the clear (`extract-error` / `reflect-error`, exit 1) (#182).

@@ -335,3 +335,135 @@ fn device_registry_membership_enroll_revoke_and_403() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+/// Stub pull server that ignores `since` and answers every GET with the
+/// same 20-row page (the "server never advances the client" case).
+/// Returns `(url, get_hits)`.
+fn serve_fixed_full_page() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let rows: Vec<serde_json::Value> = (1..=20)
+        .map(|i| {
+            serde_json::json!({
+                "seq": i,
+                "event_id": format!("evt-fixed-{i}"),
+                "device_id": "device-remote",
+                "payload": "AAAA",
+            })
+        })
+        .collect();
+    let body = serde_json::json!({"events": rows}).to_string();
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(32) {
+            let Ok(mut s) = incoming else { continue };
+            let req = read_request(&mut s);
+            let (status, body) = if req.starts_with("POST") {
+                (200, r#"{"ok":true}"#.to_string())
+            } else {
+                counter.fetch_add(1, Ordering::SeqCst);
+                (200, body.clone())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    (format!("http://{addr}"), hits)
+}
+
+/// Stub pull server that ignores `since` and always returns a *full* page
+/// with fresh, ever-increasing seq numbers — an endless legitimate-looking
+/// tail. Returns `(url, get_hits)`.
+fn serve_endless_full_pages() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(64) {
+            let Ok(mut s) = incoming else { continue };
+            let req = read_request(&mut s);
+            let (status, body) = if req.starts_with("POST") {
+                (200, r#"{"ok":true}"#.to_string())
+            } else {
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let base = (n as i64) * 20;
+                let rows: Vec<serde_json::Value> = (1..=20)
+                    .map(|i| {
+                        serde_json::json!({
+                            "seq": base + i,
+                            "event_id": format!("evt-endless-{}", base + i),
+                            "device_id": "device-remote",
+                            "payload": "AAAA",
+                        })
+                    })
+                    .collect();
+                (200, serde_json::json!({"events": rows}).to_string())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    (format!("http://{addr}"), hits)
+}
+
+/// P1d (#183): a full page that does not advance the watermark must stop
+/// the loop instead of re-requesting the same page forever.
+#[test]
+fn pull_stops_when_a_full_page_advances_nothing() {
+    let path = tmp_db("no-progress");
+    let mut store = Store::open(&path, "wp22-key").expect("open");
+    remember(&mut store, "no progress kelp");
+    // Pretend we already applied this page: the stub still returns it.
+    store.set_pull_seq(20).expect("seq");
+    let (url, hits) = serve_fixed_full_page();
+    let err = anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
+        .expect_err("a non-advancing full page must stop the pull");
+    let msg = err.to_string();
+    assert!(msg.contains("watermark"), "reason is reported: {msg}");
+    assert!(
+        hits.load(Ordering::SeqCst) <= 3,
+        "must stop immediately, made {} pulls",
+        hits.load(Ordering::SeqCst)
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// P1d (#183): an endless tail is bounded by the page cap (lowered for
+/// the test through the debug-only env knob) and reported, not hung.
+#[test]
+fn pull_stops_after_page_cap() {
+    let path = tmp_db("cap");
+    let mut store = Store::open(&path, "wp22-key").expect("open");
+    remember(&mut store, "page cap kelp");
+    let (url, hits) = serve_endless_full_pages();
+    let saved = std::env::var("ANAMN_TEST_PULL_PAGE_CAP").ok();
+    unsafe { std::env::set_var("ANAMN_TEST_PULL_PAGE_CAP", "3") };
+    let err = anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
+        .expect_err("the cap must stop an endless tail");
+    match saved {
+        Some(v) => unsafe { std::env::set_var("ANAMN_TEST_PULL_PAGE_CAP", v) },
+        None => unsafe { std::env::remove_var("ANAMN_TEST_PULL_PAGE_CAP") },
+    }
+    let msg = err.to_string();
+    assert!(msg.contains("pull pages"), "reason is reported: {msg}");
+    assert!(
+        hits.load(Ordering::SeqCst) <= 6,
+        "cap of 3 must stop within a few requests, made {}",
+        hits.load(Ordering::SeqCst)
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
