@@ -3,6 +3,9 @@
 
 pub mod capture;
 pub mod completions;
+pub mod context;
+pub mod doctor;
+pub mod entity;
 pub mod export;
 pub mod extract;
 pub mod hook;
@@ -12,6 +15,7 @@ pub mod links;
 pub mod maintain;
 pub mod notes;
 pub mod query;
+pub mod reflect;
 pub mod remember;
 pub mod review;
 pub mod sync;

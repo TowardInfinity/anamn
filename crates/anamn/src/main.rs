@@ -8,8 +8,8 @@
 //! (`context` weak signal: no matches, not a failure).
 
 use anamn_core::keystore::SecretStore;
-use anamn_core::recommend::{self, CtxError};
-use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
+use anamn_core::recommend;
+use anamn_core::store::{self, Error, Store};
 use clap::{Parser, Subcommand};
 
 mod commands;
@@ -1184,39 +1184,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             })
         }
         Cmd::Doctor { vault, rebuild_fts } => {
-            let report = doctor_report(&path, &store, key_source.name(), vault, rebuild_fts)
-                .map_err(Failure::new)?;
-            emit(json, &report, |r| {
-                let mut out = format!(
-                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}\ndb_bytes: {}\nversions: {} conflicts_open: {} sync_applied: {} fts_rows: {}",
-                    r.db_path,
-                    r.journal_mode,
-                    r.file_mode,
-                    r.key_source,
-                    r.install_method,
-                    r.memories_live,
-                    r.db_bytes,
-                    r.rows.versions,
-                    r.rows.conflicts_open,
-                    r.rows.sync_applied,
-                    r.rows.fts_rows
-                );
-                if let Some(v) = r.vault.as_ref() {
-                    out.push_str(&format!(
-                        "\nvault: {} files, {} dangling, {} missing-ids, {} drift, {} oversize, {} crlf, {} case-collisions, {} backslash-links, {} unreadable",
-                        v.files_scanned,
-                        v.dangling_pointers.len(),
-                        v.missing_anamn_ids.len(),
-                        v.pointer_drift.len(),
-                        v.oversize_notes.len(),
-                        v.crlf_notes.len(),
-                        v.case_collisions.len(),
-                        v.backslash_links.len(),
-                        v.unreadable.len()
-                    ));
-                }
-                out
-            });
+            commands::doctor::run(&store, &path, key_source, vault, rebuild_fts, json)?;
         }
         Cmd::Key {
             action: KeyAction::Rekey,
@@ -1265,138 +1233,26 @@ fn run(cli: Cli) -> Result<(), Failure> {
             facet,
             tag,
         } => {
-            if budget == 0 {
-                return Err(Failure {
-                    code: "invalid".to_string(),
-                    message: "invalid: budget must be > 0".to_string(),
-                });
-            }
-            // `--entity` packs a curated, deterministic set; the ranking
-            // flags cannot apply to it. Refusing beats accepting them and
-            // quietly ignoring them (P4d, #160). Checked before the harness
-            // fallback consumes the flag.
-            if entity.is_some() {
-                let mut unsupported: Vec<&str> = Vec::new();
-                if as_of.is_some() {
-                    unsupported.push("--as-of");
-                }
-                if prefer_harness.is_some() {
-                    unsupported.push("--prefer-harness");
-                }
-                if semantic.is_some() {
-                    unsupported.push("--semantic");
-                }
-                if !unsupported.is_empty() {
-                    return Err(Failure::new(Error::Invalid(format!(
-                        "context --entity packs a curated set: {} cannot be combined with it",
-                        unsupported.join(", ")
-                    ))));
-                }
-            }
-            let prefer = caller_harness(prefer_harness);
-            let packed = if let Some(name) = entity.as_deref() {
-                recommend::context_entity(&store, name, budget)
-            } else if let Some(url) = semantic.as_deref() {
-                // Opt-in HTTP embeddings arm; core stays network-free.
-                let embedder = semantic::HttpEmbedder {
-                    url: url.to_string(),
-                    model: semantic_model.clone(),
-                    api_key: std::env::var("ANAMN_SEMANTIC_API_KEY")
-                        .ok()
-                        .filter(|k| !k.is_empty()),
-                };
-                recommend::context_with_semantic(
-                    &store,
-                    &question.join(" "),
+            commands::context::run(
+                &store,
+                commands::context::ContextOptions {
                     budget,
+                    question,
                     as_of,
-                    prefer.as_deref(),
+                    prefer_harness,
+                    entity,
+                    semantic,
+                    semantic_model,
                     semantic_candidates,
-                    &embedder,
-                )
-            } else {
-                // Facet/tag filters narrow the eligible rows; with none
-                // set this is exactly `context_with` (P6g, #205).
-                recommend::context_with_filter(
-                    &store,
-                    &question.join(" "),
-                    budget,
-                    as_of,
-                    prefer.as_deref(),
-                    &facet,
-                    &tag,
-                )
-            };
-            match packed {
-                Ok(pack) => emit(json, &pack, |p| {
-                    if p.items.is_empty() {
-                        return format!("no memories fit within {budget} chars");
-                    }
-                    let mut out: Vec<String> =
-                        p.items.iter().map(|i| i.memory.body.clone()).collect();
-                    let note = match p.semantic {
-                        Some(s) => format!(" ({s})"),
-                        None => String::new(),
-                    };
-                    out.push(format!("---\n{}/{} chars{note}", p.used_chars, p.budget));
-                    out.join("\n")
-                }),
-                Err(CtxError::Abstain(reason)) => {
-                    // Bare reason: the human line already prints
-                    // `anamn: error [abstained]: ...`, so prefixing the
-                    // message again would double it (issue #83).
-                    return Err(Failure {
-                        code: ABSTAIN_CODE.to_string(),
-                        message: reason,
-                    });
-                }
-                Err(CtxError::Store(e)) => return Err(Failure::new(e)),
-            }
+                    facet,
+                    tag,
+                },
+                json,
+            )?;
         }
-        Cmd::Entity { name, id, drop } => match (name, id) {
-            (None, None) => {
-                let names = store.entity_names().map_err(Failure::new)?;
-                let report = serde_json::json!({
-                    "entities": names
-                        .iter()
-                        .map(|(n, c)| serde_json::json!({"name": n, "count": c}))
-                        .collect::<Vec<_>>(),
-                });
-                emit(json, &report, |r| {
-                    let list = r["entities"].as_array().cloned().unwrap_or_default();
-                    if list.is_empty() {
-                        return "no entities".to_string();
-                    }
-                    list.iter()
-                        .map(|e| format!("{} ({})", e["name"].as_str().unwrap_or("?"), e["count"]))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-            }
-            (Some(n), Some(i)) => {
-                if drop {
-                    let removed = store.alias_remove(&n, &i).map_err(Failure::new)?;
-                    let report = serde_json::json!({"entity": n, "id": i, "removed": removed});
-                    emit(json, &report, |r| {
-                        format!(
-                            "removed alias {} <-> {} ({})",
-                            r["entity"].as_str().unwrap_or("?"),
-                            r["id"].as_str().unwrap_or("?"),
-                            r["removed"]
-                        )
-                    });
-                } else {
-                    store.alias_add(&n, &i).map_err(Failure::new)?;
-                    let report = serde_json::json!({"entity": n, "id": i, "aliased": true});
-                    emit(json, &report, |_| format!("aliased {n} <-> {i}"));
-                }
-            }
-            _ => {
-                return Err(Failure::new(Error::Invalid(
-                    "entity: pass both <name> and <id>, or neither to list".to_string(),
-                )));
-            }
-        },
+        Cmd::Entity { name, id, drop } => {
+            commands::entity::run(&mut store, name, id, drop, json)?;
+        }
         Cmd::Reflect {
             question,
             ids,
@@ -1408,170 +1264,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
             dry_run,
             evidence,
         } => {
-            // Never on the hot path and never a default cloud call: a model is
-            // reached only when a provider is explicitly configured.
-            const REFLECT_SYSTEM: &str = "You are given several stored memories. Write one short, durable observation (a belief) that synthesizes them. No preamble, no markdown fences.";
-            // P2d (#122): what the verdict was based on, opt-in so the
-            // default envelope stays byte-identical.
-            let evidence_block = |sources: &[store::Memory]| -> Option<serde_json::Value> {
-                evidence.then(|| {
-                    serde_json::json!({
-                        "count": sources.len(),
-                        "budget": budget,
-                        "sources": sources
-                            .iter()
-                            .map(|m| {
-                                serde_json::json!({
-                                    "id": m.id,
-                                    "version": m.version,
-                                    "chars": m.body.chars().count(),
-                                    "quote": m.body.chars().take(200).collect::<String>(),
-                                })
-                            })
-                            .collect::<Vec<_>>(),
-                    })
-                })
-            };
-            let sources: Vec<store::Memory> = if !ids.is_empty() {
-                let mut v = Vec::new();
-                for id in &ids {
-                    v.push(store.get(id).map_err(Failure::new)?);
-                }
-                v
-            } else {
-                if budget == 0 {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "invalid: budget must be > 0".to_string(),
-                    });
-                }
-                match recommend::context_with(&store, &question.join(" "), budget, None, None) {
-                    Ok(pack) => pack.items.into_iter().map(|i| i.memory).collect(),
-                    Err(CtxError::Abstain(reason)) => {
-                        let mut report = serde_json::json!({"wrote": false, "reason": reason});
-                        if let Some(ev) = evidence_block(&[]) {
-                            report["evidence"] = ev;
-                        }
-                        emit(json, &report, |r| {
-                            format!(
-                                "reflect: nothing to reflect on ({})",
-                                r["reason"].as_str().unwrap_or("")
-                            )
-                        });
-                        return Ok(());
-                    }
-                    Err(CtxError::Store(e)) => return Err(Failure::new(e)),
-                }
-            };
-            let source_ids: Vec<String> = sources.iter().map(|m| m.id.clone()).collect();
-            let pack_text = sources
-                .iter()
-                .map(|m| m.body.clone())
-                .collect::<Vec<_>>()
-                .join("\n---\n");
-
-            let file = config::load_file().map_err(Failure::new)?;
-            let have_provider = provider.as_deref().is_some_and(|s| !s.trim().is_empty())
-                || std::env::var("ANAMN_EXTRACT_PROVIDER")
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
-                || file
-                    .extract
-                    .provider
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty());
-            if !have_provider {
-                let mut report = serde_json::json!({
-                    "wrote": false,
-                    "ids": source_ids,
-                    "pack": pack_text,
-                });
-                if let Some(ev) = evidence_block(&sources) {
-                    report["evidence"] = ev;
-                }
-                emit(json, &report, |r| {
-                    format!(
-                        "reflect: no provider configured; pack only ({} source(s))\n{}",
-                        r["ids"].as_array().map(|a| a.len()).unwrap_or(0),
-                        r["pack"].as_str().unwrap_or("")
-                    )
-                });
-                return Ok(());
-            }
-            let settings = config::resolve_extract(&file, provider, model, base_url, protocol)
-                .map_err(|e| Failure {
-                    code: "reflect-error".to_string(),
-                    message: e.to_string(),
-                })?;
-            if dry_run {
-                let report = extract_dry_run(&settings, pack_text.chars().count());
-                emit(json, &report, |r| {
-                    format!(
-                        "dry run: POST {} ({}) model {} (key {})\npack: {} chars; nothing sent",
-                        r["endpoint"].as_str().unwrap_or(""),
-                        r["protocol"].as_str().unwrap_or(""),
-                        r["model"].as_str().unwrap_or(""),
-                        r["api_key"].as_str().unwrap_or(""),
-                        r["input_chars"]
-                    )
-                });
-                return Ok(());
-            }
-            let observation = extract::complete(
-                &settings,
-                REFLECT_SYSTEM,
-                &pack_text,
-                "reflect-error",
-                "reflect",
-                None,
-            )
-            .map_err(|e| Failure {
-                code: "reflect-error".to_string(),
-                message: e.to_string(),
-            })?;
-            let prov = format!("import:reflect:{}:{}", settings.provider, settings.model);
-            let mem = match store
-                .remember(NewMemory {
-                    id: None,
-                    body: observation,
-                    facets: vec!["observation".to_string()],
-                    tags: vec!["reflect".to_string()],
-                    provenance: Some(prov),
-                    valid_from: None,
-                    valid_to: None,
-                })
-                .map_err(Failure::new)?
-            {
-                WriteResult::Created(m) => m,
-                WriteResult::Conflict(_) => {
-                    return Err(Failure::new(Error::Invalid(
-                        "reflect: unexpected conflict".to_string(),
-                    )))
-                }
-            };
-            // Source ids ride as `relates` edges so a bad belief can be
-            // `review --drop`'d without losing the facts.
-            for id in &source_ids {
-                store
-                    .link(&mem.id, id, anamn_core::store::LinkRelation::Relates)
-                    .map_err(Failure::new)?;
-            }
-            let mut report = serde_json::json!({
-                "wrote": true,
-                "id": mem.id,
-                "ids": source_ids,
-                "provider": settings.provider,
-                "model": settings.model,
-            });
-            if let Some(ev) = evidence_block(&sources) {
-                report["evidence"] = ev;
-            }
-            emit(json, &report, |r| {
-                format!(
-                    "reflected {} (observation; quarantined)",
-                    r["id"].as_str().unwrap_or("?")
-                )
-            });
+            commands::reflect::run(
+                &mut store,
+                commands::reflect::ReflectOptions {
+                    question,
+                    ids,
+                    budget,
+                    provider,
+                    model,
+                    base_url,
+                    protocol,
+                    dry_run,
+                    evidence,
+                },
+                json,
+            )?;
         }
     }
     Ok(())
