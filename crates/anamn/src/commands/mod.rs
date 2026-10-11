@@ -7,6 +7,7 @@ pub mod hook;
 pub mod key;
 pub mod links;
 pub mod maintain;
+pub mod notes;
 pub mod query;
 pub mod remember;
 pub mod sync;
