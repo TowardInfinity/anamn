@@ -112,6 +112,7 @@ fn setup_dry_run_prints_cli_hooks_and_writes_nothing() {
         .args(["setup", "--dry-run", "--claude"])
         .env("HOME", &home_s)
         .env("ANAMN_TEST_KEY", "wp4-agent-key")
+        .env_remove("ANAMN_KEY")
         .current_dir(&work)
         .output()
         .expect("run anamn");
@@ -178,6 +179,7 @@ fn setup_hermes_dry_run_names_context_and_remember() {
         .args(["setup", "--dry-run", "--hermes"])
         .env("HOME", &home_s)
         .env("ANAMN_TEST_KEY", "wp4-agent-key")
+        .env_remove("ANAMN_KEY")
         .current_dir(&work)
         .output()
         .expect("run anamn");

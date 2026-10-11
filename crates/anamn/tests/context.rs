@@ -23,6 +23,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp2-cli-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     (
@@ -92,6 +93,7 @@ fn context_human_abstain_exits_3_with_the_code_once() {
         .args(["context", "anything at all"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp2-cli-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     let err = String::from_utf8_lossy(&out.stderr).to_string();

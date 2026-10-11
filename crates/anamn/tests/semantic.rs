@@ -89,6 +89,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp-sem-key")
+        .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_SEMANTIC_API_KEY")
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION")

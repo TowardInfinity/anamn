@@ -72,6 +72,7 @@ fn run(home: &std::path::Path, db: &std::path::Path, args: &[&str]) -> (i32, Str
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp-refl-key")
+        .env_remove("ANAMN_KEY")
         .env("ANAMN_LLM_API_KEY", "stub-key")
         .env("HOME", home)
         .env_remove("ANAMN_EXTRACT_PROVIDER")

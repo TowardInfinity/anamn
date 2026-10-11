@@ -65,7 +65,7 @@ fn cleanup(db: &std::path::Path) {
 fn export_of_stderr(stderr: &str) -> String {
     let line = stderr
         .lines()
-        .find(|l| l.contains("export ANAMN_TEST_KEY="))
+        .find(|l| l.contains("export ANAMN_KEY="))
         .expect("stderr export line");
     line.split('"').nth(1).expect("quoted key").to_string()
 }
@@ -144,12 +144,12 @@ fn human_headless_prints_export_line() {
     let r = run(&db, &["init"], None);
     assert_eq!(r.code, 0, "init: {}", r.stderr);
     assert!(
-        !r.stdout.contains("export ANAMN_TEST_KEY="),
+        !r.stdout.contains("export ANAMN_KEY="),
         "stdout must not carry the key: {}",
         r.stdout
     );
     assert!(
-        r.stderr.contains("export ANAMN_TEST_KEY="),
+        r.stderr.contains("export ANAMN_KEY="),
         "got stderr: {}",
         r.stderr
     );
@@ -174,7 +174,7 @@ fn init_json_stdout_has_no_recovery_value() {
     );
     // The export marker itself must not appear on stdout either.
     assert!(
-        !r.stdout.contains("export ANAMN_TEST_KEY="),
+        !r.stdout.contains("export ANAMN_KEY="),
         "stdout must not carry the export line"
     );
     cleanup(&db);

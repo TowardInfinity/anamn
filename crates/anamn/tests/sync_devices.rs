@@ -157,6 +157,7 @@ fn run(db: &PathBuf, args: &[&str]) -> (i32, String) {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp-devices-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     (
@@ -325,6 +326,7 @@ fn catch_up_pulls_http_tail_after_snapshot() {
         ])
         .env("ANAMN_DB", &fresh)
         .env("ANAMN_TEST_KEY", "wp-devices-key")
+        .env_remove("ANAMN_KEY")
         .env("ANAMN_MAILBOX_TOKEN", "tok")
         .env("ANAMN_MAILBOX_KEY", "wp-devices-key")
         .output()

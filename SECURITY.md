@@ -21,6 +21,37 @@
   `ANAMN_DASH_TOKEN`) to require a bearer token on every route; the CLI
   itself always needs the store key.
 
+## Cryptographic parameters (what is actually in force)
+
+Nothing here is secret; the point is that a reader can tell what cost was
+assumed and when a dependency bump changed it.
+
+- **Store (SQLCipher).** `anamn` pins no cipher pragmas: the parameters are
+the bundled provider's defaults, currently **SQLCipher 4.x, `kdf_iter`
+256 000, `cipher_page_size` 4096** (PBKDF2-HMAC-SHA512 for the key).
+`crates/anamn-core/tests/cipher_params.rs` asserts the version, iteration
+count and page size, so a dependency bump that weakens at-rest
+encryption fails the gate loudly instead of shipping silently.
+- **Backups and `sync snapshot` (age).** `export`, `export --out` and
+  `sync snapshot` encrypt with age's scrypt recipient. age **calibrates the
+  work factor at runtime**: it times `log_n` upward from 10 until the KDF
+  takes about a second on the machine doing the export (fallback 18 when
+  it cannot measure), with r=8, p=1 and a 32-byte key. The cost target is
+  therefore "roughly one second on the exporting device", not a fixed N.
+- **One secret, two domains.** The key that opens the store is also the
+  passphrase for age exports (the headless environment variable). The
+  constructions differ, so this is not a known weakness, but it is a
+  deliberate v1 choice: the recovery value is a single point of failure.
+  Splitting the domains would derive subkeys with distinct context strings,
+  which must wait for a rekey opportunity so existing backups stay
+  readable.
+- **Recovery.** Treat the printed recovery/key value as the only copy of
+  the store *and* of every backup made with it. Keep two copies, at least
+  one offline, and never in the repository or a shared shell history.
+  Note that CI and the test suite use a constant value for the legacy
+  `ANAMN_TEST_KEY`: anything exported under a value like that is readable by
+  anyone with the repository, so never make a real backup with a test key.
+
 ## Platform notes
 
 - **Windows (x86_64):** installs and runs from Git Bash (the installer needs

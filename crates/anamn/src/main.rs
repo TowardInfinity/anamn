@@ -3214,15 +3214,12 @@ fn key_set(json: bool) -> Result<(), Failure> {
             message: "invalid: refusing piped stdin for key set (type at a TTY)".to_string(),
         });
     }
-    if std::env::var(store::TEST_KEY_ENV)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .is_some()
-    {
+    if store::key_from_env().is_some() {
         return Err(Failure {
             code: "invalid".to_string(),
             message: format!(
-                "invalid: {} is set and shadows the keystore; unset it first so key set means the new key is live",
+                "invalid: {} (or the legacy {}) is set and shadows the keystore; unset it first so key set means the new key is live",
+                store::KEY_ENV,
                 store::TEST_KEY_ENV
             ),
         });
@@ -3261,10 +3258,7 @@ fn key_set(json: bool) -> Result<(), Failure> {
 /// store (locked/transient) surfaces as `os_error`, never as `missing`.
 fn key_status(json: bool) -> Result<(), Failure> {
     use anamn_core::keystore::OsKeyState;
-    let env_present = std::env::var(store::TEST_KEY_ENV)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .is_some();
+    let env_present = store::key_from_env().is_some();
     let os_state = anamn_core::keystore::os_key_state(&anamn_core::keystore::OsStore);
     let (os_present, os_error) = match &os_state {
         OsKeyState::Present => (true, None),
@@ -3442,8 +3436,9 @@ fn bootstrap_key(
         return Err(Failure {
             code: "missing-key".to_string(),
             message: format!(
-                "missing key: a store already exists at {}; set {} to its key or run `anamn key set` with the recovery value",
+                "missing key: a store already exists at {}; set {} (or the legacy {}) to its key, or run `anamn key set` with the recovery value",
                 path.display(),
+                store::KEY_ENV,
                 store::TEST_KEY_ENV
             ),
         });
@@ -3478,7 +3473,7 @@ fn bootstrap_key(
         let store = Store::open(path, &key).map_err(Failure::new)?;
         return Ok((store, "generated-os-keystore".to_string(), None));
     }
-    let line = format!("export {}=\"{}\"", store::TEST_KEY_ENV, key);
+    let line = format!("export {}=\"{}\"", store::KEY_ENV, key);
     let store = Store::open(path, &key).map_err(Failure::new)?;
     // Secret channel (#79): stderr, never stdout, so a piped log cannot
     // persist the key. Printed here — before any later step can fail —

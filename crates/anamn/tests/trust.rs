@@ -36,6 +36,7 @@ fn run(db: &std::path::Path, args: &[&str], extra: &[(&str, &str)]) -> Child {
     cmd.args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp-trust-key")
+        .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION");
     for (k, v) in extra {

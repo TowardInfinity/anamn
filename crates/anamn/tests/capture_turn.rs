@@ -20,6 +20,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp-cap-key")
+        .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION")
         .output()

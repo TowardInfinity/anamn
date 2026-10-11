@@ -38,6 +38,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp-imd-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     (

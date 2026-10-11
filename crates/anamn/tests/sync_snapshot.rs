@@ -30,6 +30,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> Child {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp5a-cli-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     Child {

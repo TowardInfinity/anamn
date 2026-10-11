@@ -180,8 +180,11 @@ fn env_key_roundtrip_and_missing() {
     let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = tmp_path("envkey");
     let saved = std::env::var(anamn_core::store::TEST_KEY_ENV).ok();
+    let saved_preferred = std::env::var(anamn_core::store::KEY_ENV).ok();
 
-    // Missing key -> error, nothing created.
+    // Missing key -> error, nothing created. The production name wins when
+    // set, so clear both before asserting absence (P5d, #203).
+    std::env::remove_var(anamn_core::store::KEY_ENV);
     std::env::remove_var(anamn_core::store::TEST_KEY_ENV);
     assert!(
         matches!(Store::open_with_env_key(&path), Err(Error::MissingKey)),
@@ -206,6 +209,10 @@ fn env_key_roundtrip_and_missing() {
     match saved {
         Some(v) => std::env::set_var(anamn_core::store::TEST_KEY_ENV, v),
         None => std::env::remove_var(anamn_core::store::TEST_KEY_ENV),
+    }
+    match saved_preferred {
+        Some(v) => std::env::set_var(anamn_core::store::KEY_ENV, v),
+        None => std::env::remove_var(anamn_core::store::KEY_ENV),
     }
     cleanup(&path);
 }

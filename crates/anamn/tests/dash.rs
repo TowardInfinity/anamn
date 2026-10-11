@@ -40,6 +40,7 @@ fn dash_serves_loopback_and_refuses_public_bind() {
         .args(["remember", "--json", "--text", "dash fixture note"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("remember");
     assert!(remember.status.success());
@@ -48,6 +49,7 @@ fn dash_serves_loopback_and_refuses_public_bind() {
         .args(["dash", "--json", "--port", "0"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -91,6 +93,7 @@ fn dash_serves_loopback_and_refuses_public_bind() {
         .args(["dash", "--json", "--bind", "0.0.0.0", "--port", "0"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("deny");
     assert!(!deny.status.success());
@@ -111,6 +114,7 @@ fn dash_manager_endpoints_cover_review_conflicts_history_graph() {
             .args(args)
             .env("ANAMN_DB", &db)
             .env("ANAMN_TEST_KEY", "wp-dash-key")
+            .env_remove("ANAMN_KEY")
             .output()
             .expect("run anamn");
         assert!(out.status.success(), "args={args:?}");
@@ -135,6 +139,7 @@ fn dash_manager_endpoints_cover_review_conflicts_history_graph() {
         .args(["dash", "--json", "--port", "0"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -198,6 +203,7 @@ fn dash_shutdown_endpoint_stops_server_cleanly() {
         .args(["remember", "--json", "--text", "dash shutdown fixture"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("remember");
     assert!(remember.status.success());
@@ -206,6 +212,7 @@ fn dash_shutdown_endpoint_stops_server_cleanly() {
         .args(["dash", "--json", "--port", "0"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -297,6 +304,7 @@ fn spawn_dash(db: &std::path::Path, extra: &[&str]) -> (std::process::Child, Str
         .args(&args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

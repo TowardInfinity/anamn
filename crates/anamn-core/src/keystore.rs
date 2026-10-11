@@ -10,7 +10,7 @@
 //! SQLCipher plumbing is untouched — this only decides where the key
 //! string comes from. Transport-level store failures degrade to
 //! `Unavailable` (warn + absent-like); locked/denied stores are loud.
-use super::store::{Error, TEST_KEY_ENV};
+use super::store::{key_from_env, Error};
 
 /// Keychain service name for all anamn entries.
 pub const SERVICE: &str = "anamn";
@@ -164,10 +164,8 @@ fn map_fault(e: keyring::Error) -> StoreFault {
 /// Env shadows an existing OS key by design; callers that care
 /// (`key status`) report both via [`os_key_state`].
 pub fn resolve_db_key(store: &dyn SecretStore) -> Result<(String, KeySource), Error> {
-    if let Ok(v) = std::env::var(TEST_KEY_ENV) {
-        if !v.is_empty() {
-            return Ok((v, KeySource::Env));
-        }
+    if let Some(v) = key_from_env() {
+        return Ok((v, KeySource::Env));
     }
     match store.get_key() {
         Ok(Some(pw)) if !pw.is_empty() => Ok((pw, KeySource::Os)),
@@ -209,6 +207,7 @@ pub fn os_key_present(store: &dyn SecretStore) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{KEY_ENV, TEST_KEY_ENV};
     use std::cell::RefCell;
 
     struct Mock {
@@ -336,6 +335,40 @@ mod tests {
             Some("on"),
         ] {
             assert!(!test_keystore_off_from(true, other), "{other:?}");
+        }
+    }
+
+    /// P5d (#203): the production name wins when both are set, and the
+    /// legacy name keeps working so existing scripts and CI do not break.
+    #[test]
+    fn key_env_prefers_the_production_name_and_falls_back() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_new = std::env::var(KEY_ENV).ok();
+        let saved_old = std::env::var(TEST_KEY_ENV).ok();
+
+        unsafe {
+            std::env::set_var(KEY_ENV, "production-key");
+            std::env::set_var(TEST_KEY_ENV, "legacy-key");
+        }
+        assert_eq!(key_from_env().as_deref(), Some("production-key"));
+
+        unsafe { std::env::remove_var(KEY_ENV) };
+        assert_eq!(key_from_env().as_deref(), Some("legacy-key"));
+
+        unsafe { std::env::set_var(KEY_ENV, "") };
+        assert_eq!(
+            key_from_env().as_deref(),
+            Some("legacy-key"),
+            "an empty production value counts as unset"
+        );
+
+        for (name, saved) in [(KEY_ENV, saved_new), (TEST_KEY_ENV, saved_old)] {
+            unsafe {
+                match saved {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            }
         }
     }
 

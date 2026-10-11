@@ -25,6 +25,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> serde_json::Value {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp-notes-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     assert!(out.status.success(), "args={args:?}");
@@ -223,6 +224,7 @@ fn doctor_vault_refuses_non_directory() {
         .args(["doctor", "--json", "--vault", "/no/such/dir"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-notes-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     assert!(!out.status.success());
@@ -305,6 +307,7 @@ fn doctor_vault_edge_cases() {
         .args(["doctor", "--vault", vault.to_str().unwrap()])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-notes-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     assert!(out.status.success());
@@ -314,6 +317,7 @@ fn doctor_vault_edge_cases() {
         .args(["doctor"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-notes-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     assert!(out.status.success());

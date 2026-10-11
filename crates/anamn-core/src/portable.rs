@@ -39,7 +39,16 @@ pub struct ImportReport {
     pub conflicts: usize,
 }
 
-/// Read the export passphrase from `ANAMN_TEST_KEY`. Missing/empty aborts.
+/// Read the export passphrase from the DB key environment. Missing/empty
+/// aborts.
+///
+/// Key-domain note (P5d, #169): this is the *same secret* that becomes the
+/// SQLCipher key (`PRAGMA key`). The constructions differ (SQLCipher's PBKDF2
+/// vs age's scrypt), so the reuse is not a known exploit, but it is a
+/// deliberate v1 choice rather than an oversight: losing the one value loses
+/// the store and every backup. If the domains are ever split, derive subkeys
+/// with distinct context strings at a rekey opportunity so existing exports
+/// stay readable.
 pub fn export_passphrase() -> Result<String, Error> {
     let key = std::env::var(TEST_KEY_ENV).map_err(|_| Error::MissingKey)?;
     if key.is_empty() {
@@ -143,6 +152,12 @@ pub fn export_encrypted(store: &Store, passphrase: &str) -> Result<Vec<u8>, Erro
         return Err(Error::EmptyKey);
     }
     let json = export_plaintext(store)?;
+    // age's scrypt recipient calibrates its work factor at runtime: it times
+    // log_n from 10 upward until the KDF takes about a second (falling back
+    // to 18 when it cannot measure), with r=8, p=1 and a 32-byte key. So the
+    // cost target is "roughly one second on this machine", not a fixed N —
+    // worth knowing when a slow device or a fast one changes the cost
+    // (P5d, #169).
     let recipient = age::scrypt::Recipient::new(passphrase.to_owned().into());
     let encryptor =
         age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
