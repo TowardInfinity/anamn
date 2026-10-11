@@ -96,6 +96,11 @@ enum Cmd {
         /// files are skipped and reported; omit to store bodies as-is.
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
+        /// Import each file as one memory even when it has headings.
+        /// Default splits structured files on ATX headings above 1200
+        /// bytes, one memory per section with stable per-section ids.
+        #[arg(long)]
+        no_split: bool,
     },
     /// Quarantine-import Hermes L1 (`MEMORY.md`/`USER.md`) and/or OMH
     /// records. Rows land quarantined; `promote` before `context` sees them.
@@ -176,13 +181,25 @@ enum Cmd {
         old: String,
         #[arg(long)]
         text: String,
+        /// New validity window start: unix seconds, or a duration from now
+        /// (`7d`/`12h`). Omit to carry the current window over.
+        #[arg(long)]
+        valid_from: Option<String>,
+        /// New validity window end (expiry): unix seconds, or a duration
+        /// from now. Omit to carry the current window over.
+        #[arg(long)]
+        valid_until: Option<String>,
     },
-    /// Resolve a conflict: prefer the conflict id (promote) or the memory
-    /// id (keep current).
+    /// Resolve a conflict: `--promote` takes the attempted body as a new
+    /// current version, `--keep` dismisses the attempt.
     Resolve {
         conflict: String,
-        #[arg(long)]
-        prefer: String,
+        /// Promote the conflicting attempt to a new current version.
+        #[arg(long, conflicts_with = "keep")]
+        promote: bool,
+        /// Keep the version that is already current and dismiss the attempt.
+        #[arg(long, conflicts_with = "promote")]
+        keep: bool,
     },
     /// Lift a memory out of quarantine (trust becomes user-tier, local
     /// only). Use after reviewing an import or foreign row. `--drop`
@@ -250,6 +267,15 @@ enum Cmd {
         /// `ANAMN_MAINTAIN_MODEL`).
         #[arg(long)]
         model: Option<String>,
+        /// Prune old rows instead of proposing maintenance: keep the newest
+        /// `--keep-versions` versions per id and drop resolved conflicts /
+        /// `sync_applied` rows older than `--older-than`. Dry-run unless
+        /// `--apply`.
+        #[arg(long)]
+        prune: bool,
+        /// Versions to keep per memory id when pruning.
+        #[arg(long, default_value_t = 10)]
+        keep_versions: usize,
     },
     /// Pack relevant memories for a question (offline BM25 + recency +
     /// facet boosts; abstains on weak signal).
@@ -307,6 +333,11 @@ enum Cmd {
         model: Option<String>,
         #[arg(long)]
         base_url: Option<String>,
+        /// Add an opt-in `evidence` block to `--json`: the source ids,
+        /// versions, sizes and a short quote for each. Default off, so the
+        /// default output is unchanged.
+        #[arg(long)]
+        evidence: bool,
     },
     /// Export live memories as an age-encrypted archive (stdout or --out).
     Export {
@@ -367,6 +398,9 @@ enum Cmd {
         /// Also run read-only vault-side note checks under DIR.
         #[arg(long, value_name = "DIR")]
         vault: Option<std::path::PathBuf>,
+        /// Rebuild the full-text index from the live rows, then report.
+        #[arg(long)]
+        rebuild_fts: bool,
     },
     /// Rewrite SQLCipher key material (`anamn key rekey`).
     Key {
@@ -852,7 +886,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
                 WriteResult::Conflict(c) => {
                     let msg = format!(
-                        "conflict {} on {} (current v{} kept); resolve with: anamn resolve {} --prefer <id>",
+                        "conflict {} on {} (current v{} kept); resolve with: anamn resolve {} --promote or --keep",
                         c.id, c.memory_id, c.current_version, c.id
                     );
                     let data = serde_json::json!({"status": "conflict", "conflict": c});
@@ -1000,17 +1034,65 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 ));
             }
             let msg = lines.join("\n");
-            let data = serde_json::json!({"versions": versions, "open_conflicts": conflicts, "linked": neighbors});
+            // Journey (P2d, #172): versions plus dismissed attempts, in
+            // order, with why each transition happened. Under --as-of the
+            // view is cut at that timestamp and the last version visible
+            // then is the current one for that view.
+            let mut journey = store.journey(&id).map_err(Failure::new)?;
+            if let Some(ts) = as_of {
+                journey.retain(|s| s.at <= ts);
+                if let Some(last) = journey.iter_mut().rev().find(|s| s.version.is_some()) {
+                    if last.reason == "superseded" {
+                        last.reason = "current";
+                    }
+                }
+            }
+            let data = serde_json::json!({
+                "versions": versions,
+                "open_conflicts": conflicts,
+                "linked": neighbors,
+                "journey": journey,
+            });
             emit(json, &data, |_| msg);
         }
-        Cmd::Supersede { old, text } => {
-            let mem = store.supersede(&old, &text).map_err(Failure::new)?;
+        Cmd::Supersede {
+            old,
+            text,
+            valid_from,
+            valid_until,
+        } => {
+            let valid_from = valid_from
+                .as_deref()
+                .map(parse_when)
+                .transpose()
+                .map_err(Failure::new)?;
+            let valid_to = valid_until
+                .as_deref()
+                .map(parse_when)
+                .transpose()
+                .map_err(Failure::new)?;
+            let mem = store
+                .supersede(&old, &text, valid_from, valid_to)
+                .map_err(Failure::new)?;
             emit(json, &mem, |m| {
                 format!("superseded {} -> v{}", m.id, m.version)
             });
         }
-        Cmd::Resolve { conflict, prefer } => {
-            let mem = store.resolve(&conflict, &prefer).map_err(Failure::new)?;
+        Cmd::Resolve {
+            conflict,
+            promote,
+            keep,
+        } => {
+            let preference = match (promote, keep) {
+                (true, false) => anamn_core::store::ResolvePreference::Promote,
+                (false, true) => anamn_core::store::ResolvePreference::KeepCurrent,
+                _ => {
+                    return Err(Failure::new(Error::Invalid(
+                        "resolve: pass exactly one of --promote or --keep".to_string(),
+                    )))
+                }
+            };
+            let mem = store.resolve(&conflict, preference).map_err(Failure::new)?;
             emit(json, &mem, |m| {
                 format!("resolved -> {} v{}: {}", m.id, m.version, m.body)
             });
@@ -1104,8 +1186,36 @@ fn run(cli: Cli) -> Result<(), Failure> {
             with_llm,
             provider,
             model,
+            prune,
+            keep_versions,
         } => {
             use anamn_core::maintain;
+            if prune {
+                let report = store
+                    .prune(anamn_core::store::PruneOptions {
+                        keep_versions,
+                        older_than_secs: (older_than as i64).saturating_mul(86_400),
+                        dry_run: !apply,
+                    })
+                    .map_err(Failure::new)?;
+                emit(json, &report, |r| {
+                    format!(
+                        "{}\nversions: {}  conflicts: {}  sync_applied: {}  fts rows: {}\nwindow: keep {} version(s) per id, older than {} day(s)",
+                        if r.dry_run {
+                            "prune (dry run; pass --apply to delete)"
+                        } else {
+                            "pruned"
+                        },
+                        r.versions,
+                        r.conflicts,
+                        r.sync_applied,
+                        r.fts_rows,
+                        r.keep_versions,
+                        older_than
+                    )
+                });
+                return Ok(());
+            }
             let now = store::now_secs();
             let props = maintain::maintain_proposals(
                 &store,
@@ -1343,6 +1453,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             tags,
             vault,
             dry_run,
+            no_split,
             scrub,
         } => {
             // Empty facets fall through to the per-memory project default below.
@@ -1373,10 +1484,6 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     }
                 };
                 bytes += cand.bytes.len() as u64;
-                if dry_run {
-                    imported.push(cand.display.clone());
-                    continue;
-                }
                 let body = String::from_utf8(cand.bytes)
                     .map_err(|e| Failure::new(Error::Invalid(format!("import-md: {e}"))))?;
                 // Opt-in secret scrub (#63): redact, or skip the file on
@@ -1404,37 +1511,54 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     facets.clone()
                 };
                 // Stable id per source path (hash): re-imports record
-                // conflicts instead of duplicating.
-                // When --vault is specified, compute stable_id and provenance
-                // from the canonical vault-relative POSIX path.
-                let (id, prov) = if let Some(vroot) = vault.as_deref() {
-                    if let Some(rel) = import_md::vault_relative_posix(vroot, &cand.path) {
-                        (import_md::stable_id_str(&rel), format!("vault:{rel}"))
-                    } else {
-                        (
-                            import_md::stable_id(&cand.path),
-                            format!("import:{}", import_md::provenance_name(&cand.path)),
-                        )
-                    }
-                } else {
-                    (
+                // conflicts instead of duplicating. With --vault the id and
+                // provenance come from the vault-relative POSIX path.
+                let (base_id, base_prov) = match vault
+                    .as_deref()
+                    .and_then(|vroot| import_md::vault_relative_posix(vroot, &cand.path))
+                {
+                    Some(rel) => (import_md::stable_id_str(&rel), format!("vault:{rel}")),
+                    None => (
                         import_md::stable_id(&cand.path),
                         format!("import:{}", import_md::provenance_name(&cand.path)),
-                    )
+                    ),
                 };
-                match store
-                    .remember(NewMemory {
-                        id: Some(id),
-                        body,
-                        facets,
-                        tags: tags.clone(),
-                        provenance: Some(prov),
-                        ..Default::default()
-                    })
-                    .map_err(Failure::new)?
-                {
-                    WriteResult::Created(mem) => imported.push(mem.id),
-                    WriteResult::Conflict(c) => conflict_ids.push(c.id),
+                // P2f (#207): a structured file becomes one memory per
+                // section, each with a stable id derived from the same base
+                // plus its heading chain, so re-imports conflict instead of
+                // duplicating. Small files stay atomic.
+                let sections = import_md::sections_for(&body, !no_split);
+                let split = sections.len() > 1;
+                for section in sections {
+                    let (id, prov, label) = if split {
+                        let key = section.key.clone();
+                        (
+                            import_md::stable_id_str(&format!("{base_id}#{key}")),
+                            format!("{base_prov}#{key}"),
+                            format!("{}#{key}", cand.display),
+                        )
+                    } else {
+                        (base_id.clone(), base_prov.clone(), cand.display.clone())
+                    };
+                    if dry_run {
+                        // Preview the resulting memories (one per section).
+                        imported.push(label);
+                        continue;
+                    }
+                    match store
+                        .remember(NewMemory {
+                            id: Some(id),
+                            body: section.body,
+                            facets: facets.clone(),
+                            tags: tags.clone(),
+                            provenance: Some(prov),
+                            ..Default::default()
+                        })
+                        .map_err(Failure::new)?
+                    {
+                        WriteResult::Created(mem) => imported.push(mem.id),
+                        WriteResult::Conflict(c) => conflict_ids.push(c.id),
+                    }
                 }
             }
             let conflicts = conflict_ids.len();
@@ -1458,13 +1582,24 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 "dry_run": dry_run,
             });
             emit(json, &report, |r| {
-                format!(
+                let mut out = format!(
                     "import-md: {} imported, {} conflicts, {} skipped ({} bytes)",
                     r["imported"].as_array().map(|a| a.len()).unwrap_or(0),
                     r["conflicts"],
                     r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
                     r["bytes"]
-                )
+                );
+                // A dry run previews the resulting memories, one per line
+                // (a split file shows every section it would create).
+                if dry_run {
+                    if let Some(items) = r["imported"].as_array() {
+                        for item in items {
+                            out.push('\n');
+                            out.push_str(item.as_str().unwrap_or("?"));
+                        }
+                    }
+                }
+                out
             });
         }
         Cmd::ImportHermes {
@@ -1775,18 +1910,23 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 message: "internal: update must be handled before the store opens".to_string(),
             })
         }
-        Cmd::Doctor { vault } => {
-            let report =
-                doctor_report(&path, &store, key_source.name(), vault).map_err(Failure::new)?;
+        Cmd::Doctor { vault, rebuild_fts } => {
+            let report = doctor_report(&path, &store, key_source.name(), vault, rebuild_fts)
+                .map_err(Failure::new)?;
             emit(json, &report, |r| {
                 let mut out = format!(
-                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}",
+                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}\ndb_bytes: {}\nversions: {} conflicts_open: {} sync_applied: {} fts_rows: {}",
                     r.db_path,
                     r.journal_mode,
                     r.file_mode,
                     r.key_source,
                     r.install_method,
-                    r.memories_live
+                    r.memories_live,
+                    r.db_bytes,
+                    r.rows.versions,
+                    r.rows.conflicts_open,
+                    r.rows.sync_applied,
+                    r.rows.fts_rows
                 );
                 if let Some(v) = r.vault.as_ref() {
                     out.push_str(&format!(
@@ -2432,10 +2572,32 @@ fn run(cli: Cli) -> Result<(), Failure> {
             provider,
             model,
             base_url,
+            evidence,
         } => {
             // Never on the hot path and never a default cloud call: a model is
             // reached only when a provider is explicitly configured.
             const REFLECT_SYSTEM: &str = "You are given several stored memories. Write one short, durable observation (a belief) that synthesizes them. No preamble, no markdown fences.";
+            // P2d (#122): what the verdict was based on, opt-in so the
+            // default envelope stays byte-identical.
+            let evidence_block = |sources: &[store::Memory]| -> Option<serde_json::Value> {
+                evidence.then(|| {
+                    serde_json::json!({
+                        "count": sources.len(),
+                        "budget": budget,
+                        "sources": sources
+                            .iter()
+                            .map(|m| {
+                                serde_json::json!({
+                                    "id": m.id,
+                                    "version": m.version,
+                                    "chars": m.body.chars().count(),
+                                    "quote": m.body.chars().take(200).collect::<String>(),
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    })
+                })
+            };
             let sources: Vec<store::Memory> = if !ids.is_empty() {
                 let mut v = Vec::new();
                 for id in &ids {
@@ -2452,7 +2614,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 match recommend::context_with(&store, &question.join(" "), budget, None, None) {
                     Ok(pack) => pack.items.into_iter().map(|i| i.memory).collect(),
                     Err(CtxError::Abstain(reason)) => {
-                        let report = serde_json::json!({"wrote": false, "reason": reason});
+                        let mut report = serde_json::json!({"wrote": false, "reason": reason});
+                        if let Some(ev) = evidence_block(&[]) {
+                            report["evidence"] = ev;
+                        }
                         emit(json, &report, |r| {
                             format!(
                                 "reflect: nothing to reflect on ({})",
@@ -2482,11 +2647,14 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .as_deref()
                     .is_some_and(|s| !s.trim().is_empty());
             if !have_provider {
-                let report = serde_json::json!({
+                let mut report = serde_json::json!({
                     "wrote": false,
                     "ids": source_ids,
                     "pack": pack_text,
                 });
+                if let Some(ev) = evidence_block(&sources) {
+                    report["evidence"] = ev;
+                }
                 emit(json, &report, |r| {
                     format!(
                         "reflect: no provider configured; pack only ({} source(s))\n{}",
@@ -2540,13 +2708,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .link(&mem.id, id, anamn_core::store::LinkRelation::Relates)
                     .map_err(Failure::new)?;
             }
-            let report = serde_json::json!({
+            let mut report = serde_json::json!({
                 "wrote": true,
                 "id": mem.id,
                 "ids": source_ids,
                 "provider": settings.provider,
                 "model": settings.model,
             });
+            if let Some(ev) = evidence_block(&sources) {
+                report["evidence"] = ev;
+            }
             emit(json, &report, |r| {
                 format!(
                     "reflected {} (observation; quarantined)",
@@ -2563,7 +2734,13 @@ fn doctor_report(
     store: &Store,
     key_source: &str,
     vault: Option<std::path::PathBuf>,
+    rebuild_fts: bool,
 ) -> Result<DoctorReport, Error> {
+    let fts_rebuilt = if rebuild_fts {
+        Some(store.rebuild_fts()?)
+    } else {
+        None
+    };
     #[cfg(unix)]
     let file_mode = {
         use std::os::unix::fs::PermissionsExt;
@@ -2587,7 +2764,10 @@ fn doctor_report(
             .map(|exe| update::install_method(&exe).name().to_string())
             .unwrap_or_else(|_| "unknown".to_string()),
         memories_live: store.list_live()?.len(),
+        db_bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        rows: store.row_counts()?,
         vault: vault_report,
+        fts_rebuilt,
     })
 }
 
@@ -2601,8 +2781,15 @@ struct DoctorReport {
     key_source: String,
     install_method: String,
     memories_live: usize,
+    /// Size of the store file in bytes (where the growth shows up).
+    db_bytes: u64,
+    /// Row census: versions, live rows, conflicts by state, sync_applied.
+    rows: anamn_core::store::RowCounts,
     #[serde(skip_serializing_if = "Option::is_none")]
     vault: Option<notes::VaultReport>,
+    /// Present only when `--rebuild-fts` ran: rows now in the index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fts_rebuilt: Option<usize>,
 }
 
 fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {

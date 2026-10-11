@@ -301,3 +301,75 @@ fn import_md_scrub_redacts_and_blocks() {
     let _ = std::fs::remove_file(&db2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P2f (#207): a structured file above the size floor imports one memory
+/// per section, with stable per-section ids so re-imports conflict
+/// instead of duplicating. `--no-split` keeps a file whole.
+#[test]
+fn import_md_splits_sections_with_stable_ids() {
+    let db = tmp_db();
+    let db2 = tmp_db();
+    let dir = std::env::temp_dir().join(format!(
+        "anamn-split-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Above SPLIT_MIN_BYTES (1200) and three sections deep.
+    let body = format!(
+        "# Alpha\n{}## Inner\ninner zxqort body\n# Beta\nbeta zxqort body\n",
+        "alpha filler zxqort line\n".repeat(80)
+    );
+    let file = dir.join("sections.md");
+    std::fs::write(&file, &body).unwrap();
+    let file_s = file.to_string_lossy().to_string();
+
+    // Dry run previews one entry per resulting memory.
+    let (code, out) = run(&db, &["import-md", "--json", "--dry-run", &file_s]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    let preview = env["data"]["imported"].as_array().unwrap();
+    assert_eq!(preview.len(), 3, "{env}");
+    assert!(
+        preview
+            .iter()
+            .any(|p| p.as_str().unwrap().ends_with("#Alpha/Inner")),
+        "{env}"
+    );
+
+    // Real import: three searchable memories.
+    let (code, out) = run(&db, &["import-md", "--json", &file_s]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["data"]["imported"].as_array().unwrap().len(),
+        3,
+        "{out}"
+    );
+    let (code, out) = run(&db, &["search", "--json", "zxqort"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["total"],
+        3,
+        "one memory per section is searchable: {out}"
+    );
+
+    // Re-import: the same per-section ids conflict; nothing duplicates.
+    let (code, out) = run(&db, &["import-md", "--json", &file_s]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["conflicts"], 3, "{out}");
+    let (_code, out) = run(&db, &["search", "--json", "zxqort"]);
+    assert_eq!(envelope(&out)["total"], 3, "no duplicates after re-import");
+
+    // --no-split keeps the whole file as one memory.
+    let (code, out) = run(&db2, &["import-md", "--json", "--no-split", &file_s]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["data"]["imported"].as_array().unwrap().len(),
+        1,
+        "{out}"
+    );
+
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(&db2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

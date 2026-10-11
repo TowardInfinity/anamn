@@ -23,22 +23,22 @@ anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
 anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--json]
 anamn history <id> [--as-of TS] [--json]
-anamn supersede <old> --text ... [--json]
-anamn resolve <conflict> --prefer <id> [--json]
+anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
+anamn resolve <conflict> (--promote|--keep) [--json]
 anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
-anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--json]
+anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--no-split] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
-anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--json]
+anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--evidence] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
-anamn doctor [--vault DIR] [--json]
+anamn doctor [--vault DIR] [--rebuild-fts] [--json]
 anamn notes init <DIR> [--project <NAME>] [--json]
 anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
 anamn notes link <NOTE> <ID>... --vault <DIR> [--json]
@@ -48,6 +48,7 @@ anamn key status [--json]
 anamn promote <id> [--drop] [--json]
 anamn review [--older-than DAYS] [--drop ID] [--json]
 anamn maintain [--older-than DAYS] [--apply] [--with-llm] [--provider P] [--model M] [--json]
+anamn maintain --prune [--keep-versions N] [--older-than DAYS] [--apply] [--json]
 anamn sync status [--json]
 anamn sync on <file://.../mailbox|https://...> [--json]
 anamn sync off [--json]
@@ -91,6 +92,13 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   Dry-run prints by default; `--apply` tombstones (nudges stay
   surface-only: resolve explicitly). Drops are local-only tombstones,
   like review.
+- `maintain --prune` compacts instead of proposing: keep the newest
+  `--keep-versions` (default 10) versions per id and drop resolved
+  conflicts / `sync_applied` rows older than `--older-than` (default 90
+  days). The current version, live rows, open conflicts and pending
+  outbox events are never touched. Dry-run prints the exact counts and
+  deletes nothing; `--apply` executes. Nothing prunes automatically
+  (#195).
 - `maintain --with-llm` asks a model for verdicts on duplicate pairs
   only (true duplicate or not). Provider ladder, zero setup: Apple
   `fm serve` when running, else Ollama, else an error telling you how
@@ -101,10 +109,22 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--model` (or `ANAMN_MAINTAIN_MODEL`) pins the model, else the first
   discovered local model is used. Probe URLs overridable for tests and
   nonstandard ports: `ANAMN_APPLE_FM_BASE_URL`, `ANAMN_OLLAMA_BASE_URL`.
-- `resolve --prefer <conflict-id>` promotes the attempt to a new version;
-  `--prefer <memory-id>` keeps the current version and dismisses it.
+- `resolve --promote` makes the conflicting attempt a new current
+  version (it keeps the current version's validity window); `resolve
+  --keep` dismisses the attempt and leaves the current version. Exactly
+  one of the two flags is required (#132, #164).
+- `supersede --valid-from W --valid-until W` (unix seconds or a
+  duration like `7d`) replaces the new version's validity window; an
+  omitted flag carries the current window over, and an inverted window is
+  refused before anything is written (#133, #161).
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).
+- `history <id> --json` carries a `journey` array beside `versions`: one
+  entry per stored version plus each dismissed conflicting attempt, each
+  with `version`, `body`, a `reason` (`current`, `superseded`,
+  `conflict-won`, `conflict-lost`), the conflict `by` id when one caused
+  it, and `at` (unix seconds). Under `--as-of` the journey is cut at that
+  timestamp. The human output is unchanged (#172, #125).
 - `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
   decay + facet boosts + small boost for chained memories + smaller
   same-harness boost, minus trust penalties for quarantined tiers)
@@ -133,7 +153,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   nothing still exits 0 with `removed: 0`. Both queue sync events, so
   edges converge across devices (see `docs/sync-selfhost.md`).
 - `search` returns live versions partitioned by trust tier (user, agent,
-  imported, foreign); BM25 order holds within each tier. Lower tiers are
+  imported, foreign); BM25 order holds within each tier. The index covers
+  the body **plus** the stored tags and facets, so a tag or facet
+  value is findable without appearing in the body. Lower tiers are
   down-ranked, never hidden. Foreign means another device's origin;
   imported means vault provenance; both lift via `promote` (local only).
   `--as-of TS` searches the live set as of then (token-overlap ranking,
@@ -172,6 +194,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   nothing. `--scrub[=redact|block]` applies the same secret scan as
   `remember`; under `block` an offending file is skipped with reason
   `scrub:blocked (<labels>)` while the rest still import.
+  A file of 1200 bytes or more is split on ATX headings (`#`…`######`;
+  headings inside fenced code blocks do not count) into one memory per
+  section, with the heading chain in the id and provenance
+  (`import:file.md#Section/Child`, same id scheme via `--vault`) so
+  re-imports conflict per section instead of one giant blob. Content
+  before the first heading becomes a `#preamble` section. Small files
+  stay atomic; `--no-split` keeps every file atomic. `--dry-run` previews
+  the resulting sections.
 - `import-hermes` seeds anamn from Hermes' own stores: `--l1 PATH` reads a
   `MEMORY.md`/`USER.md` file or a directory holding them (entries split on
   the `\n§\n` delimiter; `USER.md` → facet `preference`, `MEMORY.md` →
@@ -200,9 +230,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   are local to this device (not synced).
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
-  and install method (`brew`, `cargo`, `script`, `unknown`).
+  install method (`brew`, `cargo`, `script`, `unknown`), the store file size
+  (`db_bytes`) and a row census (`rows`: versions, live, conflicts by state,
+  sync_applied) so growth is visible before pruning.
   `doctor --vault DIR` adds read-only vault-side note checks (dangling
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
+  `doctor --rebuild-fts` drops and rebuilds the full-text index from the
+  stored rows (repair path for a drifted index) and reports the count as
+  `fts_rebuilt`.
 - `notes init DIR` scaffolds standard Obsidian project folders
   (`decisions`, `flow`, `refs`, `notes`) and root `README.md` (idempotent).
 - `notes new <type> <title> --vault DIR` creates a markdown note with the
@@ -276,7 +311,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   one quarantined `observation` (`import:reflect` provenance, facet
   `observation`) linked `relates` to every source id. With no provider it prints
   the pack and writes nothing (`wrote: false`). Off the hot path — `search` and
-  `context` never call it.
+  `context` never call it. `--evidence` adds an opt-in `evidence` block to
+  `--json`: `count`, `budget`, and one `{id, version, chars, quote}` per
+  source, so a verdict can be audited against what produced it. Default
+  off, so the default envelope is unchanged (#122).
 - `config-path` prints the resolved config.toml path (no secrets).
 - `dash` serves a read-only UI + `/api/*` on loopback only (default
   `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.

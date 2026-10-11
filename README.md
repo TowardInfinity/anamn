@@ -90,7 +90,7 @@ anamn remember --text "..." --facet idea --facet tech --tag rust
 anamn get <id>
 anamn history <id>                 # every version, oldest first
 anamn supersede <id> --text "..."  # new version; old kept, tombstoned
-anamn resolve <conflict-id> --prefer <id>  # promote attempt, or keep current
+anamn resolve <conflict-id> --promote   # take the attempt (or --keep current)
 anamn context "what do we know about X?" --budget 4000  # offline pack; abstains on weak signal
 anamn export --out backup.age      # age-encrypted; --plaintext needs --confirm
 anamn import backup.age

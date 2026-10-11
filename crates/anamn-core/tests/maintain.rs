@@ -207,7 +207,7 @@ fn tombstone_hides_but_history_recovers() {
     // ...but history retains every version, and supersede recovers.
     assert!(!store.history(&id).expect("history").is_empty());
     let mem = store
-        .supersede(&id, "doomed wisteria memory restored")
+        .supersede(&id, "doomed wisteria memory restored", None, None)
         .expect("recover");
     assert!(!mem.tombstone);
     assert_eq!(store.search("doomed").expect("search3").len(), 1);

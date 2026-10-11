@@ -183,3 +183,51 @@ fn reflect_with_stub_writes_quarantined_observation_linked_to_sources() {
     assert!(out.contains(&format!("linked {b} [relates:out]")), "{out}");
     cleanup(&home, &db);
 }
+
+/// P2d (#122): the evidence block is opt-in, and when present it names the
+/// sources the verdict was built from (ids, versions, sizes, a quote).
+#[test]
+fn reflect_evidence_is_opt_in_and_names_sources() {
+    let home = tmp("home-ev");
+    std::fs::create_dir_all(&home).unwrap();
+    let db = tmp("db-ev");
+    let a = remember(&home, &db, "evidence alpha wisteria");
+    let b = remember(&home, &db, "evidence beta wisteria");
+
+    // Default: no evidence key, so today's output is unchanged.
+    let (code, out) = run(&home, &db, &["reflect", "--json", "--ids", &a, "--ids", &b]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        data(&out).get("evidence").is_none(),
+        "default output must not grow an evidence block"
+    );
+
+    // Opt-in: ids, versions, sizes and a quote per source.
+    let (code, out) = run(
+        &home,
+        &db,
+        &["reflect", "--json", "--evidence", "--ids", &a, "--ids", &b],
+    );
+    assert_eq!(code, 0, "{out}");
+    let d = data(&out);
+    let ev = d.get("evidence").expect("evidence block");
+    assert_eq!(ev["count"], 2, "{ev}");
+    let ids: Vec<&str> = ev["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        ids.contains(&a.as_str()) && ids.contains(&b.as_str()),
+        "{ev}"
+    );
+    for s in ev["sources"].as_array().unwrap() {
+        assert_eq!(s["version"], 1, "{ev}");
+        assert!(s["chars"].as_u64().unwrap() > 0, "{ev}");
+        assert!(s["quote"].as_str().unwrap().contains("evidence"), "{ev}");
+    }
+    // The verdict still round-trips its source ids.
+    assert_eq!(d["ids"], serde_json::json!([a, b]));
+    cleanup(&home, &db);
+}
