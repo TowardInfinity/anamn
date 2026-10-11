@@ -440,7 +440,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--linked`, `data` is the memory object itself; with `--linked`, `data` is
   `{"memory": …, "linked": […]}`. Human output shows the neighbor lines in
   both cases. Consumers should branch on `--linked`; stabilizing this would
-  be a breaking change to the envelope (#205).
+  be a breaking change to the envelope (#205). A dropped or superseded id
+  still resolves (`data.tombstone` is `true`, and the human line is marked
+  `(tombstoned ...)`) so `get`/`history` stay usable, while `search` never
+  returns it (#186).
 - A store opened with the wrong key (SQLCipher reports this as `file is
   not a database`) fails with `crypto-error` and an actionable message:
   it names the file, whether the file looks like an SQLCipher store at

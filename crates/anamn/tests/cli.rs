@@ -381,6 +381,43 @@ fn key_rekey_then_old_key_fails() {
 }
 
 #[test]
+fn get_marks_tombstoned_memories_and_search_omits_them() {
+    // #186: get and search must agree that a dropped row is not live.
+    let db = tmp_db();
+    let (code, out, _) = run(
+        &db,
+        &["remember", "--json", "--text", "tombstone probe wisteria"],
+    );
+    assert_eq!(code, 0, "{out}");
+    let id = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+    let (code, out, _) = run(&db, &["review", "--json", "--drop", &id]);
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out, _) = run(&db, &["search", "--json", "wisteria"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["data"].as_array().unwrap().len(),
+        0,
+        "search omits the dropped row: {out}"
+    );
+
+    let (code, human, _) = run(&db, &["get", &id]);
+    assert_eq!(code, 0, "the row still exists in history: {human}");
+    assert!(human.contains("(tombstoned"), "marked as dropped: {human}");
+    let (code, out, _) = run(&db, &["get", "--json", &id]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["tombstone"], true, "{out}");
+
+    // A live row is never marked.
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "live probe"]);
+    assert_eq!(code, 0, "{out}");
+    let live = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+    let (code, human, _) = run(&db, &["get", &live]);
+    assert_eq!(code, 0, "{human}");
+    assert!(!human.contains("(tombstoned"), "{human}");
+    let _ = std::fs::remove_file(&db);
+}
+#[test]
 fn doctor_reports_resolved_env_key_source() {
     let db = tmp_db();
     let (code, out, _) = run(&db, &["doctor", "--json"]);

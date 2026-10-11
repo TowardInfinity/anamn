@@ -5,6 +5,10 @@ use anamn_core::store::{self, Store};
 
 use crate::{caller_harness, emit, print_search_json, Failure};
 
+/// Appended to `get` output for a dropped/superseded row so it cannot be
+/// mistaken for a live memory (#186).
+const TOMBSTONE_NOTE: &str = " (tombstoned; see `anamn history <id>`)";
+
 /// `anamn get`: one memory, with its neighbors when asked.
 pub fn get(store: &mut Store, id: String, linked: bool, json: bool) -> Result<(), Failure> {
     let mem = store.get(&id).map_err(Failure::new)?;
@@ -31,7 +35,7 @@ pub fn get(store: &mut Store, id: String, linked: bool, json: bool) -> Result<()
         let report = serde_json::json!({"memory": mem, "linked": neighbors});
         emit(json, &report, |r| {
             let mut s = format!(
-                "{} (v{}, facets: {})\n{}",
+                "{} (v{}, facets: {}){}\n{}",
                 r["memory"]["id"].as_str().unwrap_or("?"),
                 r["memory"]["version"].as_i64().unwrap_or(0),
                 r["memory"]["facets"]
@@ -42,6 +46,11 @@ pub fn get(store: &mut Store, id: String, linked: bool, json: bool) -> Result<()
                         .collect::<Vec<_>>()
                         .join(","))
                     .unwrap_or_default(),
+                if r["memory"]["tombstone"].as_bool() == Some(true) {
+                    TOMBSTONE_NOTE
+                } else {
+                    ""
+                },
                 r["memory"]["body"].as_str().unwrap_or("")
             );
             for l in &link_lines {
@@ -52,10 +61,11 @@ pub fn get(store: &mut Store, id: String, linked: bool, json: bool) -> Result<()
     } else {
         emit(json, &mem, |m| {
             let mut s = format!(
-                "{} (v{}, facets: {})\n{}",
+                "{} (v{}, facets: {}){}\n{}",
                 m.id,
                 m.version,
                 m.facets.join(","),
+                if m.tombstone { TOMBSTONE_NOTE } else { "" },
                 m.body
             );
             for l in &link_lines {
