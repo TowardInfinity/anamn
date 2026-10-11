@@ -32,6 +32,10 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
         // assertions (e.g. export_md_as_of_and_prefer_flags).
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION")
+        // sync on reads these; keep the host shell exports out of tests
+        // that assert a credential-less mailbox.
+        .env_remove("ANAMN_MAILBOX_TOKEN")
+        .env_remove("ANAMN_MAILBOX_KEY")
         .output()
         .expect("run anamn");
     (
@@ -1448,4 +1452,106 @@ fn search_facet_and_tag_filters_are_wired() {
     assert!(out.contains("tags: todo"), "{out}");
 
     let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn context_facet_filters_and_conflicts() {
+    // W6 review: the context flags were wired but untested; the refusals are
+    // part of the contract.
+    let db = tmp_db();
+    for (text, facet) in [
+        ("ctx filter cli alpha", "project"),
+        ("ctx filter cli beta", "other"),
+    ] {
+        let (code, out, _) = run(
+            &db,
+            &["remember", "--json", "--text", text, "--facet", facet],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+
+    let (code, out, _) = run(
+        &db,
+        &["context", "--json", "--facet", "project", "ctx filter cli"],
+    );
+    assert_eq!(code, 0, "{out}");
+    let items = envelope(&out)["data"]["items"].as_array().unwrap().len();
+    assert_eq!(items, 1, "only the matching facet packs: {out}");
+
+    // Every selection flag that owns its candidate set is refused with the
+    // filter rather than silently ignoring it.
+    for flag in [
+        vec!["--as-of", "1000"],
+        vec!["--semantic", "http://127.0.0.1:9"],
+        vec!["--entity", "acme"],
+    ] {
+        let mut args = vec!["context", "--json", "--facet", "project"];
+        args.extend(flag.iter().copied());
+        args.push("ctx filter cli");
+        let (code, _, err) = run(&db, &args);
+        assert_eq!(code, 2, "{:?} must conflict: {err}", flag);
+    }
+
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn sync_status_reports_mailbox_cred_state() {
+    // W6 review: the credential field had no automated test, and its
+    // file:// exception and invite hint are part of the contract.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["init", "--json"]);
+    assert_eq!(code, 0, "{out}");
+
+    // No mailbox: nothing to invite, and creds are plainly missing.
+    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["enabled"], false, "{out}");
+    assert_eq!(env["data"]["mailbox_creds"], "missing", "{out}");
+    let (code, human, _) = run(&db, &["sync", "status"]);
+    assert_eq!(code, 0, "{human}");
+    assert!(
+        !human.contains("invite"),
+        "no invite hint while sync is off: {human}"
+    );
+
+    // An enabled http(s) mailbox with no creds is the one case where an
+    // invite from the device that has the store actually helps.
+    let url = "https://anamn-mailbox.example.workers.dev";
+    let (code, out, _) = run(&db, &["sync", "on", url, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["mailbox_creds"], "missing", "{out}");
+    let (code, human, _) = run(&db, &["sync", "status"]);
+    assert_eq!(code, 0, "{human}");
+    assert!(
+        human.contains("invite"),
+        "an http mailbox without creds should point at sync invite: {human}"
+    );
+
+    // A file:// mailbox is a shared directory: it uses neither the token
+    // nor the key, so "missing" would be wrong and an invite would be a
+    // dead end (sync invite refuses file://).
+    let dir = std::env::temp_dir().join(format!("anamn-mailbox-{}", std::process::id()));
+    let file_url = format!("file://{}", dir.display());
+    let (code, out, _) = run(&db, &["sync", "on", &file_url, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["data"]["mailbox_creds"],
+        "not-required",
+        "{out}"
+    );
+    let (code, human, _) = run(&db, &["sync", "status"]);
+    assert_eq!(code, 0, "{human}");
+    assert!(
+        !human.contains("invite"),
+        "a file:// mailbox needs no invite: {human}"
+    );
+
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_dir_all(&dir);
 }
