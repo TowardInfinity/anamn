@@ -582,3 +582,93 @@ fn notes_link_updates_frontmatter_and_fence() {
 
     let _ = std::fs::remove_dir_all(&vault);
 }
+
+const OUTSIDE_NOTE: &str = "---\ntitle: Outside\ntype: decision\nproject: t\nstatus: active\ndate: 2026-01-01\nupdated: 2026-01-01\nfacets: [project]\ntags: [t]\nanamn_ids: []\n---\n# Outside\n## Links\n```anamn\nvault: outside.md\nids: []\n```\n";
+
+/// P1c (#189): the write path must refuse the escapes the read path
+/// refuses — `..`, an absolute path outside the vault, and a symlinked
+/// note — and must never touch a file outside the vault.
+#[test]
+fn notes_link_refuses_dotdot_and_outside_absolute() {
+    let vault = tmp_vault();
+    std::fs::create_dir_all(&vault).unwrap();
+    let outside = vault.parent().unwrap().join(format!(
+        "anamn-outside-{}-{}.md",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::write(&outside, OUTSIDE_NOTE).unwrap();
+    let name = outside.file_name().unwrap().to_str().unwrap().to_string();
+
+    let cases = vec![
+        ("dotdot".to_string(), format!("../{name}")),
+        (
+            "outside-absolute".to_string(),
+            outside.display().to_string(),
+        ),
+    ];
+    for (label, note_arg) in cases {
+        let out = Command::new(bin())
+            .args([
+                "notes",
+                "link",
+                &note_arg,
+                "01K4MOCKULID00000000000009",
+                "--vault",
+                vault.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("notes link");
+        assert!(!out.status.success(), "{label}: must be refused");
+        let env: serde_json::Value =
+            serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("json");
+        assert_eq!(env["error"]["code"], "invalid", "{label}");
+        assert_eq!(
+            std::fs::read_to_string(&outside).unwrap(),
+            OUTSIDE_NOTE,
+            "{label}: the file outside the vault must be untouched"
+        );
+    }
+
+    let _ = std::fs::remove_file(&outside);
+    let _ = std::fs::remove_dir_all(&vault);
+}
+
+/// A symlinked note is refused, not followed (the read path never
+/// follows one either).
+#[test]
+fn notes_link_refuses_symlinked_note() {
+    let vault = tmp_vault();
+    std::fs::create_dir_all(vault.join("notes")).unwrap();
+    let target = vault.parent().unwrap().join(format!(
+        "anamn-symlink-target-{}-{}.md",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::write(&target, OUTSIDE_NOTE).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, vault.join("notes/link.md")).unwrap();
+
+    let out = Command::new(bin())
+        .args([
+            "notes",
+            "link",
+            "notes/link.md",
+            "01K4MOCKULID00000000000009",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("notes link");
+    assert!(!out.status.success(), "symlinked note must be refused");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        OUTSIDE_NOTE,
+        "the symlink target must be untouched"
+    );
+
+    let _ = std::fs::remove_file(&target);
+    let _ = std::fs::remove_dir_all(&vault);
+}

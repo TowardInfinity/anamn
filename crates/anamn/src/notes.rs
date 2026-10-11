@@ -547,16 +547,46 @@ pub fn link_note_id(
     if ids_to_add.is_empty() {
         return Err(Error::Invalid("no memory ids provided to link".to_string()));
     }
+    // Parity with the read path (`check_vault`): this is the one command
+    // that mutates a note, so it refuses the escapes the reader refuses.
+    // `..` is rejected outright; an absolute path is allowed only when it
+    // resolves inside the vault; a symlinked note is never followed.
+    if note_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(Error::Invalid(format!(
+            "notes link: note path must not contain '..' ({}); pass a vault-relative path",
+            note_path.display()
+        )));
+    }
+    let vault_canon = std::fs::canonicalize(vault_root).map_err(Error::from)?;
     let full_path = if note_path.is_relative() {
         vault_root.join(note_path)
     } else {
         note_path.to_path_buf()
     };
 
-    if !full_path.is_file() {
+    let meta = std::fs::symlink_metadata(&full_path)
+        .map_err(|_| Error::Invalid(format!("note file not found: {}", full_path.display())))?;
+    if meta.file_type().is_symlink() {
+        return Err(Error::Invalid(format!(
+            "notes link: refusing symlinked note ({}); link a plain file inside the vault",
+            full_path.display()
+        )));
+    }
+    if !meta.is_file() {
         return Err(Error::Invalid(format!(
             "note file not found: {}",
             full_path.display()
+        )));
+    }
+    let full_canon = std::fs::canonicalize(&full_path).map_err(Error::from)?;
+    if !full_canon.starts_with(&vault_canon) {
+        return Err(Error::Invalid(format!(
+            "notes link: note path escapes the vault ({}); the vault root is {}",
+            note_path.display(),
+            vault_root.display()
         )));
     }
 

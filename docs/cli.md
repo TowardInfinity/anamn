@@ -207,7 +207,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   flat 9-key frontmatter schema, TL;DR quote block, and an empty pointer fence.
   Refuses to clobber existing files.
 - `notes link <note> <id>... --vault DIR` backfills memory IDs into a note's
-  `anamn_ids` frontmatter and `## Links` pointer fence, leaving body text untouched.
+  `anamn_ids` frontmatter and `## Links` pointer fence, leaving body text
+  untouched. `<note>` is vault-relative or an absolute path **inside** the
+  vault: `..` components, paths that resolve outside the vault, and
+  symlinked notes are refused with `invalid` (writes never leave the vault).
 - `extract` distills raw `--text` or a markdown note `--file PATH` with an optional
   LLM (specialized note distillation prompt for `--file`). Mutually exclusive.
 - `setup --dry-run` prints a hook snippet and writes nothing. Without
