@@ -7,7 +7,10 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::portable::{decrypt_export, export_encrypted, export_plaintext, import_bytes};
+use anamn_core::portable::{
+    decrypt_export, export_encrypted, export_passphrase_candidates, export_plaintext, import_bytes,
+    import_bytes_with, EXPORT_PASSPHRASE_ENV,
+};
 use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -163,4 +166,100 @@ fn empty_passphrase_is_refused() {
     assert!(matches!(export_encrypted(&store, ""), Err(Error::EmptyKey)));
     drop(store);
     cleanup(&path);
+}
+/// P5d (#203): an import takes a candidate list, so a backup written
+/// before the export passphrase was separated still opens afterwards.
+#[test]
+fn import_tries_each_candidate_and_reports_the_last_failure() {
+    let path = tmp_path("candidates");
+    let mut store = Store::open(&path, PASS).expect("open");
+    remember(&mut store, "candidate probe memory");
+    let bytes = export_encrypted(&store, PASS).expect("export");
+
+    let fresh_path = tmp_path("candidates-fresh");
+    let mut fresh = Store::open(&fresh_path, PASS).expect("open");
+    let report = import_bytes_with(
+        &mut fresh,
+        &bytes,
+        &["definitely-wrong".to_string(), PASS.to_string()],
+    )
+    .expect("the second candidate must open it");
+    assert_eq!(report.imported, 1);
+
+    let none_path = tmp_path("candidates-none");
+    let mut none = Store::open(&none_path, PASS).expect("open");
+    let err = import_bytes_with(&mut none, &bytes, &["definitely-wrong".to_string()])
+        .expect_err("no candidate matches");
+    assert!(matches!(err, Error::Crypto(_)), "{err:?}");
+
+    // A single-passphrase call still behaves exactly as before.
+    let one_path = tmp_path("candidates-one");
+    let mut one = Store::open(&one_path, PASS).expect("open");
+    assert_eq!(
+        import_bytes(&mut one, &bytes, PASS)
+            .expect("single passphrase")
+            .imported,
+        1
+    );
+
+    drop(store);
+    drop(fresh);
+    drop(none);
+    drop(one);
+    for p in [&path, &fresh_path, &none_path, &one_path] {
+        cleanup(p);
+    }
+}
+
+/// The dedicated export passphrase is preferred and the DB key stays a
+/// fallback candidate; the list is deduplicated, so the common
+/// single-secret case is one attempt (P5d, #203).
+#[test]
+fn export_passphrase_prefers_the_dedicated_variable() {
+    use anamn_core::store::{key_from_env, KEY_ENV, TEST_KEY_ENV};
+
+    let saved_export = std::env::var(EXPORT_PASSPHRASE_ENV).ok();
+    let saved_new = std::env::var(KEY_ENV).ok();
+    let saved_old = std::env::var(TEST_KEY_ENV).ok();
+    let restore = |name: &str, saved: Option<String>| unsafe {
+        match saved {
+            Some(v) => std::env::set_var(name, v),
+            None => std::env::remove_var(name),
+        }
+    };
+
+    unsafe {
+        std::env::remove_var(EXPORT_PASSPHRASE_ENV);
+        std::env::remove_var(KEY_ENV);
+        std::env::remove_var(TEST_KEY_ENV);
+    }
+    assert!(
+        export_passphrase_candidates().is_empty(),
+        "nothing configured"
+    );
+
+    unsafe { std::env::set_var(TEST_KEY_ENV, "db-key") };
+    assert_eq!(export_passphrase_candidates(), vec!["db-key".to_string()]);
+    assert_eq!(key_from_env().as_deref(), Some("db-key"));
+
+    unsafe { std::env::set_var(EXPORT_PASSPHRASE_ENV, "export-pass") };
+    assert_eq!(
+        export_passphrase_candidates(),
+        vec!["export-pass".to_string(), "db-key".to_string()],
+        "the dedicated passphrase comes first, the DB key stays a fallback"
+    );
+
+    // Same secret in both roles: one candidate, not two.
+    unsafe {
+        std::env::set_var(KEY_ENV, "export-pass");
+        std::env::remove_var(TEST_KEY_ENV);
+    }
+    assert_eq!(
+        export_passphrase_candidates(),
+        vec!["export-pass".to_string()]
+    );
+
+    restore(EXPORT_PASSPHRASE_ENV, saved_export);
+    restore(KEY_ENV, saved_new);
+    restore(TEST_KEY_ENV, saved_old);
 }

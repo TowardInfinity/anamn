@@ -35,6 +35,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> Child {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp-review-key")
+        .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION")
         .output()

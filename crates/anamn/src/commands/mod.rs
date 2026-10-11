@@ -1,0 +1,11 @@
+//! Per-command execution, one module per command group (P5a, #103). `run()`
+//! keeps key resolution and dispatch; command bodies live here.
+
+pub mod completions;
+pub mod export;
+pub mod hook;
+pub mod key;
+pub mod maintain;
+pub mod query;
+pub mod remember;
+pub mod sync;

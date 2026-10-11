@@ -331,7 +331,7 @@ fn is_canonical_gh_host(url: &str) -> bool {
 /// the API calls get 30s and a single artifact download 120s.
 fn update_agent(timeout: std::time::Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .user_agent("anamn-update")
+        .user_agent(concat!("anamn-update/", env!("CARGO_PKG_VERSION")))
         // ureq 2 without env-proxy ignored proxies; keep that contract.
         .proxy(None)
         .timeout_global(Some(timeout))

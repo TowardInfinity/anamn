@@ -1,6 +1,10 @@
 # anamn CLI reference (stable)
 
-Key: `ANAMN_TEST_KEY` (test key only; missing/empty aborts). Database:
+Key: `ANAMN_KEY` (preferred production name), else the legacy
+`ANAMN_TEST_KEY` (what tests and CI use; still honored, missing/empty
+aborts). Backups use `ANAMN_EXPORT_PASSPHRASE` when set (recommended: it
+separates the backup secret from the store key) and otherwise the same key.
+Database:
 `$ANAMN_DB`, else XDG data `anamn/memory.db`.
 
 Run `anamn init` first — it creates the store and the key. Every other
@@ -48,6 +52,7 @@ anamn notes link <NOTE> <ID>... --vault <DIR> [--json]
 anamn key rekey [--json]
 anamn key set [--json]
 anamn key status [--json]
+anamn key export-recovery [--json]
 anamn promote <id> [--drop] [--json]
 anamn feedback <id> up|down|clear [--json]
 anamn review [--older-than DAYS] [--drop ID] [--json]
@@ -210,7 +215,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   a typo or an unquoted shell variable cannot dump the bank (#127).
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
-  from `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to stdout or
+  from `ANAMN_EXPORT_PASSPHRASE` when set, else the DB-key environment
+  (`ANAMN_KEY`, else `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to
+  stdout or
   `--out`. `--json` needs `--out` (ciphertext never mixes with the
   envelope). `export --plaintext --confirm` writes the raw JSON array
   instead; without `--confirm` it refuses.
@@ -408,6 +415,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   all, and the recovery path (`key status`, `ANAMN_TEST_KEY`, `key set`).
   A plaintext SQLite file or a truncated file is reported distinctly, not
   as a wrong key.
+- `key export-recovery` prints the store key to **stderr** for safekeeping,
+  after showing a warning and requiring a typed `yes`; it refuses without a
+  TTY, so a script cannot pipe key material out, and `--json` reports
+  `key: "redacted: see stderr"` (never the value). Write the key down
+  offline: it opens the store *and* every backup made with it (#203).
 - `key set` stores the database key in the OS keystore (Keychain / Secret
   Service / Credential Manager) via a TTY prompt with confirm; each
   keystroke echoes `*` (length leaks, content never does). When a store

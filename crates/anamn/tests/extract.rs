@@ -99,6 +99,7 @@ fn extract_against_stub_remembers() {
         ])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-extract-key")
+        .env_remove("ANAMN_KEY")
         .env("ANAMN_LLM_API_KEY", "stub-key")
         .output()
         .expect("extract");
@@ -133,6 +134,7 @@ fn extract_muse_responses_stub_remembers() {
         ])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-extract-key")
+        .env_remove("ANAMN_KEY")
         .env("OPENCODE_API_KEY", "stub-key")
         .output()
         .expect("extract");
@@ -155,6 +157,7 @@ fn remember_works_without_llm_env() {
         .args(["remember", "--json", "--text", "no llm needed here"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-extract-key")
+        .env_remove("ANAMN_KEY")
         .env_remove("OPENCODE_API_KEY")
         .env_remove("OPENROUTER_API_KEY")
         .env_remove("ANAMN_LLM_API_KEY")
@@ -208,6 +211,7 @@ fn extract_note_file_against_stub_remembers() {
         ])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-extract-key")
+        .env_remove("ANAMN_KEY")
         .env("ANAMN_LLM_API_KEY", "stub-key")
         .output()
         .expect("extract note");
@@ -233,6 +237,7 @@ fn extract_note_file_against_stub_remembers() {
         ])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp-extract-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("extract conflict");
     assert!(!out_err.status.success());
@@ -266,6 +271,7 @@ fn extract_to(db: &std::path::Path, base_url: &str, key: Option<&str>) -> std::p
     ])
     .env("ANAMN_DB", db)
     .env("ANAMN_TEST_KEY", "wp-extract-key")
+    .env_remove("ANAMN_KEY")
     .env_remove("ANAMN_LLM_API_KEY");
     if let Some(k) = key {
         cmd.env("ANAMN_LLM_API_KEY", k);

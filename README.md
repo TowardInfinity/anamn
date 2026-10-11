@@ -78,7 +78,7 @@ anamn remember --text "Ada prefers morning deploys" --facet preference
 anamn search "deploys"
 ```
 
-Headless or no OS store: `init` prints an `export ANAMN_TEST_KEY=…`
+Headless or no OS store: `init` prints an `export ANAMN_KEY=…`
 line instead — set it before other commands. Details under Keys.
 
 Daily memories. A memory carries a body, any number of facets, and tags
@@ -112,7 +112,8 @@ a snapshot: `anamn sync snapshot --out snap.age` on A, then
 `anamn sync catch-up --from snap.age --mailbox <url>` on the new box.
 Windows is local-only (`sync on` refused).
 
-Keys. The DB key comes from `ANAMN_TEST_KEY` or the OS keystore
+Keys. The DB key comes from `ANAMN_KEY` (preferred), the legacy
+`ANAMN_TEST_KEY`, or the OS keystore
 (Keychain / Secret Service / Credential Manager); env wins when set.
 Second device: paste the first device's recovery value — it is verified
 against the store before anything is stored (wrong value errors, nothing
@@ -148,7 +149,7 @@ Trouble. `missing key` → set the env var or run `key set`. A store
 that does not open now says which case it is (`wrong key for <path>`,
 `plaintext SQLite database`, or `not a usable anamn store`) and names
 the recovery path: `anamn key status` for the key source in use,
-`ANAMN_TEST_KEY` to override, `anamn key set` to re-store the recovery
+`ANAMN_KEY` (or the legacy `ANAMN_TEST_KEY`) to override, `anamn key set` to re-store the recovery
 value. Surprising version → `doctor`'s `install_method` tells you
 which install actually runs.
 

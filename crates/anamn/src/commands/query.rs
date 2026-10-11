@@ -1,0 +1,199 @@
+//! Read-path commands (P5a slice 7): get, search and history. Moved
+//! verbatim from `main.rs` (#103).
+
+use anamn_core::store::{self, Store};
+
+use crate::{caller_harness, emit, print_search_json, Failure};
+
+/// `anamn get`: one memory, with its neighbors when asked.
+pub fn get(store: &mut Store, id: String, linked: bool, json: bool) -> Result<(), Failure> {
+    let mem = store.get(&id).map_err(Failure::new)?;
+    // Neighbors ride along for chain walks: human output always
+    // shows them; `--linked` wraps the envelope (default shape
+    // frozen for existing consumers).
+    let neighbors = store.neighbors(&id).map_err(Failure::new)?;
+    let link_lines: Vec<String> = neighbors
+        .iter()
+        .map(|n| {
+            format!(
+                "linked {} [{}:{}]",
+                n.id,
+                n.relation.name(),
+                if n.direction == anamn_core::store::LinkDirection::Out {
+                    "out"
+                } else {
+                    "in"
+                }
+            )
+        })
+        .collect();
+    if linked {
+        let report = serde_json::json!({"memory": mem, "linked": neighbors});
+        emit(json, &report, |r| {
+            let mut s = format!(
+                "{} (v{}, facets: {})\n{}",
+                r["memory"]["id"].as_str().unwrap_or("?"),
+                r["memory"]["version"].as_i64().unwrap_or(0),
+                r["memory"]["facets"]
+                    .as_array()
+                    .map(|a| a
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(","))
+                    .unwrap_or_default(),
+                r["memory"]["body"].as_str().unwrap_or("")
+            );
+            for l in &link_lines {
+                s.push_str(&format!("\n{l}"));
+            }
+            s
+        });
+    } else {
+        emit(json, &mem, |m| {
+            let mut s = format!(
+                "{} (v{}, facets: {})\n{}",
+                m.id,
+                m.version,
+                m.facets.join(","),
+                m.body
+            );
+            for l in &link_lines {
+                s.push_str(&format!("\n{l}"));
+            }
+            s
+        });
+    }
+    Ok(())
+}
+
+/// The `search` flags, grouped so the moved body keeps its bindings.
+pub struct SearchOptions {
+    pub query: String,
+    pub as_of: Option<i64>,
+    pub prefer_harness: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+    pub recency_half_life: f64,
+}
+
+/// `anamn search`: BM25 (optionally recency-blended), trust-partitioned,
+/// paginated.
+pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), Failure> {
+    let SearchOptions {
+        query,
+        as_of,
+        prefer_harness,
+        limit,
+        offset,
+        recency_half_life,
+    } = opts;
+
+    let prefer = caller_harness(prefer_harness);
+    let page = match as_of {
+        Some(ts) => store.search_ranked_as_of_page(&query, ts, prefer.as_deref(), limit, offset),
+        None => store.search_ranked_preferring_page_with(
+            &query,
+            prefer.as_deref(),
+            limit,
+            offset,
+            anamn_core::store::RankingOptions {
+                recency_half_life_days: (recency_half_life > 0.0).then_some(recency_half_life),
+            },
+        ),
+    }
+    .map_err(Failure::new)?;
+    let total = page.total;
+    let truncated = page.truncated(offset);
+    let hits: Vec<store::Memory> = page.hits.into_iter().map(|(m, _)| m).collect();
+    if json {
+        print_search_json(&hits, total, truncated);
+    } else if hits.is_empty() {
+        println!("no matches");
+        if offset > 0 && total > 0 {
+            println!(
+                "(no rows at offset {}; {} matches total; page with --offset/--limit)",
+                offset, total
+            );
+        }
+    } else {
+        for m in &hits {
+            println!("{} (v{}): {}", m.id, m.version, m.body);
+        }
+        if truncated {
+            println!(
+                "(showing {} of {}; page with --offset/--limit)",
+                hits.len(),
+                total
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `anamn history`: all versions, open conflicts, neighbors and the journey.
+pub fn history(
+    store: &mut Store,
+    id: String,
+    as_of: Option<i64>,
+    json: bool,
+) -> Result<(), Failure> {
+    let versions = match as_of {
+        Some(ts) => store.history_as_of(&id, ts).map_err(Failure::new)?,
+        None => store.history(&id).map_err(Failure::new)?,
+    };
+    let conflicts = store.open_conflicts(&id).map_err(Failure::new)?;
+    let mut lines: Vec<String> = versions
+        .iter()
+        .map(|m| {
+            format!(
+                "{} v{}{}: {}",
+                m.id,
+                m.version,
+                if m.tombstone { " (replaced)" } else { "" },
+                m.body
+            )
+        })
+        .collect();
+    for c in &conflicts {
+        lines.push(format!(
+            "conflict {} (base v{:?}): {}",
+            c.id, c.base_version, c.body
+        ));
+    }
+    let neighbors = store.neighbors(&id).map_err(Failure::new)?;
+    for n in &neighbors {
+        lines.push(format!(
+            "linked {} [{}:{}]",
+            n.id,
+            n.relation.name(),
+            if n.direction == anamn_core::store::LinkDirection::Out {
+                "out"
+            } else {
+                "in"
+            }
+        ));
+    }
+    let msg = lines.join("\n");
+    // Journey (P2d, #172): versions plus dismissed attempts, in
+    // order, with why each transition happened. Under --as-of the
+    // view is cut at that timestamp and the last version visible
+    // then is the current one for that view.
+    let mut journey = store.journey(&id).map_err(Failure::new)?;
+    if let Some(ts) = as_of {
+        journey.retain(|s| s.at <= ts);
+        if let Some(last) = journey.iter_mut().rev().find(|s| s.version.is_some()) {
+            if last.reason == "superseded" {
+                last.reason = "current";
+            }
+        }
+    }
+    let data = serde_json::json!({
+        "versions": versions,
+        "open_conflicts": conflicts,
+        "linked": neighbors,
+        "journey": journey,
+    });
+    emit(json, &data, |_| msg);
+    Ok(())
+}

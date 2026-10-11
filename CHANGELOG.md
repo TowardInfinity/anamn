@@ -23,8 +23,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ANAMN_RELEASE_BASE` is now validated like a mailbox URL — `https://` or an exact-loopback `http://` — and the `GH_TOKEN`/`GITHUB_TOKEN` bearer is attached only to canonical GitHub hosts. A cleartext remote base previously got the token and served bytes the Ed25519 check then vouched for (#191).
 - The LLM transport (`extract`, `reflect`, `maintain --with-llm`) now enforces the same TLS-or-loopback rule as the sync transport: a non-loopback `http://` base URL is refused **with or without** an API key, so memory text and prompts cannot travel in the clear (`extract-error` / `reflect-error`, exit 1) (#182).
 
+### Security
+
+- The sync Worker's dev dependency tree no longer resolves the vulnerable `source-map-js` (Dependabot alert 2, high): the lockfile pins the patched 1.2.2, verified by `npm ci && npm test` (17 tests). The earlier `rustls` alert was already cleared by the transport major bump.
+- Backups can use an independent secret: set `ANAMN_EXPORT_PASSPHRASE` and `export`/`sync snapshot` encrypt with it instead of the store key, while `import` accepts either, so existing backups keep opening. Unset keeps the previous single-secret behaviour (#203).
+- `ANAMN_KEY` is now the preferred headless key variable and `init` prints that name; the legacy `ANAMN_TEST_KEY` still works and is documented as the test/CI name. `key set` and `key status` resolve both, so an env key can no longer shadow the store unnoticed (#203).
+- `SECURITY.md` now records what is actually in force: the SQLCipher parameters (4.x format, 256 000 KDF iterations, 4096-byte pages) with a smoke test that fails loudly if a dependency bump weakens them, the age scrypt work factor (calibrated to about one second, r=8/p=1), and the deliberate v1 reuse of one secret across the store key and export passphrase (#141, #169).
+- The store process takes ownership of its umask (0o077) at open, so SQLite's lazily created WAL/SHM sidecars — which hold plaintext memory pages — are owner-only from the moment they appear instead of inheriting a permissive shell umask (#142).
+- `key rekey` pre-flights the OS keystore with a sentinel write before the irreversible rekey, and prints the recovery instruction to stderr before touching the database; a keystore that refuses now leaves the store openable with the old key (#145).
+- `config.toml` secret detection is now case-insensitive and separator-insensitive and catches compounds, so `API_KEY`, `"api-key"`, `token`, `access_token` and `private_key` are refused like `api_key`; `api_key_env` stays the supported indirection (#144).
+
+### Fixed
+
+- Every outbound request now carries an explicit User-Agent built from the crate manifest; the sync agent's literal had drifted to `anamn-sync/0.5.1` while the workspace was 0.6.0, and a test pins the source shape so it cannot drift again (#204).
+
 ### Added
 
+- `anamn key export-recovery` prints the store key to stderr for safekeeping, after a warning and a typed `yes`; it refuses without a TTY so a script cannot pipe key material out, and `--json` never carries the value (#203).
 - `anamn completions <bash|zsh|fish>` prints a completion script for the whole command tree, generated from the clap definition so it cannot drift; it needs neither the store nor the key (#89).
 - `dash --token [TOKEN]` (or `ANAMN_DASH_TOKEN`) requires a bearer token on every route, `/api/shutdown` included; with no value the flag mints a random one and prints the URL that carries it. Without a token the dashboard still trusts every local user, which `SECURITY.md` now states explicitly (#80).
 - `anamn hook recall [--budget N] [<question>...]` is the programmatic pre-turn injector: it packs the turn prompt with the same offline ranker as `context` and prints only the packed bodies. It is silent and safe by construction — abstention, missing key, unreadable/corrupt store or endpoint failure all print nothing and exit 0, so a hook can never break a turn. `anamn hook install --hermes` prints the wrapper (#206).
@@ -60,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The test suite runs in parallel: only the handful of tests that touch the process environment self-serialize behind a per-binary lock, and the CLI integration tests pass env to their child processes (dead save/restore of `ANAMN_DB`/`ANAMN_TEST_KEY` removed). Measured on the reference host: 1m23s serial to 45s parallel (#204).
+- `make validate` now gates `cargo deny check advisories` (accepted advisories go in `deny.toml`'s `ignore` list). A host that cannot reach the advisory database gets a reported skip rather than a failure, so the gate never depends on the network (#204).
 - The LLM wire protocol is explicit: `--protocol chat|responses` on `extract`, `reflect` and `maintain --with-llm` (also `ANAMN_EXTRACT_PROTOCOL` or `protocol` under `[extract]` in `config.toml`). The old inference — anything matching `muse-spark` went to `/responses` — is gone; the opencode-zen preset still declares `responses` for its own default model. A bad value is an error, checked before any environment error (#158).
 - `extract` and `reflect` take `--dry-run`: resolve the settings and print the endpoint, protocol and key presence without sending anything (#173).
 - The `--scrub` shape list now covers GitHub fine-grained/app tokens, GitLab PATs, Slack tokens, Stripe live keys, npm and Google API keys, age secret keys, JWTs, `Bearer` headers and `user:password@` URL credentials, not just OpenAI/Anthropic/GitHub-classic/AWS/PEM. As before it is opt-in (#114).

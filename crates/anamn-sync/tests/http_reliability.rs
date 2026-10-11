@@ -9,6 +9,10 @@ use anamn_core::store::{NewMemory, Store, WriteResult};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// The page-cap knob is process-global, so its test serializes itself
+/// (P5b, #204).
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn tmp_db(tag: &str) -> std::path::PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     std::env::temp_dir().join(format!(
@@ -72,6 +76,24 @@ fn read_request(s: &mut std::net::TcpStream) -> String {
         }
     }
     String::from_utf8_lossy(&req).into_owned()
+}
+
+/// P5b (#204): the outbound User-Agent is built from the crate manifest.
+/// It once drifted to a literal `anamn-sync/0.5.1` while the workspace was
+/// 0.6.0, so this pins the source shape (the same style as the install.sh
+/// asset check in `update`).
+#[test]
+fn user_agent_comes_from_the_manifest_not_a_literal() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/http.rs"))
+        .expect("read http.rs");
+    assert!(
+        src.contains("env!(\"CARGO_PKG_VERSION\")"),
+        "the user agent must take its version from the manifest"
+    );
+    assert!(
+        !src.contains("anamn-sync/0."),
+        "no version literal in the user agent"
+    );
 }
 
 #[test]
@@ -445,6 +467,7 @@ fn pull_stops_when_a_full_page_advances_nothing() {
 /// the test through the debug-only env knob) and reported, not hung.
 #[test]
 fn pull_stops_after_page_cap() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = tmp_db("cap");
     let mut store = Store::open(&path, "wp22-key").expect("open");
     remember(&mut store, "page cap kelp");

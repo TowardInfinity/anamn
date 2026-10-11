@@ -23,6 +23,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp2-cli-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     (
@@ -34,8 +35,6 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
 #[test]
 fn context_flow_prefers_budget_abstains() {
     let db = tmp_db();
-    let saved_db = std::env::var("ANAMN_DB").ok();
-    let saved_key = std::env::var("ANAMN_TEST_KEY").ok();
 
     for body in [
         "halcyon drumlin cartography atlas",
@@ -80,14 +79,6 @@ fn context_flow_prefers_budget_abstains() {
     assert_eq!(env["ok"], false);
     assert_eq!(env["error"]["code"], "abstained");
 
-    match saved_db {
-        Some(v) => std::env::set_var("ANAMN_DB", v),
-        None => std::env::remove_var("ANAMN_DB"),
-    }
-    match saved_key {
-        Some(v) => std::env::set_var("ANAMN_TEST_KEY", v),
-        None => std::env::remove_var("ANAMN_TEST_KEY"),
-    }
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_file(&empty_db);
 }
@@ -102,6 +93,7 @@ fn context_human_abstain_exits_3_with_the_code_once() {
         .args(["context", "anything at all"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp2-cli-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("run anamn");
     let err = String::from_utf8_lossy(&out.stderr).to_string();

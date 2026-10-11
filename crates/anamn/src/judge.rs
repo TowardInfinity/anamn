@@ -155,6 +155,7 @@ pub fn judge_pair(settings: &ExtractSettings, a: &str, b: &str) -> Result<Verdic
 /// "not available" answer, never a fatal error.
 fn probe_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .user_agent(concat!("anamn-maintain/", env!("CARGO_PKG_VERSION")))
         // Probes are local by design: never via an env proxy.
         .proxy(None)
         .timeout_global(Some(PROBE_TIMEOUT))

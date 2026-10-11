@@ -10,12 +10,16 @@
 //! SQLCipher plumbing is untouched — this only decides where the key
 //! string comes from. Transport-level store failures degrade to
 //! `Unavailable` (warn + absent-like); locked/denied stores are loud.
-use super::store::{Error, TEST_KEY_ENV};
+use super::store::{key_from_env, Error};
 
 /// Keychain service name for all anamn entries.
 pub const SERVICE: &str = "anamn";
 /// Keychain account name for the single database key.
 pub const ACCOUNT: &str = "default";
+
+/// Sentinel account used only by [`SecretStore::probe_write`]; never a key.
+#[cfg(feature = "os-keystore")]
+const PROBE_ACCOUNT: &str = "write-probe";
 
 /// Where the database key came from. Never printed with the key itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +54,14 @@ pub enum StoreFault {
 pub trait SecretStore {
     fn get_key(&self) -> Result<Option<String>, StoreFault>;
     fn set_key(&self, secret: &str) -> Result<(), StoreFault>;
+
+    /// Prove a later `set_key` has a real chance, without disturbing the
+    /// live entry. Used as a pre-flight before an irreversible rekey
+    /// (P5c, #145). Backends that cannot fail a write may keep the no-op
+    /// default.
+    fn probe_write(&self) -> Result<(), StoreFault> {
+        Ok(())
+    }
 }
 
 /// The real OS keystore (Keychain / Secret Service / Credential Manager).
@@ -101,6 +113,21 @@ impl SecretStore for OsStore {
         let entry = keyring::Entry::new(SERVICE, ACCOUNT).map_err(map_fault)?;
         entry.set_password(secret).map_err(map_fault)
     }
+
+    fn probe_write(&self) -> Result<(), StoreFault> {
+        if test_keystore_off() {
+            return Err(StoreFault::Denied(
+                "ANAMN_TEST_KEYSTORE=off: OS keystore disabled for tests".to_string(),
+            ));
+        }
+        // A sentinel account, written and removed: proves the store accepts
+        // writes (unlocked, permitted) without touching the real entry.
+        let entry = keyring::Entry::new(SERVICE, PROBE_ACCOUNT).map_err(map_fault)?;
+        entry.set_password("probe").map_err(map_fault)?;
+        // Best-effort cleanup: a leftover probe entry is harmless but untidy.
+        let _ = entry.delete_credential();
+        Ok(())
+    }
 }
 
 #[cfg(not(feature = "os-keystore"))]
@@ -110,6 +137,12 @@ impl SecretStore for OsStore {
     }
 
     fn set_key(&self, _secret: &str) -> Result<(), StoreFault> {
+        Err(StoreFault::Denied(
+            "anamn built without os-keystore support".to_string(),
+        ))
+    }
+
+    fn probe_write(&self) -> Result<(), StoreFault> {
         Err(StoreFault::Denied(
             "anamn built without os-keystore support".to_string(),
         ))
@@ -131,10 +164,8 @@ fn map_fault(e: keyring::Error) -> StoreFault {
 /// Env shadows an existing OS key by design; callers that care
 /// (`key status`) report both via [`os_key_state`].
 pub fn resolve_db_key(store: &dyn SecretStore) -> Result<(String, KeySource), Error> {
-    if let Ok(v) = std::env::var(TEST_KEY_ENV) {
-        if !v.is_empty() {
-            return Ok((v, KeySource::Env));
-        }
+    if let Some(v) = key_from_env() {
+        return Ok((v, KeySource::Env));
     }
     match store.get_key() {
         Ok(Some(pw)) if !pw.is_empty() => Ok((pw, KeySource::Os)),
@@ -176,6 +207,7 @@ pub fn os_key_present(store: &dyn SecretStore) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{KEY_ENV, TEST_KEY_ENV};
     use std::cell::RefCell;
 
     struct Mock {
@@ -203,9 +235,23 @@ mod tests {
         }
     }
 
+    /// The process environment is shared by every test in this binary, so
+    /// env-touching tests serialize themselves rather than forcing the
+    /// whole suite onto one thread (P5b, #204).
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Run `f` with the legacy name set and the preferred name cleared, so
+    /// the resolution under test is the legacy one either way. Both names
+    /// are saved and restored: a developer with ANAMN_KEY exported must not
+    /// change what these tests observe (W5 review).
     fn with_env(key: &str, f: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved = std::env::var(TEST_KEY_ENV).ok();
-        unsafe { std::env::set_var(TEST_KEY_ENV, key) };
+        let saved_preferred = std::env::var(KEY_ENV).ok();
+        unsafe {
+            std::env::set_var(TEST_KEY_ENV, key);
+            std::env::remove_var(KEY_ENV);
+        }
         f();
         unsafe {
             match saved {
@@ -213,17 +259,33 @@ mod tests {
                 None => std::env::remove_var(TEST_KEY_ENV),
             }
         };
-    }
-
-    fn without_env(f: impl FnOnce()) {
-        let saved = std::env::var(TEST_KEY_ENV).ok();
-        unsafe { std::env::remove_var(TEST_KEY_ENV) };
-        f();
         unsafe {
-            if let Some(v) = saved {
-                std::env::set_var(TEST_KEY_ENV, v);
+            match saved_preferred {
+                Some(v) => std::env::set_var(KEY_ENV, v),
+                None => std::env::remove_var(KEY_ENV),
             }
         };
+    }
+
+    /// Run `f` with no key in the environment at all (both names cleared),
+    /// restoring whatever was there afterwards.
+    fn without_env(f: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = std::env::var(TEST_KEY_ENV).ok();
+        let saved_preferred = std::env::var(KEY_ENV).ok();
+        unsafe {
+            std::env::remove_var(TEST_KEY_ENV);
+            std::env::remove_var(KEY_ENV);
+        }
+        f();
+        for (name, saved) in [(TEST_KEY_ENV, saved), (KEY_ENV, saved_preferred)] {
+            unsafe {
+                match saved {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            };
+        }
     }
 
     #[test]
@@ -297,5 +359,67 @@ mod tests {
         ] {
             assert!(!test_keystore_off_from(true, other), "{other:?}");
         }
+    }
+
+    /// P5d (#203): the production name wins when both are set, and the
+    /// legacy name keeps working so existing scripts and CI do not break.
+    #[test]
+    fn key_env_prefers_the_production_name_and_falls_back() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_new = std::env::var(KEY_ENV).ok();
+        let saved_old = std::env::var(TEST_KEY_ENV).ok();
+
+        unsafe {
+            std::env::set_var(KEY_ENV, "production-key");
+            std::env::set_var(TEST_KEY_ENV, "legacy-key");
+        }
+        assert_eq!(key_from_env().as_deref(), Some("production-key"));
+
+        unsafe { std::env::remove_var(KEY_ENV) };
+        assert_eq!(key_from_env().as_deref(), Some("legacy-key"));
+
+        unsafe { std::env::set_var(KEY_ENV, "") };
+        assert_eq!(
+            key_from_env().as_deref(),
+            Some("legacy-key"),
+            "an empty production value counts as unset"
+        );
+
+        for (name, saved) in [(KEY_ENV, saved_new), (TEST_KEY_ENV, saved_old)] {
+            unsafe {
+                match saved {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    /// P5c (#145): a rekey pre-flight asks the store to prove it accepts a
+    /// write before anything irreversible. The default is a no-op, so a
+    /// backend that cannot fail a write (and every test mock) stays
+    /// compatible.
+    #[test]
+    fn probe_write_default_is_a_no_op() {
+        let mock = Mock::with_get(Ok(None));
+        assert!(mock.probe_write().is_ok(), "the default must not fail");
+    }
+
+    #[cfg(feature = "os-keystore")]
+    #[test]
+    fn os_store_probe_write_refuses_when_disabled() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = std::env::var(TEST_KEYSTORE_ENV).ok();
+        unsafe { std::env::set_var(TEST_KEYSTORE_ENV, "off") };
+        let err = OsStore
+            .probe_write()
+            .expect_err("a disabled store must refuse a write");
+        assert!(matches!(err, StoreFault::Denied(_)), "{err:?}");
+        unsafe {
+            match saved {
+                Some(v) => std::env::set_var(TEST_KEYSTORE_ENV, v),
+                None => std::env::remove_var(TEST_KEYSTORE_ENV),
+            }
+        };
     }
 }

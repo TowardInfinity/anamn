@@ -8,12 +8,13 @@
 //! (`context` weak signal: no matches, not a failure).
 
 use anamn_core::keystore::SecretStore;
-use anamn_core::portable::{self, export_passphrase};
+use anamn_core::portable;
 use anamn_core::recommend::{self, CtxError};
 use anamn_core::scrub::ScrubMode;
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 use clap::{Parser, Subcommand};
 
+mod commands;
 mod config;
 mod dash;
 mod extract;
@@ -669,20 +670,6 @@ fn extract_dry_run(settings: &config::ExtractSettings, input_chars: usize) -> se
     })
 }
 
-/// The wrapper a harness calls. `hook recall` is silent and safe by
-/// construction, so the wrapper only has to forward the prompt.
-fn hook_snippet(hermes: bool) -> String {
-    let label = if hermes { "Hermes" } else { "generic" };
-    format!(
-        "# anamn auto-recall ({label}) — run before each turn.\n\
-         # Injects the packed memory for the turn prompt within the budget.\n\
-         # Silent no-op on any failure: a turn is never broken.\n\
-         anamn hook recall --budget 1200 -- \"$PROMPT\" 2>/dev/null || true\n\
-         # Optional session-end retain (quarantined; promote before it is trusted):\n\
-         # anamn capture-turn --user \"$USER_TURN\" --assistant \"$ASSISTANT_TURN\" >/dev/null 2>&1 || true\n"
-    )
-}
-
 /// Key material actions (`anamn key ...`).
 #[derive(Subcommand, Debug)]
 enum KeyAction {
@@ -692,6 +679,9 @@ enum KeyAction {
     Set,
     /// Report key sources only (env vs os vs missing; never values).
     Status,
+    /// Print the store key to stderr for safekeeping, after a typed
+    /// confirmation. Never stdout (P5d, #203).
+    ExportRecovery,
 }
 
 fn main() {
@@ -850,8 +840,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
     }
     if let Cmd::Key { action } = &cli.cmd {
         match action {
-            KeyAction::Set => return key_set(cli.json),
-            KeyAction::Status => return key_status(cli.json),
+            KeyAction::Set => return commands::key::set(cli.json),
+            KeyAction::Status => return commands::key::status(cli.json),
+            KeyAction::ExportRecovery => return commands::key::export_recovery(cli.json),
             KeyAction::Rekey => {}
         }
     }
@@ -866,76 +857,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
     // missing key, an unreadable store or a dead endpoint must inject
     // nothing and exit 0, never break the caller's turn.
     if let Cmd::Hook { action } = &cli.cmd {
-        match action {
-            HookAction::Recall { budget, question } => {
-                let prompt = if question.is_empty() {
-                    // Never block an interactive turn: only read stdin when
-                    // it is piped (W4 review).
-                    use std::io::IsTerminal as _;
-                    let mut buf = String::new();
-                    if !std::io::stdin().is_terminal()
-                        && std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).is_ok()
-                    {
-                        buf
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    question.join(" ")
-                };
-                let prompt = prompt.trim().to_string();
-                if !prompt.is_empty() && *budget > 0 {
-                    // Any failure — no key, unreadable store, abstention —
-                    // injects nothing. Success prints the bare bodies the
-                    // caller can paste into the prompt.
-                    if let Ok(path) = Store::default_path() {
-                        if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
-                            let prefer = caller_harness(None);
-                            if let Ok(pack) = recommend::context_with(
-                                &store,
-                                &prompt,
-                                *budget,
-                                None,
-                                prefer.as_deref(),
-                            ) {
-                                for item in pack.items {
-                                    println!("{}", item.memory.body);
-                                }
-                            }
-                        }
-                    }
-                }
-                return Ok(());
-            }
-            HookAction::Install { hermes } => {
-                let snippet = hook_snippet(*hermes);
-                let report = serde_json::json!({
-                    "harness": if *hermes { "hermes" } else { "generic" },
-                    "snippet": snippet,
-                });
-                emit(cli.json, &report, |r| {
-                    r["snippet"].as_str().unwrap_or("").to_string()
-                });
-                return Ok(());
-            }
-        }
+        commands::hook::run(action, cli.json)?;
+        return Ok(());
     }
 
     // Completions need neither the store nor the key: print and exit.
     if let Cmd::Completions { shell } = &cli.cmd {
-        use clap::CommandFactory as _;
-        let generator = match shell.as_str() {
-            "bash" => clap_complete::Shell::Bash,
-            "zsh" => clap_complete::Shell::Zsh,
-            "fish" => clap_complete::Shell::Fish,
-            other => {
-                return Err(Failure::new(Error::Invalid(format!(
-                    "completions: unknown shell `{other}` (want bash|zsh|fish)"
-                ))))
-            }
-        };
-        let mut cmd = Cli::command();
-        clap_complete::generate(generator, &mut cmd, "anamn", &mut std::io::stdout());
+        commands::completions::print(shell)?;
         return Ok(());
     }
 
@@ -1010,148 +938,24 @@ fn run(cli: Cli) -> Result<(), Failure> {
             valid_until,
             scrub,
         } => {
-            // ADR-0003: no explicit facet means `project`.
-            let facets = if facets.is_empty() {
-                vec!["project".to_string()]
-            } else {
-                facets
-            };
-            let valid_from = valid_from
-                .as_deref()
-                .map(parse_when)
-                .transpose()
-                .map_err(Failure::new)?;
-            let valid_to = valid_until
-                .as_deref()
-                .map(parse_when)
-                .transpose()
-                .map_err(Failure::new)?;
-            if matches!((valid_from, valid_to), (Some(from), Some(to)) if from > to) {
-                return Err(Failure::new(Error::Invalid(
-                    "valid-from is after valid-until".to_string(),
-                )));
-            }
-            // Opt-in secret scrub (#63): rewrite or refuse before storing.
-            let (body, scrub_labels): (String, Option<Vec<&'static str>>) = match scrub.as_deref() {
-                None => (text, None),
-                Some(mode_str) => {
-                    let mode = ScrubMode::parse(mode_str).ok_or_else(|| {
-                        Failure::new(Error::Invalid(format!(
-                            "unknown --scrub value `{mode_str}` (want redact|block)"
-                        )))
-                    })?;
-                    let s = anamn_core::scrub::scrub(&text, mode);
-                    if mode == ScrubMode::Block && s.hits() > 0 {
-                        return Err(Failure::new(Error::Invalid(format!(
-                            "scrub: refusing to store {} secret(s): {}",
-                            s.hits(),
-                            s.labels.join(", ")
-                        ))));
-                    }
-                    (s.text, Some(s.labels))
-                }
-            };
-            match store
-                .remember(NewMemory {
-                    id,
-                    body,
+            commands::remember::run(
+                &mut store,
+                commands::remember::Options {
+                    text,
                     facets,
                     tags,
-                    provenance: compose_provenance(harness.as_deref(), session.as_deref()),
+                    id,
+                    harness,
+                    session,
                     valid_from,
-                    valid_to,
-                })
-                .map_err(Failure::new)?
-            {
-                WriteResult::Created(mem) => {
-                    if json {
-                        let mut env = serde_json::json!({
-                            "ok": true,
-                            "schema": store::SCHEMA_VERSION,
-                            "data": mem,
-                        });
-                        if let Some(labels) = &scrub_labels {
-                            env["scrubbed"] = serde_json::json!(labels);
-                        }
-                        print_envelope(&env);
-                    } else {
-                        let mut msg = format!("remembered {} (v{})", mem.id, mem.version);
-                        if let Some(labels) = &scrub_labels {
-                            if !labels.is_empty() {
-                                msg.push_str(&format!(" (scrubbed: {})", labels.join(", ")));
-                            }
-                        }
-                        println!("{msg}");
-                    }
-                }
-                WriteResult::Conflict(c) => {
-                    let msg = format!(
-                        "conflict {} on {} (current v{} kept); resolve with: anamn resolve {} --promote or --keep",
-                        c.id, c.memory_id, c.current_version, c.id
-                    );
-                    let data = serde_json::json!({"status": "conflict", "conflict": c});
-                    emit(json, &data, |_| msg);
-                }
-            }
+                    valid_until,
+                    scrub,
+                },
+                json,
+            )?;
         }
         Cmd::Get { id, linked } => {
-            let mem = store.get(&id).map_err(Failure::new)?;
-            // Neighbors ride along for chain walks: human output always
-            // shows them; `--linked` wraps the envelope (default shape
-            // frozen for existing consumers).
-            let neighbors = store.neighbors(&id).map_err(Failure::new)?;
-            let link_lines: Vec<String> = neighbors
-                .iter()
-                .map(|n| {
-                    format!(
-                        "linked {} [{}:{}]",
-                        n.id,
-                        n.relation.name(),
-                        if n.direction == anamn_core::store::LinkDirection::Out {
-                            "out"
-                        } else {
-                            "in"
-                        }
-                    )
-                })
-                .collect();
-            if linked {
-                let report = serde_json::json!({"memory": mem, "linked": neighbors});
-                emit(json, &report, |r| {
-                    let mut s = format!(
-                        "{} (v{}, facets: {})\n{}",
-                        r["memory"]["id"].as_str().unwrap_or("?"),
-                        r["memory"]["version"].as_i64().unwrap_or(0),
-                        r["memory"]["facets"]
-                            .as_array()
-                            .map(|a| a
-                                .iter()
-                                .filter_map(|v| v.as_str())
-                                .collect::<Vec<_>>()
-                                .join(","))
-                            .unwrap_or_default(),
-                        r["memory"]["body"].as_str().unwrap_or("")
-                    );
-                    for l in &link_lines {
-                        s.push_str(&format!("\n{l}"));
-                    }
-                    s
-                });
-            } else {
-                emit(json, &mem, |m| {
-                    let mut s = format!(
-                        "{} (v{}, facets: {})\n{}",
-                        m.id,
-                        m.version,
-                        m.facets.join(","),
-                        m.body
-                    );
-                    for l in &link_lines {
-                        s.push_str(&format!("\n{l}"));
-                    }
-                    s
-                });
-            }
+            commands::query::get(&mut store, id, linked, json)?;
         }
         Cmd::Search {
             query,
@@ -1161,107 +965,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
             offset,
             recency_half_life,
         } => {
-            let prefer = caller_harness(prefer_harness);
-            let page = match as_of {
-                Some(ts) => {
-                    store.search_ranked_as_of_page(&query, ts, prefer.as_deref(), limit, offset)
-                }
-                None => store.search_ranked_preferring_page_with(
-                    &query,
-                    prefer.as_deref(),
+            commands::query::search(
+                &mut store,
+                commands::query::SearchOptions {
+                    query,
+                    as_of,
+                    prefer_harness,
                     limit,
                     offset,
-                    anamn_core::store::RankingOptions {
-                        recency_half_life_days: (recency_half_life > 0.0)
-                            .then_some(recency_half_life),
-                    },
-                ),
-            }
-            .map_err(Failure::new)?;
-            let total = page.total;
-            let truncated = page.truncated(offset);
-            let hits: Vec<store::Memory> = page.hits.into_iter().map(|(m, _)| m).collect();
-            if json {
-                print_search_json(&hits, total, truncated);
-            } else if hits.is_empty() {
-                println!("no matches");
-                if offset > 0 && total > 0 {
-                    println!(
-                        "(no rows at offset {}; {} matches total; page with --offset/--limit)",
-                        offset, total
-                    );
-                }
-            } else {
-                for m in &hits {
-                    println!("{} (v{}): {}", m.id, m.version, m.body);
-                }
-                if truncated {
-                    println!(
-                        "(showing {} of {}; page with --offset/--limit)",
-                        hits.len(),
-                        total
-                    );
-                }
-            }
+                    recency_half_life,
+                },
+                json,
+            )?;
         }
         Cmd::History { id, as_of } => {
-            let versions = match as_of {
-                Some(ts) => store.history_as_of(&id, ts).map_err(Failure::new)?,
-                None => store.history(&id).map_err(Failure::new)?,
-            };
-            let conflicts = store.open_conflicts(&id).map_err(Failure::new)?;
-            let mut lines: Vec<String> = versions
-                .iter()
-                .map(|m| {
-                    format!(
-                        "{} v{}{}: {}",
-                        m.id,
-                        m.version,
-                        if m.tombstone { " (replaced)" } else { "" },
-                        m.body
-                    )
-                })
-                .collect();
-            for c in &conflicts {
-                lines.push(format!(
-                    "conflict {} (base v{:?}): {}",
-                    c.id, c.base_version, c.body
-                ));
-            }
-            let neighbors = store.neighbors(&id).map_err(Failure::new)?;
-            for n in &neighbors {
-                lines.push(format!(
-                    "linked {} [{}:{}]",
-                    n.id,
-                    n.relation.name(),
-                    if n.direction == anamn_core::store::LinkDirection::Out {
-                        "out"
-                    } else {
-                        "in"
-                    }
-                ));
-            }
-            let msg = lines.join("\n");
-            // Journey (P2d, #172): versions plus dismissed attempts, in
-            // order, with why each transition happened. Under --as-of the
-            // view is cut at that timestamp and the last version visible
-            // then is the current one for that view.
-            let mut journey = store.journey(&id).map_err(Failure::new)?;
-            if let Some(ts) = as_of {
-                journey.retain(|s| s.at <= ts);
-                if let Some(last) = journey.iter_mut().rev().find(|s| s.version.is_some()) {
-                    if last.reason == "superseded" {
-                        last.reason = "current";
-                    }
-                }
-            }
-            let data = serde_json::json!({
-                "versions": versions,
-                "open_conflicts": conflicts,
-                "linked": neighbors,
-                "journey": journey,
-            });
-            emit(json, &data, |_| msg);
+            commands::query::history(&mut store, id, as_of, json)?;
         }
         Cmd::Supersede {
             old,
@@ -1429,297 +1147,51 @@ fn run(cli: Cli) -> Result<(), Failure> {
             prune,
             keep_versions,
         } => {
-            use anamn_core::maintain;
-            if prune {
-                let report = store
-                    .prune(anamn_core::store::PruneOptions {
-                        keep_versions,
-                        older_than_secs: (older_than as i64).saturating_mul(86_400),
-                        dry_run: !apply,
-                    })
-                    .map_err(Failure::new)?;
-                emit(json, &report, |r| {
-                    format!(
-                        "{}\nversions: {}  conflicts: {}  sync_applied: {}  fts rows: {}\nwindow: keep {} version(s) per id, older than {} day(s)",
-                        if r.dry_run {
-                            "prune (dry run; pass --apply to delete)"
-                        } else {
-                            "pruned"
-                        },
-                        r.versions,
-                        r.conflicts,
-                        r.sync_applied,
-                        r.fts_rows,
-                        r.keep_versions,
-                        older_than
-                    )
-                });
-                return Ok(());
-            }
-            let now = store::now_secs();
-            let props = maintain::maintain_proposals(
-                &store,
-                now,
-                (older_than as i64).saturating_mul(86_400),
-            )
-            .map_err(Failure::new)?;
-            // Verdicts first (all-or-nothing): every Duplicate pair is
-            // judged before anything is tombstoned, so a model failure
-            // aborts with zero writes. Rejected pairs leave `applied`.
-            let mut verdicts: Vec<serde_json::Value> = Vec::new();
-            let mut rejected: Vec<String> = Vec::new();
-            if with_llm {
-                let dups: Vec<&maintain::Proposal> = props
-                    .iter()
-                    .filter(|p| p.kind == maintain::ProposalKind::Duplicate)
-                    .collect();
-                if !dups.is_empty() {
-                    let settings =
-                        judge::resolve_judge(provider, model, protocol).map_err(Failure::new)?;
-                    if !judge::is_local(&settings) {
-                        eprintln!(
-                            "anamn: warning: judge provider `{}` is remote; candidate text leaves this machine",
-                            settings.provider
-                        );
-                    }
-                    for p in dups {
-                        let bodies: Vec<String> = p
-                            .ids
-                            .iter()
-                            .map(|id| store.get(id).map(|m| m.body.clone()).map_err(Failure::new))
-                            .collect::<Result<_, _>>()?;
-                        let (a, b) = match bodies.as_slice() {
-                            [a, b] => (a, b),
-                            _ => {
-                                return Err(Failure {
-                                    code: "internal".to_string(),
-                                    message: "internal: duplicate proposal left pair shape"
-                                        .to_string(),
-                                })
-                            }
-                        };
-                        let v = judge::judge_pair(&settings, a, b).map_err(Failure::new)?;
-                        verdicts.push(serde_json::json!({
-                            "ids": p.ids,
-                            "duplicate": v.duplicate,
-                            "reason": v.reason,
-                        }));
-                        if !v.duplicate {
-                            let rid = p.drop_id.clone().ok_or_else(|| Failure {
-                                code: "internal".to_string(),
-                                message: "internal: duplicate proposal left drop_id".to_string(),
-                            })?;
-                            rejected.push(rid);
-                        }
-                    }
-                }
-            }
-            let mut applied: Vec<String> = Vec::new();
-            let mut skipped_nudge = 0usize;
-            if apply {
-                for p in &props {
-                    match (&p.kind, &p.drop_id) {
-                        (maintain::ProposalKind::ConflictNudge, _) => skipped_nudge += 1,
-                        (_, Some(id)) if !applied.contains(id) && !rejected.contains(id) => {
-                            store.tombstone(id).map_err(Failure::new)?;
-                            applied.push(id.clone());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let report = serde_json::json!({
-                "proposals": props,
-                "verdicts": verdicts,
-                "rejected": rejected,
-                "applied": applied,
-                "skipped_nudges": skipped_nudge,
-                "dry_run": !apply,
-            });
-            emit(json, &report, |r| {
-                let list = r["proposals"].as_array().cloned().unwrap_or_default();
-                let mut lines = vec![format!(
-                    "maintain: {} proposal(s){}",
-                    list.len(),
-                    if r["dry_run"] == true {
-                        " (dry run — re-run with --apply)"
-                    } else {
-                        ""
-                    }
-                )];
-                for p in &list {
-                    lines.push(format!(
-                        "- {} {} {}",
-                        p["kind"].as_str().unwrap_or("?"),
-                        p["ids"]
-                            .as_array()
-                            .map(|a| a
-                                .iter()
-                                .filter_map(|x| x.as_str())
-                                .collect::<Vec<_>>()
-                                .join(","))
-                            .unwrap_or_default(),
-                        p["detail"].as_str().unwrap_or("")
-                    ));
-                }
-                for v in r["verdicts"].as_array().cloned().unwrap_or_default() {
-                    lines.push(format!(
-                        "- verdict {}: {} ({})",
-                        if v["duplicate"] == true {
-                            "duplicate"
-                        } else {
-                            "keep-both"
-                        },
-                        v["ids"]
-                            .as_array()
-                            .map(|a| a
-                                .iter()
-                                .filter_map(|x| x.as_str())
-                                .collect::<Vec<_>>()
-                                .join(","))
-                            .unwrap_or_default(),
-                        v["reason"].as_str().unwrap_or("")
-                    ));
-                }
-                lines.join("\n")
-            });
+            commands::maintain::run(
+                &mut store,
+                commands::maintain::Options {
+                    older_than,
+                    apply,
+                    with_llm,
+                    provider,
+                    model,
+                    protocol,
+                    prune,
+                    keep_versions,
+                },
+                json,
+            )?;
         }
         Cmd::Export {
             out,
             plaintext,
             confirm,
         } => {
-            if plaintext {
-                if !confirm {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "invalid: refusing plaintext export without --confirm".to_string(),
-                    });
-                }
-                let text = portable::export_plaintext(&store).map_err(Failure::new)?;
-                match out {
-                    Some(path) => {
-                        anamn_core::fs::write_private_file(&path, text.as_bytes())
-                            .map_err(Error::from)
-                            .map_err(Failure::new)?;
-                        emit(
-                            json,
-                            &serde_json::json!({"format": "plaintext", "out": path}),
-                            |_| format!("exported plaintext to {}", path.display()),
-                        );
-                    }
-                    // Raw array to stdout; already machine-readable, so
-                    // --json adds nothing here.
-                    None => println!("{text}"),
-                }
-            } else {
-                let passphrase = export_passphrase().map_err(Failure::new)?;
-                let bytes =
-                    portable::export_encrypted(&store, &passphrase).map_err(Failure::new)?;
-                match out {
-                    Some(path) => {
-                        let n = bytes.len();
-                        anamn_core::fs::write_private_file(&path, &bytes)
-                            .map_err(Error::from)
-                            .map_err(Failure::new)?;
-                        emit(
-                            json,
-                            &serde_json::json!({"format": "age", "bytes": n, "out": path}),
-                            |_| format!("exported age archive ({} bytes) to {}", n, path.display()),
-                        );
-                    }
-                    None => {
-                        if json {
-                            return Err(Failure {
-                                code: "invalid".to_string(),
-                                message: "invalid: --json needs --out for encrypted export"
-                                    .to_string(),
-                            });
-                        }
-                        std::io::Write::write_all(&mut std::io::stdout(), &bytes)
-                            .map_err(Error::from)
-                            .map_err(Failure::new)?;
-                    }
-                }
-            }
+            commands::export::run(
+                &mut store,
+                commands::export::Options {
+                    out,
+                    plaintext,
+                    confirm,
+                },
+                json,
+            )?;
         }
         Cmd::ExportMd { out, scrub } => {
-            let mut md = portable::export_markdown(&store).map_err(Failure::new)?;
-            // Opt-in scrub of the shared markdown (P4e, #85). `export`
-            // (the encrypted backup) never scrubs: a backup has to
-            // round-trip exactly.
-            let mut scrub_labels: Option<Vec<&'static str>> = None;
-            if let Some(mode_str) = scrub.as_deref() {
-                let mode = ScrubMode::parse(mode_str).ok_or_else(|| Failure {
-                    code: "invalid".to_string(),
-                    message: format!("unknown --scrub value `{mode_str}` (want redact|block)"),
-                })?;
-                let found = anamn_core::scrub::scrub(&md, mode);
-                if !found.labels.is_empty() {
-                    if mode == ScrubMode::Block {
-                        return Err(Failure {
-                            code: "scrubbed".to_string(),
-                            message: format!(
-                                "scrub: refusing to export {} secret(s): {}",
-                                found.labels.len(),
-                                found.labels.join(", ")
-                            ),
-                        });
-                    }
-                    md = found.text;
-                }
-                scrub_labels = Some(found.labels);
-            }
-            match out {
-                Some(path) => {
-                    let n = md.len();
-                    anamn_core::fs::write_private_file(&path, md.as_bytes())
-                        .map_err(Error::from)
-                        .map_err(Failure::new)?;
-                    let count = store.list_live().map_err(Failure::new)?.len();
-                    let mut report = serde_json::json!({
-                        "format": "memory-md", "memories": count, "bytes": n, "out": path
-                    });
-                    let mut note = String::new();
-                    if let Some(labels) = &scrub_labels {
-                        report["scrubbed"] = serde_json::json!(labels);
-                        if !labels.is_empty() {
-                            note = format!(" (scrubbed: {})", labels.join(", "));
-                        }
-                    }
-                    emit(json, &report, |_| {
-                        format!(
-                            "exported MEMORY.md ({count} memories) to {}{note}",
-                            path.display()
-                        )
-                    });
-                }
-                // Raw markdown to stdout; already machine-readable, so
-                // --json adds nothing here.
-                None => {
-                    if json {
-                        return Err(Failure {
-                            code: "invalid".to_string(),
-                            message: "invalid: --json needs --out for MEMORY.md export".to_string(),
-                        });
-                    }
-                    if let Some(labels) = &scrub_labels {
-                        if !labels.is_empty() {
-                            eprintln!("scrubbed: {}", labels.join(", "));
-                        }
-                    }
-                    print!("{md}");
-                }
-            }
+            commands::export::markdown(&mut store, out, scrub, json)?;
         }
         Cmd::Import { path } => {
             let bytes = std::fs::read(&path)
                 .map_err(Error::from)
                 .map_err(Failure::new)?;
-            // Plaintext imports need no key; age imports use ANAMN_TEST_KEY.
-            let passphrase = std::env::var("ANAMN_TEST_KEY").unwrap_or_default();
-            let report =
-                portable::import_bytes(&mut store, &bytes, &passphrase).map_err(Failure::new)?;
+            // Plaintext imports need no key; age imports accept the
+            // dedicated export passphrase or the DB key (P5d, #203).
+            let report = portable::import_bytes_with(
+                &mut store,
+                &bytes,
+                &portable::export_passphrase_candidates(),
+            )
+            .map_err(Failure::new)?;
             emit(json, &report, |r| {
                 format!("imported {}, conflicts {}", r.imported, r.conflicts)
             });
@@ -2251,67 +1723,22 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Cmd::Key {
             action: KeyAction::Rekey,
         } => {
-            let new_key = std::env::var(store::REKEY_ENV).map_err(|_| Failure {
-                code: "missing-key".to_string(),
-                message: format!("missing key: set {} (never printed)", store::REKEY_ENV),
-            })?;
-            if new_key.is_empty() {
-                return Err(Failure {
-                    code: "missing-key".to_string(),
-                    message: "refusing empty key".to_string(),
-                });
-            }
-            store.rekey(&new_key).map_err(Failure::new)?;
-            // The store was opened with the OLD key; route the NEW key to
-            // the source in use. Env-owned keys need a manual rc-file edit.
-            // A failed OS write-back is fatal here: the DB is already under
-            // the new key, so recovery is `anamn key set` with the ANAMN_REKEY
-            // value still in the environment.
-            let stored_in = match key_source {
-                anamn_core::keystore::KeySource::Os => {
-                    anamn_core::keystore::OsStore
-                        .set_key(&new_key)
-                        .map_err(keystore_fault)
-                        .map_err(|mut f: Failure| {
-                            f.message
-                                .push_str(" (DB already rekeyed; recover with `anamn key set`)");
-                            f
-                        })?;
-                    "os-keystore"
-                }
-                anamn_core::keystore::KeySource::Env => {
-                    if anamn_core::keystore::os_key_present(&anamn_core::keystore::OsStore) {
-                        eprintln!(
-                            "anamn: warning: OS keystore still holds the OLD key; update or remove it"
-                        );
-                    }
-                    "env-var (update it yourself)"
-                }
-            };
-            let report = serde_json::json!({
-                "rekeyed": true,
-                "key_source": store::REKEY_ENV,
-                "stored_in": stored_in,
-            });
-            emit(json, &report, |r| {
-                format!(
-                    "rekeyed (new key {})",
-                    r["stored_in"].as_str().unwrap_or("?")
-                )
-            });
+            commands::key::rekey(&mut store, key_source, json)?;
         }
         Cmd::Key {
             action: KeyAction::Set,
         }
         | Cmd::Key {
             action: KeyAction::Status,
-        } => {
-            return Err(Failure {
-                code: "internal".to_string(),
-                message: "internal: key set/status must be handled before the store opens"
-                    .to_string(),
-            })
         }
+        | Cmd::Key {
+            action: KeyAction::ExportRecovery,
+        } => return Err(Failure {
+            code: "internal".to_string(),
+            message:
+                "internal: key set/status/export-recovery must be handled before the store opens"
+                    .to_string(),
+        }),
         Cmd::Setup { .. } => {
             return Err(Failure {
                 code: "internal".to_string(),
@@ -2325,435 +1752,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .to_string(),
             })
         }
-        Cmd::Sync { action } => match action {
-            SyncAction::Status => {
-                let report = serde_json::json!({
-                    "device_id": store.device_id().map_err(Failure::new)?,
-                    "enabled": store.sync_enabled().map_err(Failure::new)?,
-                    "url": store.sync_url().map_err(Failure::new)?,
-                    "pending": store.outbox_pending().map_err(Failure::new)?.len(),
-                });
-                emit(json, &report, |r| {
-                    format!(
-                        "device: {}\nenabled: {}\nurl: {}\npending: {}",
-                        r["device_id"].as_str().unwrap_or("?"),
-                        r["enabled"],
-                        r["url"].as_str().unwrap_or("(none)"),
-                        r["pending"]
-                    )
-                });
-            }
-            SyncAction::On { url } => {
-                if !anamn_sync::sync_allowed() {
-                    return Err(Failure {
-                        code: "unsupported".to_string(),
-                        message: "unsupported: sync on is refused on Windows (local-only there)"
-                            .to_string(),
-                    });
-                }
-                if anamn_sync::is_http_url(&url) {
-                    if !anamn_sync::tls_or_loopback(&url) {
-                        return Err(Failure::new(Error::SyncBadUrl(
-                            "refuse HTTP (non-loopback); use https://".to_string(),
-                        )));
-                    }
-                    let token = std::env::var("ANAMN_MAILBOX_TOKEN")
-                        .ok()
-                        .filter(|s| !s.is_empty());
-                    let key = std::env::var("ANAMN_MAILBOX_KEY")
-                        .ok()
-                        .filter(|s| !s.is_empty());
-                    match (&token, &key) {
-                        (Some(_), Some(_)) | (None, None) => {}
-                        _ => {
-                            return Err(Failure::new(Error::SyncCredentials(
-                                "set both ANAMN_MAILBOX_TOKEN and ANAMN_MAILBOX_KEY, or neither"
-                                    .to_string(),
-                            )));
-                        }
-                    }
-                    store.set_sync_url(&url).map_err(Failure::new)?;
-                    if let (Some(t), Some(k)) = (token, key) {
-                        store.set_mailbox_creds(&t, &k).map_err(Failure::new)?;
-                    }
-                } else {
-                    let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                    std::fs::create_dir_all(&dir)
-                        .map_err(Error::from)
-                        .map_err(Failure::new)?;
-                    store.set_sync_url(&url).map_err(Failure::new)?;
-                }
-                store.set_sync_enabled(true).map_err(Failure::new)?;
-                let report = serde_json::json!({"enabled": true, "url": url});
-                emit(json, &report, |_| format!("sync on {url}"));
-            }
-            SyncAction::Off => {
-                store.set_sync_enabled(false).map_err(Failure::new)?;
-                let report = serde_json::json!({
-                    "enabled": false,
-                    "url": store.sync_url().map_err(Failure::new)?,
-                });
-                emit(json, &report, |_| "sync off".to_string());
-            }
-            SyncAction::Now => {
-                let url = store.sync_url().map_err(Failure::new)?;
-                let Some(url) = url else {
-                    return Err(Failure::new(Error::SyncNotOn(
-                        "sync is not on (run: anamn sync on … or sync accept)".to_string(),
-                    )));
-                };
-                if !store.sync_enabled().map_err(Failure::new)? {
-                    return Err(Failure::new(Error::SyncOff("sync is off".to_string())));
-                }
-                if anamn_sync::is_http_url(&url) {
-                    let token = store
-                        .mailbox_token()
-                        .map_err(Failure::new)?
-                        .ok_or_else(|| {
-                            Failure::new(Error::SyncCredentials(
-                                "missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)"
-                                    .to_string(),
-                            ))
-                        })?;
-                    let key = store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
-                        Failure::new(Error::SyncCredentials(
-                            "missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
-                        ))
-                    })?;
-                    let (pushed, pulled, applied, skipped) =
-                        anamn_sync::http_sync_now(&mut store, &url, &token, &key)
-                            .map_err(Failure::new)?;
-                    let report = serde_json::json!({
-                        "pushed": pushed,
-                        "pulled": pulled,
-                        "applied": applied,
-                        "skipped": skipped,
-                        "mailbox": url,
-                    });
-                    emit(json, &report, |r| {
-                        format!(
-                            "sync now: pushed {} pulled {} applied {} skipped {} ({})",
-                            r["pushed"], r["pulled"], r["applied"], r["skipped"], url
-                        )
-                    });
-                } else {
-                    let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                    let report = anamn_sync::sync_now(&mut store, &dir).map_err(Failure::new)?;
-                    if report.skipped_over_budget > 0 {
-                        eprintln!(
-                            "anamn: warning: {} mailbox file(s) skipped for exceeding {} bytes",
-                            report.skipped_over_budget,
-                            anamn_sync::MAX_MAILBOX_FILE_BYTES
-                        );
-                    }
-                    emit(json, &report, |r| {
-                        format!(
-                            "sync now: pushed {} pulled {} applied {} skipped_over_budget {} ({})",
-                            r.pushed, r.pulled, r.applied, r.skipped_over_budget, r.mailbox
-                        )
-                    });
-                }
-            }
-            SyncAction::Invite => {
-                let url = store.sync_url().map_err(Failure::new)?.ok_or_else(|| {
-                    Failure::new(Error::SyncNotOn(
-                        "set a Worker URL first (anamn sync on https://…)".to_string(),
-                    ))
-                })?;
-                if !anamn_sync::is_http_url(&url) {
-                    return Err(Failure::new(Error::SyncBadUrl(
-                        "invite requires an http(s) mailbox URL".to_string(),
-                    )));
-                }
-                let (token, key) = match (
-                    store.mailbox_token().map_err(Failure::new)?,
-                    store.mailbox_key().map_err(Failure::new)?,
-                ) {
-                    (Some(t), Some(k)) => (t, k),
-                    _ => {
-                        let (t, k) = anamn_sync::mint_secrets();
-                        store.set_mailbox_creds(&t, &k).map_err(Failure::new)?;
-                        (t, k)
-                    }
-                };
-                let invite = anamn_sync::format_invite(&url, &token, &key);
-                // Secret channel (#79, #97): the invite carries the
-                // mailbox token + box key, so it goes to stderr (visible
-                // in a terminal, never in a piped log). Stdout keeps a
-                // redacted pointer under the existing `invite` key.
-                eprintln!("{invite}");
-                let report = serde_json::json!({"invite": "redacted: see stderr", "url": url});
-                emit(json, &report, |r| {
-                    format!(
-                        "invite for {} written to stderr (never stdout)",
-                        r["url"].as_str().unwrap_or("?")
-                    )
-                });
-            }
-            SyncAction::Accept { invite } => {
-                if !anamn_sync::sync_allowed() {
-                    return Err(Failure {
-                        code: "unsupported".to_string(),
-                        message: "unsupported: sync is refused on Windows".to_string(),
-                    });
-                }
-                let inv = anamn_sync::parse_invite(&invite).map_err(Failure::new)?;
-                // Membership first (404-tolerant for pre-P7 workers): on an
-                // active allowlist the probe pull would 403, so enroll this
-                // device (token in hand = owner trust) before probing.
-                // Enrolling touches no local state: a bad invite still
-                // destroys nothing.
-                let mut enrolled_now = false;
-                match anamn_sync::mailbox_membership(&inv.url, &inv.token) {
-                    Ok(anamn_sync::MailboxMembership::Active { members }) => {
-                        let device = store.device_id().map_err(Failure::new)?;
-                        if !members.iter().any(|m| m == &device) {
-                            anamn_sync::enroll_device(&inv.url, &inv.token, &device)
-                                .map_err(Failure::new)?;
-                            enrolled_now = true;
-                        }
-                    }
-                    Ok(_) => {}
-                    // Preserve the structured sync code (401/403/429/
-                    // network map to sync-* via error_code()).
-                    Err(e) => {
-                        return Err(Failure::new(e));
-                    }
-                }
-                // Probe first: a bad invite must not destroy working creds.
-                // Identify as this device: anonymous pulls 403 on active
-                // allowlists (we enrolled above when needed).
-                let own = store.device_id().map_err(Failure::new)?;
-                anamn_sync::probe_mailbox_as(&inv.url, &inv.token, &own).map_err(Failure::new)?;
-                // silently skip the new mailbox's early rows.
-                let epoch_changed = store.sync_url().map_err(Failure::new)?.as_deref()
-                    != Some(inv.url.as_str())
-                    || store.mailbox_key().map_err(Failure::new)?.as_deref()
-                        != Some(inv.key.as_str());
-                store.set_sync_url(&inv.url).map_err(Failure::new)?;
-                store
-                    .set_mailbox_creds(&inv.token, &inv.key)
-                    .map_err(Failure::new)?;
-                if epoch_changed {
-                    store.set_pull_seq(0).map_err(Failure::new)?;
-                }
-                store.set_sync_enabled(true).map_err(Failure::new)?;
-                let report = serde_json::json!({
-                    "enabled": true,
-                    "url": inv.url,
-                    "watermark_reset": epoch_changed,
-                    "enrolled": enrolled_now,
-                });
-                emit(json, &report, |_| format!("sync accepted {}", inv.url));
-            }
-            SyncAction::Enroll => {
-                let (url, token) = http_mailbox_creds(&store)?;
-                let device = store.device_id().map_err(Failure::new)?;
-                let fresh =
-                    anamn_sync::enroll_device(&url, &token, &device).map_err(Failure::new)?;
-                let report = serde_json::json!({"device_id": device, "enrolled": fresh});
-                emit(json, &report, |_| {
-                    if fresh {
-                        format!("enrolled {device} (allowlist now enforced)")
-                    } else {
-                        format!("{device} already enrolled")
-                    }
-                });
-            }
-            SyncAction::Devices => {
-                let (url, token) = http_mailbox_creds(&store)?;
-                match anamn_sync::mailbox_membership(&url, &token).map_err(Failure::new)? {
-                    anamn_sync::MailboxMembership::Legacy => {
-                        let report = serde_json::json!({"mode": "shared-token", "devices": []});
-                        emit(json, &report, |_| {
-                            "shared-token mode (pre-P7 worker or empty allowlist)".to_string()
-                        });
-                    }
-                    anamn_sync::MailboxMembership::Open => {
-                        let report = serde_json::json!({"mode": "shared-token", "devices": []});
-                        emit(json, &report, |_| {
-                            "shared-token mode (allowlist empty; enroll to activate)".to_string()
-                        });
-                    }
-                    anamn_sync::MailboxMembership::Active { members } => {
-                        let report = serde_json::json!({"mode": "allowlist", "devices": members});
-                        emit(json, &report, |r| {
-                            r["devices"]
-                                .as_array()
-                                .map(|ds| {
-                                    ds.iter()
-                                        .filter_map(|d| d.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                })
-                                .unwrap_or_default()
-                        });
-                    }
-                }
-            }
-            SyncAction::Revoke { device_id } => {
-                let (url, token) = http_mailbox_creds(&store)?;
-                let removed =
-                    anamn_sync::revoke_device(&url, &token, &device_id).map_err(Failure::new)?;
-                let report = serde_json::json!({"device_id": device_id, "revoked": removed});
-                emit(json, &report, |_| {
-                    if removed {
-                        format!("revoked {device_id}")
-                    } else {
-                        format!("{device_id} was not enrolled")
-                    }
-                });
-            }
-            SyncAction::Snapshot { out } => {
-                let passphrase = portable::export_passphrase().map_err(Failure::new)?;
-                let bytes =
-                    portable::export_encrypted(&store, &passphrase).map_err(Failure::new)?;
-                let report = anamn_sync::write_snapshot(&bytes, &out).map_err(Failure::new)?;
-                emit(json, &report, |r| {
-                    format!(
-                        "snapshot {} ({} bytes, {} chunk{})",
-                        r.out,
-                        r.bytes,
-                        r.chunks,
-                        if r.chunks == 1 { "" } else { "s" }
-                    )
-                });
-            }
-            SyncAction::CatchUp { from, mailbox } => {
-                // Snapshot OUR queued rows before the import: import_bytes
-                // replays through remember (queueing borrowed rows), so ack
-                // only the rows the import added — never our own earlier
-                // rows, which still need pushing.
-                let before: std::collections::HashSet<String> = store
-                    .outbox_pending()
-                    .map_err(Failure::new)?
-                    .into_iter()
-                    .map(|ev| ev.event_id)
-                    .collect();
-                let bytes = anamn_sync::read_snapshot(&from).map_err(Failure::new)?;
-                // Snapshots are always age-encrypted; the passphrase is
-                // ANAMN_TEST_KEY like every other export on this VM.
-                let passphrase = portable::export_passphrase().map_err(Failure::new)?;
-                let import = portable::import_bytes(&mut store, &bytes, &passphrase)
-                    .map_err(Failure::new)?;
-                let borrowed: Vec<String> = store
-                    .outbox_pending()
-                    .map_err(Failure::new)?
-                    .into_iter()
-                    .map(|ev| ev.event_id)
-                    .filter(|id| !before.contains(id))
-                    .collect();
-                store.ack_outbox(&borrowed).map_err(Failure::new)?;
-                if let Some(url) = mailbox {
-                    if anamn_sync::is_http_url(&url) {
-                        if !anamn_sync::tls_or_loopback(&url) {
-                            return Err(Failure::new(Error::SyncBadUrl(
-                                "refuse HTTP (non-loopback); use https://".to_string(),
-                            )));
-                        }
-                        store.set_sync_url(&url).map_err(Failure::new)?;
-                        store.set_sync_enabled(true).map_err(Failure::new)?;
-                        // Same trust as accept: the bearer token is in hand
-                        // (stored or env), so join active allowlists before
-                        // the import — a later 403 would leave a half
-                        // catch-up that conflicts on retry.
-                        let token =
-                            store
-                                .mailbox_token()
-                                .map_err(Failure::new)?
-                                .ok_or_else(|| {
-                                    Failure::new(Error::SyncCredentials(
-                                    "missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)"
-                                        .to_string(),
-                                ))
-                                })?;
-                        if matches!(
-                            anamn_sync::mailbox_membership(&url, &token).map_err(Failure::new)?,
-                            anamn_sync::MailboxMembership::Active { .. }
-                        ) {
-                            let device = store.device_id().map_err(Failure::new)?;
-                            anamn_sync::enroll_device(&url, &token, &device)
-                                .map_err(Failure::new)?;
-                        }
-                    } else {
-                        let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                        std::fs::create_dir_all(&dir)
-                            .map_err(Error::from)
-                            .map_err(Failure::new)?;
-                        store.set_sync_url(&url).map_err(Failure::new)?;
-                        store.set_sync_enabled(true).map_err(Failure::new)?;
-                    }
-                }
-                // Mailbox tail: stored URL when sync is on, else nothing.
-                // HTTP tails need the mailbox key (invite-accept first, or
-                // ANAMN_MAILBOX_KEY); without it we stop after the import
-                // instead of failing the whole catch-up.
-                let pull = match store.sync_url().map_err(Failure::new)? {
-                    Some(url)
-                        if store.sync_enabled().map_err(Failure::new)?
-                            && anamn_sync::is_http_url(&url) =>
-                    {
-                        let token =
-                            store
-                                .mailbox_token()
-                                .map_err(Failure::new)?
-                                .ok_or_else(|| {
-                                    Failure::new(Error::SyncCredentials(
-                                    "missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)"
-                                        .to_string(),
-                                ))
-                                })?;
-                        let key = store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
-                            Failure::new(Error::SyncCredentials(
-                                "missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)"
-                                    .to_string(),
-                            ))
-                        })?;
-                        let (pulled, applied, skipped) =
-                            anamn_sync::http_pull_apply(&mut store, &url, &token, &key)
-                                .map_err(Failure::new)?;
-                        anamn_sync::PullReport {
-                            seen: pulled,
-                            applied,
-                            skipped_over_budget: skipped,
-                        }
-                    }
-                    Some(url) if store.sync_enabled().map_err(Failure::new)? => {
-                        let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                        anamn_sync::pull_apply(&mut store, &dir).map_err(Failure::new)?
-                    }
-                    _ => anamn_sync::PullReport {
-                        seen: 0,
-                        applied: 0,
-                        skipped_over_budget: 0,
-                    },
-                };
-                if pull.skipped_over_budget > 0 {
-                    eprintln!(
-                        "anamn: warning: {} tail row(s) skipped (undecryptable or over {} bytes)",
-                        pull.skipped_over_budget,
-                        anamn_sync::MAX_MAILBOX_FILE_BYTES
-                    );
-                }
-                let report = serde_json::json!({
-                    "imported": import.imported,
-                    "conflicts": import.conflicts,
-                    "pulled": pull.seen,
-                    "applied": pull.applied,
-                    "skipped_over_budget": pull.skipped_over_budget,
-                });
-                emit(json, &report, |_| {
-                    format!(
-                        "catch-up: imported {} conflicts {} pulled {} applied {} skipped_over_budget {}",
-                        import.imported,
-                        import.conflicts,
-                        pull.seen,
-                        pull.applied,
-                        pull.skipped_over_budget
-                    )
-                });
-            }
-        },
+        Cmd::Sync { action } => {
+            commands::sync::run(&mut store, action, json)?;
+        }
         Cmd::Context {
             budget,
             question,
@@ -3184,98 +2185,6 @@ fn prompt_key(label: &str) -> Result<String, Failure> {
     })
 }
 
-fn key_set(json: bool) -> Result<(), Failure> {
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        return Err(Failure {
-            code: "invalid".to_string(),
-            message: "invalid: refusing piped stdin for key set (type at a TTY)".to_string(),
-        });
-    }
-    if std::env::var(store::TEST_KEY_ENV)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .is_some()
-    {
-        return Err(Failure {
-            code: "invalid".to_string(),
-            message: format!(
-                "invalid: {} is set and shadows the keystore; unset it first so key set means the new key is live",
-                store::TEST_KEY_ENV
-            ),
-        });
-    }
-    let first = prompt_key("new anamn key: ")?;
-    if first.is_empty() {
-        return Err(Failure {
-            code: "missing-key".to_string(),
-            message: "refusing empty key".to_string(),
-        });
-    }
-    let second = prompt_key("confirm anamn key: ")?;
-    if first != second {
-        return Err(Failure {
-            code: "invalid".to_string(),
-            message: "invalid: keys do not match".to_string(),
-        });
-    }
-    // Join safety: when a store already exists, the pasted value must
-    // open it before anything is stored. A wrong recovery value errors
-    // here; the old (or absent) keystore entry is left untouched.
-    let to_store = match Store::default_path() {
-        Ok(p) if p.exists() => verify_join_candidate(&p, &first)?,
-        _ => first,
-    };
-    anamn_core::keystore::OsStore
-        .set_key(&to_store)
-        .map_err(keystore_fault)?;
-    let report = serde_json::json!({"stored": true, "store": "os-keystore"});
-    emit(json, &report, |_| "key stored in OS keystore".to_string());
-    Ok(())
-}
-
-/// `anamn key status`: sources only, never values. Runs before the
-/// store opens, so it reports `missing` instead of failing. A faulted
-/// store (locked/transient) surfaces as `os_error`, never as `missing`.
-fn key_status(json: bool) -> Result<(), Failure> {
-    use anamn_core::keystore::OsKeyState;
-    let env_present = std::env::var(store::TEST_KEY_ENV)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .is_some();
-    let os_state = anamn_core::keystore::os_key_state(&anamn_core::keystore::OsStore);
-    let (os_present, os_error) = match &os_state {
-        OsKeyState::Present => (true, None),
-        OsKeyState::Absent => (false, None),
-        OsKeyState::Fault(msg) => (false, Some(msg.clone())),
-    };
-    let source = match (env_present, &os_state) {
-        (true, _) => "env",
-        (false, OsKeyState::Present) => "os-keystore",
-        (false, OsKeyState::Fault(_)) => "os-error",
-        (false, OsKeyState::Absent) => "missing",
-    };
-    let report = serde_json::json!({
-        "env_present": env_present,
-        "os_present": os_present,
-        "os_error": os_error,
-        "source": source,
-    });
-    emit(json, &report, |r| {
-        let mut s = format!(
-            "key source: {} (env: {}, os-keystore: {})",
-            r["source"].as_str().unwrap_or("?"),
-            r["env_present"],
-            r["os_present"]
-        );
-        if let Some(e) = r["os_error"].as_str() {
-            s.push_str(&format!(" [os store fault: {e}]"));
-        }
-        s
-    });
-    Ok(())
-}
-
 /// Fresh 32-byte DB key, base64-encoded. CSPRNG; never user-typed.
 fn generate_db_key() -> Result<String, Failure> {
     use base64::Engine as _;
@@ -3420,8 +2329,9 @@ fn bootstrap_key(
         return Err(Failure {
             code: "missing-key".to_string(),
             message: format!(
-                "missing key: a store already exists at {}; set {} to its key or run `anamn key set` with the recovery value",
+                "missing key: a store already exists at {}; set {} (or the legacy {}) to its key, or run `anamn key set` with the recovery value",
                 path.display(),
+                store::KEY_ENV,
                 store::TEST_KEY_ENV
             ),
         });
@@ -3456,7 +2366,7 @@ fn bootstrap_key(
         let store = Store::open(path, &key).map_err(Failure::new)?;
         return Ok((store, "generated-os-keystore".to_string(), None));
     }
-    let line = format!("export {}=\"{}\"", store::TEST_KEY_ENV, key);
+    let line = format!("export {}=\"{}\"", store::KEY_ENV, key);
     let store = Store::open(path, &key).map_err(Failure::new)?;
     // Secret channel (#79): stderr, never stdout, so a piped log cannot
     // persist the key. Printed here — before any later step can fail —

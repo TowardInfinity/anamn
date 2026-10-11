@@ -19,7 +19,7 @@ help:
 	@echo "make windows  dist/anamn-windows-x86_64.zip (mingw)"
 
 test:
-	cargo test -- --test-threads=1
+	cargo test
 
 version:
 	cargo run -p anamn -- --version

@@ -482,7 +482,9 @@ pub fn http_pull_apply(
 /// Prevents `sync now` from hanging indefinitely on network stalls.
 fn sync_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
-        .user_agent("anamn-sync/0.5.1")
+        // Version from the crate manifest, never a literal: the previous
+        // literal said 0.5.1 while the workspace was 0.6.0 (P5b, #204).
+        .user_agent(concat!("anamn-sync/", env!("CARGO_PKG_VERSION")))
         // ureq 3 reads proxies from the env by default (ureq 2 did not
         // without its env-proxy feature): keep mailbox traffic direct.
         .proxy(None)

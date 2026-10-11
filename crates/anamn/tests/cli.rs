@@ -26,6 +26,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
         .args(args)
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env_remove("ANAMN_KEY")
         // Strip harness env so shell-exported ANAMN_HARNESS/ANAMN_SESSION
         // cannot promote bare rows into agent tiers and break tier-order
         // assertions (e.g. export_md_as_of_and_prefer_flags).
@@ -70,8 +71,6 @@ fn serve_empty_pull() -> String {
 #[test]
 fn cli_flow_remember_get_search_conflict_resolve() {
     let db = tmp_db();
-    let saved_db = std::env::var("ANAMN_DB").ok();
-    let saved_key = std::env::var("ANAMN_TEST_KEY").ok();
 
     // remember with two facets
     let (code, out, _) = run(
@@ -165,14 +164,6 @@ fn cli_flow_remember_get_search_conflict_resolve() {
     assert_eq!(env["error"]["code"], "invalid");
     assert!(err.is_empty(), "json usage errors print nothing on stderr");
 
-    match saved_db {
-        Some(v) => std::env::set_var("ANAMN_DB", v),
-        None => std::env::remove_var("ANAMN_DB"),
-    }
-    match saved_key {
-        Some(v) => std::env::set_var("ANAMN_TEST_KEY", v),
-        None => std::env::remove_var("ANAMN_TEST_KEY"),
-    }
     let _ = std::fs::remove_file(&db);
 }
 
@@ -350,6 +341,7 @@ fn key_rekey_then_old_key_fails() {
         .args(["key", "rekey", "--json"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env_remove("ANAMN_KEY")
         .env("ANAMN_REKEY", "wp1-cli-new")
         .output()
         .expect("key rekey");
@@ -374,6 +366,7 @@ fn key_rekey_then_old_key_fails() {
         .args(["search", "--json", "magma"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp1-cli-new")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("search with new key");
     assert!(out.status.success());
@@ -400,6 +393,7 @@ fn key_status_reports_env_source_without_values() {
         .args(["key", "status", "--json"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("key status");
     assert!(out.status.success());
@@ -440,6 +434,7 @@ fn key_set_refuses_piped_stdin() {
         .args(["key", "set", "--json"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env_remove("ANAMN_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -467,6 +462,7 @@ fn sync_accept_probes_then_stores_invite() {
         .args(["sync", "accept", &invite, "--json"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("sync accept");
     assert!(
@@ -524,6 +520,7 @@ fn init_with_invite_enables_sync() {
         .args(["init", "--sync", invite, "--json"])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env_remove("ANAMN_KEY")
         .output()
         .expect("init --sync");
     assert!(
@@ -1316,6 +1313,7 @@ fn extract_dry_run_previews_without_sending() {
         ])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env_remove("ANAMN_KEY")
         .env("ANAMN_LLM_API_KEY", "sk-test-not-a-real-key")
         .output()
         .expect("run extract");
@@ -1351,6 +1349,7 @@ fn extract_dry_run_previews_without_sending() {
         ])
         .env("ANAMN_DB", &db)
         .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env_remove("ANAMN_KEY")
         .env("ANAMN_LLM_API_KEY", "sk-test-not-a-real-key")
         .output()
         .expect("run extract");

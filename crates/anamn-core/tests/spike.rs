@@ -13,6 +13,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// The process environment is shared by every test in this binary, so the
+/// env-touching test serializes itself instead of forcing the whole suite
+/// onto one thread (P5b, #204).
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Distinctive phrase unlikely to appear anywhere else on disk.
 const PHRASE: &str = "zephyrmantle quandary vulpine 7f3a9c21";
 
@@ -172,10 +177,14 @@ fn non_store_file_is_not_reported_as_a_wrong_key() {
 
 #[test]
 fn env_key_roundtrip_and_missing() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = tmp_path("envkey");
     let saved = std::env::var(anamn_core::store::TEST_KEY_ENV).ok();
+    let saved_preferred = std::env::var(anamn_core::store::KEY_ENV).ok();
 
-    // Missing key -> error, nothing created.
+    // Missing key -> error, nothing created. The production name wins when
+    // set, so clear both before asserting absence (P5d, #203).
+    std::env::remove_var(anamn_core::store::KEY_ENV);
     std::env::remove_var(anamn_core::store::TEST_KEY_ENV);
     assert!(
         matches!(Store::open_with_env_key(&path), Err(Error::MissingKey)),
@@ -200,6 +209,10 @@ fn env_key_roundtrip_and_missing() {
     match saved {
         Some(v) => std::env::set_var(anamn_core::store::TEST_KEY_ENV, v),
         None => std::env::remove_var(anamn_core::store::TEST_KEY_ENV),
+    }
+    match saved_preferred {
+        Some(v) => std::env::set_var(anamn_core::store::KEY_ENV, v),
+        None => std::env::remove_var(anamn_core::store::KEY_ENV),
     }
     cleanup(&path);
 }

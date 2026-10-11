@@ -38,6 +38,9 @@ fn run(db: &std::path::Path, args: &[&str], key: Option<&str>) -> Child {
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEYSTORE", "off")
         .env_remove("ANAMN_TEST_KEY")
+        // The preferred production name would otherwise shadow the key this
+        // test passes in (W5 review).
+        .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION");
     if let Some(k) = key {
@@ -65,7 +68,7 @@ fn cleanup(db: &std::path::Path) {
 fn export_of_stderr(stderr: &str) -> String {
     let line = stderr
         .lines()
-        .find(|l| l.contains("export ANAMN_TEST_KEY="))
+        .find(|l| l.contains("export ANAMN_KEY="))
         .expect("stderr export line");
     line.split('"').nth(1).expect("quoted key").to_string()
 }
@@ -144,12 +147,12 @@ fn human_headless_prints_export_line() {
     let r = run(&db, &["init"], None);
     assert_eq!(r.code, 0, "init: {}", r.stderr);
     assert!(
-        !r.stdout.contains("export ANAMN_TEST_KEY="),
+        !r.stdout.contains("export ANAMN_KEY="),
         "stdout must not carry the key: {}",
         r.stdout
     );
     assert!(
-        r.stderr.contains("export ANAMN_TEST_KEY="),
+        r.stderr.contains("export ANAMN_KEY="),
         "got stderr: {}",
         r.stderr
     );
@@ -174,7 +177,7 @@ fn init_json_stdout_has_no_recovery_value() {
     );
     // The export marker itself must not appear on stdout either.
     assert!(
-        !r.stdout.contains("export ANAMN_TEST_KEY="),
+        !r.stdout.contains("export ANAMN_KEY="),
         "stdout must not carry the export line"
     );
     cleanup(&db);
@@ -244,6 +247,31 @@ fn init_json_sync_refusal_still_prints_the_recovery_value() {
     assert_eq!(
         r.code, 0,
         "the printed key must open the store: {}",
+        r.stderr
+    );
+    cleanup(&db);
+}
+#[test]
+fn key_export_recovery_refuses_without_a_tty() {
+    // P5d (#203): printing the key needs a terminal and a typed yes, so a
+    // script cannot pipe key material out of the store.
+    let db = tmp_db("export-recovery");
+    let secret = "wp-export-recovery-key";
+    let r = run(&db, &["init"], Some(secret));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+
+    let r = run(&db, &["key", "export-recovery", "--json"], Some(secret));
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("envelope");
+    assert_eq!(env["error"]["code"], "invalid", "{}", r.stdout);
+    assert!(
+        !r.stdout.contains(secret),
+        "the key must never reach stdout: {}",
+        r.stdout
+    );
+    assert!(
+        !r.stderr.contains(secret),
+        "nor stderr when it refuses: {}",
         r.stderr
     );
     cleanup(&db);

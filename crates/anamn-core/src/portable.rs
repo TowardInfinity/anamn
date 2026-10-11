@@ -11,11 +11,12 @@
 //!   already exists lands in the existing conflict rows — never last-write-
 //!   wins.
 //!
-//! Passphrase source on this VM and in tests: `ANAMN_TEST_KEY`.
+//! Passphrase source: `ANAMN_EXPORT_PASSPHRASE` when set, else the DB key
+//! environment (`ANAMN_KEY`, or the legacy `ANAMN_TEST_KEY`).
 
 use std::io::{Read, Write};
 
-use crate::store::{Error, NewMemory, Store, WriteResult, TEST_KEY_ENV};
+use crate::store::{Error, NewMemory, Store, WriteResult};
 
 /// age file header; also the plaintext-vs-encrypted detector.
 const AGE_MAGIC: &[u8] = b"age-encryption.org";
@@ -39,13 +40,44 @@ pub struct ImportReport {
     pub conflicts: usize,
 }
 
-/// Read the export passphrase from `ANAMN_TEST_KEY`. Missing/empty aborts.
-pub fn export_passphrase() -> Result<String, Error> {
-    let key = std::env::var(TEST_KEY_ENV).map_err(|_| Error::MissingKey)?;
-    if key.is_empty() {
-        return Err(Error::MissingKey);
+/// Dedicated export passphrase, separating backups from the store key
+/// (P5d, #203). When set and non-empty it encrypts every export and
+/// snapshot; unset keeps the legacy single-secret behaviour.
+pub const EXPORT_PASSPHRASE_ENV: &str = "ANAMN_EXPORT_PASSPHRASE";
+
+/// Every passphrase an import could legitimately have used, most specific
+/// first: the dedicated export passphrase, then the DB key. Deduplicated,
+/// so the common single-secret case is one attempt.
+///
+/// Key-domain note (P5d, #169): without the dedicated variable the export
+/// passphrase *is* the DB key. The constructions differ (SQLCipher PBKDF2 vs
+/// age scrypt), so the reuse is not a known exploit, but it means one secret
+/// protects the store and every backup. Setting
+/// [`EXPORT_PASSPHRASE_ENV`] separates the domains without breaking existing
+/// files, because the DB key stays a candidate on read.
+pub fn export_passphrase_candidates() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(p) = std::env::var(EXPORT_PASSPHRASE_ENV)
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
+        out.push(p);
     }
-    Ok(key)
+    if let Some(k) = crate::store::key_from_env() {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// The passphrase a *new* export uses: the dedicated one when configured,
+/// else the DB key. Missing everywhere aborts.
+pub fn export_passphrase() -> Result<String, Error> {
+    export_passphrase_candidates()
+        .into_iter()
+        .next()
+        .ok_or(Error::MissingKey)
 }
 
 /// Live memories as an export payload.
@@ -143,6 +175,12 @@ pub fn export_encrypted(store: &Store, passphrase: &str) -> Result<Vec<u8>, Erro
         return Err(Error::EmptyKey);
     }
     let json = export_plaintext(store)?;
+    // age's scrypt recipient calibrates its work factor at runtime: it times
+    // log_n from 10 upward until the KDF takes about a second (falling back
+    // to 18 when it cannot measure), with r=8, p=1 and a 32-byte key. So the
+    // cost target is "roughly one second on this machine", not a fixed N —
+    // worth knowing when a slow device or a fast one changes the cost
+    // (P5d, #169).
     let recipient = age::scrypt::Recipient::new(passphrase.to_owned().into());
     let encryptor =
         age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
@@ -226,14 +264,31 @@ pub fn import_bytes(
     bytes: &[u8],
     passphrase: &str,
 ) -> Result<ImportReport, Error> {
-    let json = if bytes.starts_with(AGE_MAGIC) {
-        decrypt_export(bytes, passphrase)?
-    } else {
-        std::str::from_utf8(bytes)
-            .map_err(|e| Error::Invalid(format!("export is not UTF-8 JSON: {e}")))?
-            .to_string()
-    };
-    import_json(store, &json)
+    import_bytes_with(store, bytes, &[passphrase.to_string()])
+}
+
+/// Like [`import_bytes`], but tries each candidate passphrase in order and
+/// reports the last failure. This is what lets a backup written before the
+/// export passphrase was separated still open afterwards (P5d, #203):
+/// the caller passes [`export_passphrase_candidates`].
+pub fn import_bytes_with(
+    store: &mut Store,
+    bytes: &[u8],
+    passphrases: &[String],
+) -> Result<ImportReport, Error> {
+    if !bytes.starts_with(AGE_MAGIC) {
+        let json = std::str::from_utf8(bytes)
+            .map_err(|e| Error::Invalid(format!("export is not UTF-8 JSON: {e}")))?;
+        return import_json(store, json);
+    }
+    let mut last: Option<Error> = None;
+    for passphrase in passphrases {
+        match decrypt_export(bytes, passphrase) {
+            Ok(json) => return import_json(store, &json),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| Error::MissingKey))
 }
 
 /// Import a plaintext JSON export array.

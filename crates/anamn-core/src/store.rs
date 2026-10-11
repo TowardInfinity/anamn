@@ -31,6 +31,19 @@ use rusqlite::{Connection, Result as SqliteResult, Transaction};
 /// SQLCipher key for tests and this VM. Never a default, never a file.
 pub const TEST_KEY_ENV: &str = "ANAMN_TEST_KEY";
 
+/// Production headless key variable, preferred over [`TEST_KEY_ENV`]. The
+/// older name reads as test-only while being the real headless path, and CI
+/// exports under it with a known constant (P5d, #203).
+pub const KEY_ENV: &str = "ANAMN_KEY";
+
+/// The DB key from the environment: [`KEY_ENV`] first, then the legacy
+/// [`TEST_KEY_ENV`]. Empty values count as unset.
+pub fn key_from_env() -> Option<String> {
+    [KEY_ENV, TEST_KEY_ENV]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+}
+
 /// New SQLCipher key for [`Store::rekey`]. Never printed.
 pub const REKEY_ENV: &str = "ANAMN_REKEY";
 
@@ -617,11 +630,18 @@ impl Store {
         // Pre-create owner-only: `Connection::open` follows the process
         // umask (typically 0644), which left a world-readable window
         // before the late chmod. `restrict_file_mode` below stays as
-        // belt-and-braces for WAL sidecars and pre-existing files.
+        // belt-and-braces for pre-existing files.
         #[cfg(unix)]
         if !path.exists() {
             write_private_file(path, &[])?;
         }
+        // SQLite creates the WAL/SHM sidecars lazily — during the setup
+        // below or on a later write — so no chmod after open can cover
+        // them. Own the process umask instead: the process that owns a
+        // store creates its files 0600 from the first write onward
+        // (P5c, #142).
+        #[cfg(unix)]
+        set_owner_only_umask();
         let conn = Connection::open(path)?;
         // Key must be set before any other database use.
         conn.pragma_update(None, "key", key)?;
@@ -645,6 +665,33 @@ impl Store {
         Ok(Store { conn })
     }
 
+    /// SQLCipher build string (e.g. `4.6.0 community`). Exposed for
+    /// `doctor` and for the smoke test that must fail loudly if a
+    /// dependency bump weakens at-rest crypto (P5d, #141).
+    pub fn cipher_version(&self) -> Result<String, Error> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA cipher_version", [], |r| r.get(0))?)
+    }
+
+    /// The KDF/format parameters actually in force: `(kdf_iter,
+    /// cipher_page_size)`. The store sets neither, so these are the
+    /// provider defaults — pinned by a test so they cannot drift silently
+    /// (P5d, #141).
+    pub fn cipher_settings(&self) -> Result<(i64, i64), Error> {
+        // SQLCipher reports these pragmas as text, not integers.
+        let iter: String = self.conn.query_row("PRAGMA kdf_iter", [], |r| r.get(0))?;
+        let page: String = self
+            .conn
+            .query_row("PRAGMA cipher_page_size", [], |r| r.get(0))?;
+        let parse = |raw: String| {
+            raw.trim()
+                .parse::<i64>()
+                .map_err(|_| Error::Invalid(format!("cipher pragma returned {raw:?}")))
+        };
+        Ok((parse(iter)?, parse(page)?))
+    }
+
     /// Rebuild the full-text index from the stored rows and report how
     /// many rows it now holds. Repair path for `doctor --rebuild-fts`.
     pub fn rebuild_fts(&self) -> Result<usize, Error> {
@@ -654,10 +701,7 @@ impl Store {
     /// Open using the `ANAMN_TEST_KEY` env var. Errors when it is missing
     /// or empty. This is the only key source on this VM and in tests.
     pub fn open_with_env_key(path: &Path) -> Result<Self, Error> {
-        let key = std::env::var(TEST_KEY_ENV).map_err(|_| Error::MissingKey)?;
-        if key.is_empty() {
-            return Err(Error::MissingKey);
-        }
+        let key = key_from_env().ok_or(Error::MissingKey)?;
         Store::open(path, &key)
     }
 
@@ -2805,6 +2849,23 @@ pub fn now_secs() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Set the process umask to 0o077 so SQLite's lazily created WAL and SHM
+/// sidecars — which hold plaintext memory pages — are owner-only from the
+/// moment they appear. Process-wide and not restored: the process that
+/// owns a store writes only store-owned files (P5c, #142).
+#[cfg(unix)]
+fn set_owner_only_umask() {
+    extern "C" {
+        fn umask(mask: u32) -> u32;
+    }
+    // SAFETY: `umask` is a libc call with no preconditions; the previous
+    // mask it returns is deliberately discarded (the store owns the
+    // process).
+    unsafe {
+        umask(0o077);
+    }
 }
 
 /// Best-effort 0600 on the database file (plus WAL/sidecar files when
