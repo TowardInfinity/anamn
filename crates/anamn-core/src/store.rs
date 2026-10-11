@@ -748,11 +748,6 @@ impl Store {
             let hits = self.apply_harness_prefer(hits, prefer_harness)?;
             return Ok(SearchPage { hits, total });
         }
-        const COUNT_SQL: &str = "SELECT COUNT(*)
-             FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
-             WHERE memories_fts MATCH ?1
-               AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
-               AND m.tombstone = 0";
         const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
                     m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
                     bm25(memories_fts)
@@ -760,38 +755,31 @@ impl Store {
              WHERE memories_fts MATCH ?1
                AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
                AND m.tombstone = 0
-             ORDER BY bm25(memories_fts)
-             LIMIT ?2 OFFSET ?3";
-        let run = |q: &str| -> Result<SearchPage, Error> {
-            let total: i64 = self.conn.query_row(COUNT_SQL, [q], |row| row.get(0))?;
+             ORDER BY bm25(memories_fts)";
+        // Rank in SQL, then partition by tier and apply the harness
+        // preference, and only then take the window. Paging the raw BM25
+        // union in SQL dropped rows that belong on page 1 and made the
+        // tier order page-dependent (issue #185).
+        let run = |q: &str| -> Result<Vec<(Memory, f64)>, Error> {
             let mut stmt = self.conn.prepare_cached(SQL)?;
-            let rows = stmt
-                .query_map(rusqlite::params![q, limit as i64, offset as i64], |row| {
-                    Ok((memory_from_row(row)?, row.get::<_, f64>(12)?))
-                })?;
-            let hits = rows.collect::<SqliteResult<Vec<_>>>()?;
-            Ok(SearchPage {
-                hits,
-                total: total.max(0) as usize,
-            })
+            let rows = stmt.query_map([q], |row| {
+                Ok((memory_from_row(row)?, row.get::<_, f64>(12)?))
+            })?;
+            Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
         };
-        let page = match run(query) {
-            Ok(page) => page,
+        let all = match run(query) {
+            Ok(all) => all,
             Err(Error::Sqlite(_)) => {
                 let quoted = format!("\"{}\"", query.replace('"', "\"\""));
-                run(&quoted).unwrap_or(SearchPage {
-                    hits: Vec::new(),
-                    total: 0,
-                })
+                run(&quoted).unwrap_or_default()
             }
             Err(e) => return Err(e),
         };
-        let hits = self.partition_by_trust(page.hits)?;
+        let total = all.len();
+        let hits = self.partition_by_trust(all)?;
         let hits = self.apply_harness_prefer(hits, prefer_harness)?;
-        Ok(SearchPage {
-            hits,
-            total: page.total,
-        })
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+        Ok(SearchPage { hits, total })
     }
 
     /// Full-text search over the live set as of `as_of` (unix seconds).
@@ -857,9 +845,11 @@ impl Store {
         // Most overlap first; id order breaks ties deterministically.
         hits.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.id.cmp(&b.0.id)));
         let total = hits.len();
-        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+        // Same order as the live path: score -> tier partition -> harness
+        // prefer -> window (issue #185).
         let hits = self.partition_by_trust(hits)?;
         let hits = self.apply_harness_prefer(hits, prefer_harness)?;
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
         Ok(SearchPage { hits, total })
     }
 

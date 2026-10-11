@@ -141,3 +141,60 @@ fn context_penalty_demotes_without_hiding() {
     drop(store);
     cleanup(&path);
 }
+
+/// P1e (#185): the window must be taken *after* the tier partition. A
+/// user-tier row whose raw BM25 rank is 60 (behind 60 imported rows)
+/// must still appear on page 1 of 50, and paging must walk one stable
+/// partitioned sequence.
+#[test]
+fn paging_is_tier_consistent() {
+    let path = tmp_path("paging");
+    let mut store = Store::open(&path, "trust-key-page").expect("open");
+    // 60 imported rows match the probe term hard (4x term frequency).
+    for i in 0..60 {
+        remember(
+            &mut store,
+            &format!("pagingprobe pagingprobe pagingprobe pagingprobe imported row {i}"),
+            Some("import:notes.md"),
+        );
+    }
+    // The local row matches once, diluted by filler: BM25 ranks it last.
+    let filler = "lorem ipsum dolor sit amet consectetur adipiscing elit ".repeat(12);
+    let user = remember(&mut store, &format!("pagingprobe {filler}"), None);
+
+    let page = store
+        .search_ranked_preferring_page("pagingprobe", None, 50, 0)
+        .expect("page 1");
+    assert_eq!(page.total, 61, "total counts the partitioned sequence");
+    assert_eq!(page.hits.len(), 50);
+    assert_eq!(
+        page.hits[0].0.id, user,
+        "user tier ranks first regardless of raw BM25"
+    );
+    assert!(
+        page.hits.iter().any(|(m, _)| m.id == user),
+        "the BM25-last user row must be on page 1"
+    );
+
+    // Page 2 continues the same sequence: no repeat, no gap.
+    let page2 = store
+        .search_ranked_preferring_page("pagingprobe", None, 50, 50)
+        .expect("page 2");
+    assert_eq!(page2.hits.len(), 11, "61 partitioned rows, 50 already seen");
+    assert!(
+        !page2.hits.iter().any(|(m, _)| m.id == user),
+        "the user row must not repeat on page 2"
+    );
+    let mut ids: Vec<&str> = page
+        .hits
+        .iter()
+        .chain(page2.hits.iter())
+        .map(|(m, _)| m.id.as_str())
+        .collect();
+    let before = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), before, "paging must not repeat a row");
+    drop(store);
+    cleanup(&path);
+}

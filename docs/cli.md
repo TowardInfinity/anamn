@@ -139,8 +139,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--as-of TS` searches the live set as of then (token-overlap ranking,
   not BM25 — FTS indexes live rows only). `--prefer-harness H` (else
   `ANAMN_HARNESS`) sorts the caller's agent rows first within each tier.
-  `--limit N` (default 50) and `--offset N` page the ranked set, so a
-  plain `search <q>` returns at most 50 rows. `--json` adds top-level
+  `--limit N` (default 50) and `--offset N` page that same ranked,
+  tier-partitioned sequence — the window is taken **after** the tier
+  partition, so a tier-consistent result never depends on the page — and
+  a plain `search <q>` returns at most 50 rows. `--json` adds top-level
   `total` (the full match count) and `truncated`, so a caller can tell
   "50 matches" from "50 of 72" and fetch the rest with `--offset`.
   `search "*"` returns the whole live set and ignores `--limit`/`--offset`.

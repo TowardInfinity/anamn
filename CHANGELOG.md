@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `search --limit`/`--offset` now paginate the ranked, tier-partitioned sequence (score → tier partition → harness prefer → window) instead of windowing the raw BM25 union and re-partitioning afterwards. A user-tier hit behind 50 foreign rows is no longer hidden on page 1, and the tier order is page-stable; `total`/`truncated` describe the same sequence (#185, #118).
 - The HTTP pull loop is bounded: one `sync now` pulls at most 5000 pages, and a full page that does not advance the watermark stops the pull with a reported reason and counts instead of re-requesting it forever — a hostile or broken mailbox can no longer hang the CLI or burn the free-tier quota with retries (#183).
 - `notes link` now applies the read path's fence to the one write path: `..` components, paths resolving outside `--vault`, and symlinked notes are refused with `invalid`, so a note write can no longer escape the vault (#189).
 - `ANAMN_RELEASE_BASE` is now validated like a mailbox URL — `https://` or an exact-loopback `http://` — and the `GH_TOKEN`/`GITHUB_TOKEN` bearer is attached only to canonical GitHub hosts. A cleartext remote base previously got the token and served bytes the Ed25519 check then vouched for (#191).
