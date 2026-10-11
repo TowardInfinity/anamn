@@ -407,6 +407,10 @@ pub enum LinkRelation {
     Relates,
     /// User-declared duplicates (feeds maintain proposals).
     Duplicates,
+    /// A newer belief that builds on an older one (#201).
+    Extends,
+    /// A belief derived from another (#201).
+    Derives,
 }
 
 impl LinkRelation {
@@ -415,6 +419,8 @@ impl LinkRelation {
             LinkRelation::Follows => "follows",
             LinkRelation::Relates => "relates",
             LinkRelation::Duplicates => "duplicates",
+            LinkRelation::Extends => "extends",
+            LinkRelation::Derives => "derives",
         }
     }
 
@@ -423,6 +429,8 @@ impl LinkRelation {
             "follows" => Some(LinkRelation::Follows),
             "relates" => Some(LinkRelation::Relates),
             "duplicates" => Some(LinkRelation::Duplicates),
+            "extends" => Some(LinkRelation::Extends),
+            "derives" => Some(LinkRelation::Derives),
             _ => None,
         }
     }

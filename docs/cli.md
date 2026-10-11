@@ -22,7 +22,7 @@ anamn --json <command>   # versioned envelope instead of human output
 ## Commands (WP1)
 
 anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--scrub[=MODE]] [--json]
-anamn link <from> <to> [--as follows|relates|duplicates] [--json]
+anamn link <from> <to> [--as follows|relates|duplicates|extends|derives] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
 anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--json]
@@ -195,7 +195,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even
-  below the similarity threshold; bad `--as` values are a hard error).
+  below the similarity threshold), `extends` (a newer belief builds on the
+  target) and `derives` (the source was derived from the target) — both
+  informational, like `follows`. Bad `--as` values are a hard error.
   Idempotent. `unlink` removes one relation (`--as`) or all; removing
   nothing still exits 0 with `removed: 0`. Both queue sync events, so
   edges converge across devices (see `docs/sync-selfhost.md`).

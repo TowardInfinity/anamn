@@ -230,9 +230,9 @@ enum Cmd {
         action: String,
     },
     /// Record a typed edge between two memories (both must exist).
-    /// Relations: follows (temporal chain), relates, duplicates
-    /// (feeds maintain proposals). Edges queue sync events and
-    /// converge across devices.
+    /// Relations: follows (temporal chain), relates (default),
+    /// duplicates (feeds maintain proposals), extends, derives.
+    /// Edges queue sync events and converge across devices.
     Link {
         from: String,
         to: String,
