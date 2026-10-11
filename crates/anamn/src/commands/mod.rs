@@ -1,8 +1,10 @@
 //! Per-command execution, one module per command group (P5a, #103). `run()`
 //! keeps key resolution and dispatch; command bodies live here.
 
+pub mod capture;
 pub mod completions;
 pub mod export;
+pub mod extract;
 pub mod hook;
 pub mod import;
 pub mod key;

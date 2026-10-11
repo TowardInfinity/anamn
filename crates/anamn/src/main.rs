@@ -9,7 +9,6 @@
 
 use anamn_core::keystore::SecretStore;
 use anamn_core::recommend::{self, CtxError};
-use anamn_core::scrub::ScrubMode;
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 use clap::{Parser, Subcommand};
 
@@ -1119,83 +1118,17 @@ fn run(cli: Cli) -> Result<(), Failure> {
             agent_context,
             scrub,
         } => {
-            // #62: opt-in capture. Skip anything that is not a primary turn
-            // (never copy Hindsight's bug of retaining cron/subagent runs).
-            const CAPTURE_MAX_CHARS: usize = 8000;
-            let ctx = agent_context.trim().to_ascii_lowercase();
-            let body = match assistant.as_deref() {
-                Some(a) if !a.trim().is_empty() => format!("{user}\n\n{a}"),
-                _ => user.clone(),
-            };
-            let chars = body.chars().count();
-            if ctx != "primary" || chars > CAPTURE_MAX_CHARS {
-                let reason = if ctx != "primary" {
-                    format!("agent_context={ctx}")
-                } else {
-                    format!("oversize ({chars} > {CAPTURE_MAX_CHARS} chars)")
-                };
-                let report = serde_json::json!({
-                    "stored": false,
-                    "skipped": true,
-                    "reason": reason,
-                });
-                emit(json, &report, |r| {
-                    format!("capture: skipped ({})", r["reason"].as_str().unwrap_or(""))
-                });
-            } else {
-                let (body, scrub_labels): (String, Option<Vec<&'static str>>) =
-                    match scrub.as_deref() {
-                        None => (body, None),
-                        Some(m) => {
-                            let mode = ScrubMode::parse(m).ok_or_else(|| {
-                                Failure::new(Error::Invalid(format!(
-                                    "unknown --scrub value `{m}` (want redact|block)"
-                                )))
-                            })?;
-                            let s = anamn_core::scrub::scrub(&body, mode);
-                            if mode == ScrubMode::Block && s.hits() > 0 {
-                                return Err(Failure::new(Error::Invalid(format!(
-                                    "scrub: refusing to store {} secret(s): {}",
-                                    s.hits(),
-                                    s.labels.join(", ")
-                                ))));
-                            }
-                            (s.text, Some(s.labels))
-                        }
-                    };
-                let prov = match session.as_deref().filter(|s| !s.trim().is_empty()) {
-                    Some(s) => format!("import:capture:{s}"),
-                    None => "import:capture".to_string(),
-                };
-                match store
-                    .remember(NewMemory {
-                        id: None,
-                        body,
-                        facets: vec!["experience".to_string()],
-                        tags: vec!["capture".to_string()],
-                        provenance: Some(prov),
-                        valid_from: None,
-                        valid_to: None,
-                    })
-                    .map_err(Failure::new)?
-                {
-                    WriteResult::Created(mem) => {
-                        let report = serde_json::json!({
-                            "stored": true,
-                            "id": mem.id,
-                            "scrubbed": scrub_labels,
-                        });
-                        emit(json, &report, |r| {
-                            format!(
-                                "captured {} (quarantined; promote to use)",
-                                r["id"].as_str().unwrap_or("?")
-                            )
-                        });
-                    }
-                    // id is None, so a new row is always Created.
-                    WriteResult::Conflict(_) => {}
-                }
-            }
+            commands::capture::run(
+                &mut store,
+                commands::capture::CaptureTurnOptions {
+                    user,
+                    assistant,
+                    session,
+                    agent_context,
+                    scrub,
+                },
+                json,
+            )?;
         }
         Cmd::Init { .. } => {
             return Err(Failure {
@@ -1212,99 +1145,19 @@ fn run(cli: Cli) -> Result<(), Failure> {
             protocol,
             dry_run,
         } => {
-            let (input_text, is_note, prov_note) = match (text, file_path) {
-                (Some(t), None) => (t, false, None),
-                (None, Some(p)) => {
-                    let bytes = std::fs::read(&p)
-                        .map_err(Error::from)
-                        .map_err(Failure::new)?;
-                    let content = String::from_utf8(bytes).map_err(|_| {
-                        Failure::new(Error::Invalid(format!(
-                            "file is not valid UTF-8: {}",
-                            p.display()
-                        )))
-                    })?;
-                    let prov_str = format!(
-                        "extract:file:{}",
-                        p.file_name().and_then(|n| n.to_str()).unwrap_or("note")
-                    );
-                    (content, true, Some(prov_str))
-                }
-                (Some(_), Some(_)) => {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "extract: cannot pass both --text and --file".to_string(),
-                    });
-                }
-                (None, None) => {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "extract: either --text or --file is required".to_string(),
-                    });
-                }
-            };
-            let file = config::load_file().map_err(Failure::new)?;
-            let settings = config::resolve_extract(&file, provider, model, base_url, protocol)
-                .map_err(|e| Failure {
-                    code: "extract-error".to_string(),
-                    message: e.to_string(),
-                })?;
-            // P4f (#173): show what a call would do, send nothing.
-            if dry_run {
-                let report = extract_dry_run(&settings, input_text.chars().count());
-                emit(json, &report, |r| {
-                    format!(
-                        "dry run: POST {} ({}) model {} (key {})\ninput: {} chars; nothing sent",
-                        r["endpoint"].as_str().unwrap_or(""),
-                        r["protocol"].as_str().unwrap_or(""),
-                        r["model"].as_str().unwrap_or(""),
-                        r["api_key"].as_str().unwrap_or(""),
-                        r["input_chars"]
-                    )
-                });
-                return Ok(());
-            }
-            let prompt = if is_note {
-                Some(extract::note_system_prompt())
-            } else {
-                None
-            };
-            let distilled =
-                extract::distill(&settings, &input_text, prompt).map_err(|e| Failure {
-                    code: "extract-error".to_string(),
-                    message: e.to_string(),
-                })?;
-            let provenance = prov_note
-                .unwrap_or_else(|| format!("extract:{}:{}", settings.provider, settings.model));
-            match store
-                .remember(NewMemory {
-                    body: distilled,
-                    facets: vec!["idea".to_string()],
-                    provenance: Some(provenance),
-                    ..Default::default()
-                })
-                .map_err(Failure::new)?
-            {
-                WriteResult::Created(mem) => {
-                    let report = serde_json::json!({
-                        "id": mem.id,
-                        "body": mem.body,
-                        "provider": settings.provider,
-                        "model": settings.model,
-                    });
-                    emit(json, &report, |r| {
-                        format!(
-                            "extracted {} ({})",
-                            r["id"].as_str().unwrap_or("?"),
-                            settings.model
-                        )
-                    });
-                }
-                WriteResult::Conflict(c) => {
-                    let report = serde_json::json!({"status": "conflict", "conflict": c});
-                    emit(json, &report, |_| format!("conflict {}", c.id));
-                }
-            }
+            commands::extract::run(
+                &mut store,
+                commands::extract::ExtractOptions {
+                    text,
+                    file: file_path,
+                    provider,
+                    model,
+                    base_url,
+                    protocol,
+                    dry_run,
+                },
+                json,
+            )?;
         }
         Cmd::Dash { bind, port, token } => {
             // Token precedence: the flag (empty = mint one), then the env
