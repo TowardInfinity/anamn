@@ -1586,6 +1586,13 @@ fn sync_status_reports_convergence_counts() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(envelope(&out)["data"]["conflicts_open"], 1, "{out}");
 
+    // An explicit entity alias is local-only state too (#155).
+    let (code, out, _) = run(&db, &["entity", "--json", "team-x", &id]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["diverged_risk"], true, "{out}");
+
     // Dropping the newest version is local-only, so divergence is flagged.
     let (code, out, _) = run(&db, &["review", "--json", "--drop", &id]);
     assert_eq!(code, 0, "{out}");

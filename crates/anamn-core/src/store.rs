@@ -2097,14 +2097,18 @@ impl Store {
             .query_row("SELECT MAX(applied_at) FROM sync_applied", [], |r| r.get(0))?)
     }
 
-    /// Local-only state another replica cannot learn: trust promotions and
-    /// memories whose newest version is tombstoned (a drop). Both are
-    /// deliberately not synced (#81, #98), so a nonzero count is the honest
-    /// "this device may have diverged" signal for `sync status` (#176).
+    /// Local-only state another replica cannot learn: trust promotions,
+    /// explicit entity aliases, and memories whose newest version is
+    /// tombstoned (a drop). None of the three sync (#81, #98, #155), so a
+    /// nonzero count is the honest "this device may have diverged" signal
+    /// for `sync status` (#176).
     pub fn local_only_change_count(&self) -> Result<usize, Error> {
         let promotions: i64 =
             self.conn
                 .query_row("SELECT COUNT(*) FROM trust_promotions", [], |r| r.get(0))?;
+        let aliases: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM entity_aliases", [], |r| r.get(0))?;
         let drops: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM memories m
              WHERE m.tombstone = 1
@@ -2112,7 +2116,7 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        Ok((promotions + drops) as usize)
+        Ok((promotions + aliases + drops) as usize)
     }
     /// Delete only the named outbox rows after a successful push.
     /// Concurrent local writes with other event ids stay queued.

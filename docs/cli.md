@@ -351,8 +351,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   mailbox) — never the values. It also answers "is this device
   converged": `conflicts_open`, `last_sync_at` (the newest applied remote
   event, or `null`), and `diverged_risk`, which is true when local-only
-  state exists (trust promotions, or a memory whose newest version is a
-  drop) that other replicas cannot learn (#81, #98, #176). Every field is
+  state exists (trust promotions, entity aliases, or a memory whose newest
+  version is a drop) that other replicas cannot learn (#81, #98, #155,
+  #176). Every field is
   local, so it works offline. `sync on <url>` can succeed with no
   credentials and only fail at the first sync, so the human line points at
   `sync invite` when they are missing (P6g, #205).
