@@ -492,6 +492,27 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `invalid` before any request), and the bearer is only ever attached to
   canonical GitHub hosts — a user-supplied mirror never receives it.
 
+## Paging and list caps
+
+Only `search` paginates: `--limit`/`--offset` window the ranked,
+tier-partitioned sequence, and `--json` adds top-level `total`/`truncated`
+so a caller can tell a full page from a truncated one. `search "*"` is the
+explicit whole-set dump and ignores both.
+
+The other list commands are deliberately not paged: each is bounded by
+something other than the size of the bank, and a silent window would hide
+rows without the `truncated` signal search carries —
+
+- `history <id>` returns every version of one id.
+- `review` returns the stale candidates for one age window.
+- `maintain` is bounded by its duplicate-pair budget (`DUP_PAIR_BUDGET`).
+- `entity` returns the canonical-name list (one row per name).
+- `sync devices` returns the paired devices (one row per device).
+
+For a large bank, take a bounded window from `search` or `context`
+instead. A command whose list becomes unwieldy is the signal to add paging
+to it (#135, #177).
+
 ## JSON envelope (v1)
 
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.

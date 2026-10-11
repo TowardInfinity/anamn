@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- `docs/cli.md` now has a "Paging and list caps" section: `search` is the only paged list, and the other list commands are unpaged by design because each is bounded by something other than the bank size (#135, #177).
 - `docs/sync-selfhost.md`: added the missing pairing step 3 (`anamn sync invite` — the docs jumped 2 → 4 with no command producing the invite string), added a "What each party can see" table (server sees ids/timestamps/device ids/ops/ciphertext; never bodies or `MAILBOX_KEY`), and documented the tombstone convergence limit (drops are local-only, deletion is not convergent across devices) (#146, #86, #112, #198, #113, #130, #116, #155).
 - `SECURITY.md`: supported-versions now covers 0.6.x (was 0.1.x-only for a 0.6.0 release), and the Windows note matches reality — Git Bash install works, local ops work, `sync on` / `sync accept` are refused there (#198).
 - `README.md`: `doctor` claim trimmed to the fields it actually reports (db path, journal mode, file mode, key source, install method; sync health is roadmap), first-run now names `anamn init` explicitly and states the recovery value is shown once and unrecoverable if lost, and a `--json` example block shows the envelope and exit codes (#95, #84, #102).
