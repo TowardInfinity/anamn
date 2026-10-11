@@ -130,3 +130,72 @@ fn question_without_terms_abstains() {
     drop(store);
     cleanup(&path);
 }
+
+fn remember_tagged(store: &mut Store, body: &str, tags: &[&str]) -> Memory {
+    match store
+        .remember(NewMemory {
+            body: body.to_string(),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(mem) => mem,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    }
+}
+
+/// P3b (#171): a query naming a known entity ranks rows carrying that
+/// entity above a lexically stronger row — but only in the context pack;
+/// plain search keeps its BM25 order.
+#[test]
+fn entity_tag_boost_flips_the_pack_but_not_search() {
+    let path = tmp_path("entity-boost");
+    let mut store = Store::open(&path, "wp2-entity-key").expect("open");
+    let tagged = remember_tagged(&mut store, "filler note alpha", &["entity:acme"]);
+    let strong = remember_tagged(&mut store, "acme acme acme acme acme acme acme acme", &[]);
+
+    // Plain search is BM25 only: the stronger lexical row wins.
+    let hits = store.search("acme").expect("search");
+    assert_eq!(hits[0].id, strong.id, "search ignores entities: {hits:?}");
+
+    // The pack names the entity, so the tagged row outranks it.
+    let pack = context(&store, "acme", 4000).expect("pack");
+    assert_eq!(
+        pack.items[0].memory.id,
+        tagged.id,
+        "entity boost decides the pack: {:?}",
+        pack.items
+            .iter()
+            .map(|i| (&i.memory.id, i.score))
+            .collect::<Vec<_>>()
+    );
+
+    drop(store);
+    cleanup(&path);
+}
+
+/// An alias with no tag gets the same boost (explicit aliases are a
+/// first-class entity form).
+#[test]
+fn alias_only_rows_get_the_entity_boost() {
+    let path = tmp_path("alias-boost");
+    let mut store = Store::open(&path, "wp2-alias-key").expect("open");
+    let aliased = remember_tagged(&mut store, "filler note beta", &[]);
+    let strong = remember_tagged(&mut store, "zeta zeta zeta zeta zeta zeta zeta zeta", &[]);
+    store
+        .alias_add("zeta-corp", &aliased.id)
+        .expect("alias_add");
+
+    let hits = store.search("zeta").expect("search");
+    assert_eq!(hits[0].id, strong.id, "search ignores aliases");
+
+    let pack = context(&store, "zeta-corp", 4000).expect("pack");
+    assert_eq!(
+        pack.items[0].memory.id, aliased.id,
+        "aliased row wins the pack"
+    );
+
+    drop(store);
+    cleanup(&path);
+}

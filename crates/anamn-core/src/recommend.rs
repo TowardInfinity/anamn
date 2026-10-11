@@ -34,6 +34,12 @@ const PENALTY_FOREIGN: f64 = 2.0;
 /// Link boost: memories wired to any live edge rank modestly higher.
 /// Deliberately smaller than any facet boost so links nudge packing
 /// order without overriding trust or relevance.
+/// Rows carrying an entity the query names (an `entity:NAME` tag, or an
+/// explicit alias) get this boost, so an entity query outranks equal-BM25
+/// rows without it. Smaller than `PENALTY_IMPORTED`: a boost must never
+/// lift a quarantined row above an equivalent local one (P3b, #171).
+const ENTITY_BOOST: f64 = 0.3;
+
 const LINK_BOOST: f64 = 0.05;
 /// Same-harness precedence boost: when the caller names its harness,
 /// its own agent's rows rank first within a trust tier. Smaller than
@@ -109,6 +115,64 @@ impl From<store::Error> for CtxError {
 }
 /// Build context for `question` within `budget` body characters.
 ///
+/// Entity names the question mentions: known entity names (case
+/// insensitive) or an explicit `entity:NAME` token. Offline, no model.
+fn query_entities(store: &Store, question: &str) -> Vec<String> {
+    let known = store.entity_names().unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for raw in question.split_whitespace() {
+        let token =
+            raw.trim_matches(|c: char| !c.is_alphanumeric() && c != ':' && c != '_' && c != '-');
+        if token.is_empty() {
+            continue;
+        }
+        let lower = token.to_ascii_lowercase();
+        let name = match lower.strip_prefix("entity:") {
+            Some(name) if !name.is_empty() => name.to_string(),
+            Some(_) => continue,
+            None => match known.iter().find(|(n, _)| n.eq_ignore_ascii_case(&lower)) {
+                Some((n, _)) => n.clone(),
+                None => continue,
+            },
+        };
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Ids aliased to any of `names` (one query per name, not per row).
+fn aliased_ids(store: &Store, names: &[String]) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    for name in names {
+        if let Ok(found) = store.alias_ids(name) {
+            ids.extend(found);
+        }
+    }
+    ids
+}
+
+/// Entity coverage for one row: an `entity:NAME` tag or an explicit alias.
+fn entity_boost(
+    memory: &Memory,
+    names: &[String],
+    aliased: &std::collections::HashSet<String>,
+) -> f64 {
+    if names.is_empty() {
+        return 0.0;
+    }
+    let tagged = names.iter().any(|name| {
+        let tag = format!("entity:{name}");
+        memory.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))
+    });
+    if tagged || aliased.contains(&memory.id) {
+        ENTITY_BOOST
+    } else {
+        0.0
+    }
+}
+
 /// One FTS query, no extra DB opens, no network.
 pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, CtxError> {
     context_with(store, question, budget, None, None)
@@ -137,6 +201,26 @@ pub fn context_with(
     let now = store::now_secs();
     let linked = linked_ids(store);
     let want = prefer_harness.filter(|h| !h.trim().is_empty());
+    let mentioned = query_entities(store, question);
+    let aliased = aliased_ids(store, &mentioned);
+    // Aliases live outside the FTS index, so a row carrying only the alias
+    // would never be a BM25 candidate: add those rows back (relevance 0)
+    // so the entity boost can rank them.
+    let mut ranked = ranked;
+    if !aliased.is_empty() {
+        let present: std::collections::HashSet<String> =
+            ranked.iter().map(|(m, _)| m.id.clone()).collect();
+        for id in &aliased {
+            if present.contains(id) {
+                continue;
+            }
+            if let Ok(mem) = store.get(id) {
+                if !mem.tombstone {
+                    ranked.push((mem, 0.0));
+                }
+            }
+        }
+    }
     let mut scored: Vec<(Memory, f64, f64)> = ranked
         .into_iter()
         .map(|(memory, rank)| {
@@ -163,7 +247,8 @@ pub fn context_with(
                 + facet_boost(&memory.facets)
                 - penalty
                 + boost
-                + mine;
+                + mine
+                + entity_boost(&memory, &mentioned, &aliased);
             (memory, relevance, score)
         })
         .collect();
@@ -331,6 +416,8 @@ pub fn context_with_semantic(
     if live.is_empty() {
         return Err(CtxError::Abstain("no matches".to_string()));
     }
+    let mentioned = query_entities(store, question);
+    let aliased = aliased_ids(store, &mentioned);
     // P3a (#136): embed a bounded candidate set, not the whole bank. With
     // lexical matches, those come first, best-BM25 first; with no match at
     // all (a pure paraphrase), the newest rows stand in so the arm can
@@ -340,7 +427,9 @@ pub fn context_with_semantic(
     if bm25.is_empty() {
         idx.sort_by(|a, b| live[*b].created_at.cmp(&live[*a].created_at));
     } else {
-        idx.retain(|i| bm25.contains_key(&live[*i].id));
+        // Alias-only rows are not in the FTS index but are still
+        // entity candidates (they enter at relevance 0 and are boosted).
+        idx.retain(|i| bm25.contains_key(&live[*i].id) || aliased.contains(&live[*i].id));
         idx.sort_by(|a, b| {
             let (x, y) = (
                 bm25.get(&live[*a].id).copied().unwrap_or(0.0),
@@ -376,7 +465,10 @@ pub fn context_with_semantic(
         };
         let rel = bm25.get(&memory.id).copied().unwrap_or(0.0);
         let sim = cosine(qv, &vectors[i + 1]);
-        scored.push((memory.clone(), W_BM25 * rel + W_SEMANTIC * sim - penalty));
+        scored.push((
+            memory.clone(),
+            W_BM25 * rel + W_SEMANTIC * sim - penalty + entity_boost(memory, &mentioned, &aliased),
+        ));
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
     if scored.is_empty() || scored[0].1 <= 0.0 {

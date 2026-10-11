@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `context` now applies an entity-coverage boost: a query naming a known entity (an `entity:NAME` tag or an explicit alias) ranks rows carrying it above lexically stronger rows, and alias-only rows enter the candidate set even though the full-text index holds only tags and facets. `search` keeps its BM25 order; ties stay id-ordered (#171).
 - `context --semantic` now embeds a bounded candidate set (best-BM25 matches, or the newest rows when nothing matches lexically) instead of every live body; `--semantic-candidates N` (default 200) sets the cap and the JSON reports `semantic_candidates`. The arm was one HTTP round trip per live row per call (#136).
 - `maintain --prune` bounds a long-lived store: keep the newest `--keep-versions` (default 10) per id and drop resolved conflicts / `sync_applied` rows older than `--older-than` (default 90 days). Dry-run reports exact counts and deletes nothing until `--apply`; the current version, live rows, open conflicts and pending outbox events are never touched (#195).
 - `doctor --json` gained `db_bytes` and a `rows` census (versions, live, conflicts by state, sync_applied) (#195).

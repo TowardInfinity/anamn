@@ -126,8 +126,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   it, and `at` (unix seconds). Under `--as-of` the journey is cut at that
   timestamp. The human output is unchanged (#172, #125).
 - `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
-  decay + facet boosts + small boost for chained memories + smaller
-  same-harness boost, minus trust penalties for quarantined tiers)
+  decay + facet boosts + entity boost (a query naming a known entity — an
+  `entity:NAME` tag or an explicit alias — ranks those rows up; alias-only
+  rows are pulled in as candidates even though the index does not hold
+  aliases) + small boost for chained memories + smaller same-harness boost,
+  minus trust penalties for quarantined tiers)
   within `--budget` body characters (default 4000). Neighbors of packed
   winners fill leftover budget one hop (packed with zero score:
   expansion, not relevance). `--as-of TS` packs over the live set as
