@@ -174,6 +174,14 @@ enum Cmd {
         /// pure-BM25 order byte-identical.
         #[arg(long, default_value_t = 0.0)]
         recency_half_life: f64,
+        /// Only rows carrying every one of these facets (repeatable or
+        /// comma-separated). P6g, #205.
+        #[arg(long = "facet", value_delimiter = ',')]
+        facet: Vec<String>,
+        /// Only rows carrying every one of these tags (repeatable or
+        /// comma-separated).
+        #[arg(long = "tag", value_delimiter = ',')]
+        tag: Vec<String>,
     },
     /// All versions of a memory, oldest first, plus open conflicts.
     History {
@@ -965,6 +973,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             limit,
             offset,
             recency_half_life,
+            facet,
+            tag,
         } => {
             commands::query::search(
                 &mut store,
@@ -975,6 +985,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     limit,
                     offset,
                     recency_half_life,
+                    facet,
+                    tag,
                 },
                 json,
             )?;

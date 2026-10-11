@@ -25,7 +25,7 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
@@ -203,6 +203,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--as-of TS` searches the live set as of then (token-overlap ranking,
   not BM25 — FTS indexes live rows only). `--prefer-harness H` (else
   `ANAMN_HARNESS`) sorts the caller's agent rows first within each tier.
+  `--facet F` / `--tag T` (repeatable or comma-separated) keep only rows
+  carrying **every** listed facet and tag (case-insensitive). The filter is
+  applied to the ranked set before paging, so `total` counts only rows that
+  can be returned and a filtered page is never spuriously empty (P6g, #205).
   `--recency-half-life DAYS` blends a decay into the ranking: rows are
   ordered by BM25 normalized to the best match minus
   `0.25 * 0.5^(age_days / half_life)`, ties by id. Off by default (0), so

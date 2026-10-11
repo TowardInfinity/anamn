@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `search --facet F` / `--tag T` filter reads by the labels writes already carry (every listed value must be present, case-insensitive). The filter runs before paging, so `total` and `--offset` describe the filtered set (P6g, #205).
 - `search` human output now shows each hit's facets and tags beside its id and version, the same labels `get` prints (P6g, #205).
 - `anamn key export-recovery` prints the store key to stderr for safekeeping, after a warning and a typed `yes`; it refuses without a TTY so a script cannot pipe key material out, and `--json` never carries the value (#203).
 - `anamn completions <bash|zsh|fish>` prints a completion script for the whole command tree, generated from the clap definition so it cannot drift; it needs neither the store nor the key (#89).

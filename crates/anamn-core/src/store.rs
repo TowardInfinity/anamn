@@ -547,12 +547,29 @@ fn default_sync_op() -> String {
 /// Optional ranking adjustments for `search`. The default is today's
 /// pure-BM25 ordering, byte-identical; every knob is explicit and
 /// deterministic (P3d, #178).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RankingOptions {
     /// Recency half-life in days; `None` or `<= 0` disables the blend.
     /// When set, rows are ordered by BM25 normalized to the best match
     /// minus `0.25 * 0.5^(age_days / half_life)`, ties by id.
     pub recency_half_life_days: Option<f64>,
+    /// Only rows carrying **all** of these facets (P6g, #205). Empty means
+    /// no facet filter, so the default is byte-identical.
+    pub require_facets: Vec<String>,
+    /// Only rows carrying **all** of these tags.
+    pub require_tags: Vec<String>,
+}
+
+impl RankingOptions {
+    /// True when the row satisfies every requested facet and tag.
+    fn admits(&self, memory: &Memory) -> bool {
+        let has = |wanted: &[String], present: &[String]| {
+            wanted
+                .iter()
+                .all(|w| present.iter().any(|p| p.eq_ignore_ascii_case(w)))
+        };
+        has(&self.require_facets, &memory.facets) && has(&self.require_tags, &memory.tags)
+    }
 }
 
 /// Weight of the recency term relative to the normalized BM25 range: a row
@@ -999,7 +1016,11 @@ impl Store {
             ));
         }
         if trimmed == "*" {
-            let live = self.list_live()?;
+            let live: Vec<Memory> = self
+                .list_live()?
+                .into_iter()
+                .filter(|m| opts.admits(m))
+                .collect();
             let total = live.len();
             let hits: Vec<(Memory, f64)> = live.into_iter().map(|m| (m, 0.0)).collect();
             let hits = self.partition_by_trust(hits)?;
@@ -1033,6 +1054,15 @@ impl Store {
             }
             Err(e) => return Err(e),
         };
+        // Facet/tag filters apply to the ranked set before paging, so
+        // `total` counts only rows that can actually be returned and a
+        // filtered page-2 is not empty (P6g, #205).
+        let all: Vec<(Memory, f64)> =
+            if opts.require_facets.is_empty() && opts.require_tags.is_empty() {
+                all
+            } else {
+                all.into_iter().filter(|(m, _)| opts.admits(m)).collect()
+            };
         // Recency blend (P3d, #178), opt-in: reorders the BM25 list before
         // the tier partition, so tiers still dominate and ties fall back
         // to id order.
