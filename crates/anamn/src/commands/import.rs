@@ -10,17 +10,43 @@ use anamn_core::store::{Error, NewMemory, Store, WriteResult};
 use crate::{emit, import_hermes, import_md, Failure};
 
 /// `anamn import <path>`: replay an age archive or plaintext JSON.
-pub fn run(store: &mut Store, path: PathBuf, json: bool) -> Result<(), Failure> {
+pub fn run(
+    store: &mut Store,
+    path: PathBuf,
+    scrub: Option<String>,
+    json: bool,
+) -> Result<(), Failure> {
+    // Parse the mode once, before the read: a bad `--scrub` value is a
+    // usage error even when the import would fail anyway.
+    let scrub_mode = match scrub.as_deref() {
+        None => None,
+        Some(mode) => Some(ScrubMode::parse(mode).ok_or_else(|| {
+            Failure::new(Error::Invalid(format!(
+                "unknown --scrub value {mode:?} (want redact|block)"
+            )))
+        })?),
+    };
     let bytes = std::fs::read(&path)
         .map_err(Error::from)
         .map_err(Failure::new)?;
     // Plaintext imports need no key; age imports accept the
     // dedicated export passphrase or the DB key (P5d, #203).
-    let report =
-        portable::import_bytes_with(store, &bytes, &portable::export_passphrase_candidates())
-            .map_err(Failure::new)?;
+    let report = portable::import_bytes_scrubbed(
+        store,
+        &bytes,
+        &portable::export_passphrase_candidates(),
+        scrub_mode,
+    )
+    .map_err(Failure::new)?;
     emit(json, &report, |r| {
-        format!("imported {}, conflicts {}", r.imported, r.conflicts)
+        let mut out = format!("imported {}, conflicts {}", r.imported, r.conflicts);
+        if !r.scrubbed.is_empty() {
+            out.push_str(&format!(" (scrubbed: {})", r.scrubbed.join(", ")));
+        }
+        if !r.blocked.is_empty() {
+            out.push_str(&format!(" (blocked: {})", r.blocked.join(", ")));
+        }
+        out
     });
     Ok(())
 }

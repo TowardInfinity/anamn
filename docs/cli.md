@@ -92,7 +92,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   default when the flag is bare) rewrites each hit to
   `[redacted:<label>]`; `block` refuses the write (exit 1) when any hit is
   found. The `--json` envelope reports the matched labels only — never the
-  secret. Omit the flag to store verbatim.
+  secret. Omit the flag to store verbatim. The shape list is best-effort,
+  not a guarantee: a secret in a shape it does not know passes through.
 - `feedback <id> up|down|clear` records local retrieval feedback: a signed
   integer clamped to +/-3 that nudges `context` packing (weight 0.15 per
   point, so at most 0.45 — below the quarantined-tier penalty). It is
@@ -247,7 +248,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   as `linked:` lines.
 - `import` reads an age archive or plaintext JSON file (auto-detected) and
   replays entries through `remember`: existing ids become conflict rows,
-  never silent overwrites.
+  never silent overwrites. `--scrub[=redact|block]` scans each body before
+  it is written, using the same shapes as `remember`: `redact` rewrites the
+  hits and reports the labels, `block` skips and names the entries that
+  carry one. The `sync snapshot`/`catch-up` path never scrubs, so a backup
+  round-trips exactly (#85).
 - `import-md` ingests `*.md` files (directories walk recursively) as memories
   with provenance `import:<basename>` and stable per-path ids, so re-imports
   record conflicts instead of duplicating. When `--vault DIR` is specified,

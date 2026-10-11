@@ -9,8 +9,9 @@
 
 use anamn_core::portable::{
     decrypt_export, export_encrypted, export_passphrase_candidates, export_plaintext, import_bytes,
-    import_bytes_with, EXPORT_PASSPHRASE_ENV,
+    import_bytes_with, import_json_scrubbed, EXPORT_PASSPHRASE_ENV,
 };
+use anamn_core::scrub::ScrubMode;
 use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -262,4 +263,63 @@ fn export_passphrase_prefers_the_dedicated_variable() {
     restore(EXPORT_PASSPHRASE_ENV, saved_export);
     restore(KEY_ENV, saved_new);
     restore(TEST_KEY_ENV, saved_old);
+}
+/// #85: an export can carry secrets, so import can scrub on request.
+#[test]
+fn import_can_scrub_redact_and_block() {
+    let secret = format!("ghp_{}", "a".repeat(24));
+    let json = serde_json::json!([
+        {
+            "id": "s1",
+            "body": format!("token {secret} here"),
+            "facets": [],
+            "tags": [],
+            "provenance": null,
+            "valid_from": null,
+            "valid_to": null
+        },
+        {
+            "id": "s2",
+            "body": "plain larkspur",
+            "facets": [],
+            "tags": [],
+            "provenance": null,
+            "valid_from": null,
+            "valid_to": null
+        }
+    ])
+    .to_string();
+
+    // Redact: both land, the secret is rewritten and the label recorded.
+    let path = tmp_path("scrub-redact");
+    let mut store = Store::open(&path, PASS).expect("open");
+    let report =
+        import_json_scrubbed(&mut store, &json, Some(ScrubMode::Redact)).expect("redact import");
+    assert_eq!(report.imported, 2);
+    assert_eq!(report.scrubbed, vec!["github".to_string()]);
+    let body = store.get("s1").expect("s1").body;
+    assert!(body.contains("[redacted:github]"), "{body}");
+    assert!(!body.contains(&secret), "{body}");
+
+    // Block: the offending entry is skipped and named; the clean one lands.
+    let path_b = tmp_path("scrub-block");
+    let mut b = Store::open(&path_b, PASS).expect("open");
+    let report = import_json_scrubbed(&mut b, &json, Some(ScrubMode::Block)).expect("block import");
+    assert_eq!(report.imported, 1);
+    assert_eq!(report.blocked, vec!["s1".to_string()]);
+    assert!(b.get("s1").is_err(), "blocked entry must not be written");
+    assert_eq!(b.get("s2").expect("s2").body, "plain larkspur");
+
+    // No mode: unchanged behavior, a secret lands as-is.
+    let path_c = tmp_path("scrub-none");
+    let mut c = Store::open(&path_c, PASS).expect("open");
+    let report = import_json_scrubbed(&mut c, &json, None).expect("plain import");
+    assert_eq!(report.imported, 2);
+    assert!(report.scrubbed.is_empty());
+    assert!(report.blocked.is_empty());
+    assert!(c.get("s1").expect("s1").body.contains(&secret));
+
+    for p in [&path, &path_b, &path_c] {
+        cleanup(p);
+    }
 }

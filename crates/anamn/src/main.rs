@@ -421,7 +421,13 @@ enum Cmd {
         scrub: Option<String>,
     },
     /// Import an export file (age-encrypted or plaintext JSON).
-    Import { path: std::path::PathBuf },
+    Import {
+        path: std::path::PathBuf,
+        /// Opt-in secret scrub (`redact`, the default, or `block`).
+        /// `block` skips an entry that carries a secret (#85).
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
+        scrub: Option<String>,
+    },
     /// Create the local store. Bootstraps the DB key on first run (generates + stores + confirms recovery). Optional --sync URL or invite; omit = local only.
     Init {
         /// Worker URL (`https://…`) or invite (`anamn-sync:1|…`). Skip = local.
@@ -1081,8 +1087,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Cmd::ExportMd { out, scrub } => {
             commands::export::markdown(&mut store, out, scrub, json)?;
         }
-        Cmd::Import { path } => {
-            commands::import::run(&mut store, path, json)?;
+        Cmd::Import { path, scrub } => {
+            commands::import::run(&mut store, path, scrub, json)?;
         }
         Cmd::ImportMd {
             paths,
