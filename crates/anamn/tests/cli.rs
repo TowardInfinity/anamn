@@ -248,6 +248,87 @@ fn resolve_keep_and_supersede_validity_windows() {
 }
 
 #[test]
+fn maintain_prune_is_dry_run_until_apply() {
+    // P2e (#195): the prune window is explicit, previewed by default and
+    // only executed with --apply.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "prune cli v0"]);
+    assert_eq!(code, 0, "{out}");
+    let id = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+    for i in 1..3 {
+        let (code, _, _) = run(
+            &db,
+            &[
+                "supersede",
+                "--json",
+                &id,
+                "--text",
+                &format!("prune cli v{i}"),
+            ],
+        );
+        assert_eq!(code, 0);
+    }
+
+    // Default is a dry run: two trimmable versions, nothing deleted.
+    let (code, out, _) = run(
+        &db,
+        &[
+            "maintain",
+            "--prune",
+            "--json",
+            "--keep-versions",
+            "1",
+            "--older-than",
+            "0",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["dry_run"], true, "{env}");
+    assert_eq!(env["data"]["versions"], 2, "{env}");
+    let (code, out, _) = run(&db, &["history", "--json", &id]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        envelope(&out)["data"]["versions"].as_array().unwrap().len(),
+        3,
+        "a dry run must not delete"
+    );
+
+    // --apply executes; the current version survives.
+    let (code, out, _) = run(
+        &db,
+        &[
+            "maintain",
+            "--prune",
+            "--apply",
+            "--json",
+            "--keep-versions",
+            "1",
+            "--older-than",
+            "0",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["dry_run"], false);
+    assert_eq!(envelope(&out)["data"]["versions"], 2);
+    let (_code, out, _) = run(&db, &["history", "--json", &id]);
+    assert_eq!(
+        envelope(&out)["data"]["versions"].as_array().unwrap().len(),
+        1,
+        "only the current version remains"
+    );
+
+    // doctor now reports where the bytes went.
+    let (code, out, _) = run(&db, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert!(env["data"]["db_bytes"].as_u64().unwrap() > 0, "{env}");
+    assert_eq!(env["data"]["rows"]["versions"], 1, "{env}");
+
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
 fn remember_help_works() {
     let out = Command::new(bin())
         .args(["remember", "--help"])

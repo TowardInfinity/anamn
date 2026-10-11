@@ -48,6 +48,7 @@ anamn key status [--json]
 anamn promote <id> [--drop] [--json]
 anamn review [--older-than DAYS] [--drop ID] [--json]
 anamn maintain [--older-than DAYS] [--apply] [--with-llm] [--provider P] [--model M] [--json]
+anamn maintain --prune [--keep-versions N] [--older-than DAYS] [--apply] [--json]
 anamn sync status [--json]
 anamn sync on <file://.../mailbox|https://...> [--json]
 anamn sync off [--json]
@@ -91,6 +92,13 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   Dry-run prints by default; `--apply` tombstones (nudges stay
   surface-only: resolve explicitly). Drops are local-only tombstones,
   like review.
+- `maintain --prune` compacts instead of proposing: keep the newest
+  `--keep-versions` (default 10) versions per id and drop resolved
+  conflicts / `sync_applied` rows older than `--older-than` (default 90
+  days). The current version, live rows, open conflicts and pending
+  outbox events are never touched. Dry-run prints the exact counts and
+  deletes nothing; `--apply` executes. Nothing prunes automatically
+  (#195).
 - `maintain --with-llm` asks a model for verdicts on duplicate pairs
   only (true duplicate or not). Provider ladder, zero setup: Apple
   `fm serve` when running, else Ollama, else an error telling you how
@@ -214,7 +222,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   are local to this device (not synced).
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
-  and install method (`brew`, `cargo`, `script`, `unknown`).
+  install method (`brew`, `cargo`, `script`, `unknown`), the store file size
+  (`db_bytes`) and a row census (`rows`: versions, live, conflicts by state,
+  sync_applied) so growth is visible before pruning.
   `doctor --vault DIR` adds read-only vault-side note checks (dangling
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
   `doctor --rebuild-fts` drops and rebuilds the full-text index from the

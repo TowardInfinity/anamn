@@ -51,6 +51,41 @@ pub enum ResolvePreference {
     KeepCurrent,
 }
 
+/// Retention policy for [`Store::prune`] (P2e, #195). Nothing is ever
+/// deleted without an explicit call, and both windows are reported back.
+#[derive(Debug, Clone, Copy)]
+pub struct PruneOptions {
+    /// Keep at most this many versions per memory id, newest first. The
+    /// current version is never removed.
+    pub keep_versions: usize,
+    /// Only remove rows older than this many seconds.
+    pub older_than_secs: i64,
+    /// Count what would go, then roll back without deleting.
+    pub dry_run: bool,
+}
+
+/// What [`Store::prune`] removed (or would remove, under `dry_run`).
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct PruneReport {
+    pub dry_run: bool,
+    pub keep_versions: usize,
+    pub older_than_secs: i64,
+    pub versions: usize,
+    pub conflicts: usize,
+    pub sync_applied: usize,
+    pub fts_rows: usize,
+}
+
+/// Cheap row census for `doctor`: where a long-lived store's bytes live.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct RowCounts {
+    pub versions: i64,
+    pub live: i64,
+    pub conflicts_open: i64,
+    pub conflicts_resolved: i64,
+    pub sync_applied: i64,
+}
+
 /// Errors from opening or using the encrypted store.
 #[derive(Debug)]
 pub enum Error {
@@ -1156,6 +1191,85 @@ impl Store {
             )
         });
         Ok(steps)
+    }
+
+    /// Remove old rows under an explicit policy (P2e, #195): keep the
+    /// newest `keep_versions` versions per id, drop resolved conflicts and
+    /// `sync_applied` rows older than the window. Live and current rows,
+    /// open conflicts and pending outbox events are never touched. A dry
+    /// run executes the deletes and rolls the transaction back, so the
+    /// counts are exact.
+    pub fn prune(&mut self, opts: PruneOptions) -> Result<PruneReport, Error> {
+        if opts.keep_versions == 0 {
+            return Err(Error::Invalid(
+                "prune: keep-versions must be at least 1".to_string(),
+            ));
+        }
+        let cutoff = now_secs() - opts.older_than_secs.max(0);
+        let tx = self.conn.transaction()?;
+        // Superseded versions beyond the keep window. ROW_NUMBER orders
+        // newest first, so the current version (rn = 1) is never eligible.
+        let doomed: Vec<(String, i64, Option<i64>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, version, fts_rowid FROM (
+                     SELECT id, version, fts_rowid, created_at,
+                            ROW_NUMBER() OVER (PARTITION BY id ORDER BY version DESC) AS rn
+                     FROM memories)
+                 WHERE rn > ?1 AND created_at <= ?2",
+            )?;
+            let rows = stmt
+                .query_map(rusqlite::params![opts.keep_versions as i64, cutoff], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+            rows.collect::<SqliteResult<Vec<_>>>()?
+        };
+        let mut fts_rows = 0usize;
+        for (id, version, fts) in &doomed {
+            tx.execute(
+                "DELETE FROM memories WHERE id = ?1 AND version = ?2",
+                rusqlite::params![id, version],
+            )?;
+            if let Some(rowid) = fts {
+                fts_rows += tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [rowid])?;
+            }
+        }
+        let conflicts = tx.execute(
+            "DELETE FROM conflicts WHERE status = 'resolved' AND created_at <= ?1",
+            [cutoff],
+        )?;
+        let sync_applied =
+            tx.execute("DELETE FROM sync_applied WHERE applied_at <= ?1", [cutoff])?;
+        let report = PruneReport {
+            dry_run: opts.dry_run,
+            keep_versions: opts.keep_versions,
+            older_than_secs: opts.older_than_secs,
+            versions: doomed.len(),
+            conflicts,
+            sync_applied,
+            fts_rows,
+        };
+        if opts.dry_run {
+            tx.rollback()?;
+        } else {
+            tx.commit()?;
+        }
+        Ok(report)
+    }
+
+    /// Row census for `doctor`: total versions, live rows, conflicts by
+    /// state, and applied sync events.
+    pub fn row_counts(&self) -> Result<RowCounts, Error> {
+        let one =
+            |sql: &str| -> Result<i64, Error> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
+        Ok(RowCounts {
+            versions: one("SELECT COUNT(*) FROM memories")?,
+            live: one("SELECT COUNT(*) FROM memories m
+                 WHERE m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+                   AND m.tombstone = 0")?,
+            conflicts_open: one("SELECT COUNT(*) FROM conflicts WHERE status = 'open'")?,
+            conflicts_resolved: one("SELECT COUNT(*) FROM conflicts WHERE status = 'resolved'")?,
+            sync_applied: one("SELECT COUNT(*) FROM sync_applied")?,
+        })
     }
 
     /// Versions of a memory created at or before `as_of` (unix seconds),

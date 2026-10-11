@@ -262,6 +262,15 @@ enum Cmd {
         /// `ANAMN_MAINTAIN_MODEL`).
         #[arg(long)]
         model: Option<String>,
+        /// Prune old rows instead of proposing maintenance: keep the newest
+        /// `--keep-versions` versions per id and drop resolved conflicts /
+        /// `sync_applied` rows older than `--older-than`. Dry-run unless
+        /// `--apply`.
+        #[arg(long)]
+        prune: bool,
+        /// Versions to keep per memory id when pruning.
+        #[arg(long, default_value_t = 10)]
+        keep_versions: usize,
     },
     /// Pack relevant memories for a question (offline BM25 + recency +
     /// facet boosts; abstains on weak signal).
@@ -1172,8 +1181,36 @@ fn run(cli: Cli) -> Result<(), Failure> {
             with_llm,
             provider,
             model,
+            prune,
+            keep_versions,
         } => {
             use anamn_core::maintain;
+            if prune {
+                let report = store
+                    .prune(anamn_core::store::PruneOptions {
+                        keep_versions,
+                        older_than_secs: (older_than as i64).saturating_mul(86_400),
+                        dry_run: !apply,
+                    })
+                    .map_err(Failure::new)?;
+                emit(json, &report, |r| {
+                    format!(
+                        "{}\nversions: {}  conflicts: {}  sync_applied: {}  fts rows: {}\nwindow: keep {} version(s) per id, older than {} day(s)",
+                        if r.dry_run {
+                            "prune (dry run; pass --apply to delete)"
+                        } else {
+                            "pruned"
+                        },
+                        r.versions,
+                        r.conflicts,
+                        r.sync_applied,
+                        r.fts_rows,
+                        r.keep_versions,
+                        older_than
+                    )
+                });
+                return Ok(());
+            }
             let now = store::now_secs();
             let props = maintain::maintain_proposals(
                 &store,
@@ -1848,13 +1885,17 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 .map_err(Failure::new)?;
             emit(json, &report, |r| {
                 let mut out = format!(
-                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}",
+                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}\ndb_bytes: {}\nversions: {} conflicts_open: {} sync_applied: {}",
                     r.db_path,
                     r.journal_mode,
                     r.file_mode,
                     r.key_source,
                     r.install_method,
-                    r.memories_live
+                    r.memories_live,
+                    r.db_bytes,
+                    r.rows.versions,
+                    r.rows.conflicts_open,
+                    r.rows.sync_applied
                 );
                 if let Some(v) = r.vault.as_ref() {
                     out.push_str(&format!(
@@ -2692,6 +2733,8 @@ fn doctor_report(
             .map(|exe| update::install_method(&exe).name().to_string())
             .unwrap_or_else(|_| "unknown".to_string()),
         memories_live: store.list_live()?.len(),
+        db_bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        rows: store.row_counts()?,
         vault: vault_report,
         fts_rebuilt,
     })
@@ -2707,6 +2750,10 @@ struct DoctorReport {
     key_source: String,
     install_method: String,
     memories_live: usize,
+    /// Size of the store file in bytes (where the growth shows up).
+    db_bytes: u64,
+    /// Row census: versions, live rows, conflicts by state, sync_applied.
+    rows: anamn_core::store::RowCounts,
     #[serde(skip_serializing_if = "Option::is_none")]
     vault: Option<notes::VaultReport>,
     /// Present only when `--rebuild-fts` ran: rows now in the index.
