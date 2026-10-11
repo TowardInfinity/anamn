@@ -96,6 +96,57 @@ fn find_spans(input: &str) -> Vec<(usize, usize, &'static str)> {
     spans.extend(find_prefixed(input, "AKIA", "aws", 16, |c| {
         c.is_ascii_uppercase() || c.is_ascii_digit()
     }));
+    // GitHub fine-grained and app tokens, GitLab PATs (P4e, #114).
+    spans.extend(find_prefixed(
+        input,
+        "github_pat_",
+        "github",
+        20,
+        is_token_body,
+    ));
+    spans.extend(find_prefixed(input, "ghs_", "github", 20, |c| {
+        c.is_ascii_alphanumeric()
+    }));
+    spans.extend(find_prefixed(input, "ghr_", "github", 20, |c| {
+        c.is_ascii_alphanumeric()
+    }));
+    spans.extend(find_prefixed(input, "ghu_", "github", 20, |c| {
+        c.is_ascii_alphanumeric()
+    }));
+    spans.extend(find_prefixed(input, "glpat-", "gitlab", 20, is_token_body));
+    // Slack bot/user/app/refresh tokens.
+    for prefix in ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"] {
+        spans.extend(find_prefixed(input, prefix, "slack", 10, is_token_body));
+    }
+    // Stripe live keys, npm automation tokens, Google API keys.
+    spans.extend(find_prefixed(
+        input,
+        "sk_live_",
+        "stripe",
+        16,
+        is_token_body,
+    ));
+    spans.extend(find_prefixed(
+        input,
+        "rk_live_",
+        "stripe",
+        16,
+        is_token_body,
+    ));
+    spans.extend(find_prefixed(input, "npm_", "npm", 16, is_token_body));
+    spans.extend(find_prefixed(input, "AIza", "google", 30, is_token_body));
+    // age secret keys, the format this project's own users hold.
+    spans.extend(find_prefixed(
+        input,
+        "AGE-SECRET-KEY-1",
+        "age-secret-key",
+        20,
+        |c| c.is_ascii_uppercase() || c.is_ascii_digit(),
+    ));
+    // Contextual shapes: JWTs, bearer headers, credentials in URLs.
+    spans.extend(find_jwt(input));
+    spans.extend(find_bearer(input));
+    spans.extend(find_url_creds(input));
     spans.extend(find_pem_private_key(input));
 
     spans.sort_by_key(|s| (s.0, std::cmp::Reverse(s.1)));
@@ -134,6 +185,109 @@ fn find_prefixed(
             out.push((start, end, label));
         }
         from = end.max(body_start);
+        if from >= input.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// Three base64url segments separated by dots, the header starting `eyJ`
+/// (which decodes to `{`): the shape of a JWT. Generic, so it catches
+/// providers this list has never heard of.
+fn find_jwt(input: &str) -> Vec<(usize, usize, &'static str)> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = input[from..].find("eyJ") {
+        let start = from + rel;
+        let mut end = start;
+        let mut dots = 0usize;
+        for ch in input[start..].chars() {
+            if is_token_body(ch) {
+                end += ch.len_utf8();
+            } else if ch == '.' && dots < 2 {
+                dots += 1;
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if dots == 2 && end - start >= 30 {
+            out.push((start, end, "jwt"));
+        }
+        from = end.max(start + 1);
+        if from >= input.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// The token after `Bearer ` (any case), the common header form.
+fn find_bearer(input: &str) -> Vec<(usize, usize, &'static str)> {
+    let mut out = Vec::new();
+    let lower = input.to_ascii_lowercase();
+    let needle = "bearer ";
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(needle) {
+        let word_start = from + rel;
+        // A left word boundary: `bearer` inside `standard-bearer` or
+        // `cupbearer` is prose, not a credential header (review, W4).
+        let boundary = word_start == 0
+            || !input[..word_start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let start = word_start + needle.len();
+        if !boundary {
+            from = start;
+            continue;
+        }
+        let mut end = start;
+        for ch in input[start..].chars() {
+            if is_token_body(ch) || ch == '.' || ch == '=' || ch == '+' || ch == '/' {
+                end += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if end - start >= 16 {
+            out.push((start, end, "bearer-token"));
+        }
+        from = end.max(start);
+        if from >= input.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// `scheme://user:password@host`: the userinfo is the secret, so only that
+/// span is redacted (P4e, #114).
+fn find_url_creds(input: &str) -> Vec<(usize, usize, &'static str)> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = input[from..].find("://") {
+        let start = from + rel + 3;
+        let rest = &input[start..];
+        let limit = rest
+            .find(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        if let Some(at) = rest[..limit].find('@') {
+            if at > 0 && rest[..at].contains(':') {
+                out.push((start, start + at, "url-credentials"));
+            }
+        }
+        // Advance past the stop character. `limit == 0` means it is the
+        // first char of `rest`, which may be multi-byte whitespace: step by
+        // its UTF-8 length, never by a hardcoded byte, or the next slice
+        // lands mid-character and panics (review, W4).
+        let stop = rest[limit..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or(0);
+        from = start + limit + stop;
         if from >= input.len() {
             break;
         }
@@ -275,5 +429,100 @@ mod tests {
         let r = scrub(&src, ScrubMode::Redact);
         assert_eq!(r.labels, vec!["pem-private-key"]);
         assert!(!r.text.contains("PLACEHOLDERBODY"));
+    }
+
+    /// P4e (#114): the shape list covers the providers an anamn user is
+    /// most likely to paste, not just the three original ones.
+    #[test]
+    fn broadened_provider_shapes_are_labelled() {
+        let cases: Vec<(String, &str)> = vec![
+            (format!("github_pat_{}", rep('a', 30)), "github"),
+            (format!("ghs_{}", rep('a', 24)), "github"),
+            (format!("glpat-{}", rep('a', 20)), "gitlab"),
+            (format!("xoxb-{}", rep('a', 20)), "slack"),
+            (format!("sk_live_{}", rep('a', 20)), "stripe"),
+            (format!("npm_{}", rep('a', 20)), "npm"),
+            (format!("AIza{}", rep('a', 35)), "google"),
+            (
+                format!("AGE-SECRET-KEY-1{}", rep('A', 30)),
+                "age-secret-key",
+            ),
+        ];
+        for (secret, label) in cases {
+            let r = scrub(&format!("key {secret} end"), ScrubMode::Redact);
+            assert_eq!(r.labels, vec![label], "{secret}");
+            assert!(!r.text.contains(&secret), "{label} was left in place");
+            assert!(r.text.contains("end"), "surrounding text survives");
+        }
+    }
+
+    /// Contextual shapes: a JWT, a bearer header, and credentials in a URL
+    /// are secrets whatever provider they came from.
+    #[test]
+    fn contextual_shapes_are_redacted() {
+        let jwt = format!("eyJ{}.{}.{}", rep('a', 16), rep('b', 16), rep('c', 16));
+        let r = scrub(&format!("auth {jwt} done"), ScrubMode::Redact);
+        assert_eq!(r.labels, vec!["jwt"]);
+        assert!(!r.text.contains(&jwt));
+
+        let bearer = format!("Authorization: Bearer {}", rep('z', 24));
+        let r = scrub(&bearer, ScrubMode::Redact);
+        assert_eq!(r.labels, vec!["bearer-token"]);
+        assert!(!r.text.contains(&rep('z', 24)));
+
+        let url = "see https://alice:hunter2@example.com/path for it";
+        let r = scrub(url, ScrubMode::Redact);
+        assert_eq!(r.labels, vec!["url-credentials"]);
+        assert!(!r.text.contains("hunter2"));
+        assert!(r.text.contains("example.com/path"), "the host stays");
+    }
+
+    /// Review fix (W4): a multi-byte whitespace right after `://` used to
+    /// advance the scan by one byte and panic on the next slice. It must
+    /// simply not match.
+    #[test]
+    fn multibyte_whitespace_after_scheme_does_not_panic() {
+        for text in [
+            "x://\u{3000}",
+            "x://\u{a0}rest",
+            "http://\u{3000}user:pass@example.com",
+            "://",
+        ] {
+            let r = scrub(text, ScrubMode::Redact);
+            assert_eq!(r.hits(), 0, "{text:?}: {:?}", r.labels);
+        }
+        // A real credential still matches with plain ASCII around it.
+        let r = scrub("see https://alice:hunter2@example.com/x", ScrubMode::Redact);
+        assert_eq!(r.labels, vec!["url-credentials"]);
+    }
+
+    /// Review fix (W4): `bearer` inside a word is prose, not a header.
+    #[test]
+    fn bearer_needs_a_word_boundary() {
+        for text in [
+            "the standard-bearer acknowledgements were long",
+            "a cupbearer token counterexample sits here",
+        ] {
+            let r = scrub(text, ScrubMode::Redact);
+            assert_eq!(r.hits(), 0, "{text:?}: {:?}", r.labels);
+        }
+        let ok = format!("Authorization: Bearer {}", rep('z', 24));
+        assert_eq!(scrub(&ok, ScrubMode::Redact).labels, vec!["bearer-token"]);
+    }
+
+    #[test]
+    fn plain_prose_and_short_lookalikes_stay_clean() {
+        for text in [
+            "no secrets here, just a sentence about tokens",
+            "https://example.com/no/creds",
+            "sk_live_short",
+            "glpat-x",
+            "AIzaShort",
+            "eyJ.too.short",
+        ] {
+            let r = scrub(text, ScrubMode::Redact);
+            assert_eq!(r.hits(), 0, "{text}: {:?}", r.labels);
+            assert_eq!(r.text, text);
+        }
     }
 }

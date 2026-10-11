@@ -27,17 +27,20 @@ anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
 anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
-anamn export-md [--out PATH] [--json]
+anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--no-split] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
+anamn hook recall [--budget N] [<question>...] (plain text only)
+anamn hook install --hermes [--json]
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
-anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
-anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--evidence] [--json]
+anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--json]
+anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--evidence] [--json]
 anamn config-path [--json]
-anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
+anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
+anamn completions <bash|zsh|fish>
 anamn doctor [--vault DIR] [--rebuild-fts] [--json]
 anamn notes init <DIR> [--project <NAME>] [--json]
 anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
@@ -75,12 +78,16 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `2w`). Once `valid-until` passes, `review` and `maintain` surface the
   memory under expired validity (offline; no reaper). The window is
   stored on the row and round-trips through sync/export.
-  `--scrub[=redact|block]` scans the body for known token shapes (OpenAI
-  `sk-`, Anthropic `sk-ant-`, GitHub `ghp_`/`gho_`, AWS `AKIA`, PEM
-  private-key blocks) before storing: `redact` (the default when the flag
-  is bare) rewrites each hit to `[redacted:<label>]`; `block` refuses the
-  write (exit 1) when any hit is found. The `--json` envelope reports the
-  matched labels only — never the secret. Omit the flag to store verbatim.
+  `--scrub[=redact|block]` scans the body before storing for known token
+  shapes: OpenAI `sk-`, Anthropic `sk-ant-`, GitHub `ghp_`/`gho_`/
+  `ghs_`/`ghr_`/`ghu_`/`github_pat_`, GitLab `glpat-`, Slack `xox*`,
+  Stripe live keys, npm `npm_`, Google `AIza`, AWS `AKIA`, age
+  `AGE-SECRET-KEY-1`, PEM/OpenSSH private-key blocks, JWTs, `Bearer`
+  headers, and `user:password@` credentials in URLs (#114). `redact` (the
+  default when the flag is bare) rewrites each hit to
+  `[redacted:<label>]`; `block` refuses the write (exit 1) when any hit is
+  found. The `--json` envelope reports the matched labels only — never the
+  secret. Omit the flag to store verbatim.
 - `feedback <id> up|down|clear` records local retrieval feedback: a signed
   integer clamped to +/-3 that nudges `context` packing (weight 0.15 per
   point, so at most 0.45 — below the quarantined-tier penalty). It is
@@ -152,7 +159,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   prefers the caller's agent rows within each trust tier — tiers never
   mix. `--entity NAME` packs only memories carrying that entity (an
   explicit alias or an `entity:NAME` tag) in deterministic id order within
-  budget; it abstains (`abstained`) when the entity has no live memories.
+  budget; the positional question is ignored in this mode, and
+  `--as-of`/`--prefer-harness`/`--semantic` are **refused** (`invalid`,
+  naming the flag) instead of being silently dropped (#160). It abstains
+  (`abstained`) when the entity has no live memories.
   Each packed item carries a `section`: `stable` for durable facts,
   `recent` for captured episodes (rows facetted `experience`), so a
   consumer can separate them without guessing (#124).
@@ -195,7 +205,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   a plain `search <q>` returns at most 50 rows. `--json` adds top-level
   `total` (the full match count) and `truncated`, so a caller can tell
   "50 matches" from "50 of 72" and fetch the rest with `--offset`.
-  `search "*"` returns the whole live set and ignores `--limit`/`--offset`.
+  `search "*"` returns the whole live set and ignores `--limit`/`--offset`;
+  an **empty** query is refused (`invalid`) rather than treated as `*`, so
+  a typo or an unquoted shell variable cannot dump the bank (#127).
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to stdout or
@@ -203,14 +215,17 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   envelope). `export --plaintext --confirm` writes the raw JSON array
   instead; without `--confirm` it refuses.
 - `export-md` writes a deterministic `MEMORY.md` projection of the live
-  set (`ORDER BY id`, no secrets) for agent session starts: stdout by
-  default, `--out PATH` for a file (`--json` needs `--out`, like
-  encrypted export). Regeneration is byte-identical; linked neighbors
-  render as `linked:` lines.
+  set (`ORDER BY id`) for agent session starts: stdout by default,
+  `--out PATH` for a file (`--json` needs `--out`, like encrypted export).
+  Bodies are written as stored, so `--scrub[=redact|block]` cleans one you
+  mean to share (labels go to stderr, or `scrubbed` under `--json`). The
+  encrypted `export` deliberately never scrubs: a backup must round-trip
+  exactly (#85). Regeneration is byte-identical; linked neighbors render
+  as `linked:` lines.
 - `import` reads an age archive or plaintext JSON file (auto-detected) and
   replays entries through `remember`: existing ids become conflict rows,
   never silent overwrites.
--- `import-md` ingests `*.md` files (directories walk recursively) as memories
+- `import-md` ingests `*.md` files (directories walk recursively) as memories
   with provenance `import:<basename>` and stable per-path ids, so re-imports
   record conflicts instead of duplicating. When `--vault DIR` is specified,
   stable ids and provenance are computed from canonical vault-relative POSIX
@@ -244,6 +259,19 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   on its source file and text, so an edited entry arrives as a new row; an OMH
   record uses `record_id` when it carries one). Symlinks are never followed,
   and a non-`MEMORY.md`/`USER.md` L1 input is refused.
+- `hook recall [--budget N] [<question>...]` is the **programmatic**
+  pre-turn injector (#206): it packs the question (argv, else stdin) with
+  the same offline ranker as `context` and prints the packed bodies as
+  plain text, nothing else. It is safe by construction — abstention, a
+  missing key, an unreadable store, a corrupt file or an endpoint error
+  all print nothing and exit 0, so a hook can never break a turn. With
+  no question it reads stdin only when stdin is piped, never blocking an
+  interactive turn. Output is plain text only (no `--json`), and the
+  wrapper redirects stderr: a keystore-unavailable warning may still
+  reach stderr, never stdout. It opens no listener and needs no key of
+  its own beyond the store's.
+  `hook install --hermes` prints the wrapper that calls it before each
+  turn (and, commented, the session-end `capture-turn` retain).
 - `capture-turn` is the opt-in Hermes turn capture the `setup --hermes`
   hook calls: `--user` plus an optional `--assistant`, and the turn's
   `--agent-context`. `cron`, `subagent`, and `flush` turns are dropped and
@@ -330,6 +358,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `opencode models` is TUI-config-only and Zen rejects it as unsupported.
   OpenRouter has no default: set `--model` to a pinned `:free` slug for
   latency, or `openrouter/free` for the pool. Flags > env > file.
+  The wire protocol is **explicit**: `--protocol chat|responses` (or
+  `ANAMN_EXTRACT_PROTOCOL`, or `protocol` in `[extract]`), defaulting to
+  the preset's own protocol. It is never inferred from the model name,
+  which used to route anything matching `muse-spark` to `/responses`
+  (#158). `--dry-run` resolves the settings and prints the endpoint that
+  would be called (`protocol`, `endpoint`, `api_key: set|unset`) without
+  sending anything — useful for checking a config before spending a call
+  (#173).
   Non-loopback `http://` is refused with **or without** a key: the memory
   text and the prompt must not travel in the clear (`extract-error` /
   `reflect-error`, exit 1). POST times out at 30s.
@@ -344,8 +380,17 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   source, so a verdict can be audited against what produced it. Default
   off, so the default envelope is unchanged (#122).
 - `config-path` prints the resolved config.toml path (no secrets).
+- `completions <bash|zsh|fish>` prints a completion script for the whole
+  command tree to stdout (generated from the clap definition, so it never
+  drifts from the CLI). Needs neither the store nor the key (#89).
 - `dash` serves a read-only UI + `/api/*` on loopback only (default
   `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.
+  **Without `--token` every local user can read the served store** (loopback
+  is not an access control on a shared host). `--token [TOKEN]` (or
+  `ANAMN_DASH_TOKEN`) requires the token on every route, including
+  `/api/shutdown`, accepted as `?token=` or an `Authorization: Bearer`
+  header; with no value the flag mints a random token and prints the URL
+  that carries it.
   Index shows live memories with link neighbors, the review queue, and
   conflict counts. APIs: `/api/memories`, `/api/search?q=`,
   `/api/memory/<id>`, `/api/history/<id>`, `/api/conflicts`,

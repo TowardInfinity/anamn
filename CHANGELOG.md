@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn completions <bash|zsh|fish>` prints a completion script for the whole command tree, generated from the clap definition so it cannot drift; it needs neither the store nor the key (#89).
+- `dash --token [TOKEN]` (or `ANAMN_DASH_TOKEN`) requires a bearer token on every route, `/api/shutdown` included; with no value the flag mints a random one and prints the URL that carries it. Without a token the dashboard still trusts every local user, which `SECURITY.md` now states explicitly (#80).
+- `anamn hook recall [--budget N] [<question>...]` is the programmatic pre-turn injector: it packs the turn prompt with the same offline ranker as `context` and prints only the packed bodies. It is silent and safe by construction — abstention, missing key, unreadable/corrupt store or endpoint failure all print nothing and exit 0, so a hook can never break a turn. `anamn hook install --hermes` prints the wrapper (#206).
 - `search --recency-half-life DAYS` blends a recency decay into ranking (normalized BM25 minus `0.25 * 0.5^(age/half-life)`, ties by id). Off by default, so the default order stays pure BM25; `--as-of` search is unaffected (#178).
 - `context` packing now down-ranks rows outside their validity window (expired, or not yet valid) by 0.5 — the window says the fact stopped being true, so such rows are down-ranked but never hidden (#199, partial: the validity leg).
 - `anamn feedback <id> up|down|clear` records a local-only retrieval signal (a signed integer clamped to +/-3) that nudges `context` packing by 0.15 per point — at most 0.45, below the quarantined-tier penalty, so trust stays the gate. Feedback never queues a sync event and never changes trust (#170).
@@ -57,6 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The LLM wire protocol is explicit: `--protocol chat|responses` on `extract`, `reflect` and `maintain --with-llm` (also `ANAMN_EXTRACT_PROTOCOL` or `protocol` under `[extract]` in `config.toml`). The old inference — anything matching `muse-spark` went to `/responses` — is gone; the opencode-zen preset still declares `responses` for its own default model. A bad value is an error, checked before any environment error (#158).
+- `extract` and `reflect` take `--dry-run`: resolve the settings and print the endpoint, protocol and key presence without sending anything (#173).
+- The `--scrub` shape list now covers GitHub fine-grained/app tokens, GitLab PATs, Slack tokens, Stripe live keys, npm and Google API keys, age secret keys, JWTs, `Bearer` headers and `user:password@` URL credentials, not just OpenAI/Anthropic/GitHub-classic/AWS/PEM. As before it is opt-in (#114).
+- `export-md` takes an opt-in `--scrub[=redact|block]` for markdown you mean to share; labels are reported on stderr or as `scrubbed` under `--json`, and `block` refuses to export at all. The encrypted `export` still never scrubs, because a backup must round-trip faithfully (#85).
+- `search ""` is refused with `invalid` instead of silently dumping the whole live set; `search "*"` remains the explicit whole-set request (#127).
+- `context --entity NAME` now refuses `--as-of`, `--prefer-harness` and `--semantic` with a message naming the flag, instead of accepting and ignoring them; the positional question stays documented as ignored in this mode (#160).
 - `context` items now carry a `section` label — `stable` for durable facts, `recent` for captured `experience` episodes — so a consumer can separate facts from turn transcripts without guessing (#124).
 - `maintain`'s near-duplicate scan is now blocked by shared tokens instead of sweeping every live pair, and a hard pair budget stops a pathological bank with a `truncated` proposal rather than a silent hang. Verdicts are unchanged for ordinary stores (#167, #162).
 - `import-md` splits structured Markdown (1200 bytes and up) on ATX headings into one memory per section, with the heading chain in the stable id and provenance so re-imports conflict per section; content before the first heading becomes a `#preamble` section. Small files stay atomic and `--no-split` opts out entirely (#207).
@@ -69,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/cli.md` now enumerates every emitted code, including the previously undocumented `internal` (bug: unreachable state hit — report-worthy), `reflect-error`, and the new `sync-*` set; a test pins the emitted set as a subset of the documented set so new codes cannot be added silently (#156, #126).
 
 ### Dependencies
+
+- Added `clap_complete` (4.x): same family as the existing `clap` dependency, no provider or network capability; it generates the completion scripts (#89).
 
 - Config/data majors: `toml` 0.8 → 1.1, `getrandom` 0.2 → 0.4, `base64` 0.21 → 0.23 (`getrandom::getrandom` → `getrandom::fill`); no behavior change, `make validate` green. Part of #211.
 - Crypto majors (audit pass): `age` 0.11 → 0.12, `ed25519-dalek` 2 → 3, `sha2` 0.10 → 0.11, `ulid` 1 → 3. Wire formats are unchanged and that is **proven, not assumed**: a pre-bump age archive fixture (`crates/anamn-core/tests/fixtures/export-age-0.11.age`, written by the age 0.11 code) still decrypts, and a pre-bump Ed25519 signature (generated by ed25519-dalek 2.2.0) still verifies, both with negative controls (wrong passphrase / flipped byte). Code changes: `ulid::Ulid::new()` → `Generator::default().generate()`, and the digest hex render is hand-rolled now that sha2 0.11 drops `LowerHex`. Part of #211.

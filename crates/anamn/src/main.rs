@@ -279,6 +279,10 @@ enum Cmd {
         /// `ANAMN_MAINTAIN_MODEL`).
         #[arg(long)]
         model: Option<String>,
+        /// Wire protocol for a cloud judge: `chat` (default) or
+        /// `responses`. Explicit; never inferred from the model name.
+        #[arg(long)]
+        protocol: Option<String>,
         /// Prune old rows instead of proposing maintenance: keep the newest
         /// `--keep-versions` versions per id and drop resolved conflicts /
         /// `sync_applied` rows older than `--older-than`. Dry-run unless
@@ -349,6 +353,14 @@ enum Cmd {
         model: Option<String>,
         #[arg(long)]
         base_url: Option<String>,
+        /// Wire protocol: `chat` (default) or `responses`. Explicit; never
+        /// inferred from the model name.
+        #[arg(long)]
+        protocol: Option<String>,
+        /// Print the resolved settings and the endpoint that would be
+        /// called, then exit without sending anything.
+        #[arg(long)]
+        dry_run: bool,
         /// Add an opt-in `evidence` block to `--json`: the source ids,
         /// versions, sizes and a short quote for each. Default off, so the
         /// default output is unchanged.
@@ -374,6 +386,12 @@ enum Cmd {
         /// Write to PATH instead of stdout.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+        /// Opt-in secret scrub of the exported markdown (`redact`
+        /// default, or `block`). Off by default: `export` is a faithful
+        /// encrypted backup and never scrubs, but a shared MEMORY.md can
+        /// be cleaned.
+        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "redact")]
+        scrub: Option<String>,
     },
     /// Import an export file (age-encrypted or plaintext JSON).
     Import { path: std::path::PathBuf },
@@ -397,6 +415,14 @@ enum Cmd {
         model: Option<String>,
         #[arg(long)]
         base_url: Option<String>,
+        /// Wire protocol: `chat` (default) or `responses`. Explicit; never
+        /// inferred from the model name.
+        #[arg(long)]
+        protocol: Option<String>,
+        /// Print the resolved settings and the endpoint that would be
+        /// called, then exit without sending anything.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Show resolved config path (never prints secrets).
     ConfigPath,
@@ -408,6 +434,10 @@ enum Cmd {
         /// TCP port. 0 = ephemeral (tests).
         #[arg(long, default_value_t = 7431)]
         port: u16,
+        /// Require this token on every route (or `ANAMN_DASH_TOKEN`).
+        /// Pass `--token` with no value to mint a random one and print it.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        token: Option<String>,
     },
     /// Check the local store and report status (never prints the key).
     Doctor {
@@ -449,6 +479,17 @@ enum Cmd {
         /// Hermes hook snippet (CLI hook; does not occupy `memory.provider`).
         #[arg(long)]
         hermes: bool,
+    },
+    /// Programmatic harness hooks (W4, #206): a pre-turn injector that
+    /// never breaks a turn, plus the wrapper that calls it.
+    Hook {
+        #[command(subcommand)]
+        action: HookAction,
+    },
+    /// Print a shell completion script for the whole command tree.
+    Completions {
+        /// bash | zsh | fish
+        shell: String,
     },
     /// Self-update from signed release artifacts (or just check).
     Update {
@@ -574,6 +615,72 @@ enum SyncAction {
         #[arg(long)]
         mailbox: Option<String>,
     },
+}
+
+/// Harness hook actions (`anamn hook ...`).
+#[derive(Subcommand, Debug)]
+enum HookAction {
+    /// Print the packed memory for a turn prompt as plain text: the
+    /// injector a harness hook runs before the provider call. Abstains —
+    /// and swallows every failure — as an empty output with exit 0, so a
+    /// turn is never broken (missing key, corrupt store, dead endpoint).
+    Recall {
+        /// Character budget for the injected pack.
+        #[arg(long, default_value_t = 1200)]
+        budget: usize,
+        /// The turn prompt (or the latest user message). Read from stdin
+        /// when omitted.
+        question: Vec<String>,
+    },
+    /// Print a wrapper that runs `hook recall` before each turn.
+    Install {
+        /// Emit the Hermes-shaped wrapper.
+        #[arg(long)]
+        hermes: bool,
+    },
+}
+
+/// Mint a random dash token (32 CSPRNG bytes, base64url). Fails loudly
+/// rather than falling back to a guessable value.
+fn mint_dash_token() -> Result<String, Error> {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| {
+        Error::Io(std::io::Error::other(format!(
+            "dash: cannot get randomness: {e}"
+        )))
+    })?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// P4f (#173): the `--dry-run` envelope for an LLM path. Shows the
+/// resolved endpoint and protocol and whether a key is present — never
+/// the key, never a request.
+fn extract_dry_run(settings: &config::ExtractSettings, input_chars: usize) -> serde_json::Value {
+    serde_json::json!({
+        "dry_run": true,
+        "provider": settings.provider,
+        "model": settings.model,
+        "base_url": settings.base_url,
+        "protocol": settings.protocol.name(),
+        "endpoint": extract::endpoint(settings),
+        "api_key": if settings.api_key.is_some() { "set" } else { "unset" },
+        "input_chars": input_chars,
+    })
+}
+
+/// The wrapper a harness calls. `hook recall` is silent and safe by
+/// construction, so the wrapper only has to forward the prompt.
+fn hook_snippet(hermes: bool) -> String {
+    let label = if hermes { "Hermes" } else { "generic" };
+    format!(
+        "# anamn auto-recall ({label}) — run before each turn.\n\
+         # Injects the packed memory for the turn prompt within the budget.\n\
+         # Silent no-op on any failure: a turn is never broken.\n\
+         anamn hook recall --budget 1200 -- \"$PROMPT\" 2>/dev/null || true\n\
+         # Optional session-end retain (quarantined; promote before it is trusted):\n\
+         # anamn capture-turn --user \"$USER_TURN\" --assistant \"$ASSISTANT_TURN\" >/dev/null 2>&1 || true\n"
+    )
 }
 
 /// Key material actions (`anamn key ...`).
@@ -753,6 +860,83 @@ fn run(cli: Cli) -> Result<(), Failure> {
     // `open_with_resolved_key` before reaching init.
     if let Cmd::Init { sync } = &cli.cmd {
         return init_flow(cli.json, sync.clone());
+    }
+
+    // Harness hooks (W4, #206) run before the store is even opened: a
+    // missing key, an unreadable store or a dead endpoint must inject
+    // nothing and exit 0, never break the caller's turn.
+    if let Cmd::Hook { action } = &cli.cmd {
+        match action {
+            HookAction::Recall { budget, question } => {
+                let prompt = if question.is_empty() {
+                    // Never block an interactive turn: only read stdin when
+                    // it is piped (W4 review).
+                    use std::io::IsTerminal as _;
+                    let mut buf = String::new();
+                    if !std::io::stdin().is_terminal()
+                        && std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).is_ok()
+                    {
+                        buf
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    question.join(" ")
+                };
+                let prompt = prompt.trim().to_string();
+                if !prompt.is_empty() && *budget > 0 {
+                    // Any failure — no key, unreadable store, abstention —
+                    // injects nothing. Success prints the bare bodies the
+                    // caller can paste into the prompt.
+                    if let Ok(path) = Store::default_path() {
+                        if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
+                            let prefer = caller_harness(None);
+                            if let Ok(pack) = recommend::context_with(
+                                &store,
+                                &prompt,
+                                *budget,
+                                None,
+                                prefer.as_deref(),
+                            ) {
+                                for item in pack.items {
+                                    println!("{}", item.memory.body);
+                                }
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            HookAction::Install { hermes } => {
+                let snippet = hook_snippet(*hermes);
+                let report = serde_json::json!({
+                    "harness": if *hermes { "hermes" } else { "generic" },
+                    "snippet": snippet,
+                });
+                emit(cli.json, &report, |r| {
+                    r["snippet"].as_str().unwrap_or("").to_string()
+                });
+                return Ok(());
+            }
+        }
+    }
+
+    // Completions need neither the store nor the key: print and exit.
+    if let Cmd::Completions { shell } = &cli.cmd {
+        use clap::CommandFactory as _;
+        let generator = match shell.as_str() {
+            "bash" => clap_complete::Shell::Bash,
+            "zsh" => clap_complete::Shell::Zsh,
+            "fish" => clap_complete::Shell::Fish,
+            other => {
+                return Err(Failure::new(Error::Invalid(format!(
+                    "completions: unknown shell `{other}` (want bash|zsh|fish)"
+                ))))
+            }
+        };
+        let mut cmd = Cli::command();
+        clap_complete::generate(generator, &mut cmd, "anamn", &mut std::io::stdout());
+        return Ok(());
     }
 
     // `notes` operations (init, new) operate purely on the Obsidian vault
@@ -1138,6 +1322,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
         }
+        // Handled before the store opens (silent-no-op contract), and
+        // completions likewise never touch the store.
+        Cmd::Hook { .. } => return Ok(()),
+        Cmd::Completions { .. } => return Ok(()),
         Cmd::Feedback { id, action } => {
             let score = match action.as_str() {
                 "up" => store
@@ -1237,6 +1425,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             with_llm,
             provider,
             model,
+            protocol,
             prune,
             keep_versions,
         } => {
@@ -1285,7 +1474,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .filter(|p| p.kind == maintain::ProposalKind::Duplicate)
                     .collect();
                 if !dups.is_empty() {
-                    let settings = judge::resolve_judge(provider, model).map_err(Failure::new)?;
+                    let settings =
+                        judge::resolve_judge(provider, model, protocol).map_err(Failure::new)?;
                     if !judge::is_local(&settings) {
                         eprintln!(
                             "anamn: warning: judge provider `{}` is remote; candidate text leaves this machine",
@@ -1453,8 +1643,33 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             }
         }
-        Cmd::ExportMd { out } => {
-            let md = portable::export_markdown(&store).map_err(Failure::new)?;
+        Cmd::ExportMd { out, scrub } => {
+            let mut md = portable::export_markdown(&store).map_err(Failure::new)?;
+            // Opt-in scrub of the shared markdown (P4e, #85). `export`
+            // (the encrypted backup) never scrubs: a backup has to
+            // round-trip exactly.
+            let mut scrub_labels: Option<Vec<&'static str>> = None;
+            if let Some(mode_str) = scrub.as_deref() {
+                let mode = ScrubMode::parse(mode_str).ok_or_else(|| Failure {
+                    code: "invalid".to_string(),
+                    message: format!("unknown --scrub value `{mode_str}` (want redact|block)"),
+                })?;
+                let found = anamn_core::scrub::scrub(&md, mode);
+                if !found.labels.is_empty() {
+                    if mode == ScrubMode::Block {
+                        return Err(Failure {
+                            code: "scrubbed".to_string(),
+                            message: format!(
+                                "scrub: refusing to export {} secret(s): {}",
+                                found.labels.len(),
+                                found.labels.join(", ")
+                            ),
+                        });
+                    }
+                    md = found.text;
+                }
+                scrub_labels = Some(found.labels);
+            }
             match out {
                 Some(path) => {
                     let n = md.len();
@@ -1462,16 +1677,22 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         .map_err(Error::from)
                         .map_err(Failure::new)?;
                     let count = store.list_live().map_err(Failure::new)?.len();
-                    emit(
-                        json,
-                        &serde_json::json!({"format": "memory-md", "memories": count, "bytes": n, "out": path}),
-                        |_| {
-                            format!(
-                                "exported MEMORY.md ({count} memories) to {}",
-                                path.display()
-                            )
-                        },
-                    );
+                    let mut report = serde_json::json!({
+                        "format": "memory-md", "memories": count, "bytes": n, "out": path
+                    });
+                    let mut note = String::new();
+                    if let Some(labels) = &scrub_labels {
+                        report["scrubbed"] = serde_json::json!(labels);
+                        if !labels.is_empty() {
+                            note = format!(" (scrubbed: {})", labels.join(", "));
+                        }
+                    }
+                    emit(json, &report, |_| {
+                        format!(
+                            "exported MEMORY.md ({count} memories) to {}{note}",
+                            path.display()
+                        )
+                    });
                 }
                 // Raw markdown to stdout; already machine-readable, so
                 // --json adds nothing here.
@@ -1481,6 +1702,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             code: "invalid".to_string(),
                             message: "invalid: --json needs --out for MEMORY.md export".to_string(),
                         });
+                    }
+                    if let Some(labels) = &scrub_labels {
+                        if !labels.is_empty() {
+                            eprintln!("scrubbed: {}", labels.join(", "));
+                        }
                     }
                     print!("{md}");
                 }
@@ -1866,6 +2092,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             provider,
             model,
             base_url,
+            protocol,
+            dry_run,
         } => {
             let (input_text, is_note, prov_note) = match (text, file_path) {
                 (Some(t), None) => (t, false, None),
@@ -1899,11 +2127,26 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             };
             let file = config::load_file().map_err(Failure::new)?;
-            let settings =
-                config::resolve_extract(&file, provider, model, base_url).map_err(|e| Failure {
+            let settings = config::resolve_extract(&file, provider, model, base_url, protocol)
+                .map_err(|e| Failure {
                     code: "extract-error".to_string(),
                     message: e.to_string(),
                 })?;
+            // P4f (#173): show what a call would do, send nothing.
+            if dry_run {
+                let report = extract_dry_run(&settings, input_text.chars().count());
+                emit(json, &report, |r| {
+                    format!(
+                        "dry run: POST {} ({}) model {} (key {})\ninput: {} chars; nothing sent",
+                        r["endpoint"].as_str().unwrap_or(""),
+                        r["protocol"].as_str().unwrap_or(""),
+                        r["model"].as_str().unwrap_or(""),
+                        r["api_key"].as_str().unwrap_or(""),
+                        r["input_chars"]
+                    )
+                });
+                return Ok(());
+            }
             let prompt = if is_note {
                 Some(extract::note_system_prompt())
             } else {
@@ -1946,8 +2189,17 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             }
         }
-        Cmd::Dash { bind, port } => {
-            dash::serve(&store, &bind, port, json).map_err(Failure::new)?;
+        Cmd::Dash { bind, port, token } => {
+            // Token precedence: the flag (empty = mint one), then the env
+            // var, then none (documented as trusting every local user).
+            let token = match token {
+                Some(t) if t.is_empty() => Some(mint_dash_token().map_err(Failure::new)?),
+                Some(t) => Some(t),
+                None => std::env::var("ANAMN_DASH_TOKEN")
+                    .ok()
+                    .filter(|t| !t.is_empty()),
+            };
+            dash::serve(&store, &bind, port, json, token).map_err(Failure::new)?;
         }
         Cmd::ConfigPath => {
             return Err(Failure {
@@ -2518,6 +2770,28 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     message: "invalid: budget must be > 0".to_string(),
                 });
             }
+            // `--entity` packs a curated, deterministic set; the ranking
+            // flags cannot apply to it. Refusing beats accepting them and
+            // quietly ignoring them (P4d, #160). Checked before the harness
+            // fallback consumes the flag.
+            if entity.is_some() {
+                let mut unsupported: Vec<&str> = Vec::new();
+                if as_of.is_some() {
+                    unsupported.push("--as-of");
+                }
+                if prefer_harness.is_some() {
+                    unsupported.push("--prefer-harness");
+                }
+                if semantic.is_some() {
+                    unsupported.push("--semantic");
+                }
+                if !unsupported.is_empty() {
+                    return Err(Failure::new(Error::Invalid(format!(
+                        "context --entity packs a curated set: {} cannot be combined with it",
+                        unsupported.join(", ")
+                    ))));
+                }
+            }
             let prefer = caller_harness(prefer_harness);
             let packed = if let Some(name) = entity.as_deref() {
                 recommend::context_entity(&store, name, budget)
@@ -2625,6 +2899,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             provider,
             model,
             base_url,
+            protocol,
+            dry_run,
             evidence,
         } => {
             // Never on the hot path and never a default cloud call: a model is
@@ -2717,11 +2993,25 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
                 return Ok(());
             }
-            let settings =
-                config::resolve_extract(&file, provider, model, base_url).map_err(|e| Failure {
+            let settings = config::resolve_extract(&file, provider, model, base_url, protocol)
+                .map_err(|e| Failure {
                     code: "reflect-error".to_string(),
                     message: e.to_string(),
                 })?;
+            if dry_run {
+                let report = extract_dry_run(&settings, pack_text.chars().count());
+                emit(json, &report, |r| {
+                    format!(
+                        "dry run: POST {} ({}) model {} (key {})\npack: {} chars; nothing sent",
+                        r["endpoint"].as_str().unwrap_or(""),
+                        r["protocol"].as_str().unwrap_or(""),
+                        r["model"].as_str().unwrap_or(""),
+                        r["api_key"].as_str().unwrap_or(""),
+                        r["input_chars"]
+                    )
+                });
+                return Ok(());
+            }
             let observation = extract::complete(
                 &settings,
                 REFLECT_SYSTEM,

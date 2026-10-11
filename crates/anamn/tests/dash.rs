@@ -243,3 +243,130 @@ fn dash_shutdown_endpoint_stops_server_cleanly() {
     assert!(status.success(), "expected status 0, got {status:?}");
     let _ = std::fs::remove_file(&db);
 }
+/// The host:port part of the printed URL (which may carry a token path).
+fn addr_of(url: &str) -> String {
+    url.trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+fn token_of(url: &str) -> Option<String> {
+    url.split_once("?token=").map(|(_, t)| t.to_string())
+}
+
+fn http_get_cookie(url_path: &str, addr: &str, cookie: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).expect("connect dash");
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let req = format!(
+        "GET {url_path} HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    let status = buf
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, buf)
+}
+
+fn http_get_authed(url_path: &str, addr: &str, token: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).expect("connect dash");
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let req = format!(
+        "GET {url_path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    let status = buf
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, buf)
+}
+
+fn spawn_dash(db: &std::path::Path, extra: &[&str]) -> (std::process::Child, String) {
+    let mut args = vec!["dash", "--json", "--port", "0"];
+    args.extend_from_slice(extra);
+    let mut child = Command::new(bin())
+        .args(&args)
+        .env("ANAMN_DB", db)
+        .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("dash spawn");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("listen json");
+    let env: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(env["data"]["auth"], "token");
+    (child, env["data"]["url"].as_str().expect("url").to_string())
+}
+
+/// W4 (#80): with a token configured, every route needs it — the printed
+/// URL carries it so a browser click still works.
+#[test]
+fn dash_requires_the_token_when_configured() {
+    let db = tmp_db();
+    let (mut child, url) = spawn_dash(&db, &["--token", "s3cret"]);
+    let addr = addr_of(&url);
+    assert!(url.contains("?token=s3cret"), "{url}");
+
+    let (st, _) = http_get("/health", &addr);
+    assert_eq!(st, 401, "no token is refused");
+    // The documented script form still works on an API path.
+    let (st, body) = http_get("/api/memories?token=s3cret", &addr);
+    assert_eq!(st, 200, "{body}");
+    let (st, _) = http_get_authed("/health", &addr, "s3cret");
+    assert_eq!(st, 200, "the bearer header is accepted");
+    let (st, _) = http_get_authed("/health", &addr, "wrong");
+    assert_eq!(st, 401, "a wrong token is refused");
+    let (st, _) = http_get("/api/shutdown", &addr);
+    assert_eq!(st, 401, "shutdown needs the token too");
+
+    // A page load with the token in the URL sets a cookie so the
+    // dashboard's own links and fetches keep working (W4 review); the
+    // cookie alone is then accepted.
+    let (st, page) = http_get("/?token=s3cret", &addr);
+    assert_eq!(st, 302, "a page load redirects to set the cookie");
+    assert!(
+        page.to_lowercase()
+            .contains("set-cookie: anamn_dash_token=s3cret"),
+        "{page}"
+    );
+    let (st, _) = http_get_cookie("/api/memories", &addr, "anamn_dash_token=s3cret");
+    assert_eq!(st, 200, "the cookie authenticates like the token");
+    let (st, _) = http_get_cookie("/api/memories", &addr, "anamn_dash_token=wrong");
+    assert_eq!(st, 401, "a wrong cookie is refused");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&db);
+}
+
+/// The flag with no value mints a real random token.
+#[test]
+fn dash_mints_a_token_when_the_flag_has_no_value() {
+    let db = tmp_db();
+    let (mut child, url) = spawn_dash(&db, &["--token"]);
+    let token = token_of(&url).expect("minted token in the URL");
+    assert!(token.len() >= 20, "a real random token: {token}");
+    let addr = addr_of(&url);
+
+    let (st, _) = http_get("/health", &addr);
+    assert_eq!(st, 401);
+    let (st, _) = http_get(&format!("/api/memories?token={token}"), &addr);
+    assert_eq!(st, 200);
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&db);
+}

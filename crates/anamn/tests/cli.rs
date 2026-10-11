@@ -1147,3 +1147,235 @@ fn feedback_clear_on_an_unknown_id_is_not_found() {
     assert_eq!(envelope(&out)["error"]["code"], "not-found", "{out}");
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn empty_search_query_is_rejected_but_star_is_not() {
+    // P4d (#127): an empty query is a typo or an unquoted variable, not
+    // "everything"; only an explicit * means the whole live set.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "guard probe one"]);
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out, _) = run(&db, &["search", "--json", ""]);
+    assert_eq!(code, 1, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["error"]["code"], "invalid", "{out}");
+    assert!(
+        env["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("empty query"),
+        "{out}"
+    );
+
+    let (code, out, _) = run(&db, &["search", "--json", "*"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"].as_array().unwrap().len(), 1, "{out}");
+
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn search_star_ignores_paging_by_design() {
+    // #108: the whole-live-set dump deliberately ignores --limit/--offset
+    // (documented); this pins it as intentional rather than accidental.
+    let db = tmp_db();
+    for i in 0..3 {
+        let (code, out, _) = run(
+            &db,
+            &["remember", "--json", "--text", &format!("star probe {i}")],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+    let (code, out, _) = run(&db, &["search", "--json", "--limit", "1", "*"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["data"].as_array().unwrap().len(),
+        3,
+        "documented behavior: * ignores --limit: {out}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn completions_print_a_script_per_shell() {
+    // P4c (#89): a completion script for the whole command tree.
+    let db = tmp_db();
+    for (shell, marker) in [
+        ("bash", "complete"),
+        ("zsh", "#compdef"),
+        ("fish", "complete -c anamn"),
+    ] {
+        let (code, out, err) = run(&db, &["completions", shell]);
+        assert_eq!(code, 0, "{shell}: {err}");
+        assert!(out.contains(marker), "{shell} script: {out:.200}");
+        assert!(out.contains("anamn"), "{shell} names the binary");
+        assert!(out.contains("remember"), "{shell} covers subcommands");
+    }
+
+    let (code, out, _) = run(&db, &["completions", "--json", "powershell"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        envelope(&out)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("bash|zsh|fish"),
+        "{out}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn export_md_scrub_is_opt_in() {
+    // P4e (#85): the encrypted backup must round-trip faithfully, so only
+    // the shared markdown takes an opt-in scrub.
+    let db = tmp_db();
+    let secret = format!("ghp_{}", "a".repeat(24));
+    let (code, out, _) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--text",
+            &format!("note with {secret} inside"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+
+    // Faithful by default.
+    let (code, plain, _) = run(&db, &["export-md"]);
+    assert_eq!(code, 0, "{plain}");
+    assert!(plain.contains(&secret), "unscrubbed by default");
+
+    // Redact on request, with the label on stderr.
+    let (code, redacted, err) = run(&db, &["export-md", "--scrub"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!redacted.contains(&secret), "secret redacted");
+    assert!(redacted.contains("[redacted:github]"), "{redacted}");
+    assert!(err.contains("scrubbed: github"), "{err}");
+
+    // To a file: the written bytes are redacted, and the report says so.
+    let dir = std::env::temp_dir().join(format!("anamn-mdout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let shared = dir.join("SHARED.md");
+    let (code, out, _) = run(
+        &db,
+        &[
+            "export-md",
+            "--json",
+            "--out",
+            shared.to_str().unwrap(),
+            "--scrub",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\"scrubbed\":[\"github\"]"), "{out}");
+    let written = std::fs::read_to_string(&shared).expect("read export");
+    assert!(!written.contains(&secret), "file is redacted");
+
+    // Block mode refuses to export at all.
+    let blocked = dir.join("BLOCKED.md");
+    let (code, out, _) = run(
+        &db,
+        &[
+            "export-md",
+            "--json",
+            "--out",
+            blocked.to_str().unwrap(),
+            "--scrub=block",
+        ],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "scrubbed", "{out}");
+    assert!(!blocked.exists(), "blocked export writes nothing");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn extract_dry_run_previews_without_sending() {
+    // P4f (#173): the preview shows the resolved endpoint and protocol,
+    // sends nothing, and never prints the key.
+    let db = tmp_db();
+    let out = Command::new(bin())
+        .args([
+            "extract",
+            "--json",
+            "--dry-run",
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "stub-model",
+            "--base-url",
+            "https://127.0.0.1:9/v1",
+            "--protocol",
+            "responses",
+            "--text",
+            "hello world",
+        ])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env("ANAMN_LLM_API_KEY", "sk-test-not-a-real-key")
+        .output()
+        .expect("run extract");
+    let code = out.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(code, 0, "{stdout}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["dry_run"], true, "{stdout}");
+    assert_eq!(env["data"]["protocol"], "responses");
+    assert_eq!(env["data"]["endpoint"], "https://127.0.0.1:9/v1/responses");
+    assert_eq!(env["data"]["model"], "stub-model");
+    assert_eq!(env["data"]["api_key"], "set");
+    assert_eq!(env["data"]["input_chars"], 11);
+    assert!(
+        !stdout.contains("sk-test-not-a-real-key"),
+        "the key is never printed"
+    );
+
+    // Chat is the default and the endpoint follows the protocol.
+    let out = Command::new(bin())
+        .args([
+            "extract",
+            "--json",
+            "--dry-run",
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "stub-model",
+            "--base-url",
+            "https://127.0.0.1:9/v1",
+            "--text",
+            "hello world",
+        ])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env("ANAMN_LLM_API_KEY", "sk-test-not-a-real-key")
+        .output()
+        .expect("run extract");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["protocol"], "chat", "{stdout}");
+    assert_eq!(
+        env["data"]["endpoint"],
+        "https://127.0.0.1:9/v1/chat/completions"
+    );
+
+    // An unknown protocol is a usage error, reported before any call and
+    // before the key check.
+    let (code, out, _) = run(
+        &db,
+        &["extract", "--json", "--text", "x", "--protocol", "grpc"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        envelope(&out)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("chat|responses"),
+        "{out}"
+    );
+
+    let _ = std::fs::remove_file(&db);
+}

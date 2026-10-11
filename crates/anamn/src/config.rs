@@ -20,6 +20,9 @@ pub struct ExtractFile {
     pub model: Option<String>,
     pub base_url: Option<String>,
     pub api_key_env: Option<String>,
+    /// `chat` (default) or `responses`; explicit, never sniffed from the
+    /// model name (P4f, #158).
+    pub protocol: Option<String>,
 }
 
 #[derive(Clone)]
@@ -47,6 +50,26 @@ impl fmt::Debug for ExtractSettings {
 pub enum Protocol {
     ChatCompletions,
     Responses,
+}
+
+impl Protocol {
+    /// Parse the explicit setting: `chat`/`chat-completions` or
+    /// `responses`. An unknown value is an error, never a silent default
+    /// (P4f, #158).
+    pub fn parse(s: &str) -> Option<Protocol> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "chat" | "chat-completions" => Some(Protocol::ChatCompletions),
+            "responses" => Some(Protocol::Responses),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Protocol::ChatCompletions => "chat",
+            Protocol::Responses => "responses",
+        }
+    }
 }
 
 pub fn config_path() -> PathBuf {
@@ -102,6 +125,7 @@ pub fn resolve_extract(
     provider: Option<String>,
     model: Option<String>,
     base_url: Option<String>,
+    protocol: Option<String>,
 ) -> Result<ExtractSettings, Error> {
     let provider = first_nonempty([
         provider,
@@ -127,6 +151,25 @@ pub fn resolve_extract(
     ])
     .ok_or_else(|| Error::Invalid("extract: base_url required".to_string()))?;
 
+    // Explicit protocol first: a bad flag should be reported before an
+    // environment problem, and the preset default applies only after the
+    // explicit sources are exhausted (P4f, #158).
+    let protocol = first_nonempty([
+        protocol,
+        env_opt("ANAMN_EXTRACT_PROTOCOL"),
+        file.extract.protocol.clone(),
+    ])
+    .map(|s| {
+        Protocol::parse(&s).ok_or_else(|| {
+            Error::Invalid(format!(
+                "extract: unknown protocol `{s}` (want chat|responses)"
+            ))
+        })
+    })
+    .transpose()?
+    .or(preset.protocol)
+    .unwrap_or(Protocol::ChatCompletions);
+
     let key_env = first_nonempty([
         env_opt("ANAMN_EXTRACT_API_KEY_ENV"),
         file.extract.api_key_env.clone(),
@@ -149,12 +192,6 @@ pub fn resolve_extract(
         )));
     }
 
-    let protocol = if provider == "opencode-zen" && model.contains("muse-spark") {
-        Protocol::Responses
-    } else {
-        Protocol::ChatCompletions
-    };
-
     let base_url = base_url.trim_end_matches('/').to_string();
     // The scheme guard lives in `extract::complete` (one place, covers
     // keyless calls too and every caller); nothing to check here.
@@ -172,6 +209,8 @@ struct Preset {
     base_url: &'static str,
     key_env: &'static str,
     model: &'static str,
+    /// Protocol its own default model speaks; an explicit setting wins.
+    protocol: Option<Protocol>,
 }
 
 fn preset(provider: &str) -> Result<Preset, Error> {
@@ -180,21 +219,25 @@ fn preset(provider: &str) -> Result<Preset, Error> {
             base_url: "https://opencode.ai/zen/v1",
             key_env: "OPENCODE_API_KEY",
             model: "muse-spark-1.3-contributor-free",
+            protocol: Some(Protocol::Responses),
         },
         "openrouter" => Preset {
             base_url: "https://openrouter.ai/api/v1",
             key_env: "OPENROUTER_API_KEY",
             model: "",
+            protocol: None,
         },
         "ollama" => Preset {
             base_url: "http://127.0.0.1:11434/v1",
             key_env: "",
             model: "",
+            protocol: None,
         },
         "openai-compatible" => Preset {
             base_url: "",
             key_env: "ANAMN_LLM_API_KEY",
             model: "",
+            protocol: None,
         },
         other => {
             return Err(Error::Invalid(format!(
@@ -232,8 +275,12 @@ mod tests {
     #[test]
     fn zen_default_is_muse_responses() {
         std::env::set_var("OPENCODE_API_KEY", "test-zen-key");
-        let s = resolve_extract(&FileConfig::default(), None, None, None).expect("zen");
-        assert_eq!(s.protocol, Protocol::Responses);
+        let s = resolve_extract(&FileConfig::default(), None, None, None, None).expect("zen");
+        assert_eq!(
+            s.protocol,
+            Protocol::Responses,
+            "the preset's own default model speaks responses"
+        );
         assert_eq!(s.model, "muse-spark-1.3-contributor-free");
         assert_eq!(s.base_url, "https://opencode.ai/zen/v1");
         assert!(!format!("{s:?}").contains("test-zen-key"));
@@ -256,10 +303,67 @@ mod tests {
                 Some("openai-compatible".into()),
                 Some("stub".into()),
                 Some(base.into()),
+                None,
             )
             .unwrap_or_else(|e| panic!("{base}: resolve must not guard: {e}"));
             assert_eq!(s.base_url, base);
             assert_eq!(s.protocol, Protocol::ChatCompletions);
         }
+    }
+
+    /// P4f (#158): the protocol is an explicit setting — a flag wins over
+    /// the preset, an unknown value is an error, and a model name no
+    /// longer decides anything.
+    #[test]
+    fn protocol_is_explicit_never_sniffed() {
+        std::env::set_var("OPENCODE_API_KEY", "test-zen-key");
+        // The openai-compatible preset wants this before it resolves at all.
+        std::env::set_var("ANAMN_LLM_API_KEY", "sk-test-key");
+        let file = FileConfig::default();
+
+        // The flag overrides the Zen preset's responses default.
+        let s = resolve_extract(
+            &file,
+            Some("opencode-zen".into()),
+            None,
+            None,
+            Some("chat".into()),
+        )
+        .expect("explicit chat");
+        assert_eq!(s.protocol, Protocol::ChatCompletions);
+
+        // A non-default model on the preset does not change it by itself:
+        // the preset still supplies responses until told otherwise.
+        let s = resolve_extract(
+            &file,
+            Some("opencode-zen".into()),
+            Some("some-other-model".into()),
+            None,
+            None,
+        )
+        .expect("preset default");
+        assert_eq!(s.protocol, Protocol::Responses);
+
+        // Explicit responses on a chat-default provider.
+        let s = resolve_extract(
+            &FileConfig::default(),
+            Some("openai-compatible".into()),
+            Some("stub".into()),
+            Some("https://example.test/v1".into()),
+            Some("responses".into()),
+        )
+        .expect("explicit responses");
+        assert_eq!(s.protocol, Protocol::Responses);
+
+        // Garbage is an error, not a silent default.
+        let err = resolve_extract(
+            &FileConfig::default(),
+            Some("openai-compatible".into()),
+            Some("stub".into()),
+            Some("https://example.test/v1".into()),
+            Some("grpc".into()),
+        )
+        .expect_err("unknown protocol");
+        assert!(err.to_string().contains("chat|responses"), "{err}");
     }
 }

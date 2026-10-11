@@ -57,6 +57,7 @@ pub fn parse_verdict(text: &str) -> Result<Verdict, Error> {
 pub fn resolve_judge(
     provider: Option<String>,
     model_override: Option<String>,
+    protocol: Option<String>,
 ) -> Result<ExtractSettings, Error> {
     if let Some(p) = provider.filter(|s| !s.trim().is_empty()) {
         let name = p.trim().to_string();
@@ -87,6 +88,7 @@ pub fn resolve_judge(
                     Some(name),
                     model_override,
                     None,
+                    protocol,
                 )
                 .map_err(|e| Error::Invalid(format!("judge: {e}")));
             }

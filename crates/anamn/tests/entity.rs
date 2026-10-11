@@ -200,3 +200,53 @@ fn maintain_does_not_create_aliases() {
     );
     cleanup(&db);
 }
+/// P4d (#160): --entity packs a curated set, so the ranking flags are
+/// refused rather than silently ignored.
+#[test]
+fn entity_context_refuses_ranking_flags() {
+    let db = tmp_db();
+    remember(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--text",
+            "entity flag probe",
+            "--tag",
+            "entity:acme",
+        ],
+    );
+
+    for (flag, value) in [
+        ("--as-of", "1000"),
+        ("--prefer-harness", "claude"),
+        ("--semantic", "http://127.0.0.1:9"),
+    ] {
+        let (code, out) = run(
+            &db,
+            &[
+                "context",
+                "--json",
+                "--entity",
+                "acme",
+                flag,
+                value,
+                "ignored question",
+            ],
+        );
+        assert_eq!(code, 1, "{flag}: {out}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        assert_eq!(env["error"]["code"], "invalid", "{flag}: {out}");
+        assert!(
+            env["error"]["message"].as_str().unwrap().contains(flag),
+            "{flag} must be named in the message: {out}"
+        );
+    }
+
+    // Plain --entity is unchanged.
+    let (code, out) = run(&db, &["context", "--json", "--entity", "acme"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(data(&out)["items"].as_array().unwrap().len(), 1, "{out}");
+
+    let _ = std::fs::remove_file(&db);
+}

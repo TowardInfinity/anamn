@@ -6,7 +6,13 @@ use std::time::Duration;
 
 use anamn_core::store::{Error, Memory, Store};
 
-pub fn serve(store: &Store, bind: &str, port: u16, json: bool) -> Result<(), Error> {
+pub fn serve(
+    store: &Store,
+    bind: &str,
+    port: u16,
+    json: bool,
+    token: Option<String>,
+) -> Result<(), Error> {
     let host = loopback_host(bind)?;
     let listener = TcpListener::bind((host, port)).map_err(Error::from)?;
     let addr = listener.local_addr().map_err(Error::from)?;
@@ -16,18 +22,31 @@ pub fn serve(store: &Store, bind: &str, port: u16, json: bool) -> Result<(), Err
             addr.ip()
         )));
     }
-    let url = format!("http://{addr}");
+    let base = format!("http://{addr}");
+    // With a token, the printed URL carries it so a browser click works;
+    // the API also accepts it as an `Authorization: Bearer` header.
+    let url = match token.as_deref() {
+        Some(t) => format!("{base}/?token={t}"),
+        None => base.clone(),
+    };
     if json {
         println!(
             "{}",
             serde_json::json!({
                 "ok": true,
                 "schema": anamn_core::store::SCHEMA_VERSION,
-                "data": { "url": url, "bind": addr.ip().to_string(), "port": addr.port() }
+                "data": {
+                    "url": url,
+                    "bind": addr.ip().to_string(),
+                    "port": addr.port(),
+                    "auth": if token.is_some() { "token" } else { "none" },
+                }
             })
         );
+    } else if token.is_some() {
+        println!("anamn dash {url}\n  token required (header `Authorization: Bearer <token>` or ?token=); Ctrl-C to stop");
     } else {
-        println!("anamn dash {url} (loopback only; Ctrl-C to stop)");
+        println!("anamn dash {base} (loopback only, no token: every local user can read it; pass --token to require one; Ctrl-C to stop)");
     }
     let _ = std::io::stdout().flush();
     let _ = ctrlc::set_handler(move || {
@@ -40,7 +59,7 @@ pub fn serve(store: &Store, bind: &str, port: u16, json: bool) -> Result<(), Err
             Err(_) => continue,
         };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        if let Err(e) = handle(store, &mut stream) {
+        if let Err(e) = handle(store, &mut stream, token.as_deref()) {
             let body = format!("error: {e}");
             let _ = write_res(
                 &mut stream,
@@ -63,8 +82,8 @@ fn loopback_host(bind: &str) -> Result<&'static str, Error> {
     }
 }
 
-fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
-    let (method, target) = match read_req(stream) {
+fn handle(store: &Store, stream: &mut TcpStream, token: Option<&str>) -> Result<(), Error> {
+    let (method, target, headers) = match read_req(stream) {
         Some(v) => v,
         None => {
             let _ = write_res(
@@ -76,6 +95,46 @@ fn handle(store: &Store, stream: &mut TcpStream) -> Result<(), Error> {
             return Ok(());
         }
     };
+    // Every route — including `/api/shutdown` — needs the token when one
+    // is configured: the point is that other local users cannot read or
+    // stop the store (W4, #80).
+    if let Some(want) = token {
+        let presented = bearer_token(&headers)
+            .or_else(|| query_param(&target, "token"))
+            .or_else(|| cookie_token(&headers));
+        // A page load that carried the token in its URL gets a cookie, so
+        // the dashboard's own links and fetches keep working instead of
+        // 401ing one click later (W4 review). `/api/*` keeps accepting
+        // `?token=` directly, which is the documented script form.
+        let is_api = target.split('?').next().unwrap_or("/").starts_with("/api/");
+        if !is_api
+            && presented.as_deref() == Some(want)
+            && cookie_token(&headers).as_deref() != Some(want)
+            && bearer_token(&headers).is_none()
+        {
+            let path = target.split('?').next().unwrap_or("/");
+            let extra = format!(
+                "Location: {path}\r\nSet-Cookie: anamn_dash_token={want}; Path=/; HttpOnly; SameSite=Strict\r\n"
+            );
+            let _ = write_res_with(
+                stream,
+                "302 Found",
+                "text/plain; charset=utf-8",
+                b"see other",
+                &extra,
+            );
+            return Ok(());
+        }
+        if presented.as_deref() != Some(want) {
+            let _ = write_res(
+                stream,
+                "401 Unauthorized",
+                "text/plain; charset=utf-8",
+                b"unauthorized: dash token required (?token= or Authorization: Bearer)",
+            );
+            return Ok(());
+        }
+    }
     let path = target.split('?').next().unwrap_or("/");
     if path == "/api/shutdown" {
         let is_json = target.contains("json");
@@ -813,7 +872,39 @@ fn esc(s: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
-fn read_req(stream: &mut TcpStream) -> Option<(String, String)> {
+/// `Authorization: Bearer <token>` value, case-insensitive on the header
+/// name and scheme.
+fn bearer_token(headers: &str) -> Option<String> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if !name.trim().eq_ignore_ascii_case("authorization") {
+            return None;
+        }
+        let value = value.trim();
+        let (scheme, token) = value.split_once(' ')?;
+        if scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty() {
+            Some(token.trim().to_string())
+        } else {
+            None
+        }
+    })
+}
+
+/// The dash token from a `Cookie` header, when present.
+fn cookie_token(headers: &str) -> Option<String> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if !name.trim().eq_ignore_ascii_case("cookie") {
+            return None;
+        }
+        value.split(';').find_map(|pair| {
+            let (k, v) = pair.trim().split_once('=')?;
+            (k == "anamn_dash_token" && !v.is_empty()).then(|| v.to_string())
+        })
+    })
+}
+
+fn read_req(stream: &mut TcpStream) -> Option<(String, String, String)> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
     loop {
@@ -826,10 +917,10 @@ fn read_req(stream: &mut TcpStream) -> Option<(String, String)> {
             break;
         }
     }
-    let text = String::from_utf8_lossy(&buf);
+    let text = String::from_utf8_lossy(&buf).to_string();
     let line = text.lines().next()?;
     let mut parts = line.split_whitespace();
-    Some((parts.next()?.to_string(), parts.next()?.to_string()))
+    Some((parts.next()?.to_string(), parts.next()?.to_string(), text))
 }
 
 fn query_param(target: &str, key: &str) -> Option<String> {
@@ -870,8 +961,20 @@ fn write_res(
     ctype: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
+    write_res_with(stream, status, ctype, body, "")
+}
+
+/// Like [`write_res`], plus caller-supplied header lines (already CRLF
+/// terminated). Only the token cookie redirect needs this (W4 review).
+fn write_res_with(
+    stream: &mut TcpStream,
+    status: &str,
+    ctype: &str,
+    body: &[u8],
+    extra_headers: &str,
+) -> std::io::Result<()> {
     let hdr = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n{extra_headers}\r\n",
         body.len()
     );
     stream.write_all(hdr.as_bytes())?;
