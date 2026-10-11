@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `search` no longer caps results silently: `--limit`/`--offset` page the ranked set and `--json` carries top-level `total` and `truncated`, so a caller can tell "50 matches" from "50 of 72" (#65).
 - `link` help no longer claims edges are "Local-only, never synced": `link`/`unlink` queue sync events and converge across devices (see `docs/sync-selfhost.md`).
 - `sync on` help and the `sync` group line now mention both mailbox kinds (`file:///...` dir and `https://...` Worker); invite/accept/enroll/devices/revoke are HTTPS-only.
+- Usage errors under `--json` now emit the versioned error envelope (`{"ok":false,"schema":1,"error":{"code":"invalid",...}}` on stdout, exit 2) instead of plain clap text; `--help`/`--version` stay plain (#187).
+- `--json` detection is deterministic: the parsed flag on success paths, a standalone `--json` token before `--` on usage-error paths. A `--json` *value* (`--text=--json`) or a token past `--` no longer flips output mode (#131, #157).
+- `docs/cli.md` now enumerates the only top-level envelope extras (`search` `total`/`truncated`, `remember --scrub` `scrubbed`); `get --linked` nests under `data` (#99, #82).
 ## [0.6.0] — 2026-09-15
 
 ### Added

@@ -537,11 +537,40 @@ enum KeyAction {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            use clap::error::ErrorKind;
+            match err.kind() {
+                // Help/version are not errors: keep clap's behavior
+                // (text on stdout, exit 0) even under `--json`.
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => err.exit(),
+                // Usage errors exit 2. Under `--json` they emit the
+                // error envelope on stdout (contract docs/cli.md);
+                // otherwise clap's message goes to stderr, unchanged.
+                _ => {
+                    if json_flag_in_args() {
+                        let message = err
+                            .to_string()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        print_json(false, &failure_json(&message, "invalid"));
+                        std::process::exit(2);
+                    }
+                    err.exit()
+                }
+            }
+        }
+    };
+    // Thread the parsed flag: the failure path must not re-scan argv,
+    // or a *value* of `--json` (e.g. `--text=--json`) would flip a
+    // human run into JSON output (issues #131/#157).
+    let json = cli.json;
     match run(cli) {
         Ok(()) => {}
         Err(Failure { message, code }) => {
-            if use_json_flag() {
+            if json {
                 print_json(false, &failure_json(&message, &code));
             } else {
                 eprintln!("anamn: error [{code}]: {message}");
@@ -551,10 +580,19 @@ fn main() {
     }
 }
 
-/// Failure path needs the `--json` flag after `Cli` moved into `run`;
-/// re-read it from argv (cheap, parse-free).
-fn use_json_flag() -> bool {
-    std::env::args_os().any(|a| a == "--json")
+/// `--json` detection for the usage-error path, where clap parsing
+/// failed so no parsed `Cli` exists. A standalone `--json` token before
+/// `--` counts, in either verb order (`anamn --json <verb>` and
+/// `anamn <verb> --json`). A `--json` passed as an option *value*
+/// (`--text=--json`) is a single different token and never matches;
+/// tokens after `--` are positional. This mirrors clap itself, which
+/// never consumes a hyphen-leading token as an option value, so the
+/// rule agrees with the parsed `cli.json` on every successful parse.
+fn json_flag_in_args() -> bool {
+    std::env::args_os()
+        .skip(1)
+        .take_while(|a| a.to_string_lossy() != "--")
+        .any(|a| a == "--json")
 }
 
 struct Failure {

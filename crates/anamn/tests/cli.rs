@@ -158,9 +158,15 @@ fn cli_flow_remember_get_search_conflict_resolve() {
     assert_eq!(env["schema"], 1);
     assert_eq!(env["error"]["code"], "not-found");
 
-    // usage error: exit 2
-    let (code, _, _) = run(&db, &["remember", "--json"]);
+    // usage error: exit 2. Under --json it is the error envelope
+    // (P0a, #187); without --json it stays clap's stderr text.
+    let (code, out, err) = run(&db, &["remember", "--json"]);
     assert_eq!(code, 2);
+    let env = envelope(&out);
+    assert_eq!(env["ok"], false);
+    assert_eq!(env["schema"], 1);
+    assert_eq!(env["error"]["code"], "invalid");
+    assert!(err.is_empty(), "json usage errors print nothing on stderr");
 
     match saved_db {
         Some(v) => std::env::set_var("ANAMN_DB", v),
@@ -629,6 +635,186 @@ fn remember_scrub_redacts_blocks_and_is_off_by_default() {
     // Unknown mode is a clean usage error.
     let (code, _, _) = run(&db, &["remember", "--json", "--scrub=bogus", "--text", "x"]);
     assert_ne!(code, 0);
+
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn usage_error_json_emits_envelope() {
+    // P0a (#187): usage errors under --json emit exactly one error
+    // envelope on stdout with exit 2, in every flag order.
+    let db = tmp_db();
+    let orders: Vec<Vec<&str>> = vec![
+        vec!["--json", "search", "--bad-flag"],
+        vec!["search", "--json", "--bad-flag"],
+        vec!["search", "--bad-flag", "--json"],
+    ];
+    for args in &orders {
+        let (code, out, err) = run(&db, args);
+        assert_eq!(code, 2, "args: {args:?}");
+        assert!(
+            err.is_empty(),
+            "json usage errors print nothing on stderr: {err}"
+        );
+        assert_eq!(out.lines().count(), 1, "exactly one object: {out}");
+        let env = envelope(&out);
+        assert_eq!(env["ok"], false, "args: {args:?}");
+        assert_eq!(env["schema"], 1, "args: {args:?}");
+        assert_eq!(env["error"]["code"], "invalid", "args: {args:?}");
+        let msg = env["error"]["message"].as_str().expect("message");
+        assert!(!msg.is_empty(), "args: {args:?}");
+        assert!(!msg.contains('\n'), "message is a single line");
+    }
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn usage_error_human_unchanged() {
+    // Without --json, usage errors keep clap's stderr text and exit 2.
+    let db = tmp_db();
+    let (code, out, err) = run(&db, &["search", "--bad-flag"]);
+    assert_eq!(code, 2);
+    assert!(out.is_empty(), "human usage errors print nothing on stdout");
+    assert!(
+        err.contains("unexpected argument"),
+        "clap text on stderr: {err}"
+    );
+    let (code, out, _) = run(&db, &["remember"]);
+    assert_eq!(code, 2);
+    assert!(out.is_empty(), "human usage errors print nothing on stdout");
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn json_value_does_not_enable_json_mode() {
+    // P0a (#131/#157): `--json` as an option *value* (or past `--`)
+    // never enables the envelope. Detection is the parsed flag, and on
+    // the usage-error path a standalone token before `--`.
+    let db = tmp_db();
+    // Success path: the value is stored, output stays human.
+    let (code, out, err) = run(&db, &["remember", "--text=--json"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("remembered "),
+        "human output, not an envelope: {out}"
+    );
+    // Runtime-failure path: `--` makes `--json` a positional id, so the
+    // not-found failure stays human (exit 1, stderr, empty stdout).
+    let (code, out, err) = run(&db, &["get", "--", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.is_empty(),
+        "human failure prints nothing on stdout: {out}"
+    );
+    assert!(
+        err.contains("anamn: error [not-found]"),
+        "human failure on stderr: {err}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn json_help_and_version_stay_plain() {
+    // Help/version are not errors: never enveloped, even with --json.
+    let out = Command::new(bin())
+        .args(["--json", "remember", "--help"])
+        .output()
+        .expect("run anamn");
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("--text"));
+    assert!(!text.contains("\"schema\""), "help is not an envelope");
+
+    let out = Command::new(bin())
+        .args(["--json", "--version"])
+        .output()
+        .expect("run anamn");
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("anamn"), "{text}");
+    assert!(!text.contains("\"schema\""), "version is not an envelope");
+}
+
+#[test]
+fn envelope_top_level_keys_are_documented() {
+    // P0a (#99/#82): every --json stdout object carries exactly the
+    // documented top-level keys: ok/schema plus data|error, plus the
+    // documented extras (search total/truncated, remember --scrub
+    // scrubbed). get --linked nests under data.
+    let allowed = [
+        "ok",
+        "schema",
+        "data",
+        "error",
+        "total",
+        "truncated",
+        "scrubbed",
+    ];
+    let check = |out: &str| {
+        assert_eq!(out.lines().count(), 1, "exactly one object: {out}");
+        let env = envelope(out);
+        assert_eq!(env["schema"], 1);
+        assert!(env["ok"].is_boolean());
+        for k in env.as_object().expect("object").keys() {
+            assert!(
+                allowed.contains(&k.as_str()),
+                "undocumented top-level key: {k}"
+            );
+        }
+        assert!(
+            env.get("data").is_some() ^ env.get("error").is_some(),
+            "exactly one of data|error: {out}"
+        );
+    };
+
+    let db = tmp_db();
+    let (code, out, _) = run(
+        &db,
+        &["remember", "--json", "--text", "keyset cedar harbor"],
+    );
+    assert_eq!(code, 0, "{out}");
+    check(&out);
+    let id = envelope(&out)["data"]["id"]
+        .as_str()
+        .expect("data.id")
+        .to_string();
+
+    let (code, out, _) = run(&db, &["get", "--json", &id]);
+    assert_eq!(code, 0, "{out}");
+    check(&out);
+
+    // get --linked nests under data (#82): ok/schema present.
+    let (code, out, _) = run(&db, &["get", "--linked", "--json", &id]);
+    assert_eq!(code, 0, "{out}");
+    check(&out);
+    assert!(envelope(&out)["data"]["memory"].is_object());
+    assert!(envelope(&out)["data"]["linked"].is_array());
+
+    let (code, out, _) = run(&db, &["search", "--json", "cedar"]);
+    assert_eq!(code, 0, "{out}");
+    check(&out);
+    assert!(envelope(&out).get("total").is_some());
+    assert!(envelope(&out).get("truncated").is_some());
+
+    let (code, out, _) = run(&db, &["history", "--json", &id]);
+    assert_eq!(code, 0, "{out}");
+    check(&out);
+
+    // remember --scrub carries the documented top-level `scrubbed`.
+    let secret = format!("ghp_{}", "b".repeat(24));
+    let (code, out, _) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--scrub",
+            "--text",
+            &format!("key {secret} end"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    check(&out);
+    assert_eq!(envelope(&out)["scrubbed"], serde_json::json!(["github"]));
 
     let _ = std::fs::remove_file(&db);
 }

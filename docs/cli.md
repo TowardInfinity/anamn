@@ -301,9 +301,20 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
 ## JSON envelope (v1)
 
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
-`search --json` additionally carries top-level `total` and `truncated`
-(see `search` above); every other command's envelope is exactly these keys.
+Documented top-level extras: `search --json` adds `total` and
+`truncated` (see `search` above); `remember --scrub --json` adds
+`scrubbed` (matched pattern labels, never secrets). Every other
+command's envelope is exactly the base keys.
 Exit codes: 0 ok, 2 usage, 1 failure. Error codes: `missing-key`,
 `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`,
 `abstain`, `unsupported` (`sync on` on Windows), `extract-error`,
 `keystore-error` (locked/denied/malformed OS store; never the key).
+Usage errors (unknown flag, missing value) exit 2. Under `--json`
+they emit the error envelope with `code: "invalid"` on stdout
+(nothing on stderr; the message is a single line); without `--json`
+clap's message goes to stderr unchanged. `--help`/`--version` are
+never enveloped.
+`--json` is on when it appears as its own argv token before any
+`--` separator, in either order (`anamn --json <verb>` and
+`anamn <verb> --json`). A value such as `--text=--json`, or any
+token after `--`, does not enable JSON output.
