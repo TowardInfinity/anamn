@@ -10,5 +10,6 @@ pub mod maintain;
 pub mod notes;
 pub mod query;
 pub mod remember;
+pub mod review;
 pub mod sync;
 pub mod transitions;
