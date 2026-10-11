@@ -317,6 +317,8 @@ mod tests {
     #[test]
     fn protocol_is_explicit_never_sniffed() {
         std::env::set_var("OPENCODE_API_KEY", "test-zen-key");
+        // The openai-compatible preset wants this before it resolves at all.
+        std::env::set_var("ANAMN_LLM_API_KEY", "sk-test-key");
         let file = FileConfig::default();
 
         // The flag overrides the Zen preset's responses default.
