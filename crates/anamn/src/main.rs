@@ -14,6 +14,7 @@ use anamn_core::scrub::ScrubMode;
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 use clap::{Parser, Subcommand};
 
+mod commands;
 mod config;
 mod dash;
 mod extract;
@@ -669,20 +670,6 @@ fn extract_dry_run(settings: &config::ExtractSettings, input_chars: usize) -> se
     })
 }
 
-/// The wrapper a harness calls. `hook recall` is silent and safe by
-/// construction, so the wrapper only has to forward the prompt.
-fn hook_snippet(hermes: bool) -> String {
-    let label = if hermes { "Hermes" } else { "generic" };
-    format!(
-        "# anamn auto-recall ({label}) — run before each turn.\n\
-         # Injects the packed memory for the turn prompt within the budget.\n\
-         # Silent no-op on any failure: a turn is never broken.\n\
-         anamn hook recall --budget 1200 -- \"$PROMPT\" 2>/dev/null || true\n\
-         # Optional session-end retain (quarantined; promote before it is trusted):\n\
-         # anamn capture-turn --user \"$USER_TURN\" --assistant \"$ASSISTANT_TURN\" >/dev/null 2>&1 || true\n"
-    )
-}
-
 /// Key material actions (`anamn key ...`).
 #[derive(Subcommand, Debug)]
 enum KeyAction {
@@ -866,76 +853,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
     // missing key, an unreadable store or a dead endpoint must inject
     // nothing and exit 0, never break the caller's turn.
     if let Cmd::Hook { action } = &cli.cmd {
-        match action {
-            HookAction::Recall { budget, question } => {
-                let prompt = if question.is_empty() {
-                    // Never block an interactive turn: only read stdin when
-                    // it is piped (W4 review).
-                    use std::io::IsTerminal as _;
-                    let mut buf = String::new();
-                    if !std::io::stdin().is_terminal()
-                        && std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).is_ok()
-                    {
-                        buf
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    question.join(" ")
-                };
-                let prompt = prompt.trim().to_string();
-                if !prompt.is_empty() && *budget > 0 {
-                    // Any failure — no key, unreadable store, abstention —
-                    // injects nothing. Success prints the bare bodies the
-                    // caller can paste into the prompt.
-                    if let Ok(path) = Store::default_path() {
-                        if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
-                            let prefer = caller_harness(None);
-                            if let Ok(pack) = recommend::context_with(
-                                &store,
-                                &prompt,
-                                *budget,
-                                None,
-                                prefer.as_deref(),
-                            ) {
-                                for item in pack.items {
-                                    println!("{}", item.memory.body);
-                                }
-                            }
-                        }
-                    }
-                }
-                return Ok(());
-            }
-            HookAction::Install { hermes } => {
-                let snippet = hook_snippet(*hermes);
-                let report = serde_json::json!({
-                    "harness": if *hermes { "hermes" } else { "generic" },
-                    "snippet": snippet,
-                });
-                emit(cli.json, &report, |r| {
-                    r["snippet"].as_str().unwrap_or("").to_string()
-                });
-                return Ok(());
-            }
-        }
+        commands::hook::run(action, cli.json)?;
+        return Ok(());
     }
 
     // Completions need neither the store nor the key: print and exit.
     if let Cmd::Completions { shell } = &cli.cmd {
-        use clap::CommandFactory as _;
-        let generator = match shell.as_str() {
-            "bash" => clap_complete::Shell::Bash,
-            "zsh" => clap_complete::Shell::Zsh,
-            "fish" => clap_complete::Shell::Fish,
-            other => {
-                return Err(Failure::new(Error::Invalid(format!(
-                    "completions: unknown shell `{other}` (want bash|zsh|fish)"
-                ))))
-            }
-        };
-        let mut cmd = Cli::command();
-        clap_complete::generate(generator, &mut cmd, "anamn", &mut std::io::stdout());
+        commands::completions::print(shell)?;
         return Ok(());
     }
 
