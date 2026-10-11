@@ -85,6 +85,19 @@ pub struct Item {
     #[serde(flatten)]
     pub memory: Memory,
     pub score: f64,
+    /// `stable` for durable facts, `recent` for captured episodes (a row
+    /// facetted `experience`), so a caller — or a model reading the pack —
+    /// can tell a fact from a turn transcript (P3f, #124).
+    pub section: &'static str,
+}
+
+/// Section label for a packed row (P3f, #124).
+pub fn section_of(memory: &Memory) -> &'static str {
+    if memory.facets.iter().any(|f| f == "experience") {
+        "recent"
+    } else {
+        "stable"
+    }
 }
 
 /// Packed context: winners in score order, within budget.
@@ -298,7 +311,11 @@ pub fn context_with(
         if used_chars + len <= budget {
             used_chars += len;
             packed.insert(memory.id.clone());
-            items.push(Item { memory, score });
+            items.push(Item {
+                section: section_of(&memory),
+                memory,
+                score,
+            });
         }
     }
     // One-hop expansion: neighbors of packed winners fill leftover
@@ -322,6 +339,7 @@ pub fn context_with(
                     used_chars += len;
                     packed.insert(mem.id.clone());
                     items.push(Item {
+                        section: section_of(&mem),
                         memory: mem,
                         score: 0.0,
                     });
@@ -362,7 +380,11 @@ pub fn context_entity(store: &Store, entity: &str, budget: usize) -> Result<Pack
         let len: usize = memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
-            items.push(Item { memory, score: 0.0 });
+            items.push(Item {
+                section: section_of(&memory),
+                memory,
+                score: 0.0,
+            });
         }
     }
     if items.is_empty() {
@@ -508,7 +530,11 @@ pub fn context_with_semantic(
         let len: usize = memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
-            items.push(Item { memory, score });
+            items.push(Item {
+                section: section_of(&memory),
+                memory,
+                score,
+            });
         }
     }
     if items.is_empty() {

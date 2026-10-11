@@ -279,3 +279,41 @@ fn expired_validity_rows_are_down_ranked_not_hidden() {
     drop(store);
     cleanup(&path);
 }
+/// P3f (#124): a packed row says whether it is a durable fact or a
+/// captured episode, so a reader can tell them apart without guessing.
+#[test]
+fn pack_labels_stable_facts_and_recent_episodes() {
+    let path = tmp_path("sections");
+    let mut store = Store::open(&path, "wp2-sections-key").expect("open");
+    let fact = remember(&mut store, "section probe kelp decision", &[]);
+    let episode = match store
+        .remember(NewMemory {
+            body: "section probe kelp turn".to_string(),
+            facets: vec!["experience".to_string()],
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(m) => m,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    };
+
+    let pack = context(&store, "section probe", 4000).expect("pack");
+    let section = |id: &str| {
+        pack.items
+            .iter()
+            .find(|i| i.memory.id == id)
+            .map(|i| i.section)
+            .expect("packed")
+    };
+    assert_eq!(section(&fact.id), "stable");
+    assert_eq!(section(&episode.id), "recent");
+    assert_eq!(
+        pack.items.iter().filter(|i| i.section == "recent").count(),
+        1,
+        "only the captured turn is an episode"
+    );
+
+    drop(store);
+    cleanup(&path);
+}

@@ -153,6 +153,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   mix. `--entity NAME` packs only memories carrying that entity (an
   explicit alias or an `entity:NAME` tag) in deterministic id order within
   budget; it abstains (`abstained`) when the entity has no live memories.
+  Each packed item carries a `section`: `stable` for durable facts,
+  `recent` for captured episodes (rows facetted `experience`), so a
+  consumer can separate them without guessing (#124).
   On weak signal it abstains: exit 3, error code `abstained` — "no
   memory", not breakage, so a pre-turn hook under `set -e` must not
   treat it as failure (exit 1 stays for real errors, 2 for usage).
