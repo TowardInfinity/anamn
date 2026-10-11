@@ -234,7 +234,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   stdout or
   `--out`. `--json` needs `--out` (ciphertext never mixes with the
   envelope). `export --plaintext --confirm` writes the raw JSON array
-  instead; without `--confirm` it refuses.
+  instead; without `--confirm` it refuses. Because that output is
+  unencrypted, it prints a stderr reminder to delete the file (or the
+  redirected stdout) when done, naming the path given to `--out` (#140).
 - `export-md` writes a deterministic `MEMORY.md` projection of the live
   set (`ORDER BY id`) for agent session starts: stdout by default,
   `--out PATH` for a file (`--json` needs `--out`, like encrypted export).
