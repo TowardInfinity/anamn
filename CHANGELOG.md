@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Weak-signal `context` abstention is now first-class: `error.code` is `abstained` (was `abstain`) and the process exits 3 (was 1), so agent hooks can distinguish "no memory" from breakage without parsing JSON; the human line no longer prints the code twice (#83, #100). Exit contract is now 0 ok · 1 failure · 2 usage · 3 abstained.
 - Sync precondition and deferral failures now carry stable `error.code` values instead of free-text `invalid` reasons: `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized` (HTTP 401), `sync-forbidden` (HTTP 403), `sync-quota` (HTTP 429, outbox kept), `sync-network` (transport failure, outbox kept), `sync-failed` (other unexpected mailbox failures, outbox kept) (#148, #168). Shell hooks matching on `invalid` for these paths must match the new codes.
 - `docs/cli.md` now enumerates every emitted code, including the previously undocumented `internal` (bug: unreachable state hit — report-worthy), `reflect-error`, and the new `sync-*` set; a test pins the emitted set as a subset of the documented set so new codes cannot be added silently (#156, #126).
+
+### Dependencies
+
+- Compatible lockfile drift sweep, no manifest or code changes (#211): 41 crates moved within their existing ranges (cc 1.4.5→1.7.0, libc 0.2.189→0.2.190, rustix 1.1.4→1.1.5, rustls 0.23.44→0.23.45, syn 3.0.5→3.0.7, uuid 1.26.0→1.28.0, zerocopy 0.8.56→0.8.62, toml_edit 0.25.13→0.25.17, zeroize 1.9.0→1.9.1, and 32 more patch/minor bumps). No major-digit moves; rusqlite stays 0.40.x with `bundled-sqlcipher-vendored-openssl`.
 ## [0.6.0] — 2026-09-15
 
 ### Added
