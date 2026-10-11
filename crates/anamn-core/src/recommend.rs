@@ -40,6 +40,11 @@ const PENALTY_FOREIGN: f64 = 2.0;
 /// lift a quarantined row above an equivalent local one (P3b, #171).
 const ENTITY_BOOST: f64 = 0.3;
 
+/// Local feedback (P3c, #170) nudges the pack by at most
+/// `FEEDBACK_WEIGHT * FEEDBACK_MAX` = 0.45, well under the quarantined
+/// tier penalties: feedback is a boost, trust stays the gate.
+const FEEDBACK_WEIGHT: f64 = 0.15;
+
 const LINK_BOOST: f64 = 0.05;
 /// Same-harness precedence boost: when the caller names its harness,
 /// its own agent's rows rank first within a trust tier. Smaller than
@@ -203,6 +208,7 @@ pub fn context_with(
     let want = prefer_harness.filter(|h| !h.trim().is_empty());
     let mentioned = query_entities(store, question);
     let aliased = aliased_ids(store, &mentioned);
+    let feedback = store.feedback_scores()?;
     // Aliases live outside the FTS index, so a row carrying only the alias
     // would never be a BM25 candidate: add those rows back (relevance 0)
     // so the entity boost can rank them.
@@ -248,7 +254,8 @@ pub fn context_with(
                 - penalty
                 + boost
                 + mine
-                + entity_boost(&memory, &mentioned, &aliased);
+                + entity_boost(&memory, &mentioned, &aliased)
+                + FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64;
             (memory, relevance, score)
         })
         .collect();
@@ -418,6 +425,7 @@ pub fn context_with_semantic(
     }
     let mentioned = query_entities(store, question);
     let aliased = aliased_ids(store, &mentioned);
+    let feedback = store.feedback_scores()?;
     // P3a (#136): embed a bounded candidate set, not the whole bank. With
     // lexical matches, those come first, best-BM25 first; with no match at
     // all (a pure paraphrase), the newest rows stand in so the arm can
@@ -467,7 +475,9 @@ pub fn context_with_semantic(
         let sim = cosine(qv, &vectors[i + 1]);
         scored.push((
             memory.clone(),
-            W_BM25 * rel + W_SEMANTIC * sim - penalty + entity_boost(memory, &mentioned, &aliased),
+            W_BM25 * rel + W_SEMANTIC * sim - penalty
+                + entity_boost(memory, &mentioned, &aliased)
+                + FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64,
         ));
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));

@@ -40,7 +40,11 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// On-disk schema version, stored in SQLite's `PRAGMA user_version`.
 /// Bump this whenever `SCHEMA` changes and add the matching step in
 /// `bring_to_current`; version 0 means "created before versioning".
-pub const DB_SCHEMA_VERSION: u32 = 3;
+pub const DB_SCHEMA_VERSION: u32 = 4;
+
+/// Absolute cap on a memory's local feedback score. Small on purpose: the
+/// ranking weight is a nudge, never a second source of truth for trust.
+pub const FEEDBACK_MAX: i64 = 3;
 
 /// Which side of a conflict [`Store::resolve`] keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1579,6 +1583,51 @@ impl Store {
     }
 
     /// True when `id` carries a local promotion.
+    /// Record local retrieval feedback for a memory (P3c, #170): a
+    /// bounded signed integer, clamped to +/-[`FEEDBACK_MAX`]. Strictly
+    /// local — it never queues a sync event, like entity aliases. Returns
+    /// the stored value.
+    pub fn feedback_set(&mut self, id: &str, score: i64) -> Result<i64, Error> {
+        let _ = self.get(id)?;
+        let score = score.clamp(-FEEDBACK_MAX, FEEDBACK_MAX);
+        self.conn.execute(
+            "INSERT INTO feedback(memory_id, score, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(memory_id) DO UPDATE SET score = excluded.score, updated_at = excluded.updated_at",
+            rusqlite::params![id, score, now_secs()],
+        )?;
+        Ok(score)
+    }
+
+    /// Drop a memory's feedback. Returns whether anything was removed.
+    pub fn feedback_clear(&mut self, id: &str) -> Result<bool, Error> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM feedback WHERE memory_id = ?1", [id])?
+            > 0)
+    }
+
+    /// Current feedback for one memory (0 when none was recorded).
+    pub fn feedback_of(&self, id: &str) -> Result<i64, Error> {
+        let _ = self.get(id)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT score FROM feedback WHERE memory_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0))
+    }
+
+    /// All recorded feedback, for the packing weights. One query.
+    pub fn feedback_scores(&self) -> Result<std::collections::HashMap<String, i64>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT memory_id, score FROM feedback")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        Ok(rows.collect::<SqliteResult<std::collections::HashMap<_, _>>>()?)
+    }
+
     pub fn is_promoted(&self, id: &str) -> Result<bool, Error> {
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM trust_promotions WHERE id = ?1",
@@ -2158,6 +2207,11 @@ CREATE TABLE IF NOT EXISTS sync_applied(
     event_id TEXT PRIMARY KEY,
     applied_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS feedback(
+    memory_id TEXT PRIMARY KEY,
+    score INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS trust_promotions(
     id TEXT PRIMARY KEY,
     promoted_at INTEGER NOT NULL
@@ -2259,6 +2313,16 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
     if from < 3 {
         // v3 records how a conflict was resolved (issue #172).
         ensure_conflicts_resolution_column(conn)?;
+    }
+    if from < 4 {
+        // v4 adds the local-only retrieval-feedback table (issue #170);
+        // SCHEMA creates it, so nothing else to migrate.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS feedback(
+                 memory_id TEXT PRIMARY KEY,
+                 score INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL);",
+        )?;
     }
     if from != DB_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", DB_SCHEMA_VERSION as i64)?;

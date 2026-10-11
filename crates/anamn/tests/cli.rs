@@ -1065,3 +1065,36 @@ fn sync_failures_carry_stable_codes() {
 
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn feedback_command_records_locally() {
+    // P3c (#170): up/down/clear over a local-only signal.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "feedback cli probe"]);
+    assert_eq!(code, 0, "{out}");
+    let id = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+
+    let (code, out, _) = run(&db, &["feedback", "--json", &id, "up"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["feedback"], 1, "{out}");
+
+    let (code, out, _) = run(&db, &["feedback", "--json", &id, "down"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["feedback"], 0, "{out}");
+
+    let (code, out, _) = run(&db, &["feedback", "--json", &id, "clear"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["feedback"], 0, "{out}");
+
+    let (code, out, _) = run(&db, &["feedback", "--json", &id, "sideways"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        envelope(&out)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("want up|down|clear"),
+        "{out}"
+    );
+
+    let _ = std::fs::remove_file(&db);
+}

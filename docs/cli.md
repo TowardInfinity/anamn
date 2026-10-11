@@ -46,6 +46,7 @@ anamn key rekey [--json]
 anamn key set [--json]
 anamn key status [--json]
 anamn promote <id> [--drop] [--json]
+anamn feedback <id> up|down|clear [--json]
 anamn review [--older-than DAYS] [--drop ID] [--json]
 anamn maintain [--older-than DAYS] [--apply] [--with-llm] [--provider P] [--model M] [--json]
 anamn maintain --prune [--keep-versions N] [--older-than DAYS] [--apply] [--json]
@@ -80,6 +81,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   is bare) rewrites each hit to `[redacted:<label>]`; `block` refuses the
   write (exit 1) when any hit is found. The `--json` envelope reports the
   matched labels only — never the secret. Omit the flag to store verbatim.
+- `feedback <id> up|down|clear` records local retrieval feedback: a signed
+  integer clamped to +/-3 that nudges `context` packing (weight 0.15 per
+  point, so at most 0.45 — below the quarantined-tier penalty). It is
+  strictly local: no sync event, no trust change, and `clear` removes it
+  (#170).
 - `promote <id>` lifts a memory out of quarantine (trust becomes user-tier,
   local only, idempotent); `--drop` removes it. Unknown ids are `not-found`.
 - `review` lists stale candidates (untouched past `--older-than`, default
@@ -129,7 +135,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   decay + facet boosts + entity boost (a query naming a known entity — an
   `entity:NAME` tag or an explicit alias — ranks those rows up; alias-only
   rows are pulled in as candidates even though the index does not hold
-  aliases) + small boost for chained memories + smaller same-harness boost,
+  aliases) + local feedback (see `feedback`; bounded well below the tier
+  penalties) + small boost for chained memories + smaller same-harness boost,
   minus trust penalties for quarantined tiers)
   within `--budget` body characters (default 4000). Neighbors of packed
   winners fill leftover budget one hop (packed with zero score:

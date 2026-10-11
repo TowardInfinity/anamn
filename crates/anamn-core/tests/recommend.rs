@@ -199,3 +199,44 @@ fn alias_only_rows_get_the_entity_boost() {
     drop(store);
     cleanup(&path);
 }
+
+/// P3c (#170): local feedback moves the pack deterministically, in the
+/// right direction, and never queues a sync event.
+#[test]
+fn feedback_moves_the_pack_and_stays_local() {
+    let path = tmp_path("feedback");
+    let mut store = Store::open(&path, "wp2-fb-key").expect("open");
+    // The first row matches the query more strongly, so the field has a
+    // decided gap (no abstention) and feedback is what has to flip the
+    // order.
+    let a = remember(&mut store, "feedback probe kelp feedback probe", &[]).id;
+    let b = remember(&mut store, "feedback probe kelp", &[]).id;
+
+    let before = context(&store, "feedback probe", 4000).expect("pack");
+    assert_eq!(before.items[0].memory.id, a, "stronger match leads");
+
+    let outbox_before = store.outbox_pending().expect("outbox").len();
+    store.feedback_set(&b, 1).expect("up");
+    assert_eq!(store.feedback_of(&b).expect("of"), 1);
+    assert_eq!(
+        store.outbox_pending().expect("outbox").len(),
+        outbox_before,
+        "feedback must not queue a sync event"
+    );
+    let up = context(&store, "feedback probe", 4000).expect("pack");
+    assert_eq!(up.items[0].memory.id, b, "up feedback lifts the row");
+
+    store.feedback_set(&b, -1).expect("down");
+    let down = context(&store, "feedback probe", 4000).expect("pack");
+    assert_eq!(down.items[0].memory.id, a, "down feedback pushes it back");
+
+    // Clamped, and clear resets to zero.
+    assert_eq!(store.feedback_set(&b, 99).expect("clamp"), 3);
+    assert_eq!(store.feedback_of(&b).expect("of"), 3);
+    assert!(store.feedback_clear(&b).expect("clear"));
+    assert_eq!(store.feedback_of(&b).expect("of"), 0);
+    assert!(!store.feedback_clear(&b).expect("clear again"));
+
+    drop(store);
+    cleanup(&path);
+}

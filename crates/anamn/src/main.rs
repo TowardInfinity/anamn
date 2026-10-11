@@ -209,6 +209,13 @@ enum Cmd {
         #[arg(long)]
         drop: bool,
     },
+    /// Record local retrieval feedback for a memory (never synced):
+    /// `up`, `down`, or `clear`.
+    Feedback {
+        id: String,
+        /// up | down | clear
+        action: String,
+    },
     /// Record a typed edge between two memories (both must exist).
     /// Relations: follows (temporal chain), relates, duplicates
     /// (feeds maintain proposals). Edges queue sync events and
@@ -1117,6 +1124,33 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     format!("promoted {id} (trust: {})", tier.name())
                 });
             }
+        }
+        Cmd::Feedback { id, action } => {
+            let score = match action.as_str() {
+                "up" => store
+                    .feedback_set(&id, store.feedback_of(&id).map_err(Failure::new)? + 1)
+                    .map_err(Failure::new)?,
+                "down" => store
+                    .feedback_set(&id, store.feedback_of(&id).map_err(Failure::new)? - 1)
+                    .map_err(Failure::new)?,
+                "clear" => {
+                    store.feedback_clear(&id).map_err(Failure::new)?;
+                    0
+                }
+                other => {
+                    return Err(Failure::new(Error::Invalid(format!(
+                        "unknown feedback action `{other}` (want up|down|clear)"
+                    ))))
+                }
+            };
+            let report = serde_json::json!({"id": id, "action": action, "feedback": score});
+            emit(json, &report, |r| {
+                format!(
+                    "{}: feedback {}",
+                    r["action"].as_str().unwrap_or("?"),
+                    r["feedback"]
+                )
+            });
         }
         Cmd::Link { from, to, as_ } => {
             let relation = anamn_core::store::LinkRelation::parse(&as_).ok_or_else(|| Failure {
