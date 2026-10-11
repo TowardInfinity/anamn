@@ -5,6 +5,9 @@
 #
 # Usage: scripts/release.sh <step> [args]
 #   build                  package the host-OS asset (dist/); prints its sha
+#   smoke [ASSET]          unpack a built asset, run its --version, and try
+#                          `update --check` (offline-tolerant); per build host
+#                          this is the per-arch self-update smoke (P6a, #188)
 #   draft TAG [NOTES]      create a draft release in dots-releases
 #   upload TAG FILE...     attach files to the (draft) release
 #   sums TAG               print canonical sums for TAG's assets
@@ -44,7 +47,7 @@ sha_of() {
   fi
 }
 
-step="${1:?Usage: $0 <build|draft|upload|sums|publish|formula|installer> [args]}"
+step="${1:?Usage: $0 <build|smoke|draft|upload|sums|publish|formula|installer> [args]}"
 shift || true
 
 case "$step" in
@@ -66,6 +69,34 @@ build)
     printf '%s  %s\n' "$(sha_of "$ASSET")" "$(basename "$ASSET")"
   fi
   ;;
+smoke)
+  ASSET="${1:-}"
+  if [ -z "$ASSET" ]; then
+    ASSET="$(ls -t dist/anamn-*.tar.gz dist/anamn-*.zip 2>/dev/null | head -1)"
+  fi
+  [ -n "$ASSET" ] || die "smoke: no asset in dist/ (run 'build' first)"
+  [ -f "$ASSET" ] || die "smoke: no such asset: $ASSET"
+  STAGE="$(mktemp -d)"
+  trap 'rm -rf "$STAGE"' EXIT
+  case "$ASSET" in
+    *.tar.gz) tar -xzf "$ASSET" -C "$STAGE" ;;
+    *.zip)
+      need unzip
+      unzip -q "$ASSET" -d "$STAGE"
+      ;;
+    *) die "smoke: unknown archive type: $ASSET" ;;
+  esac
+  BIN="$(find "$STAGE" -type f -name 'anamn*' -perm -u+x 2>/dev/null | head -1)"
+  [ -n "$BIN" ] || BIN="$(find "$STAGE" -type f -name 'anamn*' 2>/dev/null | head -1)"
+  [ -n "$BIN" ] || die "smoke: no anamn binary inside $ASSET"
+  echo "smoke: $("$BIN" --version)"
+  if "$BIN" update --check >/dev/null 2>&1; then
+    echo "smoke: update --check reached the release index"
+  else
+    echo "smoke: update --check did not reach the index (offline?) - not fatal"
+  fi
+  ;;
+
 draft)
   need gh
   TAG="${1:?draft needs TAG}"
