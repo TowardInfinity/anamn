@@ -29,7 +29,7 @@ anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] 
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--json]
@@ -168,6 +168,13 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--as-of`/`--prefer-harness`/`--semantic` are **refused** (`invalid`,
   naming the flag) instead of being silently dropped (#160). It abstains
   (`abstained`) when the entity has no live memories.
+  `--facet F` / `--tag T` keep only rows carrying **every** listed value,
+  sharing search's matching rules (trimmed tokens, case folded, empty token
+  = no constraint). The filter narrows the eligible set before scoring, so
+  a pack that matches nothing abstains rather than packing unfiltered rows;
+  neighbor expansion is not filtered. Refused with
+  `--as-of`/`--semantic`/`--entity`, which select their own candidate sets
+  (#205).
   Each packed item carries a `section`: `stable` for durable facts,
   `recent` for captured episodes (rows facetted `experience`), so a
   consumer can separate them without guessing (#124).
@@ -314,6 +321,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   flat 9-key frontmatter schema, TL;DR quote block, and an empty pointer fence.
   Refuses to clobber existing files.
 - `notes link <note> <id>... --vault DIR` backfills memory IDs into a note's
+  frontmatter and pointer fence, warning on stderr for any id with no live
+  memory when a store is reachable (note editing itself needs no store or
+  key), so a typo is visible instead of becoming a silent dangling pointer
+  that only `doctor --vault` notices later (#205).
   `anamn_ids` frontmatter and `## Links` pointer fence, leaving body text
   untouched. `<note>` is vault-relative or an absolute path **inside** the
   vault: `..` components, paths that resolve outside the vault, and
@@ -328,6 +339,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   and `remember` only durable facts (skipping cron/subagent/flush turns).
   It is CLI-only: it does not occupy `memory.provider` and does not replace
   the OMH plugin tools.
+- `sync status` reports the device id, whether sync is enabled, the
+  mailbox URL, pending outbox events, and `mailbox_creds`
+  (`stored`/`partial`/`missing`) — never the values. `sync on <url>` can
+  succeed with no credentials and only fail at the first sync, so the human
+  line points at `sync invite` when they are missing (P6g, #205).
 - `sync on <file://...|https://...>` enables sync with a local mailbox
   dir or a Worker mailbox (see `docs/sync-selfhost.md`). Invite, accept,
   enroll, devices, and revoke are HTTPS-only. Refused on Windows
@@ -416,6 +432,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   If the key came from the OS keystore, the new key is written back there.
   A failed write-back is fatal with recovery (`anamn key set`); if env
   shadows an OS key, rekey warns that the OS copy is stale.
+- `get --json` has two shapes and they are **not** the same path: without
+  `--linked`, `data` is the memory object itself; with `--linked`, `data` is
+  `{"memory": …, "linked": […]}`. Human output shows the neighbor lines in
+  both cases. Consumers should branch on `--linked`; stabilizing this would
+  be a breaking change to the envelope (#205).
 - A store opened with the wrong key (SQLCipher reports this as `file is
   not a database`) fails with `crypto-error` and an actionable message:
   it names the file, whether the file looks like an SQLCipher store at

@@ -333,6 +333,23 @@ enum Cmd {
         /// Model name sent to the embeddings endpoint (optional).
         #[arg(long)]
         semantic_model: Option<String>,
+        /// Only rows carrying every one of these facets (repeatable or
+        /// comma-separated). Refused with `--as-of`, `--semantic` and
+        /// `--entity`, which select their own candidate sets (P6g, #205).
+        #[arg(
+            long = "facet",
+            value_delimiter = ',',
+            conflicts_with_all = ["as_of", "semantic", "entity"]
+        )]
+        facet: Vec<String>,
+        /// Only rows carrying every one of these tags (repeatable or
+        /// comma-separated). Same conflicts as `--facet`.
+        #[arg(
+            long = "tag",
+            value_delimiter = ',',
+            conflicts_with_all = ["as_of", "semantic", "entity"]
+        )]
+        tag: Vec<String>,
     },
     /// List canonical entity names, or map a memory to one:
     /// `entity <name> <id>` adds an explicit alias (`--drop` removes it).
@@ -911,6 +928,37 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 return Ok(());
             }
             NotesAction::Link { note, ids, vault } => {
+                // Verify the ids when that is free: an existing store and
+                // a key already in the environment. `notes link` is
+                // documented to need neither, so it must not create a store
+                // as a side effect and must not touch the OS keystore (which
+                // can prompt) - a missing store or key simply skips the
+                // check (W6 review).
+                if store::key_from_env().is_some() {
+                    if let Ok(path) = Store::default_path() {
+                        if path.exists() {
+                            if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
+                                let unknown: Vec<&str> = ids
+                                    .iter()
+                                    .filter(|id| match store.get(id) {
+                                        Ok(m) => m.tombstone,
+                                        Err(Error::NotFound(_)) => true,
+                                        // A busy or corrupt store is not a
+                                        // verdict about the id: stay quiet.
+                                        Err(_) => false,
+                                    })
+                                    .map(String::as_str)
+                                    .collect();
+                                if !unknown.is_empty() {
+                                    eprintln!(
+                                        "anamn: warning: no live memory with id {} (linked anyway; the note will point at a missing or tombstoned memory)",
+                                        unknown.join(", ")
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 let rep = notes::link_note_id(vault, note, ids).map_err(Failure::new)?;
                 emit(cli.json, &rep, |r| {
                     format!(
@@ -1001,41 +1049,23 @@ fn run(cli: Cli) -> Result<(), Failure> {
             valid_from,
             valid_until,
         } => {
-            let valid_from = valid_from
-                .as_deref()
-                .map(parse_when)
-                .transpose()
-                .map_err(Failure::new)?;
-            let valid_to = valid_until
-                .as_deref()
-                .map(parse_when)
-                .transpose()
-                .map_err(Failure::new)?;
-            let mem = store
-                .supersede(&old, &text, valid_from, valid_to)
-                .map_err(Failure::new)?;
-            emit(json, &mem, |m| {
-                format!("superseded {} -> v{}", m.id, m.version)
-            });
+            commands::transitions::supersede(
+                &mut store,
+                commands::transitions::SupersedeOptions {
+                    old,
+                    text,
+                    valid_from,
+                    valid_until,
+                },
+                json,
+            )?;
         }
         Cmd::Resolve {
             conflict,
             promote,
             keep,
         } => {
-            let preference = match (promote, keep) {
-                (true, false) => anamn_core::store::ResolvePreference::Promote,
-                (false, true) => anamn_core::store::ResolvePreference::KeepCurrent,
-                _ => {
-                    return Err(Failure::new(Error::Invalid(
-                        "resolve: pass exactly one of --promote or --keep".to_string(),
-                    )))
-                }
-            };
-            let mem = store.resolve(&conflict, preference).map_err(Failure::new)?;
-            emit(json, &mem, |m| {
-                format!("resolved -> {} v{}: {}", m.id, m.version, m.body)
-            });
+            commands::transitions::resolve(&mut store, conflict, promote, keep, json)?;
         }
         Cmd::Promote { id, drop } => {
             if drop {
@@ -1086,33 +1116,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
             });
         }
         Cmd::Link { from, to, as_ } => {
-            let relation = anamn_core::store::LinkRelation::parse(&as_).ok_or_else(|| Failure {
-                code: "invalid".to_string(),
-                message: "invalid: relation must be follows, relates, or duplicates".to_string(),
-            })?;
-            store.link(&from, &to, relation).map_err(Failure::new)?;
-            let rel = relation.name();
-            let report = serde_json::json!({"from": from, "to": to, "relation": rel});
-            emit(json, &report, |_| format!("linked {from} -> {to} ({rel})"));
+            commands::links::link(&mut store, from, to, as_, json)?;
         }
         Cmd::Unlink { from, to, as_ } => {
-            let relation = match as_.as_deref() {
-                None => None,
-                Some(s) => {
-                    Some(
-                        anamn_core::store::LinkRelation::parse(s).ok_or_else(|| Failure {
-                            code: "invalid".to_string(),
-                            message: "invalid: relation must be follows, relates, or duplicates"
-                                .to_string(),
-                        })?,
-                    )
-                }
-            };
-            let removed = store.unlink(&from, &to, relation).map_err(Failure::new)?;
-            let report = serde_json::json!({"from": from, "to": to, "removed": removed});
-            emit(json, &report, |_| {
-                format!("unlinked {from} <-> {to} ({removed})")
-            });
+            commands::links::unlink(&mut store, from, to, as_, json)?;
         }
         Cmd::Review { older_than, drop } => {
             use anamn_core::maintain;
@@ -1778,6 +1785,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             semantic,
             semantic_model,
             semantic_candidates,
+            facet,
+            tag,
         } => {
             if budget == 0 {
                 return Err(Failure {
@@ -1829,12 +1838,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     &embedder,
                 )
             } else {
-                recommend::context_with(
+                // Facet/tag filters narrow the eligible rows; with none
+                // set this is exactly `context_with` (P6g, #205).
+                recommend::context_with_filter(
                     &store,
                     &question.join(" "),
                     budget,
                     as_of,
                     prefer.as_deref(),
+                    &facet,
+                    &tag,
                 )
             };
             match packed {
@@ -2502,9 +2515,12 @@ fn setup_text(
         #   anamn remember --json --text \"…\" --facet project  # durable facts only, never chatter\n\
         #   Never send cron, subagent, or flush turns (skip unless agent_context is primary).\n\
         #   Capture is off by default; opt in with `anamn capture-turn` (never on Stop).";
-    const HOOK: &str =
-        "# capture hook (any shell, explicit only — do not auto-remember on Stop):\n\
-        anamn remember --text \"...\" --facet global";
+    // A heading, and the default facet the CLI applies to a bare remember,
+    // so the example matches what the command actually does (P6g, #205).
+    const HOOK: &str = "## Generic capture hook (any shell)\n\
+        #   Explicit only - never auto-remember on Stop.\n\
+        #   Facets: project (default), idea, tech.\n\
+        anamn remember --text \"...\" --facet project";
 
     let selected = [
         (claude, "claude", CLAUDE),

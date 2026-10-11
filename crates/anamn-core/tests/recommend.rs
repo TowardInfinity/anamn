@@ -6,7 +6,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::recommend::{context, CtxError};
+use anamn_core::recommend::{context, context_with_filter, CtxError};
 use anamn_core::store::{Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -343,6 +343,60 @@ fn alias_only_query_packs_without_lexical_matches() {
     let again = context(&store, "quixotic-corp", 4000).expect("again");
     let got2: Vec<&str> = again.items.iter().map(|i| i.memory.id.as_str()).collect();
     assert_eq!(got, got2);
+
+    drop(store);
+    cleanup(&path);
+}
+
+/// P6g (#205): a filtered pack contains only matching rows, and an empty
+/// filter is exactly `context`.
+#[test]
+fn context_filter_narrows_the_pack() {
+    let path = tmp_path("ctxfilter");
+    let mut store = Store::open(&path, "wp2-ctxfilter").expect("open");
+    // The first row matches more strongly, so the field has a decided gap
+    // and the pack does not abstain on a near-tie.
+    let keep = remember(
+        &mut store,
+        "ctxfilter probe ctxfilter probe alpha",
+        &["project"],
+    );
+    remember(&mut store, "ctxfilter probe beta", &["other"]);
+
+    assert_eq!(
+        context(&store, "ctxfilter probe", 4000)
+            .expect("pack")
+            .items
+            .len(),
+        2
+    );
+
+    let filtered = context_with_filter(
+        &store,
+        "ctxfilter probe",
+        4000,
+        None,
+        None,
+        &["project".to_string()],
+        &[],
+    )
+    .expect("filtered pack");
+    assert_eq!(filtered.items.len(), 1, "only the matching row packs");
+    assert_eq!(filtered.items[0].memory.id, keep.id);
+
+    // Nothing matches: abstain, never fall back to an unfiltered pack.
+    match context_with_filter(
+        &store,
+        "ctxfilter probe",
+        4000,
+        None,
+        None,
+        &["nope".to_string()],
+        &[],
+    ) {
+        Err(CtxError::Abstain(_)) => {}
+        other => panic!("expected abstain, got {other:?}"),
+    }
 
     drop(store);
     cleanup(&path);

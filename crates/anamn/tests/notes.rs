@@ -676,3 +676,50 @@ fn notes_link_refuses_symlinked_note() {
     let _ = std::fs::remove_file(&target);
     let _ = std::fs::remove_dir_all(&vault);
 }
+
+#[test]
+fn notes_link_warns_about_ids_that_do_not_exist() {
+    // P6g (#205): a typo must not become a silent dangling pointer; the
+    // warning names it when a store is reachable.
+    let db = tmp_db();
+    let vault = tmp_vault();
+    write_note(
+        &vault,
+        "notes/target.md",
+        "---\ntitle: Target\ntype: note\nproject: t\nstatus: active\ndate: 2026-09-12\nupdated: 2026-09-12\nfacets: [tech]\ntags: [t]\nanamn_ids: []\n---\n# Target\n> TL;DR: target\n## Links\n",
+    );
+    let live = run(&db, &["remember", "--json", "--text", "notes link probe"])["data"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    let out = Command::new(bin())
+        .args([
+            "notes",
+            "link",
+            "notes/target.md",
+            &live,
+            "01NOPE",
+            "--vault",
+            vault.to_str().unwrap(),
+            "--json",
+        ])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-notes-key")
+        .env_remove("ANAMN_KEY")
+        .output()
+        .expect("run notes link");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code().unwrap_or(-1), 0, "{stderr}");
+    assert!(
+        stderr.contains("no live memory with id 01NOPE"),
+        "warns per unknown id: {stderr}"
+    );
+    assert!(
+        !stderr.contains(&live),
+        "the real id is not warned about: {stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&vault);
+    let _ = std::fs::remove_file(&db);
+}

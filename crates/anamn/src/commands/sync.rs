@@ -11,19 +11,53 @@ use crate::{emit, http_mailbox_creds, Failure, SyncAction};
 pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Failure> {
     match action {
         SyncAction::Status => {
+            // Whether the mailbox credentials are present - never their
+            // values. `sync on <url>` succeeds with no creds and only fails
+            // at the first sync, so the state has to be visible here
+            // (P6g, #205).
+            let has_token = store.mailbox_token().map_err(Failure::new)?.is_some();
+            let has_key = store.mailbox_key().map_err(Failure::new)?.is_some();
+            let enabled = store.sync_enabled().map_err(Failure::new)?;
+            let url = store.sync_url().map_err(Failure::new)?;
+            // A file:// mailbox is a shared directory: it uses neither the
+            // token nor the key, so "missing" would be misleading there.
+            let creds = if url.as_deref().is_some_and(|u| u.starts_with("file://")) {
+                "not-required"
+            } else {
+                match (has_token, has_key) {
+                    (true, true) => "stored",
+                    (false, false) => "missing",
+                    _ => "partial",
+                }
+            };
             let report = serde_json::json!({
                 "device_id": store.device_id().map_err(Failure::new)?,
-                "enabled": store.sync_enabled().map_err(Failure::new)?,
-                "url": store.sync_url().map_err(Failure::new)?,
+                "enabled": enabled,
+                "url": url,
                 "pending": store.outbox_pending().map_err(Failure::new)?.len(),
+                "mailbox_creds": creds,
             });
             emit(json, &report, |r| {
+                // Point at `sync invite` only where it can actually help:
+                // an enabled http(s) mailbox with credentials missing.
+                // `sync invite` refuses a file:// URL, and with no mailbox
+                // there is nothing to invite.
+                let needs_invite = r["enabled"] == true
+                    && (r["mailbox_creds"] == "missing" || r["mailbox_creds"] == "partial")
+                    && r["url"].as_str().is_some_and(|u| u.starts_with("http"));
+                let hint = if needs_invite {
+                    " (run `anamn sync invite` on the device that has the store)".to_string()
+                } else {
+                    String::new()
+                };
                 format!(
-                    "device: {}\nenabled: {}\nurl: {}\npending: {}",
+                    "device: {}\nenabled: {}\nurl: {}\npending: {}\nmailbox creds: {}{}",
                     r["device_id"].as_str().unwrap_or("?"),
                     r["enabled"],
                     r["url"].as_str().unwrap_or("(none)"),
-                    r["pending"]
+                    r["pending"],
+                    r["mailbox_creds"].as_str().unwrap_or("?"),
+                    hint
                 )
             });
         }
