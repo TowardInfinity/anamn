@@ -33,8 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `key rekey` pre-flights the OS keystore with a sentinel write before the irreversible rekey, and prints the recovery instruction to stderr before touching the database; a keystore that refuses now leaves the store openable with the old key (#145).
 - `config.toml` secret detection is now case-insensitive and separator-insensitive and catches compounds, so `API_KEY`, `"api-key"`, `token`, `access_token` and `private_key` are refused like `api_key`; `api_key_env` stays the supported indirection (#144).
 
+### Changed
+
+- A bare `anamn setup` (no harness flag) now prints every harness snippet and writes nothing; only an explicit `--claude`/`--codex`/`--opencode`/`--omp`/`--pi`/`--agy`/`--hermes` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`. It previously wrote the all-harness file silently, so a curious first run dropped a file into the config dir (#150, #165).
+
 ### Fixed
 
+- `get <id>` now marks a dropped/superseded row with `(tombstoned; see `anamn history <id>`)` in human output instead of printing it exactly like a live memory; `--json` already carried `tombstone`. `search` continues to omit it (#186).
+- `entity <name>` without `<id>` (and vice versa) is now a clap usage error (exit 2) instead of a runtime `invalid` error; only a bare `entity` lists all names (#154).
+- `import-md` and `import-hermes` now name every skipped file/record and the reason in their human output instead of printing only a count; the JSON already carried the list (#194).
 - Every outbound request now carries an explicit User-Agent built from the crate manifest; the sync agent's literal had drifted to `anamn-sync/0.5.1` while the workspace was 0.6.0, and a test pins the source shape so it cannot drift again (#204).
 
 ### Added

@@ -180,6 +180,18 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
             r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
             r["bytes"]
         );
+        // #194: a bare count hides which file and why; the reasons are
+        // already in the JSON, so name each one in the human form.
+        if let Some(arr) = r["skipped"].as_array() {
+            for s in arr {
+                out.push('\n');
+                out.push_str(&format!(
+                    "  skipped {}: {}",
+                    s["path"].as_str().unwrap_or("?"),
+                    s["reason"].as_str().unwrap_or("?")
+                ));
+            }
+        }
         // A dry run previews the resulting memories, one per line
         // (a split file shows every section it would create).
         if dry_run {
@@ -302,7 +314,7 @@ pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> R
         "scrubbed": scrubbed.iter().copied().collect::<Vec<_>>(),
     });
     emit(json, &report, |r| {
-        format!(
+        let mut out = format!(
             "import-hermes: {} entr{}, {} imported, {} conflicts, {} skipped{}",
             r["entries"].as_u64().unwrap_or(0),
             if r["entries"].as_u64() == Some(1) {
@@ -318,7 +330,19 @@ pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> R
             } else {
                 ""
             }
-        )
+        );
+        // #194: name each skipped record and why.
+        if let Some(arr) = r["skipped"].as_array() {
+            for s in arr {
+                out.push('\n');
+                out.push_str(&format!(
+                    "  skipped {}: {}",
+                    s["path"].as_str().unwrap_or("?"),
+                    s["reason"].as_str().unwrap_or("?")
+                ));
+            }
+        }
+        out
     });
     Ok(())
 }

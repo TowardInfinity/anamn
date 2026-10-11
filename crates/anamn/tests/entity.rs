@@ -43,6 +43,16 @@ fn remember(db: &std::path::Path, args: &[&str]) -> String {
     data(&out)["id"].as_str().unwrap().to_string()
 }
 
+#[test]
+fn entity_requires_both_name_and_id() {
+    // #154: a one-sided call is a usage error, not a silent list or alias.
+    let db = tmp_db();
+    let (code, out) = run(&db, &["entity", "--json", "alice"]);
+    assert_eq!(code, 2, "name without id must be a usage error: {out}");
+    let (code, out) = run(&db, &["entity", "--json", "some-id"]);
+    assert_eq!(code, 2, "id without name must be a usage error: {out}");
+    cleanup(&db);
+}
 fn item_ids(out: &str) -> Vec<String> {
     data(out)["items"]
         .as_array()

@@ -374,3 +374,22 @@ fn import_md_splits_sections_with_stable_ids() {
     let _ = std::fs::remove_file(&db2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+#[test]
+fn import_md_human_output_names_each_skipped_file() {
+    // #194: the summary count alone hides which file was skipped and why.
+    let db = tmp_db();
+    let dir = vault();
+    let dir_s = dir.to_string_lossy().to_string();
+    let (code, out) = run(&db, &["import-md", &dir_s]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("skipped"), "counts them: {out}");
+    assert!(
+        out.contains("note.txt"),
+        "names the off-extension file: {out}"
+    );
+    assert!(out.contains("not-markdown"), "names the reason: {out}");
+    assert!(out.contains(".hidden.md"), "names the dotfile: {out}");
+    assert!(out.contains("dotfile"), "{out}");
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
