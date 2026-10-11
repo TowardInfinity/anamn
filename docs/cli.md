@@ -426,7 +426,7 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
 - `completions <bash|zsh|fish>` prints a completion script for the whole
   command tree to stdout (generated from the clap definition, so it never
   drifts from the CLI). Needs neither the store nor the key (#89).
-- `dash` serves a read-only UI + `/api/*` on loopback only (default
+- `dash` serves a UI + `/api/*` on loopback only (default
   `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.
   **Without `--token` every local user can read the served store** (loopback
   is not an access control on a shared host). `--token [TOKEN]` (or
@@ -438,7 +438,13 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   conflict counts. APIs: `/api/memories`, `/api/search?q=`,
   `/api/memory/<id>`, `/api/history/<id>`, `/api/conflicts`,
   `/api/review?older_than=90`, `/api/maintain?older_than=90`,
-  `/api/graph?id=<id>` (1-hop nodes + edges). GET only; no mutations.
+  `/api/graph?id=<id>` (1-hop nodes + edges). Read routes are GET; the one
+  write route is `POST /api/action` (token-gated like everything else): a
+  form body with `action=resolve-promote|resolve-keep|promote|unpromote|drop`
+  and `id=...` runs the same store method as the matching CLI verb. Add
+  `?json` for a small JSON result, otherwise it 303-redirects back to the
+  dashboard. Conflict cards render promote/keep buttons and review cards a
+  drop button (#138).
   `/api/shutdown` stops the server from the browser (UI includes a "stop dash" button) or curl.
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.

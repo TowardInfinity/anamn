@@ -297,6 +297,24 @@ fn http_get_authed(url_path: &str, addr: &str, token: &str) -> (u16, String) {
     (status, buf)
 }
 
+fn http_post(url_path: &str, addr: &str, body: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).expect("connect dash");
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let req = format!(
+        "POST {url_path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    let status = buf
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, buf)
+}
+
 fn spawn_dash(db: &std::path::Path, extra: &[&str]) -> (std::process::Child, String) {
     let mut args = vec!["dash", "--json", "--port", "0"];
     args.extend_from_slice(extra);
@@ -373,6 +391,112 @@ fn dash_mints_a_token_when_the_flag_has_no_value() {
     assert_eq!(st, 401);
     let (st, _) = http_get(&format!("/api/memories?token={token}"), &addr);
     assert_eq!(st, 200);
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&db);
+}
+/// #138: the dashboard can perform the state-changing verbs the CLI can,
+/// behind the same token check, and reuses the same store methods.
+#[test]
+fn dash_post_actions_are_token_gated_and_resolve() {
+    let db = tmp_db();
+    let run = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(bin())
+            .args(args)
+            .env("ANAMN_DB", &db)
+            .env("ANAMN_TEST_KEY", "wp-dash-key")
+            .env_remove("ANAMN_KEY")
+            .output()
+            .expect("run anamn");
+        assert!(
+            out.status.success(),
+            "args={args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("json")
+    };
+    let _ = run(&[
+        "remember",
+        "--json",
+        "--id",
+        "dash-conflict",
+        "--text",
+        "first dash body",
+    ]);
+    let second = run(&[
+        "remember",
+        "--json",
+        "--id",
+        "dash-conflict",
+        "--text",
+        "second dash body",
+    ]);
+    assert_eq!(second["data"]["status"], "conflict", "{second}");
+    let cid = second["data"]["conflict"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let _ = run(&[
+        "remember",
+        "--json",
+        "--id",
+        "dash-drop",
+        "--text",
+        "drop me dash",
+    ]);
+
+    let (mut child, url) = spawn_dash(&db, &["--token", "s3cret"]);
+    let addr = addr_of(&url);
+
+    // The page renders both resolve directions and the drop action.
+    let (st, page) = http_get_cookie("/", &addr, "anamn_dash_token=s3cret");
+    assert_eq!(st, 200, "{page}");
+    assert!(page.contains("resolve-promote"), "promote form: {page}");
+    assert!(page.contains("resolve-keep"), "keep form: {page}");
+
+    // Without the token the action is refused and changes nothing.
+    let (st, _) = http_post(
+        "/api/action",
+        &addr,
+        &format!("action=resolve-keep&id={cid}"),
+    );
+    assert_eq!(st, 401, "actions need the token too");
+    let current = run(&["get", "--json", "dash-conflict"]);
+    assert_eq!(current["data"]["body"], "first dash body");
+
+    // An unknown action is a clean 400.
+    let (st, _) = http_post("/api/action?token=s3cret&json", &addr, "action=bogus&id=x");
+    assert_eq!(st, 400);
+
+    // Keep current resolves the conflict and leaves the body in place.
+    let (st, body) = http_post(
+        "/api/action?token=s3cret&json",
+        &addr,
+        &format!("action=resolve-keep&id={cid}"),
+    );
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("\"ok\":true"), "{body}");
+    let (st, conflicts) = http_get("/api/conflicts?token=s3cret", &addr);
+    assert_eq!(st, 200, "{conflicts}");
+    assert!(!conflicts.contains(&cid), "resolved away: {conflicts}");
+    let current = run(&["get", "--json", "dash-conflict"]);
+    assert_eq!(current["data"]["body"], "first dash body");
+
+    // Drop tombstones a memory through the same route.
+    let (st, body) = http_post(
+        "/api/action?token=s3cret&json",
+        &addr,
+        "action=drop&id=dash-drop",
+    );
+    assert_eq!(st, 200, "{body}");
+    let (st, memories) = http_get("/api/memories?token=s3cret", &addr);
+    assert_eq!(st, 200, "{memories}");
+    assert!(
+        !memories.contains("dash-drop"),
+        "dropped from live: {memories}"
+    );
 
     let _ = child.kill();
     let _ = child.wait();
