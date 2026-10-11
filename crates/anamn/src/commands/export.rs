@@ -16,6 +16,13 @@ pub struct Options {
     pub confirm: bool,
 }
 
+/// Remind the operator that a file just written is unencrypted and will
+/// outlive the command unless removed (#140).
+fn shred_reminder(shown: &str) {
+    eprintln!(
+        "anamn: {shown} is unencrypted; remove it when done (shred -u {shown} on GNU/Linux, rm -P {shown} on macOS)"
+    );
+}
 /// Export the live set: age-encrypted by default, plaintext only with
 /// `--plaintext --confirm`.
 pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> {
@@ -35,18 +42,26 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
         let text = portable::export_plaintext(store).map_err(Failure::new)?;
         match out {
             Some(path) => {
+                let shown = path.display().to_string();
                 anamn_core::fs::write_private_file(&path, text.as_bytes())
                     .map_err(Error::from)
                     .map_err(Failure::new)?;
                 emit(
                     json,
                     &serde_json::json!({"format": "plaintext", "out": path}),
-                    |_| format!("exported plaintext to {}", path.display()),
+                    |_| format!("exported plaintext to {shown}"),
                 );
+                shred_reminder(&shown);
             }
             // Raw array to stdout; already machine-readable, so
-            // --json adds nothing here.
-            None => println!("{text}"),
+            // --json adds nothing here. The reminder still goes to
+            // stderr so a redirected file is not forgotten (#140).
+            None => {
+                println!("{text}");
+                eprintln!(
+                    "anamn: this plaintext export is unencrypted; delete any file it was redirected to when done"
+                );
+            }
         }
     } else {
         let passphrase = portable::export_passphrase().map_err(Failure::new)?;

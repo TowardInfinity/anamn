@@ -126,3 +126,29 @@ fn plaintext_export_needs_confirm() {
         let _ = std::fs::remove_file(p);
     }
 }
+#[test]
+fn plaintext_export_reminds_to_shred() {
+    // #140: a plaintext export outlives the command; say so and name
+    // the path when there is one.
+    let db = tmp("shred", "db");
+    let plain_file = tmp("shred", "json");
+    let r = run(&db, &["remember", "--text", "cli shred reminder cobalt"]);
+    assert_eq!(r.code, 0, "remember: {}", r.stderr);
+
+    let r = run(&db, &["export", "--plaintext", "--confirm"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stderr.contains("unencrypted"), "{}", r.stderr);
+
+    let path = plain_file.to_str().unwrap();
+    let r = run(&db, &["export", "--plaintext", "--confirm", "--out", path]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("unencrypted") && r.stderr.contains(path),
+        "must name the path: {}",
+        r.stderr
+    );
+
+    for p in [&db, &plain_file] {
+        let _ = std::fs::remove_file(p);
+    }
+}

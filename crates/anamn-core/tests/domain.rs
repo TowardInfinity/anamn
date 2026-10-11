@@ -443,6 +443,47 @@ fn remote_supersede_appends_version_not_conflict() {
     cleanup(&path_a);
     cleanup(&path_b);
 }
+#[test]
+fn sync_status_helpers_report_local_state() {
+    // #176: the convergence helpers are local-only and need no mailbox.
+    let path = tmp_path("status");
+    let path_b = tmp_path("status-b");
+    let mut store = Store::open(&path, "wp17-key").expect("open");
+    assert_eq!(store.open_conflict_count().expect("conflicts"), 0);
+    assert_eq!(store.last_applied_at().expect("last applied"), None);
+    assert_eq!(store.local_only_change_count().expect("local"), 0);
+
+    let mem = created(
+        &mut store,
+        new_memory(None, "status probe larkspur", &["tech"]),
+    );
+    store.promote(&mem.id).expect("promote");
+    assert_eq!(store.local_only_change_count().expect("local"), 1);
+    store.unpromote(&mem.id).expect("unpromote");
+    assert_eq!(store.local_only_change_count().expect("local"), 0);
+
+    // Re-using the id opens a conflict that counts.
+    assert!(matches!(
+        store
+            .remember(new_memory(Some(mem.id.as_str()), "rival larkspur", &[]))
+            .expect("remember"),
+        WriteResult::Conflict(_)
+    ));
+    assert_eq!(store.open_conflict_count().expect("conflicts"), 1);
+
+    // Applying a remote event stamps the apply log, which is the only
+    // durable last-sync timestamp.
+    let mut b = Store::open(&path_b, "wp17-key-b").expect("open b");
+    let pending = store.outbox_pending().expect("outbox");
+    assert!(!pending.is_empty());
+    assert!(b.apply_remote_event(&pending[0]).expect("apply"));
+    let ts = b.last_applied_at().expect("last applied").expect("stamped");
+    assert!(ts > 0);
+    drop(store);
+    drop(b);
+    cleanup(&path);
+    cleanup(&path_b);
+}
 
 fn raw_cipher_conn(path: &Path, key: &str) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(path).expect("raw open");

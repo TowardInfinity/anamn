@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- `docs/cli.md` now has a "Paging and list caps" section: `search` is the only paged list, and the other list commands are unpaged by design because each is bounded by something other than the bank size (#135, #177).
 - `docs/sync-selfhost.md`: added the missing pairing step 3 (`anamn sync invite` — the docs jumped 2 → 4 with no command producing the invite string), added a "What each party can see" table (server sees ids/timestamps/device ids/ops/ciphertext; never bodies or `MAILBOX_KEY`), and documented the tombstone convergence limit (drops are local-only, deletion is not convergent across devices) (#146, #86, #112, #198, #113, #130, #116, #155).
 - `SECURITY.md`: supported-versions now covers 0.6.x (was 0.1.x-only for a 0.6.0 release), and the Windows note matches reality — Git Bash install works, local ops work, `sync on` / `sync accept` are refused there (#198).
 - `README.md`: `doctor` claim trimmed to the fields it actually reports (db path, journal mode, file mode, key source, install method; sync health is roadmap), first-run now names `anamn init` explicitly and states the recovery value is shown once and unrecoverable if lost, and a `--json` example block shows the envelope and exit codes (#95, #84, #102).
@@ -46,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `export --plaintext --confirm` prints a stderr reminder that the output is unencrypted and should be removed when done, naming the `--out` path when there is one (#140).
+- `sync status` now reports convergence, not just enablement: `conflicts_open`, `last_sync_at` (the newest applied remote event, or `null`), and `diverged_risk` (true when local-only state exists: trust promotions, entity aliases, or a dropped memory). Every field is local, so it still works with no network (#176, #155).
 - `sync status` reports `mailbox_creds` (`stored`/`partial`/`missing`, never the values) and the human line points at `sync invite` when they are absent; previously the gap only surfaced at the first sync (P6g, #205).
 - `notes link` warns on stderr for any id with no live memory (a typo used to become a silent dangling pointer that only `doctor --vault` noticed later). Note editing still needs no store or key, and the warning is skipped when the store cannot be opened (P6g, #205).
 - `search --facet F` / `--tag T` filter reads by the labels writes already carry (every listed value must be present, case-insensitive). The filter runs before paging, so `total` and `--offset` describe the filtered set (P6g, #205).

@@ -1552,6 +1552,80 @@ fn context_facet_filters_and_conflicts() {
 }
 
 #[test]
+fn sync_status_reports_convergence_counts() {
+    // #176: status must answer "is this device converged", not just
+    // "is sync on". Every field is local, so it works offline.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["init", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["pending"], 0, "{out}");
+    assert_eq!(env["data"]["conflicts_open"], 0, "{out}");
+    assert!(env["data"]["last_sync_at"].is_null(), "{out}");
+    assert_eq!(env["data"]["diverged_risk"], false, "{out}");
+
+    // A local write is a pending push; reusing the id opens a conflict.
+    let (code, out, _) = run(
+        &db,
+        &["remember", "--json", "--text", "convergence probe wisteria"],
+    );
+    assert_eq!(code, 0, "{out}");
+    let id = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["pending"], 1, "{out}");
+    let (code, out, _) = run(
+        &db,
+        &["remember", "--json", "--id", &id, "--text", "rival claim"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["status"], "conflict", "{out}");
+    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["conflicts_open"], 1, "{out}");
+    assert_eq!(
+        envelope(&out)["data"]["diverged_risk"],
+        false,
+        "an open conflict is not local-only divergence: {out}"
+    );
+
+    // Each local-only contributor flips diverged_risk on its own and
+    // clears on undo, so no assertion is masked by another contributor
+    // (#176 review).
+    let diverged = |db: &std::path::Path| -> bool {
+        let (code, out, _) = run(db, &["sync", "status", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        envelope(&out)["data"]["diverged_risk"] == true
+    };
+    let (code, out, _) = run(&db, &["entity", "--json", "team-x", &id]);
+    assert_eq!(code, 0, "{out}");
+    assert!(diverged(&db), "a local alias is divergence");
+    let (code, out, _) = run(&db, &["entity", "--json", "team-x", &id, "--drop"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!diverged(&db), "removing the alias clears it");
+
+    let (code, out, _) = run(&db, &["promote", "--json", &id]);
+    assert_eq!(code, 0, "{out}");
+    assert!(diverged(&db), "a local promotion is divergence");
+    let (code, out, _) = run(&db, &["promote", "--json", &id, "--drop"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!diverged(&db), "removing the promotion clears it");
+
+    let (code, out, _) = run(&db, &["review", "--json", "--drop", &id]);
+    assert_eq!(code, 0, "{out}");
+    assert!(diverged(&db), "a dropped newest version is divergence");
+
+    // The human form carries the three new lines too.
+    let (code, human, _) = run(&db, &["sync", "status"]);
+    assert_eq!(code, 0, "{human}");
+    assert!(human.contains("conflicts:"), "{human}");
+    assert!(human.contains("last sync:"), "{human}");
+    assert!(human.contains("diverged: yes"), "{human}");
+    let _ = std::fs::remove_file(&db);
+}
+#[test]
 fn sync_status_reports_mailbox_cred_state() {
     // W6 review: the credential field had no automated test, and its
     // file:// exception and invite hint are part of the contract.

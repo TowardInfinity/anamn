@@ -2078,6 +2078,46 @@ impl Store {
         Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
     }
 
+    /// Number of unresolved conflicts across every memory (any age).
+    pub fn open_conflict_count(&self) -> Result<usize, Error> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM conflicts WHERE status = 'open'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
+    /// Unix seconds of the most recently applied remote event, if any.
+    /// Push acks delete the outbox row, so the apply log is the only
+    /// durable timestamp a purely local `sync status` can report (#176).
+    pub fn last_applied_at(&self) -> Result<Option<i64>, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT MAX(applied_at) FROM sync_applied", [], |r| r.get(0))?)
+    }
+
+    /// Local-only state another replica cannot learn: trust promotions,
+    /// explicit entity aliases, and memories whose newest version is
+    /// tombstoned (a drop). None of the three sync (#81, #98, #155), so a
+    /// nonzero count is the honest "this device may have diverged" signal
+    /// for `sync status` (#176).
+    pub fn local_only_change_count(&self) -> Result<usize, Error> {
+        let promotions: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM trust_promotions", [], |r| r.get(0))?;
+        let aliases: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM entity_aliases", [], |r| r.get(0))?;
+        let drops: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM memories m
+             WHERE m.tombstone = 1
+               AND m.version = (SELECT MAX(version) FROM memories WHERE id = m.id)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((promotions + aliases + drops) as usize)
+    }
     /// Delete only the named outbox rows after a successful push.
     /// Concurrent local writes with other event ids stay queued.
     pub fn ack_outbox(&mut self, event_ids: &[String]) -> Result<usize, Error> {

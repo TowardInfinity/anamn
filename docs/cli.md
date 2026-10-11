@@ -234,7 +234,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   stdout or
   `--out`. `--json` needs `--out` (ciphertext never mixes with the
   envelope). `export --plaintext --confirm` writes the raw JSON array
-  instead; without `--confirm` it refuses.
+  instead; without `--confirm` it refuses. Because that output is
+  unencrypted, it prints a stderr reminder to delete the file (or the
+  redirected stdout) when done, naming the path given to `--out` (#140).
 - `export-md` writes a deterministic `MEMORY.md` projection of the live
   set (`ORDER BY id`) for agent session starts: stdout by default,
   `--out PATH` for a file (`--json` needs `--out`, like encrypted export).
@@ -345,9 +347,16 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   the OMH plugin tools.
 - `sync status` reports the device id, whether sync is enabled, the
   mailbox URL, pending outbox events, and `mailbox_creds`
-  (`stored`/`partial`/`missing`) — never the values. `sync on <url>` can
-  succeed with no credentials and only fail at the first sync, so the human
-  line points at `sync invite` when they are missing (P6g, #205).
+  (`stored`/`partial`/`missing`, or `not-required` for a `file://`
+  mailbox) — never the values. It also answers "is this device
+  converged": `conflicts_open`, `last_sync_at` (the newest applied remote
+  event, or `null`), and `diverged_risk`, which is true when local-only
+  state exists (trust promotions, entity aliases, or a memory whose newest
+  version is a drop) that other replicas cannot learn (#81, #98, #155,
+  #176). Every field is
+  local, so it works offline. `sync on <url>` can succeed with no
+  credentials and only fail at the first sync, so the human line points at
+  `sync invite` when they are missing (P6g, #205).
 - `sync on <file://...|https://...>` enables sync with a local mailbox
   dir or a Worker mailbox (see `docs/sync-selfhost.md`). Invite, accept,
   enroll, devices, and revoke are HTTPS-only. Refused on Windows
@@ -482,6 +491,27 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   or an exact-loopback `http://` URL (anything else is refused with
   `invalid` before any request), and the bearer is only ever attached to
   canonical GitHub hosts — a user-supplied mirror never receives it.
+
+## Paging and list caps
+
+Only `search` paginates: `--limit`/`--offset` window the ranked,
+tier-partitioned sequence, and `--json` adds top-level `total`/`truncated`
+so a caller can tell a full page from a truncated one. `search "*"` is the
+explicit whole-set dump and ignores both.
+
+The other list commands are deliberately not paged: each is bounded by
+something other than the size of the bank, and a silent window would hide
+rows without the `truncated` signal search carries —
+
+- `history <id>` returns every version of one id.
+- `review` returns the stale candidates for one age window.
+- `maintain` is bounded by its duplicate-pair budget (`DUP_PAIR_BUDGET`).
+- `entity` returns the canonical-name list (one row per name).
+- `sync devices` returns the paired devices (one row per device).
+
+For a large bank, take a bounded window from `search` or `context`
+instead. A command whose list becomes unwieldy is the signal to add paging
+to it (#135, #177).
 
 ## JSON envelope (v1)
 
