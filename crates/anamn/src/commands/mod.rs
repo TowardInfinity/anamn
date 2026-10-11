@@ -5,3 +5,4 @@ pub mod completions;
 pub mod hook;
 pub mod key;
 pub mod maintain;
+pub mod sync;
