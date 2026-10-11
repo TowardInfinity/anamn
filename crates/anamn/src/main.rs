@@ -374,6 +374,12 @@ enum Cmd {
         /// Write to PATH instead of stdout.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+        /// Opt-in secret scrub of the exported markdown (`redact`
+        /// default, or `block`). Off by default: `export` is a faithful
+        /// encrypted backup and never scrubs, but a shared MEMORY.md can
+        /// be cleaned.
+        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "redact")]
+        scrub: Option<String>,
     },
     /// Import an export file (age-encrypted or plaintext JSON).
     Import { path: std::path::PathBuf },
@@ -1594,8 +1600,33 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             }
         }
-        Cmd::ExportMd { out } => {
-            let md = portable::export_markdown(&store).map_err(Failure::new)?;
+        Cmd::ExportMd { out, scrub } => {
+            let mut md = portable::export_markdown(&store).map_err(Failure::new)?;
+            // Opt-in scrub of the shared markdown (P4e, #85). `export`
+            // (the encrypted backup) never scrubs: a backup has to
+            // round-trip exactly.
+            let mut scrub_labels: Option<Vec<&'static str>> = None;
+            if let Some(mode_str) = scrub.as_deref() {
+                let mode = ScrubMode::parse(mode_str).ok_or_else(|| Failure {
+                    code: "invalid".to_string(),
+                    message: format!("unknown --scrub value `{mode_str}` (want redact|block)"),
+                })?;
+                let found = anamn_core::scrub::scrub(&md, mode);
+                if !found.labels.is_empty() {
+                    if mode == ScrubMode::Block {
+                        return Err(Failure {
+                            code: "scrubbed".to_string(),
+                            message: format!(
+                                "scrub: refusing to export {} secret(s): {}",
+                                found.labels.len(),
+                                found.labels.join(", ")
+                            ),
+                        });
+                    }
+                    md = found.text;
+                }
+                scrub_labels = Some(found.labels);
+            }
             match out {
                 Some(path) => {
                     let n = md.len();
@@ -1603,16 +1634,22 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         .map_err(Error::from)
                         .map_err(Failure::new)?;
                     let count = store.list_live().map_err(Failure::new)?.len();
-                    emit(
-                        json,
-                        &serde_json::json!({"format": "memory-md", "memories": count, "bytes": n, "out": path}),
-                        |_| {
-                            format!(
-                                "exported MEMORY.md ({count} memories) to {}",
-                                path.display()
-                            )
-                        },
-                    );
+                    let mut report = serde_json::json!({
+                        "format": "memory-md", "memories": count, "bytes": n, "out": path
+                    });
+                    let mut note = String::new();
+                    if let Some(labels) = &scrub_labels {
+                        report["scrubbed"] = serde_json::json!(labels);
+                        if !labels.is_empty() {
+                            note = format!(" (scrubbed: {})", labels.join(", "));
+                        }
+                    }
+                    emit(json, &report, |_| {
+                        format!(
+                            "exported MEMORY.md ({count} memories) to {}{note}",
+                            path.display()
+                        )
+                    });
                 }
                 // Raw markdown to stdout; already machine-readable, so
                 // --json adds nothing here.
@@ -1622,6 +1659,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             code: "invalid".to_string(),
                             message: "invalid: --json needs --out for MEMORY.md export".to_string(),
                         });
+                    }
+                    if let Some(labels) = &scrub_labels {
+                        if !labels.is_empty() {
+                            eprintln!("scrubbed: {}", labels.join(", "));
+                        }
                     }
                     print!("{md}");
                 }

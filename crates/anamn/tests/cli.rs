@@ -1224,3 +1224,71 @@ fn completions_print_a_script_per_shell() {
     );
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn export_md_scrub_is_opt_in() {
+    // P4e (#85): the encrypted backup must round-trip faithfully, so only
+    // the shared markdown takes an opt-in scrub.
+    let db = tmp_db();
+    let secret = format!("ghp_{}", "a".repeat(24));
+    let (code, out, _) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--text",
+            &format!("note with {secret} inside"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+
+    // Faithful by default.
+    let (code, plain, _) = run(&db, &["export-md"]);
+    assert_eq!(code, 0, "{plain}");
+    assert!(plain.contains(&secret), "unscrubbed by default");
+
+    // Redact on request, with the label on stderr.
+    let (code, redacted, err) = run(&db, &["export-md", "--scrub"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!redacted.contains(&secret), "secret redacted");
+    assert!(redacted.contains("[redacted:github]"), "{redacted}");
+    assert!(err.contains("scrubbed: github"), "{err}");
+
+    // To a file: the written bytes are redacted, and the report says so.
+    let dir = std::env::temp_dir().join(format!("anamn-mdout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let shared = dir.join("SHARED.md");
+    let (code, out, _) = run(
+        &db,
+        &[
+            "export-md",
+            "--json",
+            "--out",
+            shared.to_str().unwrap(),
+            "--scrub",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\"scrubbed\":[\"github\"]"), "{out}");
+    let written = std::fs::read_to_string(&shared).expect("read export");
+    assert!(!written.contains(&secret), "file is redacted");
+
+    // Block mode refuses to export at all.
+    let blocked = dir.join("BLOCKED.md");
+    let (code, out, _) = run(
+        &db,
+        &[
+            "export-md",
+            "--json",
+            "--out",
+            blocked.to_str().unwrap(),
+            "--scrub=block",
+        ],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "scrubbed", "{out}");
+    assert!(!blocked.exists(), "blocked export writes nothing");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&db);
+}

@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `--scrub` shape list now covers GitHub fine-grained/app tokens, GitLab PATs, Slack tokens, Stripe live keys, npm and Google API keys, age secret keys, JWTs, `Bearer` headers and `user:password@` URL credentials, not just OpenAI/Anthropic/GitHub-classic/AWS/PEM. As before it is opt-in (#114).
+- `export-md` takes an opt-in `--scrub[=redact|block]` for markdown you mean to share; labels are reported on stderr or as `scrubbed` under `--json`, and `block` refuses to export at all. The encrypted `export` still never scrubs, because a backup must round-trip faithfully (#85).
 - `search ""` is refused with `invalid` instead of silently dumping the whole live set; `search "*"` remains the explicit whole-set request (#127).
 - `context --entity NAME` now refuses `--as-of`, `--prefer-harness` and `--semantic` with a message naming the flag, instead of accepting and ignoring them; the positional question stays documented as ignored in this mode (#160).
 - `context` items now carry a `section` label — `stable` for durable facts, `recent` for captured `experience` episodes — so a consumer can separate facts from turn transcripts without guessing (#124).

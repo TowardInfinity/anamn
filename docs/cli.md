@@ -27,7 +27,7 @@ anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
 anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
-anamn export-md [--out PATH] [--json]
+anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--no-split] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
@@ -78,12 +78,16 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `2w`). Once `valid-until` passes, `review` and `maintain` surface the
   memory under expired validity (offline; no reaper). The window is
   stored on the row and round-trips through sync/export.
-  `--scrub[=redact|block]` scans the body for known token shapes (OpenAI
-  `sk-`, Anthropic `sk-ant-`, GitHub `ghp_`/`gho_`, AWS `AKIA`, PEM
-  private-key blocks) before storing: `redact` (the default when the flag
-  is bare) rewrites each hit to `[redacted:<label>]`; `block` refuses the
-  write (exit 1) when any hit is found. The `--json` envelope reports the
-  matched labels only — never the secret. Omit the flag to store verbatim.
+  `--scrub[=redact|block]` scans the body before storing for known token
+  shapes: OpenAI `sk-`, Anthropic `sk-ant-`, GitHub `ghp_`/`gho_`/
+  `ghs_`/`ghr_`/`ghu_`/`github_pat_`, GitLab `glpat-`, Slack `xox*`,
+  Stripe live keys, npm `npm_`, Google `AIza`, AWS `AKIA`, age
+  `AGE-SECRET-KEY-1`, PEM/OpenSSH private-key blocks, JWTs, `Bearer`
+  headers, and `user:password@` credentials in URLs (#114). `redact` (the
+  default when the flag is bare) rewrites each hit to
+  `[redacted:<label>]`; `block` refuses the write (exit 1) when any hit is
+  found. The `--json` envelope reports the matched labels only — never the
+  secret. Omit the flag to store verbatim.
 - `feedback <id> up|down|clear` records local retrieval feedback: a signed
   integer clamped to +/-3 that nudges `context` packing (weight 0.15 per
   point, so at most 0.45 — below the quarantined-tier penalty). It is
@@ -211,14 +215,17 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   envelope). `export --plaintext --confirm` writes the raw JSON array
   instead; without `--confirm` it refuses.
 - `export-md` writes a deterministic `MEMORY.md` projection of the live
-  set (`ORDER BY id`, no secrets) for agent session starts: stdout by
-  default, `--out PATH` for a file (`--json` needs `--out`, like
-  encrypted export). Regeneration is byte-identical; linked neighbors
-  render as `linked:` lines.
+  set (`ORDER BY id`) for agent session starts: stdout by default,
+  `--out PATH` for a file (`--json` needs `--out`, like encrypted export).
+  Bodies are written as stored, so `--scrub[=redact|block]` cleans one you
+  mean to share (labels go to stderr, or `scrubbed` under `--json`). The
+  encrypted `export` deliberately never scrubs: a backup must round-trip
+  exactly (#85). Regeneration is byte-identical; linked neighbors render
+  as `linked:` lines.
 - `import` reads an age archive or plaintext JSON file (auto-detected) and
   replays entries through `remember`: existing ids become conflict rows,
   never silent overwrites.
--- `import-md` ingests `*.md` files (directories walk recursively) as memories
+- `import-md` ingests `*.md` files (directories walk recursively) as memories
   with provenance `import:<basename>` and stable per-path ids, so re-imports
   record conflicts instead of duplicating. When `--vault DIR` is specified,
   stable ids and provenance are computed from canonical vault-relative POSIX
