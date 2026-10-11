@@ -222,6 +222,22 @@ pub fn context_with(
     as_of: Option<i64>,
     prefer_harness: Option<&str>,
 ) -> Result<Pack, CtxError> {
+    context_with_filter(store, question, budget, as_of, prefer_harness, &[], &[])
+}
+
+/// Like [`context_with`], but only rows carrying every listed facet and tag
+/// are eligible (P6g, #205). Empty lists are exactly [`context_with`].
+/// Neighbor expansion is deliberately not filtered: it adds surrounding
+/// context to already-eligible winners, not new candidates.
+pub fn context_with_filter(
+    store: &Store,
+    question: &str,
+    budget: usize,
+    as_of: Option<i64>,
+    prefer_harness: Option<&str>,
+    require_facets: &[String],
+    require_tags: &[String],
+) -> Result<Pack, CtxError> {
     let Some(match_query) = match_query(question) else {
         return Err(CtxError::Abstain("no searchable terms".to_string()));
     };
@@ -256,6 +272,12 @@ pub fn context_with(
                 }
             }
         }
+    }
+    // Facet/tag filters narrow the eligible set before scoring, so a pack
+    // under a filter abstains rather than quietly including a row that does
+    // not match (P6g, #205).
+    if !require_facets.is_empty() || !require_tags.is_empty() {
+        ranked.retain(|(m, _)| store::matches_filter(m, require_facets, require_tags));
     }
     if ranked.is_empty() {
         return Err(CtxError::Abstain("no matches".to_string()));

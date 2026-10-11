@@ -333,6 +333,23 @@ enum Cmd {
         /// Model name sent to the embeddings endpoint (optional).
         #[arg(long)]
         semantic_model: Option<String>,
+        /// Only rows carrying every one of these facets (repeatable or
+        /// comma-separated). Refused with `--as-of`, `--semantic` and
+        /// `--entity`, which select their own candidate sets (P6g, #205).
+        #[arg(
+            long = "facet",
+            value_delimiter = ',',
+            conflicts_with_all = ["as_of", "semantic", "entity"]
+        )]
+        facet: Vec<String>,
+        /// Only rows carrying every one of these tags (repeatable or
+        /// comma-separated). Same conflicts as `--facet`.
+        #[arg(
+            long = "tag",
+            value_delimiter = ',',
+            conflicts_with_all = ["as_of", "semantic", "entity"]
+        )]
+        tag: Vec<String>,
     },
     /// List canonical entity names, or map a memory to one:
     /// `entity <name> <id>` adds an explicit alias (`--drop` removes it).
@@ -1760,6 +1777,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             semantic,
             semantic_model,
             semantic_candidates,
+            facet,
+            tag,
         } => {
             if budget == 0 {
                 return Err(Failure {
@@ -1811,12 +1830,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     &embedder,
                 )
             } else {
-                recommend::context_with(
+                // Facet/tag filters narrow the eligible rows; with none
+                // set this is exactly `context_with` (P6g, #205).
+                recommend::context_with_filter(
                     &store,
                     &question.join(" "),
                     budget,
                     as_of,
                     prefer.as_deref(),
+                    &facet,
+                    &tag,
                 )
             };
             match packed {

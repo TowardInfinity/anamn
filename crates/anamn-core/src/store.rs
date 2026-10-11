@@ -550,6 +550,22 @@ fn default_sync_op() -> String {
 /// Optional ranking adjustments for `search`. The default is today's
 /// pure-BM25 ordering, byte-identical; every knob is explicit and
 /// deterministic (P3d, #178).
+/// True when `memory` carries every listed facet and tag; empty lists
+/// constrain nothing. Tokens are trimmed (a comma-separated list leaves
+/// spaces) and compared with the same Unicode lowercasing the writer
+/// applies, so an accented facet matches either way. Shared by search's
+/// filters and by `context` packing (P6g, #205).
+pub fn matches_filter(memory: &Memory, facets: &[String], tags: &[String]) -> bool {
+    let has = |wanted: &[String], present: &[String]| {
+        wanted
+            .iter()
+            .map(|w| w.trim().to_lowercase())
+            .filter(|w| !w.is_empty())
+            .all(|w| present.iter().any(|p| p.to_lowercase() == w))
+    };
+    has(facets, &memory.facets) && has(tags, &memory.tags)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RankingOptions {
     /// Recency half-life in days; `None` or `<= 0` disables the blend.
@@ -566,17 +582,7 @@ pub struct RankingOptions {
 impl RankingOptions {
     /// True when the row satisfies every requested facet and tag.
     fn admits(&self, memory: &Memory) -> bool {
-        // Trim tokens (a comma-separated list leaves spaces) and compare with
-        // the same Unicode lowercasing the writer applies, so an accented
-        // facet matches either way. An empty token is no constraint.
-        let has = |wanted: &[String], present: &[String]| {
-            wanted
-                .iter()
-                .map(|w| w.trim().to_lowercase())
-                .filter(|w| !w.is_empty())
-                .all(|w| present.iter().any(|p| p.to_lowercase() == w))
-        };
-        has(&self.require_facets, &memory.facets) && has(&self.require_tags, &memory.tags)
+        matches_filter(memory, &self.require_facets, &self.require_tags)
     }
 }
 
