@@ -345,9 +345,15 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   the OMH plugin tools.
 - `sync status` reports the device id, whether sync is enabled, the
   mailbox URL, pending outbox events, and `mailbox_creds`
-  (`stored`/`partial`/`missing`) — never the values. `sync on <url>` can
-  succeed with no credentials and only fail at the first sync, so the human
-  line points at `sync invite` when they are missing (P6g, #205).
+  (`stored`/`partial`/`missing`, or `not-required` for a `file://`
+  mailbox) — never the values. It also answers "is this device
+  converged": `conflicts_open`, `last_sync_at` (the newest applied remote
+  event, or `null`), and `diverged_risk`, which is true when local-only
+  state exists (trust promotions, or a memory whose newest version is a
+  drop) that other replicas cannot learn (#81, #98, #176). Every field is
+  local, so it works offline. `sync on <url>` can succeed with no
+  credentials and only fail at the first sync, so the human line points at
+  `sync invite` when they are missing (P6g, #205).
 - `sync on <file://...|https://...>` enables sync with a local mailbox
   dir or a Worker mailbox (see `docs/sync-selfhost.md`). Invite, accept,
   enroll, devices, and revoke are HTTPS-only. Refused on Windows

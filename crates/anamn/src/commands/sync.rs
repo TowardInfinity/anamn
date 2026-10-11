@@ -30,12 +30,20 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     _ => "partial",
                 }
             };
+            // Convergence, not just enablement (#176): every field is
+            // local, so `sync status` still works offline.
+            let conflicts_open = store.open_conflict_count().map_err(Failure::new)?;
+            let last_sync_at = store.last_applied_at().map_err(Failure::new)?;
+            let diverged_risk = store.local_only_change_count().map_err(Failure::new)? > 0;
             let report = serde_json::json!({
                 "device_id": store.device_id().map_err(Failure::new)?,
                 "enabled": enabled,
                 "url": url,
                 "pending": store.outbox_pending().map_err(Failure::new)?.len(),
                 "mailbox_creds": creds,
+                "conflicts_open": conflicts_open,
+                "last_sync_at": last_sync_at,
+                "diverged_risk": diverged_risk,
             });
             emit(json, &report, |r| {
                 // Point at `sync invite` only where it can actually help:
@@ -51,13 +59,20 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     String::new()
                 };
                 format!(
-                    "device: {}\nenabled: {}\nurl: {}\npending: {}\nmailbox creds: {}{}",
+                    "device: {}\nenabled: {}\nurl: {}\npending: {}\nmailbox creds: {}{}\nconflicts: {}\nlast sync: {}\ndiverged: {}",
                     r["device_id"].as_str().unwrap_or("?"),
                     r["enabled"],
                     r["url"].as_str().unwrap_or("(none)"),
                     r["pending"],
                     r["mailbox_creds"].as_str().unwrap_or("?"),
-                    hint
+                    hint,
+                    r["conflicts_open"],
+                    if r["last_sync_at"].is_null() {
+                        "never".to_string()
+                    } else {
+                        r["last_sync_at"].to_string()
+                    },
+                    if r["diverged_risk"] == true { "yes" } else { "no" }
                 )
             });
         }

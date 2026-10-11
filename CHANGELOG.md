@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sync status` now reports convergence, not just enablement: `conflicts_open`, `last_sync_at` (the newest applied remote event, or `null`), and `diverged_risk` (true when local-only trust promotions or a dropped memory exist). Every field is local, so it still works with no network (#176).
 - `sync status` reports `mailbox_creds` (`stored`/`partial`/`missing`, never the values) and the human line points at `sync invite` when they are absent; previously the gap only surfaced at the first sync (P6g, #205).
 - `notes link` warns on stderr for any id with no live memory (a typo used to become a silent dangling pointer that only `doctor --vault` noticed later). Note editing still needs no store or key, and the warning is skipped when the store cannot be opened (P6g, #205).
 - `search --facet F` / `--tag T` filter reads by the labels writes already carry (every listed value must be present, case-insensitive). The filter runs before paging, so `total` and `--offset` describe the filtered set (P6g, #205).
