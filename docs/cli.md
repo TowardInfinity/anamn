@@ -32,7 +32,7 @@ anamn import <path> [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--no-split] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
-anamn hook recall [--budget N] [<question>...] [--json]
+anamn hook recall [--budget N] [<question>...] (plain text only)
 anamn hook install --hermes [--json]
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
@@ -264,8 +264,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   the same offline ranker as `context` and prints the packed bodies as
   plain text, nothing else. It is safe by construction — abstention, a
   missing key, an unreadable store, a corrupt file or an endpoint error
-  all print nothing and exit 0, so a hook can never break a turn. It
-  opens no listener and needs no key of its own beyond the store's.
+  all print nothing and exit 0, so a hook can never break a turn. With
+  no question it reads stdin only when stdin is piped, never blocking an
+  interactive turn. Output is plain text only (no `--json`), and the
+  wrapper redirects stderr: a keystore-unavailable warning may still
+  reach stderr, never stdout. It opens no listener and needs no key of
+  its own beyond the store's.
   `hook install --hermes` prints the wrapper that calls it before each
   turn (and, commented, the session-end `capture-turn` retain).
 - `capture-turn` is the opt-in Hermes turn capture the `setup --hermes`

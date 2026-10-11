@@ -230,7 +230,19 @@ fn find_bearer(input: &str) -> Vec<(usize, usize, &'static str)> {
     let needle = "bearer ";
     let mut from = 0usize;
     while let Some(rel) = lower[from..].find(needle) {
-        let start = from + rel + needle.len();
+        let word_start = from + rel;
+        // A left word boundary: `bearer` inside `standard-bearer` or
+        // `cupbearer` is prose, not a credential header (review, W4).
+        let boundary = word_start == 0
+            || !input[..word_start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let start = word_start + needle.len();
+        if !boundary {
+            from = start;
+            continue;
+        }
         let mut end = start;
         for ch in input[start..].chars() {
             if is_token_body(ch) || ch == '.' || ch == '=' || ch == '+' || ch == '/' {
@@ -266,7 +278,16 @@ fn find_url_creds(input: &str) -> Vec<(usize, usize, &'static str)> {
                 out.push((start, start + at, "url-credentials"));
             }
         }
-        from = start + limit.max(1);
+        // Advance past the stop character. `limit == 0` means it is the
+        // first char of `rest`, which may be multi-byte whitespace: step by
+        // its UTF-8 length, never by a hardcoded byte, or the next slice
+        // lands mid-character and panics (review, W4).
+        let stop = rest[limit..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or(0);
+        from = start + limit + stop;
         if from >= input.len() {
             break;
         }
@@ -454,6 +475,39 @@ mod tests {
         assert_eq!(r.labels, vec!["url-credentials"]);
         assert!(!r.text.contains("hunter2"));
         assert!(r.text.contains("example.com/path"), "the host stays");
+    }
+
+    /// Review fix (W4): a multi-byte whitespace right after `://` used to
+    /// advance the scan by one byte and panic on the next slice. It must
+    /// simply not match.
+    #[test]
+    fn multibyte_whitespace_after_scheme_does_not_panic() {
+        for text in [
+            "x://\u{3000}",
+            "x://\u{a0}rest",
+            "http://\u{3000}user:pass@example.com",
+            "://",
+        ] {
+            let r = scrub(text, ScrubMode::Redact);
+            assert_eq!(r.hits(), 0, "{text:?}: {:?}", r.labels);
+        }
+        // A real credential still matches with plain ASCII around it.
+        let r = scrub("see https://alice:hunter2@example.com/x", ScrubMode::Redact);
+        assert_eq!(r.labels, vec!["url-credentials"]);
+    }
+
+    /// Review fix (W4): `bearer` inside a word is prose, not a header.
+    #[test]
+    fn bearer_needs_a_word_boundary() {
+        for text in [
+            "the standard-bearer acknowledgements were long",
+            "a cupbearer token counterexample sits here",
+        ] {
+            let r = scrub(text, ScrubMode::Redact);
+            assert_eq!(r.hits(), 0, "{text:?}: {:?}", r.labels);
+        }
+        let ok = format!("Authorization: Bearer {}", rep('z', 24));
+        assert_eq!(scrub(&ok, ScrubMode::Redact).labels, vec!["bearer-token"]);
     }
 
     #[test]

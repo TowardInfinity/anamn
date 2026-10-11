@@ -869,8 +869,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
         match action {
             HookAction::Recall { budget, question } => {
                 let prompt = if question.is_empty() {
+                    // Never block an interactive turn: only read stdin when
+                    // it is piped (W4 review).
+                    use std::io::IsTerminal as _;
                     let mut buf = String::new();
-                    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).is_ok() {
+                    if !std::io::stdin().is_terminal()
+                        && std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).is_ok()
+                    {
                         buf
                     } else {
                         String::new()

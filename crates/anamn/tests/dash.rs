@@ -256,6 +256,23 @@ fn token_of(url: &str) -> Option<String> {
     url.split_once("?token=").map(|(_, t)| t.to_string())
 }
 
+fn http_get_cookie(url_path: &str, addr: &str, cookie: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).expect("connect dash");
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let req = format!(
+        "GET {url_path} HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    let status = buf
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, buf)
+}
+
 fn http_get_authed(url_path: &str, addr: &str, token: &str) -> (u16, String) {
     let mut s = TcpStream::connect(addr).expect("connect dash");
     s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -305,7 +322,8 @@ fn dash_requires_the_token_when_configured() {
 
     let (st, _) = http_get("/health", &addr);
     assert_eq!(st, 401, "no token is refused");
-    let (st, body) = http_get("/health?token=s3cret", &addr);
+    // The documented script form still works on an API path.
+    let (st, body) = http_get("/api/memories?token=s3cret", &addr);
     assert_eq!(st, 200, "{body}");
     let (st, _) = http_get_authed("/health", &addr, "s3cret");
     assert_eq!(st, 200, "the bearer header is accepted");
@@ -313,6 +331,21 @@ fn dash_requires_the_token_when_configured() {
     assert_eq!(st, 401, "a wrong token is refused");
     let (st, _) = http_get("/api/shutdown", &addr);
     assert_eq!(st, 401, "shutdown needs the token too");
+
+    // A page load with the token in the URL sets a cookie so the
+    // dashboard's own links and fetches keep working (W4 review); the
+    // cookie alone is then accepted.
+    let (st, page) = http_get("/?token=s3cret", &addr);
+    assert_eq!(st, 302, "a page load redirects to set the cookie");
+    assert!(
+        page.to_lowercase()
+            .contains("set-cookie: anamn_dash_token=s3cret"),
+        "{page}"
+    );
+    let (st, _) = http_get_cookie("/api/memories", &addr, "anamn_dash_token=s3cret");
+    assert_eq!(st, 200, "the cookie authenticates like the token");
+    let (st, _) = http_get_cookie("/api/memories", &addr, "anamn_dash_token=wrong");
+    assert_eq!(st, 401, "a wrong cookie is refused");
 
     let _ = child.kill();
     let _ = child.wait();
@@ -330,7 +363,7 @@ fn dash_mints_a_token_when_the_flag_has_no_value() {
 
     let (st, _) = http_get("/health", &addr);
     assert_eq!(st, 401);
-    let (st, _) = http_get(&format!("/health?token={token}"), &addr);
+    let (st, _) = http_get(&format!("/api/memories?token={token}"), &addr);
     assert_eq!(st, 200);
 
     let _ = child.kill();
