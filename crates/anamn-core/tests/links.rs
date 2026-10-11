@@ -395,13 +395,28 @@ fn typed_temporal_edges_roundtrip() {
     assert_eq!(LinkRelation::Extends.name(), "extends");
     assert_eq!(LinkRelation::Derives.name(), "derives");
 
-    let (mut a, b, pa, pb) = two_stores("typededge");
+    let (mut a, mut b, pa, pb) = two_stores("typededge");
     let older = remember(&mut a, "older belief cedar");
     let newer = remember(&mut a, "newer belief cedar");
     a.link(&newer, &older, LinkRelation::Extends)
         .expect("extends");
     a.link(&newer, &older, LinkRelation::Derives)
         .expect("derives");
+
+    // The new relations converge onto the replica like any other edge.
+    for ev in a.outbox_pending().expect("outbox") {
+        b.apply_remote_event(&ev).expect("apply");
+    }
+    let replica = b.neighbors(&newer).expect("replica neighbors");
+    assert!(
+        replica.iter().any(|e| e.relation == LinkRelation::Extends),
+        "{replica:?}"
+    );
+    assert!(
+        replica.iter().any(|e| e.relation == LinkRelation::Derives),
+        "{replica:?}"
+    );
+
     let nb = a.neighbors(&newer).expect("neighbors");
     assert!(
         nb.iter().any(|e| e.relation == LinkRelation::Extends),
