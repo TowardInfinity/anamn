@@ -132,11 +132,8 @@ fn cli_flow_remember_get_search_conflict_resolve() {
     assert_eq!(code, 0);
     assert_eq!(envelope(&out)["data"]["body"], "cli flow wisteria quartet");
 
-    // resolve preferring the attempt promotes it to v2
-    let (code, out, _) = run(
-        &db,
-        &["resolve", "--json", &conflict_id, "--prefer", &conflict_id],
-    );
+    // resolve --promote takes the attempt as v2
+    let (code, out, _) = run(&db, &["resolve", "--json", &conflict_id, "--promote"]);
     assert_eq!(code, 0);
     let env = envelope(&out);
     assert_eq!(env["data"]["version"], 2);
@@ -176,6 +173,77 @@ fn cli_flow_remember_get_search_conflict_resolve() {
         Some(v) => std::env::set_var("ANAMN_TEST_KEY", v),
         None => std::env::remove_var("ANAMN_TEST_KEY"),
     }
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn resolve_keep_and_supersede_validity_windows() {
+    // P2c (#132, #151, #161): one explicit direction per flag, and a
+    // supersede can set a new validity window.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "p2c first claim"]);
+    assert_eq!(code, 0, "{out}");
+    let id = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+
+    // The removed flag is a usage error, not a silent no-op.
+    let (code, _, _) = run(&db, &["resolve", "--json", "c1", "--prefer", "c1"]);
+    assert_eq!(code, 2, "--prefer is gone; use --promote/--keep");
+
+    // Both directions at once is refused.
+    let (code, out, _) = run(&db, &["resolve", "--json", "c1", "--promote", "--keep"]);
+    assert_eq!(code, 2, "{out}");
+
+    // supersede --valid-until expires the new version; a later supersede
+    // with no flags carries that window over.
+    let (code, out, _) = run(
+        &db,
+        &[
+            "supersede",
+            "--json",
+            &id,
+            "--text",
+            "p2c second claim",
+            "--valid-from",
+            "2000000000",
+            "--valid-until",
+            "2000000100",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["valid_from"], 2_000_000_000i64);
+    assert_eq!(env["data"]["valid_to"], 2_000_000_100i64);
+
+    let (code, out, _) = run(
+        &db,
+        &["supersede", "--json", &id, "--text", "p2c third claim"],
+    );
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(
+        env["data"]["valid_from"], 2_000_000_000i64,
+        "an omitted window carries the previous one over"
+    );
+    assert_eq!(env["data"]["valid_to"], 2_000_000_100i64);
+
+    // Inverted windows are refused before anything is written.
+    let (code, out, _) = run(
+        &db,
+        &[
+            "supersede",
+            "--json",
+            &id,
+            "--text",
+            "p2c inverted",
+            "--valid-from",
+            "3000000000",
+            "--valid-until",
+            "2000000000",
+        ],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "invalid");
+
     let _ = std::fs::remove_file(&db);
 }
 

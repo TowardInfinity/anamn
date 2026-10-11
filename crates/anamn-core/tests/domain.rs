@@ -7,7 +7,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
+use anamn_core::store::{Error, Memory, NewMemory, ResolvePreference, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -122,7 +122,7 @@ fn second_write_same_id_records_conflict_not_overwrite() {
 
     // Resolve by preferring the incoming attempt: new current version.
     let won = store
-        .resolve(&open[0].id, &open[0].id)
+        .resolve(&open[0].id, ResolvePreference::Promote)
         .expect("resolve incoming");
     assert_eq!(won.body, "rival claim beta");
     assert_eq!(won.version, 2);
@@ -149,9 +149,91 @@ fn resolve_preferring_current_keeps_body() {
         WriteResult::Conflict(c) => c.id,
         WriteResult::Created(_) => panic!("expected conflict"),
     };
-    let won = store.resolve(&conflict_id, "mem-keep-1").expect("resolve");
+    let won = store
+        .resolve(&conflict_id, ResolvePreference::KeepCurrent)
+        .expect("resolve");
     assert_eq!(won.body, "steady claim gamma");
     assert_eq!(won.version, 1);
+    drop(store);
+    cleanup(&path);
+}
+
+/// P2c (#151, #161): a promoted conflict keeps the current version's
+/// validity window (it used to be silently dropped), and a supersede can
+/// replace that window or carry it over.
+#[test]
+fn validity_windows_survive_promotion_and_supersede() {
+    let path = tmp_path("validity");
+    let mut store = Store::open(&path, "wp1-key-window").expect("open");
+    let first = match store
+        .remember(NewMemory {
+            id: Some("mem-window-1".to_string()),
+            body: "windowed claim".to_string(),
+            facets: vec!["project".to_string()],
+            valid_from: Some(1_000),
+            valid_to: Some(2_000),
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(m) => m,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    };
+    assert_eq!(
+        (first.valid_from, first.valid_to),
+        (Some(1_000), Some(2_000))
+    );
+
+    // A conflicting write, promoted: the window must come along.
+    let conflict_id = match store
+        .remember(NewMemory {
+            id: Some("mem-window-1".to_string()),
+            body: "rival windowed claim".to_string(),
+            facets: vec!["project".to_string()],
+            ..Default::default()
+        })
+        .expect("conflict")
+    {
+        WriteResult::Conflict(c) => c.id,
+        WriteResult::Created(_) => panic!("expected conflict"),
+    };
+    let promoted = store
+        .resolve(&conflict_id, ResolvePreference::Promote)
+        .expect("resolve promote");
+    assert_eq!(promoted.version, 2);
+    assert_eq!(
+        (promoted.valid_from, promoted.valid_to),
+        (Some(1_000), Some(2_000)),
+        "promotion must not drop the validity window"
+    );
+
+    // An explicit window replaces it...
+    let extended = store
+        .supersede("mem-window-1", "extended claim", Some(1_000), Some(5_000))
+        .expect("supersede with window");
+    assert_eq!(
+        (extended.valid_from, extended.valid_to),
+        (Some(1_000), Some(5_000))
+    );
+
+    // ...and an omitted window carries the latest one over.
+    let carried = store
+        .supersede("mem-window-1", "carried claim", None, None)
+        .expect("supersede carry");
+    assert_eq!(
+        (carried.valid_from, carried.valid_to),
+        (Some(1_000), Some(5_000))
+    );
+
+    // An inverted window is refused and writes nothing.
+    assert!(store
+        .supersede("mem-window-1", "inverted", Some(9_000), Some(8_000))
+        .is_err());
+    assert_eq!(
+        store.get("mem-window-1").expect("get").version,
+        carried.version
+    );
+
     drop(store);
     cleanup(&path);
 }
@@ -165,7 +247,7 @@ fn supersede_bumps_version_and_history_shows_both() {
         new_memory(Some("mem-sup-1"), "first draft epsilon", &["page"]),
     );
     let second = store
-        .supersede("mem-sup-1", "second draft zeta")
+        .supersede("mem-sup-1", "second draft zeta", None, None)
         .expect("supersede");
     assert_eq!(second.version, 2);
     assert_eq!(second.facets, first.facets);
@@ -262,7 +344,7 @@ fn remote_supersede_appends_version_not_conflict() {
     assert!(b.apply_remote_event(&pending[0]).expect("apply create"));
     a.ack_outbox(&[pending[0].event_id.clone()]).expect("ack");
 
-    a.supersede(&mem.id, "second draft willow")
+    a.supersede(&mem.id, "second draft willow", None, None)
         .expect("supersede");
     let pending = a.outbox_pending().expect("outbox after supersede");
     assert_eq!(pending.len(), 1);

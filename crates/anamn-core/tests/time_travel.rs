@@ -47,7 +47,7 @@ fn history_as_of_filters_versions_and_not_found_before_birth() {
     let v1 = store.get(&id).expect("get").created_at;
     std::thread::sleep(std::time::Duration::from_millis(1100));
     store
-        .supersede(&id, "asof history wisteria two")
+        .supersede(&id, "asof history wisteria two", None, None)
         .expect("supersede");
     // Before birth: not found.
     assert!(store.history_as_of(&id, v1 - 1).is_err());
@@ -71,7 +71,7 @@ fn search_as_of_finds_superseded_text() {
     let v1 = store.get(&id).expect("get").created_at;
     std::thread::sleep(std::time::Duration::from_millis(1100));
     store
-        .supersede(&id, "harbor asof wisteria rewritten")
+        .supersede(&id, "harbor asof wisteria rewritten", None, None)
         .expect("supersede");
     // Old text is gone live but visible as-of; new text the reverse.
     assert_eq!(store.search("quarry").expect("live").len(), 0);

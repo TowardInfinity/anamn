@@ -42,6 +42,15 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// `bring_to_current`; version 0 means "created before versioning".
 pub const DB_SCHEMA_VERSION: u32 = 2;
 
+/// Which side of a conflict [`Store::resolve`] keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvePreference {
+    /// The conflicting attempt becomes the new current version.
+    Promote,
+    /// The version already current stays; the attempt is dismissed.
+    KeepCurrent,
+}
+
 /// Errors from opening or using the encrypted store.
 #[derive(Debug)]
 pub enum Error {
@@ -1113,13 +1122,28 @@ impl Store {
     /// Replace a memory's body with a new version.
     ///
     /// The old current row is kept and marked tombstoned (replaced); facets,
-    /// tags, provenance, and validity carry over.
-    pub fn supersede(&mut self, id: &str, body: &str) -> Result<Memory, Error> {
+    /// tags and provenance carry over. A validity window passed here
+    /// replaces the old one; an omitted end of the window is carried over,
+    /// so a supersede can extend or shorten a memory's life (#161).
+    pub fn supersede(
+        &mut self,
+        id: &str,
+        body: &str,
+        valid_from: Option<i64>,
+        valid_to: Option<i64>,
+    ) -> Result<Memory, Error> {
         if body.trim().is_empty() {
             return Err(Error::Invalid("body must not be empty".to_string()));
         }
         let tx = self.conn.transaction()?;
         let cur = current_version(&tx, id)?.ok_or_else(|| Error::NotFound(id.to_string()))?;
+        let valid_from = valid_from.or(cur.memory.valid_from);
+        let valid_to = valid_to.or(cur.memory.valid_to);
+        if matches!((valid_from, valid_to), (Some(from), Some(to)) if from > to) {
+            return Err(Error::Invalid(
+                "valid-from is after valid-until".to_string(),
+            ));
+        }
         let now = now_secs();
         let origin = device_id_tx(&tx)?;
         tx.execute(
@@ -1134,8 +1158,8 @@ impl Store {
             &cur.memory.facets,
             &cur.memory.tags,
             cur.memory.provenance.as_deref(),
-            cur.memory.valid_from,
-            cur.memory.valid_to,
+            valid_from,
+            valid_to,
             &origin,
             now,
         )?;
@@ -1146,8 +1170,8 @@ impl Store {
             &cur.memory.facets,
             &cur.memory.tags,
             cur.memory.provenance.as_deref(),
-            cur.memory.valid_from,
-            cur.memory.valid_to,
+            valid_from,
+            valid_to,
             &origin,
             now,
             "supersede",
@@ -1164,11 +1188,15 @@ impl Store {
 
     /// Resolve a conflict.
     ///
-    /// `prefer` is either the conflict id (promote the attempted body as a
-    /// new current version) or the memory id (keep the current version and
-    /// dismiss the attempt). Anything else is `NotFound`. Returns the
-    /// version that won.
-    pub fn resolve(&mut self, conflict_id: &str, prefer: &str) -> Result<Memory, Error> {
+    /// [`ResolvePreference::Promote`] makes the attempted body the new
+    /// current version (keeping the current version's validity window);
+    /// [`ResolvePreference::KeepCurrent`] dismisses the attempt. Returns
+    /// the version that won.
+    pub fn resolve(
+        &mut self,
+        conflict_id: &str,
+        preference: ResolvePreference,
+    ) -> Result<Memory, Error> {
         let tx = self.conn.transaction()?;
         let conflict: Conflict = tx
             .query_row(
@@ -1189,62 +1217,63 @@ impl Store {
         }
         let now = now_secs();
         let origin = device_id_tx(&tx)?;
-        let won = if prefer == conflict.id {
-            let cur = current_version(&tx, &conflict.memory_id)?
-                .ok_or_else(|| Error::NotFound(conflict.memory_id.clone()))?;
-            tx.execute(
-                "UPDATE memories SET tombstone = 1 WHERE id = ?1 AND version = ?2",
-                rusqlite::params![conflict.memory_id, cur.memory.version],
-            )?;
-            let mem = insert_version(
-                &tx,
-                &conflict.memory_id,
-                cur.memory.version + 1,
-                &conflict.body,
-                &conflict.facets,
-                &conflict.tags,
-                conflict.provenance.as_deref(),
-                None,
-                None,
-                &origin,
-                now,
-            )?;
-            insert_outbox(
-                &tx,
-                &conflict.memory_id,
-                &conflict.body,
-                &conflict.facets,
-                &conflict.tags,
-                conflict.provenance.as_deref(),
-                None,
-                None,
-                &origin,
-                now,
-                "supersede",
-                None,
-                None,
-            )?;
-            if let Some(fts) = cur.fts_rowid {
-                tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [fts])?;
+        let won = match preference {
+            ResolvePreference::Promote => {
+                let cur = current_version(&tx, &conflict.memory_id)?
+                    .ok_or_else(|| Error::NotFound(conflict.memory_id.clone()))?;
+                tx.execute(
+                    "UPDATE memories SET tombstone = 1 WHERE id = ?1 AND version = ?2",
+                    rusqlite::params![conflict.memory_id, cur.memory.version],
+                )?;
+                let mem = insert_version(
+                    &tx,
+                    &conflict.memory_id,
+                    cur.memory.version + 1,
+                    &conflict.body,
+                    &conflict.facets,
+                    &conflict.tags,
+                    conflict.provenance.as_deref(),
+                    cur.memory.valid_from,
+                    cur.memory.valid_to,
+                    &origin,
+                    now,
+                )?;
+                insert_outbox(
+                    &tx,
+                    &conflict.memory_id,
+                    &conflict.body,
+                    &conflict.facets,
+                    &conflict.tags,
+                    conflict.provenance.as_deref(),
+                    cur.memory.valid_from,
+                    cur.memory.valid_to,
+                    &origin,
+                    now,
+                    "supersede",
+                    None,
+                    None,
+                )?;
+                if let Some(fts) = cur.fts_rowid {
+                    tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [fts])?;
+                }
+                tx.execute(
+                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1
+                 WHERE id = ?2",
+                    rusqlite::params![mem.version, conflict.id],
+                )?;
+                mem
             }
-            tx.execute(
-                "UPDATE conflicts SET status = 'resolved', resolved_version = ?1
+            ResolvePreference::KeepCurrent => {
+                let cur = current_version(&tx, &conflict.memory_id)?
+                    .ok_or_else(|| Error::NotFound(conflict.memory_id.clone()))?;
+                let mem = cur.memory;
+                tx.execute(
+                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1
                  WHERE id = ?2",
-                rusqlite::params![mem.version, conflict.id],
-            )?;
-            mem
-        } else if prefer == conflict.memory_id {
-            let cur = current_version(&tx, &conflict.memory_id)?
-                .ok_or_else(|| Error::NotFound(conflict.memory_id.clone()))?;
-            let mem = cur.memory;
-            tx.execute(
-                "UPDATE conflicts SET status = 'resolved', resolved_version = ?1
-                 WHERE id = ?2",
-                rusqlite::params![mem.version, conflict.id],
-            )?;
-            mem
-        } else {
-            return Err(Error::NotFound(prefer.to_string()));
+                    rusqlite::params![mem.version, conflict.id],
+                )?;
+                mem
+            }
         };
         tx.commit()?;
         Ok(won)

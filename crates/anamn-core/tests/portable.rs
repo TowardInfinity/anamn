@@ -141,7 +141,7 @@ fn export_skips_replaced_versions() {
     let mut store = Store::open(&path, "wp3-key-5").expect("open");
     let mem = remember(&mut store, "first draft apricot beacon");
     store
-        .supersede(&mem.id, "second draft apricot beacon")
+        .supersede(&mem.id, "second draft apricot beacon", None, None)
         .expect("supersede");
     let json = export_plaintext(&store).expect("plaintext export");
     assert!(

@@ -176,13 +176,25 @@ enum Cmd {
         old: String,
         #[arg(long)]
         text: String,
+        /// New validity window start: unix seconds, or a duration from now
+        /// (`7d`/`12h`). Omit to carry the current window over.
+        #[arg(long)]
+        valid_from: Option<String>,
+        /// New validity window end (expiry): unix seconds, or a duration
+        /// from now. Omit to carry the current window over.
+        #[arg(long)]
+        valid_until: Option<String>,
     },
-    /// Resolve a conflict: prefer the conflict id (promote) or the memory
-    /// id (keep current).
+    /// Resolve a conflict: `--promote` takes the attempted body as a new
+    /// current version, `--keep` dismisses the attempt.
     Resolve {
         conflict: String,
-        #[arg(long)]
-        prefer: String,
+        /// Promote the conflicting attempt to a new current version.
+        #[arg(long, conflicts_with = "keep")]
+        promote: bool,
+        /// Keep the version that is already current and dismiss the attempt.
+        #[arg(long, conflicts_with = "promote")]
+        keep: bool,
     },
     /// Lift a memory out of quarantine (trust becomes user-tier, local
     /// only). Use after reviewing an import or foreign row. `--drop`
@@ -855,7 +867,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
                 WriteResult::Conflict(c) => {
                     let msg = format!(
-                        "conflict {} on {} (current v{} kept); resolve with: anamn resolve {} --prefer <id>",
+                        "conflict {} on {} (current v{} kept); resolve with: anamn resolve {} --promote or --keep",
                         c.id, c.memory_id, c.current_version, c.id
                     );
                     let data = serde_json::json!({"status": "conflict", "conflict": c});
@@ -1006,14 +1018,44 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let data = serde_json::json!({"versions": versions, "open_conflicts": conflicts, "linked": neighbors});
             emit(json, &data, |_| msg);
         }
-        Cmd::Supersede { old, text } => {
-            let mem = store.supersede(&old, &text).map_err(Failure::new)?;
+        Cmd::Supersede {
+            old,
+            text,
+            valid_from,
+            valid_until,
+        } => {
+            let valid_from = valid_from
+                .as_deref()
+                .map(parse_when)
+                .transpose()
+                .map_err(Failure::new)?;
+            let valid_to = valid_until
+                .as_deref()
+                .map(parse_when)
+                .transpose()
+                .map_err(Failure::new)?;
+            let mem = store
+                .supersede(&old, &text, valid_from, valid_to)
+                .map_err(Failure::new)?;
             emit(json, &mem, |m| {
                 format!("superseded {} -> v{}", m.id, m.version)
             });
         }
-        Cmd::Resolve { conflict, prefer } => {
-            let mem = store.resolve(&conflict, &prefer).map_err(Failure::new)?;
+        Cmd::Resolve {
+            conflict,
+            promote,
+            keep,
+        } => {
+            let preference = match (promote, keep) {
+                (true, false) => anamn_core::store::ResolvePreference::Promote,
+                (false, true) => anamn_core::store::ResolvePreference::KeepCurrent,
+                _ => {
+                    return Err(Failure::new(Error::Invalid(
+                        "resolve: pass exactly one of --promote or --keep".to_string(),
+                    )))
+                }
+            };
+            let mem = store.resolve(&conflict, preference).map_err(Failure::new)?;
             emit(json, &mem, |m| {
                 format!("resolved -> {} v{}: {}", m.id, m.version, m.body)
             });

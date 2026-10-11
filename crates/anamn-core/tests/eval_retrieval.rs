@@ -1007,7 +1007,9 @@ fn build_store(path: &Path) -> Store {
         WriteResult::Conflict(_) => {}
     }
     for (id, body) in SUPERSEDED_NEW {
-        store.supersede(id, body).expect("supersede fixture row");
+        store
+            .supersede(id, body, None, None)
+            .expect("supersede fixture row");
     }
     for id in ["d01", "d02", "d03", "d04"] {
         store.tombstone(id).expect("tombstone fixture row");

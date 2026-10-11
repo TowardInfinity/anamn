@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Resolving a conflict with `--promote` no longer drops the memory's validity window: the promoted version carries the current version's `valid_from`/`valid_to` (a test pins it) (#151, #134).
 - Secrets never reach stdout (#79, #97): the headless `init` recovery line and the `sync invite` string print to stderr only (still visible in a terminal, never in a piped log), and `--json` reports a `"redacted: see stderr"` pointer under the existing `export`/`invite` keys instead of live key material. `key set`/`key rekey`/`export` paths verified secret-free on stdout.
 - `search` no longer caps results silently: `--limit`/`--offset` page the ranked set and `--json` carries top-level `total` and `truncated`, so a caller can tell "50 matches" from "50 of 72" (#65).
 - `link` help no longer claims edges are "Local-only, never synced": `link`/`unlink` queue sync events and converge across devices (see `docs/sync-selfhost.md`).
@@ -47,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `resolve` takes `--promote` or `--keep` instead of the ambiguous `--prefer <id>` (which meant "promote" for a conflict id and "keep" for a memory id); exactly one is required, and the old flag is a usage error (#164, #132).
+- `supersede` accepts `--valid-from`/`--valid-until` (unix seconds or a duration), replacing the new version's validity window; an omitted flag carries the current one over, and an inverted window is refused before anything is written (#161, #133).
 - Search's full-text index now covers the stored tags and facets beside the body, so a tag or facet value is findable without appearing in the body; the v1 → v2 migration reindexes existing stores once, and `doctor --rebuild-fts` rebuilds a drifted index on demand (#166, #174).
 - The store now versions its own schema with SQLite's `PRAGMA user_version` and migrates once through a recorded `bring_to_current` step instead of probing `PRAGMA table_info` on every open. A store written by a *newer* anamn is refused with an actionable message rather than opened; a pre-versioning store (v0) migrates in place and keeps its rows (#193).
 - Weak-signal `context` abstention is now first-class: `error.code` is `abstained` (was `abstain`) and the process exits 3 (was 1), so agent hooks can distinguish "no memory" from breakage without parsing JSON; the human line no longer prints the code twice (#83, #100). Exit contract is now 0 ok · 1 failure · 2 usage · 3 abstained.

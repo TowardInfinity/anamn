@@ -23,8 +23,8 @@ anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
 anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--json]
 anamn history <id> [--as-of TS] [--json]
-anamn supersede <old> --text ... [--json]
-anamn resolve <conflict> --prefer <id> [--json]
+anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
+anamn resolve <conflict> (--promote|--keep) [--json]
 anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--json]
@@ -101,8 +101,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--model` (or `ANAMN_MAINTAIN_MODEL`) pins the model, else the first
   discovered local model is used. Probe URLs overridable for tests and
   nonstandard ports: `ANAMN_APPLE_FM_BASE_URL`, `ANAMN_OLLAMA_BASE_URL`.
-- `resolve --prefer <conflict-id>` promotes the attempt to a new version;
-  `--prefer <memory-id>` keeps the current version and dismisses it.
+- `resolve --promote` makes the conflicting attempt a new current
+  version (it keeps the current version's validity window); `resolve
+  --keep` dismisses the attempt and leaves the current version. Exactly
+  one of the two flags is required (#132, #164).
+- `supersede --valid-from W --valid-until W` (unix seconds or a
+  duration like `7d`) replaces the new version's validity window; an
+  omitted flag carries the current window over, and an inverted window is
+  refused before anything is written (#133, #161).
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).
 - `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
