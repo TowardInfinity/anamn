@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `import-md` and `import-hermes` now name every skipped file/record and the reason in their human output instead of printing only a count; the JSON already carried the list (#194).
 - Every outbound request now carries an explicit User-Agent built from the crate manifest; the sync agent's literal had drifted to `anamn-sync/0.5.1` while the workspace was 0.6.0, and a test pins the source shape so it cannot drift again (#204).
 
 ### Added

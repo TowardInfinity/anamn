@@ -254,8 +254,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   are never followed
   (hardlinks count as regular files, like standard tools); dotfiles,
   non-UTF-8, NUL-containing, empty, and >256 KiB files are skipped
-  with reasons; exit is nonzero only if nothing imported. `--dry-run` writes
-  nothing. `--scrub[=redact|block]` applies the same secret scan as
+  with reasons (the human summary names each skipped path and reason;
+  `--json` carries the same list); exit is nonzero only if nothing
+  imported. `--dry-run` writes nothing. `--scrub[=redact|block]` applies the same secret scan as
   `remember`; under `block` an offending file is skipped with reason
   `scrub:blocked (<labels>)` while the rest still import.
   A file of 1200 bytes or more is split on ATX headings (`#`…`######`;
@@ -279,7 +280,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   content records conflicts instead of duplicating (an L1 entry's id is keyed
   on its source file and text, so an edited entry arrives as a new row; an OMH
   record uses `record_id` when it carries one). Symlinks are never followed,
-  and a non-`MEMORY.md`/`USER.md` L1 input is refused.
+  and a non-`MEMORY.md`/`USER.md` L1 input is refused. The human summary
+  names each skipped record and reason (`--json` carries the same list).
 - `hook recall [--budget N] [<question>...]` is the **programmatic**
   pre-turn injector (#206): it packs the question (argv, else stdin) with
   the same offline ranker as `context` and prints the packed bodies as

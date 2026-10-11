@@ -290,3 +290,19 @@ fn import_hermes_scrub_redacts() {
     cleanup(&db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+#[test]
+fn import_hermes_human_output_names_each_skipped_record() {
+    // #194: the count alone hides which record was skipped and why.
+    let db = tmp_db();
+    let dir = omh_dir();
+    let (code, out) = run(&db, &["import-hermes", "--omh", dir.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("skipped"), "counts them: {out}");
+    assert!(
+        out.contains("mem_c.json"),
+        "names the skipped record: {out}"
+    );
+    assert!(out.contains("volatile"), "names the reason: {out}");
+    cleanup(&db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
