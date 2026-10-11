@@ -40,7 +40,11 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// On-disk schema version, stored in SQLite's `PRAGMA user_version`.
 /// Bump this whenever `SCHEMA` changes and add the matching step in
 /// `bring_to_current`; version 0 means "created before versioning".
-pub const DB_SCHEMA_VERSION: u32 = 3;
+pub const DB_SCHEMA_VERSION: u32 = 4;
+
+/// Absolute cap on a memory's local feedback score. Small on purpose: the
+/// ranking weight is a nudge, never a second source of truth for trust.
+pub const FEEDBACK_MAX: i64 = 3;
 
 /// Which side of a conflict [`Store::resolve`] keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -527,6 +531,43 @@ fn default_sync_op() -> String {
     "create".to_string()
 }
 
+/// Optional ranking adjustments for `search`. The default is today's
+/// pure-BM25 ordering, byte-identical; every knob is explicit and
+/// deterministic (P3d, #178).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RankingOptions {
+    /// Recency half-life in days; `None` or `<= 0` disables the blend.
+    /// When set, rows are ordered by BM25 normalized to the best match
+    /// minus `0.25 * 0.5^(age_days / half_life)`, ties by id.
+    pub recency_half_life_days: Option<f64>,
+}
+
+/// Weight of the recency term relative to the normalized BM25 range: a row
+/// a quarter of the range worse can be beaten by a fresh one.
+const RECENCY_WEIGHT: f64 = 0.25;
+
+/// Reorder BM25 rows by decayed score for [`RankingOptions`]. Normalizing
+/// by the best (most negative) BM25 keeps the blend independent of corpus
+/// scale, which varies wildly between stores.
+fn blend_recency(hits: Vec<(Memory, f64)>, half_life_days: f64) -> Vec<(Memory, f64)> {
+    let now = now_secs();
+    let scale = hits
+        .iter()
+        .map(|(_, s)| s.abs())
+        .fold(0.0f64, f64::max)
+        .max(f64::EPSILON);
+    let mut out: Vec<(Memory, f64, f64)> = hits
+        .into_iter()
+        .map(|(m, score)| {
+            let age_days = (now - m.updated_at).max(0) as f64 / 86_400.0;
+            let decay = 0.5f64.powf(age_days / half_life_days);
+            (m, score, score / scale - RECENCY_WEIGHT * decay)
+        })
+        .collect();
+    out.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.id.cmp(&b.0.id)));
+    out.into_iter().map(|(m, score, _)| (m, score)).collect()
+}
+
 /// Encrypted memory store. Owns a single [`Connection`].
 pub struct Store {
     conn: Connection,
@@ -884,6 +925,26 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<SearchPage, Error> {
+        self.search_ranked_preferring_page_with(
+            query,
+            prefer_harness,
+            limit,
+            offset,
+            RankingOptions::default(),
+        )
+    }
+
+    /// Like [`Store::search_ranked_preferring_page`], with explicit ranking
+    /// options (P3d, #178). Default options are byte-identical to the
+    /// plain call: the recency blend only runs when asked for.
+    pub fn search_ranked_preferring_page_with(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        opts: RankingOptions,
+    ) -> Result<SearchPage, Error> {
         let trimmed = query.trim();
         if trimmed.is_empty() || trimmed == "*" {
             let live = self.list_live()?;
@@ -919,6 +980,13 @@ impl Store {
                 run(&quoted).unwrap_or_default()
             }
             Err(e) => return Err(e),
+        };
+        // Recency blend (P3d, #178), opt-in: reorders the BM25 list before
+        // the tier partition, so tiers still dominate and ties fall back
+        // to id order.
+        let all = match opts.recency_half_life_days.filter(|h| *h > 0.0) {
+            Some(half_life) => blend_recency(all, half_life),
+            None => all,
         };
         let total = all.len();
         let hits = self.partition_by_trust(all)?;
@@ -1579,6 +1647,54 @@ impl Store {
     }
 
     /// True when `id` carries a local promotion.
+    /// Record local retrieval feedback for a memory (P3c, #170): a
+    /// bounded signed integer, clamped to +/-[`FEEDBACK_MAX`]. Strictly
+    /// local — it never queues a sync event, like entity aliases. Returns
+    /// the stored value.
+    pub fn feedback_set(&mut self, id: &str, score: i64) -> Result<i64, Error> {
+        let _ = self.get(id)?;
+        let score = score.clamp(-FEEDBACK_MAX, FEEDBACK_MAX);
+        self.conn.execute(
+            "INSERT INTO feedback(memory_id, score, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(memory_id) DO UPDATE SET score = excluded.score, updated_at = excluded.updated_at",
+            rusqlite::params![id, score, now_secs()],
+        )?;
+        Ok(score)
+    }
+
+    /// Drop a memory's feedback. Returns whether anything was removed;
+    /// an unknown id is `NotFound`, never a silent success.
+    pub fn feedback_clear(&mut self, id: &str) -> Result<bool, Error> {
+        let _ = self.get(id)?;
+        Ok(self
+            .conn
+            .execute("DELETE FROM feedback WHERE memory_id = ?1", [id])?
+            > 0)
+    }
+
+    /// Current feedback for one memory (0 when none was recorded).
+    pub fn feedback_of(&self, id: &str) -> Result<i64, Error> {
+        let _ = self.get(id)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT score FROM feedback WHERE memory_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0))
+    }
+
+    /// All recorded feedback, for the packing weights. One query.
+    pub fn feedback_scores(&self) -> Result<std::collections::HashMap<String, i64>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT memory_id, score FROM feedback")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        Ok(rows.collect::<SqliteResult<std::collections::HashMap<_, _>>>()?)
+    }
+
+    /// True when `id` carries a local promotion.
     pub fn is_promoted(&self, id: &str) -> Result<bool, Error> {
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM trust_promotions WHERE id = ?1",
@@ -2158,6 +2274,11 @@ CREATE TABLE IF NOT EXISTS sync_applied(
     event_id TEXT PRIMARY KEY,
     applied_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS feedback(
+    memory_id TEXT PRIMARY KEY,
+    score INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS trust_promotions(
     id TEXT PRIMARY KEY,
     promoted_at INTEGER NOT NULL
@@ -2259,6 +2380,16 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
     if from < 3 {
         // v3 records how a conflict was resolved (issue #172).
         ensure_conflicts_resolution_column(conn)?;
+    }
+    if from < 4 {
+        // v4 adds the local-only retrieval-feedback table (issue #170);
+        // SCHEMA creates it, so nothing else to migrate.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS feedback(
+                 memory_id TEXT PRIMARY KEY,
+                 score INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL);",
+        )?;
     }
     if from != DB_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", DB_SCHEMA_VERSION as i64)?;

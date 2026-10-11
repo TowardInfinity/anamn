@@ -168,6 +168,11 @@ enum Cmd {
         /// Ignored by `*`, which returns the whole live set.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// Blend a recency decay into the ranking: halves a row's recency
+        /// weight every DAYS. Off by default (0), which keeps today's
+        /// pure-BM25 order byte-identical.
+        #[arg(long, default_value_t = 0.0)]
+        recency_half_life: f64,
     },
     /// All versions of a memory, oldest first, plus open conflicts.
     History {
@@ -208,6 +213,13 @@ enum Cmd {
         id: String,
         #[arg(long)]
         drop: bool,
+    },
+    /// Record local retrieval feedback for a memory (never synced):
+    /// `up`, `down`, or `clear`.
+    Feedback {
+        id: String,
+        /// up | down | clear
+        action: String,
     },
     /// Record a typed edge between two memories (both must exist).
     /// Relations: follows (temporal chain), relates, duplicates
@@ -300,6 +312,10 @@ enum Cmd {
         /// shape). Enables the semantic arm; on failure it falls back to BM25.
         #[arg(long)]
         semantic: Option<String>,
+        /// Bodies embedded per `--semantic` call (default 200). Raise it to
+        /// widen recall; the JSON reports how many were actually embedded.
+        #[arg(long, default_value_t = recommend::SEMANTIC_CANDIDATE_CAP)]
+        semantic_candidates: usize,
         /// Model name sent to the embeddings endpoint (optional).
         #[arg(long)]
         semantic_model: Option<String>,
@@ -959,15 +975,23 @@ fn run(cli: Cli) -> Result<(), Failure> {
             prefer_harness,
             limit,
             offset,
+            recency_half_life,
         } => {
             let prefer = caller_harness(prefer_harness);
             let page = match as_of {
                 Some(ts) => {
                     store.search_ranked_as_of_page(&query, ts, prefer.as_deref(), limit, offset)
                 }
-                None => {
-                    store.search_ranked_preferring_page(&query, prefer.as_deref(), limit, offset)
-                }
+                None => store.search_ranked_preferring_page_with(
+                    &query,
+                    prefer.as_deref(),
+                    limit,
+                    offset,
+                    anamn_core::store::RankingOptions {
+                        recency_half_life_days: (recency_half_life > 0.0)
+                            .then_some(recency_half_life),
+                    },
+                ),
             }
             .map_err(Failure::new)?;
             let total = page.total;
@@ -1113,6 +1137,33 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     format!("promoted {id} (trust: {})", tier.name())
                 });
             }
+        }
+        Cmd::Feedback { id, action } => {
+            let score = match action.as_str() {
+                "up" => store
+                    .feedback_set(&id, store.feedback_of(&id).map_err(Failure::new)? + 1)
+                    .map_err(Failure::new)?,
+                "down" => store
+                    .feedback_set(&id, store.feedback_of(&id).map_err(Failure::new)? - 1)
+                    .map_err(Failure::new)?,
+                "clear" => {
+                    store.feedback_clear(&id).map_err(Failure::new)?;
+                    0
+                }
+                other => {
+                    return Err(Failure::new(Error::Invalid(format!(
+                        "unknown feedback action `{other}` (want up|down|clear)"
+                    ))))
+                }
+            };
+            let report = serde_json::json!({"id": id, "action": action, "feedback": score});
+            emit(json, &report, |r| {
+                format!(
+                    "{}: feedback {}",
+                    r["action"].as_str().unwrap_or("?"),
+                    r["feedback"]
+                )
+            });
         }
         Cmd::Link { from, to, as_ } => {
             let relation = anamn_core::store::LinkRelation::parse(&as_).ok_or_else(|| Failure {
@@ -2459,6 +2510,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             entity,
             semantic,
             semantic_model,
+            semantic_candidates,
         } => {
             if budget == 0 {
                 return Err(Failure {
@@ -2484,6 +2536,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     budget,
                     as_of,
                     prefer.as_deref(),
+                    semantic_candidates,
                     &embedder,
                 )
             } else {

@@ -1065,3 +1065,85 @@ fn sync_failures_carry_stable_codes() {
 
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn feedback_command_records_locally() {
+    // P3c (#170): up/down/clear over a local-only signal.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "feedback cli probe"]);
+    assert_eq!(code, 0, "{out}");
+    let id = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+
+    let (code, out, _) = run(&db, &["feedback", "--json", &id, "up"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["feedback"], 1, "{out}");
+
+    let (code, out, _) = run(&db, &["feedback", "--json", &id, "down"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["feedback"], 0, "{out}");
+
+    let (code, out, _) = run(&db, &["feedback", "--json", &id, "clear"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["feedback"], 0, "{out}");
+
+    let (code, out, _) = run(&db, &["feedback", "--json", &id, "sideways"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        envelope(&out)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("want up|down|clear"),
+        "{out}"
+    );
+
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn search_recency_half_life_is_opt_in() {
+    // P3d (#178): the flag parses, defaults to off, and returns the same
+    // rows either way (the blend itself is pinned in core tests).
+    let db = tmp_db();
+    for _ in 0..2 {
+        let (code, out, _) = run(
+            &db,
+            &["remember", "--json", "--text", "recency cli probe kelp"],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+
+    let (code, off, _) = run(&db, &["search", "--json", "recency cli probe"]);
+    assert_eq!(code, 0, "{off}");
+    assert_eq!(envelope(&off)["total"], 2, "{off}");
+
+    let (code, on, _) = run(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--recency-half-life",
+            "30",
+            "recency cli probe",
+        ],
+    );
+    assert_eq!(code, 0, "{on}");
+    assert_eq!(envelope(&on)["total"], 2, "{on}");
+    assert_eq!(
+        envelope(&off)["data"].as_array().unwrap().len(),
+        envelope(&on)["data"].as_array().unwrap().len(),
+        "the blend reorders, it never drops rows"
+    );
+
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn feedback_clear_on_an_unknown_id_is_not_found() {
+    // W3 review fix: clearing feedback for a row that does not exist must
+    // be an error, not a silent success.
+    let db = tmp_db();
+    let (code, out, _) = run(&db, &["feedback", "--json", "no-such-id", "clear"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "not-found", "{out}");
+    let _ = std::fs::remove_file(&db);
+}

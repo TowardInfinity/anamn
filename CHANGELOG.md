@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `search --recency-half-life DAYS` blends a recency decay into ranking (normalized BM25 minus `0.25 * 0.5^(age/half-life)`, ties by id). Off by default, so the default order stays pure BM25; `--as-of` search is unaffected (#178).
+- `context` packing now down-ranks rows outside their validity window (expired, or not yet valid) by 0.5 — the window says the fact stopped being true, so such rows are down-ranked but never hidden (#199, partial: the validity leg).
+- `anamn feedback <id> up|down|clear` records a local-only retrieval signal (a signed integer clamped to +/-3) that nudges `context` packing by 0.15 per point — at most 0.45, below the quarantined-tier penalty, so trust stays the gate. Feedback never queues a sync event and never changes trust (#170).
+- `context` now applies an entity-coverage boost: a query naming a known entity (an `entity:NAME` tag or an explicit alias) ranks rows carrying it above lexically stronger rows, and alias-only rows enter the candidate set even though the full-text index holds only tags and facets. `search` keeps its BM25 order; ties stay id-ordered (#171).
+- `context --semantic` now embeds a bounded candidate set (best-BM25 matches, or the newest rows when nothing matches lexically) instead of every live body; `--semantic-candidates N` (default 200) sets the cap and the JSON reports `semantic_candidates`. The arm was one HTTP round trip per live row per call (#136).
 - `maintain --prune` bounds a long-lived store: keep the newest `--keep-versions` (default 10) per id and drop resolved conflicts / `sync_applied` rows older than `--older-than` (default 90 days). Dry-run reports exact counts and deletes nothing until `--apply`; the current version, live rows, open conflicts and pending outbox events are never touched (#195).
 - `doctor --json` gained `db_bytes` and a `rows` census (versions, live, conflicts by state, sync_applied) (#195).
 - `history --json` carries a `journey` array: one entry per stored version plus each dismissed conflicting attempt, with `reason` (`current`/`superseded`/`conflict-won`/`conflict-lost`), the conflict `by` id when one caused it, and `at`. History now tells the story of a fact, not just its latest value (#172, #125).
@@ -52,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `context` items now carry a `section` label — `stable` for durable facts, `recent` for captured `experience` episodes — so a consumer can separate facts from turn transcripts without guessing (#124).
+- `maintain`'s near-duplicate scan is now blocked by shared tokens instead of sweeping every live pair, and a hard pair budget stops a pathological bank with a `truncated` proposal rather than a silent hang. Verdicts are unchanged for ordinary stores (#167, #162).
 - `import-md` splits structured Markdown (1200 bytes and up) on ATX headings into one memory per section, with the heading chain in the stable id and provenance so re-imports conflict per section; content before the first heading becomes a `#preamble` section. Small files stay atomic and `--no-split` opts out entirely (#207).
 - `resolve` takes `--promote` or `--keep` instead of the ambiguous `--prefer <id>` (which meant "promote" for a conflict id and "keep" for a memory id); exactly one is required, and the old flag is a usage error (#164, #132).
 - `supersede` accepts `--valid-from`/`--valid-until` (unix seconds or a duration), replacing the new version's validity window; an omitted flag carries the current one over, and an inverted window is refused before anything is written (#161, #133).

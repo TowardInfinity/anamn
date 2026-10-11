@@ -15,6 +15,13 @@ pub const DEFAULT_STALE_SECS: i64 = 90 * 86_400;
 /// Jaccard similarity at or above which two bodies count as near-duplicates.
 pub const DUP_JACCARD_THRESHOLD: f64 = 0.85;
 
+/// Hard cap on candidate pairs compared in one near-duplicate pass. The
+/// scan is blocked by shared tokens, so unrelated rows are never
+/// compared; the cap only exists so a pathological bank (thousands of
+/// near-identical rows) cannot pin the CPU. Hitting it is reported as a
+/// [`ProposalKind::Truncated`] proposal, never silently (P3e, #167/#162).
+pub const DUP_PAIR_BUDGET: usize = 250_000;
+
 /// Why a memory (or conflict) surfaced in review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,6 +70,9 @@ pub enum ProposalKind {
     /// Open conflict wants a human decision; apply does nothing
     /// (surface-only — resolve it explicitly).
     ConflictNudge,
+    /// The near-duplicate scan hit its pair budget and stopped early;
+    /// apply does nothing. Not an error, but never silent (P3e, #167).
+    Truncated,
 }
 
 /// One maintenance proposal. `apply` tombstones `drop_id` for
@@ -132,11 +142,24 @@ pub fn review_candidates(
 /// Maintenance proposals: near-duplicate pairs (normalized-body Jaccard
 /// at or above [`DUP_JACCARD_THRESHOLD`]), expired validity windows,
 /// and open-conflict nudges. Deterministic; dry-run prints, apply
-/// tombstones. Ordered: expiries, then duplicates, then nudges.
+/// tombstones. Ordered: expiries, then duplicates, then a truncation
+/// notice (when the pair budget stopped the scan early), then nudges.
 pub fn maintain_proposals(
     store: &Store,
     now: i64,
     older_than_secs: i64,
+) -> Result<Vec<Proposal>, crate::store::Error> {
+    maintain_proposals_with(store, now, older_than_secs, DUP_PAIR_BUDGET)
+}
+
+/// Like [`maintain_proposals`], with an explicit near-duplicate pair
+/// budget (the CLI always passes [`DUP_PAIR_BUDGET`]; tests pass a small
+/// one to exercise the truncation path).
+pub fn maintain_proposals_with(
+    store: &Store,
+    now: i64,
+    older_than_secs: i64,
+    pair_budget: usize,
 ) -> Result<Vec<Proposal>, crate::store::Error> {
     let mut out = Vec::new();
     let live = store.list_live()?;
@@ -183,8 +206,45 @@ pub fn maintain_proposals(
             detail: "user-linked duplicates".to_string(),
         });
     }
-    for (i, a) in ids.iter().enumerate() {
-        for b in &ids[i + 1..] {
+    // Blocking: a Jaccard at or above the threshold requires a shared
+    // token, so only pairs that share one can match. An inverted index
+    // over normalized tokens enumerates exactly those pairs instead of
+    // sweeping every pair; token order and pair order are sorted, so the
+    // result (and any truncation) is deterministic.
+    let mut postings: HashMap<&str, Vec<&str>> = HashMap::new();
+    for id in &ids {
+        for tok in &toks[id] {
+            postings.entry(tok.as_str()).or_default().push(id);
+        }
+    }
+    let mut tokens: Vec<&str> = postings.keys().copied().collect();
+    tokens.sort_unstable();
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    // A pair shares many tokens, so without this a single pair could eat
+    // the whole budget many times over and truncate unrelated pairs.
+    let mut seen_pairs: HashSet<(&str, &str)> = HashSet::new();
+    let mut truncated = false;
+    'outer: for tok in tokens {
+        let docs = &postings[tok];
+        for (i, a) in docs.iter().enumerate() {
+            for b in &docs[i + 1..] {
+                let (x, y) = if a < b { (*a, *b) } else { (*b, *a) };
+                if !seen_pairs.insert((x, y)) {
+                    continue;
+                }
+                pairs.push((x, y));
+                if pairs.len() >= pair_budget.max(1) {
+                    truncated = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+    pairs.sort_unstable();
+    for (a, b) in &pairs {
+        let a = *a;
+        let b = *b;
+        {
             let (sa, sb) = (&toks[a], &toks[b]);
             if sa.is_empty() || sb.is_empty() {
                 continue;
@@ -209,6 +269,17 @@ pub fn maintain_proposals(
                 });
             }
         }
+    }
+    if truncated {
+        out.push(Proposal {
+            kind: ProposalKind::Truncated,
+            ids: Vec::new(),
+            drop_id: None,
+            detail: format!(
+                "near-duplicate scan stopped after {} candidate pairs; resolve the proposals above and re-run",
+                pair_budget.max(1)
+            ),
+        });
     }
     for c in store.all_open_conflicts()? {
         if now.saturating_sub(c.created_at) >= older_than_secs {

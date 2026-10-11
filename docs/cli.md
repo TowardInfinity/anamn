@@ -21,11 +21,11 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--json]
 anamn import <path> [--json]
@@ -46,6 +46,7 @@ anamn key rekey [--json]
 anamn key set [--json]
 anamn key status [--json]
 anamn promote <id> [--drop] [--json]
+anamn feedback <id> up|down|clear [--json]
 anamn review [--older-than DAYS] [--drop ID] [--json]
 anamn maintain [--older-than DAYS] [--apply] [--with-llm] [--provider P] [--model M] [--json]
 anamn maintain --prune [--keep-versions N] [--older-than DAYS] [--apply] [--json]
@@ -80,6 +81,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   is bare) rewrites each hit to `[redacted:<label>]`; `block` refuses the
   write (exit 1) when any hit is found. The `--json` envelope reports the
   matched labels only — never the secret. Omit the flag to store verbatim.
+- `feedback <id> up|down|clear` records local retrieval feedback: a signed
+  integer clamped to +/-3 that nudges `context` packing (weight 0.15 per
+  point, so at most 0.45 — below the quarantined-tier penalty). It is
+  strictly local: no sync event, no trust change, and `clear` removes it
+  (#170).
 - `promote <id>` lifts a memory out of quarantine (trust becomes user-tier,
   local only, idempotent); `--drop` removes it. Unknown ids are `not-found`.
 - `review` lists stale candidates (untouched past `--older-than`, default
@@ -92,6 +98,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   Dry-run prints by default; `--apply` tombstones (nudges stay
   surface-only: resolve explicitly). Drops are local-only tombstones,
   like review.
+- Near-duplicate detection is **blocked** by shared tokens (a Jaccard
+  above the threshold needs one), so unrelated rows are never compared;
+  a pathological bank is stopped by a pair budget (`DUP_PAIR_BUDGET`,
+  250 000) and that truncation is reported as its own proposal instead of
+  silently pinning the CPU (#167, #162).
 - `maintain --prune` compacts instead of proposing: keep the newest
   `--keep-versions` (default 10) versions per id and drop resolved
   conflicts / `sync_applied` rows older than `--older-than` (default 90
@@ -126,8 +137,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   it, and `at` (unix seconds). Under `--as-of` the journey is cut at that
   timestamp. The human output is unchanged (#172, #125).
 - `context` packs relevant memories offline (FTS5 BM25 + 30-day recency
-  decay + facet boosts + small boost for chained memories + smaller
-  same-harness boost, minus trust penalties for quarantined tiers)
+  decay + facet boosts + entity boost (a query naming a known entity — an
+  `entity:NAME` tag or an explicit alias — ranks those rows up; alias-only
+  rows are pulled in as candidates even though the index does not hold
+  aliases) + local feedback (see `feedback`; bounded well below the tier
+  penalties) + small boost for chained memories + smaller same-harness boost,
+  minus trust penalties for quarantined tiers, minus a 0.5 penalty for a
+  row outside its validity window — expired or not-yet-valid rows are
+  down-ranked, never hidden or treated as current)
   within `--budget` body characters (default 4000). Neighbors of packed
   winners fill leftover budget one hop (packed with zero score:
   expansion, not relevance). `--as-of TS` packs over the live set as
@@ -136,15 +153,22 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   mix. `--entity NAME` packs only memories carrying that entity (an
   explicit alias or an `entity:NAME` tag) in deterministic id order within
   budget; it abstains (`abstained`) when the entity has no live memories.
+  Each packed item carries a `section`: `stable` for durable facts,
+  `recent` for captured episodes (rows facetted `experience`), so a
+  consumer can separate them without guessing (#124).
   On weak signal it abstains: exit 3, error code `abstained` — "no
   memory", not breakage, so a pre-turn hook under `set -e` must not
   treat it as failure (exit 1 stays for real errors, 2 for usage).
-  `--semantic URL` adds an opt-in embeddings arm: the question and every live
-  body are embedded via that OpenAI-compatible endpoint and each row is scored
-  `bm25 + cosine` (`ANAMN_SEMANTIC_API_KEY` supplies the bearer token). The
-  JSON gains `semantic: "ran"`; if the endpoint is unreachable it silently
-  falls back to BM25 with `semantic: "fallback"`. Off by default — plain
-  `context` output is byte-identical.
+  `--semantic URL` adds an opt-in embeddings arm: the question and a bounded
+  candidate set are embedded via that OpenAI-compatible endpoint and each
+  candidate is scored `bm25 + cosine` (`ANAMN_SEMANTIC_API_KEY` supplies the
+  bearer token). The candidates are the best-BM25 matches, or the newest rows
+  when the query matches nothing lexically; `--semantic-candidates N`
+  (default 200) caps how many bodies are paid for, and the JSON reports the
+  count as `semantic_candidates`, so the arm is never O(whole bank) per call.
+  The JSON gains `semantic: "ran"`; if the endpoint is unreachable it
+  silently falls back to BM25 with `semantic: "fallback"`. Off by default —
+  plain `context` output is byte-identical.
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even
@@ -161,6 +185,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--as-of TS` searches the live set as of then (token-overlap ranking,
   not BM25 — FTS indexes live rows only). `--prefer-harness H` (else
   `ANAMN_HARNESS`) sorts the caller's agent rows first within each tier.
+  `--recency-half-life DAYS` blends a decay into the ranking: rows are
+  ordered by BM25 normalized to the best match minus
+  `0.25 * 0.5^(age_days / half_life)`, ties by id. Off by default (0), so
+  the default order stays pure BM25; `--as-of` search is unaffected.
   `--limit N` (default 50) and `--offset N` page that same ranked,
   tier-partitioned sequence — the window is taken **after** the tier
   partition, so a tier-consistent result never depends on the page — and

@@ -130,3 +130,220 @@ fn question_without_terms_abstains() {
     drop(store);
     cleanup(&path);
 }
+
+fn remember_tagged(store: &mut Store, body: &str, tags: &[&str]) -> Memory {
+    match store
+        .remember(NewMemory {
+            body: body.to_string(),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(mem) => mem,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    }
+}
+
+/// P3b (#171): a query naming a known entity ranks rows carrying that
+/// entity above a lexically stronger row — but only in the context pack;
+/// plain search keeps its BM25 order.
+#[test]
+fn entity_tag_boost_flips_the_pack_but_not_search() {
+    let path = tmp_path("entity-boost");
+    let mut store = Store::open(&path, "wp2-entity-key").expect("open");
+    let tagged = remember_tagged(&mut store, "filler note alpha", &["entity:acme"]);
+    let strong = remember_tagged(&mut store, "acme acme acme acme acme acme acme acme", &[]);
+
+    // Plain search is BM25 only: the stronger lexical row wins.
+    let hits = store.search("acme").expect("search");
+    assert_eq!(hits[0].id, strong.id, "search ignores entities: {hits:?}");
+
+    // The pack names the entity, so the tagged row outranks it.
+    let pack = context(&store, "acme", 4000).expect("pack");
+    assert_eq!(
+        pack.items[0].memory.id,
+        tagged.id,
+        "entity boost decides the pack: {:?}",
+        pack.items
+            .iter()
+            .map(|i| (&i.memory.id, i.score))
+            .collect::<Vec<_>>()
+    );
+
+    drop(store);
+    cleanup(&path);
+}
+
+/// An alias with no tag gets the same boost (explicit aliases are a
+/// first-class entity form).
+#[test]
+fn alias_only_rows_get_the_entity_boost() {
+    let path = tmp_path("alias-boost");
+    let mut store = Store::open(&path, "wp2-alias-key").expect("open");
+    let aliased = remember_tagged(&mut store, "filler note beta", &[]);
+    let strong = remember_tagged(&mut store, "zeta zeta zeta zeta zeta zeta zeta zeta", &[]);
+    store
+        .alias_add("zeta-corp", &aliased.id)
+        .expect("alias_add");
+
+    let hits = store.search("zeta").expect("search");
+    assert_eq!(hits[0].id, strong.id, "search ignores aliases");
+
+    let pack = context(&store, "zeta-corp", 4000).expect("pack");
+    assert_eq!(
+        pack.items[0].memory.id, aliased.id,
+        "aliased row wins the pack"
+    );
+
+    drop(store);
+    cleanup(&path);
+}
+
+/// P3c (#170): local feedback moves the pack deterministically, in the
+/// right direction, and never queues a sync event.
+#[test]
+fn feedback_moves_the_pack_and_stays_local() {
+    let path = tmp_path("feedback");
+    let mut store = Store::open(&path, "wp2-fb-key").expect("open");
+    // The first row matches the query more strongly, so the field has a
+    // decided gap (no abstention) and feedback is what has to flip the
+    // order.
+    let a = remember(&mut store, "feedback probe kelp feedback probe", &[]).id;
+    let b = remember(&mut store, "feedback probe kelp", &[]).id;
+
+    let before = context(&store, "feedback probe", 4000).expect("pack");
+    assert_eq!(before.items[0].memory.id, a, "stronger match leads");
+
+    let outbox_before = store.outbox_pending().expect("outbox").len();
+    store.feedback_set(&b, 1).expect("up");
+    assert_eq!(store.feedback_of(&b).expect("of"), 1);
+    assert_eq!(
+        store.outbox_pending().expect("outbox").len(),
+        outbox_before,
+        "feedback must not queue a sync event"
+    );
+    let up = context(&store, "feedback probe", 4000).expect("pack");
+    assert_eq!(up.items[0].memory.id, b, "up feedback lifts the row");
+
+    store.feedback_set(&b, -1).expect("down");
+    let down = context(&store, "feedback probe", 4000).expect("pack");
+    assert_eq!(down.items[0].memory.id, a, "down feedback pushes it back");
+
+    // Clamped, and clear resets to zero.
+    assert_eq!(store.feedback_set(&b, 99).expect("clamp"), 3);
+    assert_eq!(store.feedback_of(&b).expect("of"), 3);
+    assert!(store.feedback_clear(&b).expect("clear"));
+    assert_eq!(store.feedback_of(&b).expect("of"), 0);
+    assert!(!store.feedback_clear(&b).expect("clear again"));
+
+    drop(store);
+    cleanup(&path);
+}
+/// P3d (#199): a row outside its validity window is down-ranked in the
+/// pack — never hidden, and never trusted as current.
+#[test]
+fn expired_validity_rows_are_down_ranked_not_hidden() {
+    let path = tmp_path("validity");
+    let mut store = Store::open(&path, "wp2-validity-key").expect("open");
+    let expired = match store
+        .remember(NewMemory {
+            body: "validity probe kelp validity probe".to_string(),
+            valid_to: Some(1_000),
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(m) => m,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    };
+    let valid = remember(&mut store, "validity probe kelp", &[]);
+
+    let pack = context(&store, "validity probe", 4000).expect("pack");
+    assert_eq!(
+        pack.items.len(),
+        2,
+        "an expired row is down-ranked, never hidden"
+    );
+    assert_eq!(
+        pack.items[0].memory.id,
+        valid.id,
+        "the valid row leads: {:?}",
+        pack.items
+            .iter()
+            .map(|i| (&i.memory.id, i.score))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(pack.items[1].memory.id, expired.id);
+
+    drop(store);
+    cleanup(&path);
+}
+/// P3f (#124): a packed row says whether it is a durable fact or a
+/// captured episode, so a reader can tell them apart without guessing.
+#[test]
+fn pack_labels_stable_facts_and_recent_episodes() {
+    let path = tmp_path("sections");
+    let mut store = Store::open(&path, "wp2-sections-key").expect("open");
+    let fact = remember(&mut store, "section probe kelp decision", &[]);
+    let episode = match store
+        .remember(NewMemory {
+            body: "section probe kelp turn".to_string(),
+            facets: vec!["experience".to_string()],
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(m) => m,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    };
+
+    let pack = context(&store, "section probe", 4000).expect("pack");
+    let section = |id: &str| {
+        pack.items
+            .iter()
+            .find(|i| i.memory.id == id)
+            .map(|i| i.section)
+            .expect("packed")
+    };
+    assert_eq!(section(&fact.id), "stable");
+    assert_eq!(section(&episode.id), "recent");
+    assert_eq!(
+        pack.items.iter().filter(|i| i.section == "recent").count(),
+        1,
+        "only the captured turn is an episode"
+    );
+
+    drop(store);
+    cleanup(&path);
+}
+/// W3 review fix: an alias-only query has no FTS match at all, so the
+/// candidates come from the alias. It must pack them (not abstain) and do
+/// so deterministically, ties by id.
+#[test]
+fn alias_only_query_packs_without_lexical_matches() {
+    let path = tmp_path("alias-only");
+    let mut store = Store::open(&path, "wp2-alias-only").expect("open");
+    // The alias name shares no tokens with the bodies, so there is no FTS
+    // match at all: the candidates can only come from the alias.
+    let second = remember(&mut store, "zephyr ledger one", &[]).id;
+    let first = remember(&mut store, "zephyr ledger two", &[]).id;
+    store
+        .alias_add("quixotic-corp", &second)
+        .expect("alias one");
+    store.alias_add("quixotic-corp", &first).expect("alias two");
+
+    let pack = context(&store, "quixotic-corp", 4000).expect("alias-only pack");
+    let mut want = vec![first.as_str(), second.as_str()];
+    want.sort();
+    let got: Vec<&str> = pack.items.iter().map(|i| i.memory.id.as_str()).collect();
+    assert_eq!(got, want, "both aliased rows pack, ties by id");
+
+    // Repeated calls agree: no hash-order dependence.
+    let again = context(&store, "quixotic-corp", 4000).expect("again");
+    let got2: Vec<&str> = again.items.iter().map(|i| i.memory.id.as_str()).collect();
+    assert_eq!(got, got2);
+
+    drop(store);
+    cleanup(&path);
+}
