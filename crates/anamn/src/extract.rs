@@ -45,6 +45,15 @@ fn guard_base_url(ns_transport: &str, base_url: &str) -> Result<(), Error> {
     )))
 }
 
+/// The endpoint `complete` would POST to for these settings. Shared, so a
+/// `--dry-run` preview cannot drift from the real call (P4f, #173).
+pub fn endpoint(settings: &ExtractSettings) -> String {
+    match settings.protocol {
+        Protocol::ChatCompletions => format!("{}/chat/completions", settings.base_url),
+        Protocol::Responses => format!("{}/responses", settings.base_url),
+    }
+}
+
 pub(crate) fn complete(
     settings: &ExtractSettings,
     system: &str,
@@ -56,7 +65,7 @@ pub(crate) fn complete(
     guard_base_url(ns_transport, &settings.base_url)?;
     match settings.protocol {
         Protocol::ChatCompletions => {
-            let url = format!("{}/chat/completions", settings.base_url);
+            let url = endpoint(settings);
             let mut body = serde_json::json!({
                 "model": settings.model,
                 "stream": false,
@@ -82,7 +91,7 @@ pub(crate) fn complete(
             Ok(content)
         }
         Protocol::Responses => {
-            let url = format!("{}/responses", settings.base_url);
+            let url = endpoint(settings);
             let body = serde_json::json!({
                 "model": settings.model,
                 "input": format!("{system}\n\n{user}"),

@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The LLM wire protocol is explicit: `--protocol chat|responses` on `extract`, `reflect` and `maintain --with-llm` (also `ANAMN_EXTRACT_PROTOCOL` or `protocol` under `[extract]` in `config.toml`). The old inference — anything matching `muse-spark` went to `/responses` — is gone; the opencode-zen preset still declares `responses` for its own default model. A bad value is an error, checked before any environment error (#158).
+- `extract` and `reflect` take `--dry-run`: resolve the settings and print the endpoint, protocol and key presence without sending anything (#173).
 - The `--scrub` shape list now covers GitHub fine-grained/app tokens, GitLab PATs, Slack tokens, Stripe live keys, npm and Google API keys, age secret keys, JWTs, `Bearer` headers and `user:password@` URL credentials, not just OpenAI/Anthropic/GitHub-classic/AWS/PEM. As before it is opt-in (#114).
 - `export-md` takes an opt-in `--scrub[=redact|block]` for markdown you mean to share; labels are reported on stderr or as `scrubbed` under `--json`, and `block` refuses to export at all. The encrypted `export` still never scrubs, because a backup must round-trip faithfully (#85).
 - `search ""` is refused with `invalid` instead of silently dumping the whole live set; `search "*"` remains the explicit whole-set request (#127).

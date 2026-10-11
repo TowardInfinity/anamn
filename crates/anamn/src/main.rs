@@ -279,6 +279,10 @@ enum Cmd {
         /// `ANAMN_MAINTAIN_MODEL`).
         #[arg(long)]
         model: Option<String>,
+        /// Wire protocol for a cloud judge: `chat` (default) or
+        /// `responses`. Explicit; never inferred from the model name.
+        #[arg(long)]
+        protocol: Option<String>,
         /// Prune old rows instead of proposing maintenance: keep the newest
         /// `--keep-versions` versions per id and drop resolved conflicts /
         /// `sync_applied` rows older than `--older-than`. Dry-run unless
@@ -349,6 +353,14 @@ enum Cmd {
         model: Option<String>,
         #[arg(long)]
         base_url: Option<String>,
+        /// Wire protocol: `chat` (default) or `responses`. Explicit; never
+        /// inferred from the model name.
+        #[arg(long)]
+        protocol: Option<String>,
+        /// Print the resolved settings and the endpoint that would be
+        /// called, then exit without sending anything.
+        #[arg(long)]
+        dry_run: bool,
         /// Add an opt-in `evidence` block to `--json`: the source ids,
         /// versions, sizes and a short quote for each. Default off, so the
         /// default output is unchanged.
@@ -403,6 +415,14 @@ enum Cmd {
         model: Option<String>,
         #[arg(long)]
         base_url: Option<String>,
+        /// Wire protocol: `chat` (default) or `responses`. Explicit; never
+        /// inferred from the model name.
+        #[arg(long)]
+        protocol: Option<String>,
+        /// Print the resolved settings and the endpoint that would be
+        /// called, then exit without sending anything.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Show resolved config path (never prints secrets).
     ConfigPath,
@@ -631,6 +651,22 @@ fn mint_dash_token() -> Result<String, Error> {
         )))
     })?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// P4f (#173): the `--dry-run` envelope for an LLM path. Shows the
+/// resolved endpoint and protocol and whether a key is present — never
+/// the key, never a request.
+fn extract_dry_run(settings: &config::ExtractSettings, input_chars: usize) -> serde_json::Value {
+    serde_json::json!({
+        "dry_run": true,
+        "provider": settings.provider,
+        "model": settings.model,
+        "base_url": settings.base_url,
+        "protocol": settings.protocol.name(),
+        "endpoint": extract::endpoint(settings),
+        "api_key": if settings.api_key.is_some() { "set" } else { "unset" },
+        "input_chars": input_chars,
+    })
 }
 
 /// The wrapper a harness calls. `hook recall` is silent and safe by
@@ -1384,6 +1420,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             with_llm,
             provider,
             model,
+            protocol,
             prune,
             keep_versions,
         } => {
@@ -1432,7 +1469,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .filter(|p| p.kind == maintain::ProposalKind::Duplicate)
                     .collect();
                 if !dups.is_empty() {
-                    let settings = judge::resolve_judge(provider, model).map_err(Failure::new)?;
+                    let settings =
+                        judge::resolve_judge(provider, model, protocol).map_err(Failure::new)?;
                     if !judge::is_local(&settings) {
                         eprintln!(
                             "anamn: warning: judge provider `{}` is remote; candidate text leaves this machine",
@@ -2049,6 +2087,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             provider,
             model,
             base_url,
+            protocol,
+            dry_run,
         } => {
             let (input_text, is_note, prov_note) = match (text, file_path) {
                 (Some(t), None) => (t, false, None),
@@ -2082,11 +2122,26 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             };
             let file = config::load_file().map_err(Failure::new)?;
-            let settings =
-                config::resolve_extract(&file, provider, model, base_url).map_err(|e| Failure {
+            let settings = config::resolve_extract(&file, provider, model, base_url, protocol)
+                .map_err(|e| Failure {
                     code: "extract-error".to_string(),
                     message: e.to_string(),
                 })?;
+            // P4f (#173): show what a call would do, send nothing.
+            if dry_run {
+                let report = extract_dry_run(&settings, input_text.chars().count());
+                emit(json, &report, |r| {
+                    format!(
+                        "dry run: POST {} ({}) model {} (key {})\ninput: {} chars; nothing sent",
+                        r["endpoint"].as_str().unwrap_or(""),
+                        r["protocol"].as_str().unwrap_or(""),
+                        r["model"].as_str().unwrap_or(""),
+                        r["api_key"].as_str().unwrap_or(""),
+                        r["input_chars"]
+                    )
+                });
+                return Ok(());
+            }
             let prompt = if is_note {
                 Some(extract::note_system_prompt())
             } else {
@@ -2839,6 +2894,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             provider,
             model,
             base_url,
+            protocol,
+            dry_run,
             evidence,
         } => {
             // Never on the hot path and never a default cloud call: a model is
@@ -2931,11 +2988,25 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
                 return Ok(());
             }
-            let settings =
-                config::resolve_extract(&file, provider, model, base_url).map_err(|e| Failure {
+            let settings = config::resolve_extract(&file, provider, model, base_url, protocol)
+                .map_err(|e| Failure {
                     code: "reflect-error".to_string(),
                     message: e.to_string(),
                 })?;
+            if dry_run {
+                let report = extract_dry_run(&settings, pack_text.chars().count());
+                emit(json, &report, |r| {
+                    format!(
+                        "dry run: POST {} ({}) model {} (key {})\npack: {} chars; nothing sent",
+                        r["endpoint"].as_str().unwrap_or(""),
+                        r["protocol"].as_str().unwrap_or(""),
+                        r["model"].as_str().unwrap_or(""),
+                        r["api_key"].as_str().unwrap_or(""),
+                        r["input_chars"]
+                    )
+                });
+                return Ok(());
+            }
             let observation = extract::complete(
                 &settings,
                 REFLECT_SYSTEM,

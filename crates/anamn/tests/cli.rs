@@ -1292,3 +1292,90 @@ fn export_md_scrub_is_opt_in() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn extract_dry_run_previews_without_sending() {
+    // P4f (#173): the preview shows the resolved endpoint and protocol,
+    // sends nothing, and never prints the key.
+    let db = tmp_db();
+    let out = Command::new(bin())
+        .args([
+            "extract",
+            "--json",
+            "--dry-run",
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "stub-model",
+            "--base-url",
+            "https://127.0.0.1:9/v1",
+            "--protocol",
+            "responses",
+            "--text",
+            "hello world",
+        ])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env("ANAMN_LLM_API_KEY", "sk-test-not-a-real-key")
+        .output()
+        .expect("run extract");
+    let code = out.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(code, 0, "{stdout}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["dry_run"], true, "{stdout}");
+    assert_eq!(env["data"]["protocol"], "responses");
+    assert_eq!(env["data"]["endpoint"], "https://127.0.0.1:9/v1/responses");
+    assert_eq!(env["data"]["model"], "stub-model");
+    assert_eq!(env["data"]["api_key"], "set");
+    assert_eq!(env["data"]["input_chars"], 11);
+    assert!(
+        !stdout.contains("sk-test-not-a-real-key"),
+        "the key is never printed"
+    );
+
+    // Chat is the default and the endpoint follows the protocol.
+    let out = Command::new(bin())
+        .args([
+            "extract",
+            "--json",
+            "--dry-run",
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "stub-model",
+            "--base-url",
+            "https://127.0.0.1:9/v1",
+            "--text",
+            "hello world",
+        ])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env("ANAMN_LLM_API_KEY", "sk-test-not-a-real-key")
+        .output()
+        .expect("run extract");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["protocol"], "chat", "{stdout}");
+    assert_eq!(
+        env["data"]["endpoint"],
+        "https://127.0.0.1:9/v1/chat/completions"
+    );
+
+    // An unknown protocol is a usage error, reported before any call and
+    // before the key check.
+    let (code, out, _) = run(
+        &db,
+        &["extract", "--json", "--text", "x", "--protocol", "grpc"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        envelope(&out)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("chat|responses"),
+        "{out}"
+    );
+
+    let _ = std::fs::remove_file(&db);
+}

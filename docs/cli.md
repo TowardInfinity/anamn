@@ -36,8 +36,8 @@ anamn hook recall [--budget N] [<question>...] [--json]
 anamn hook install --hermes [--json]
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
-anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
-anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--evidence] [--json]
+anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--json]
+anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--evidence] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
 anamn completions <bash|zsh|fish>
@@ -354,6 +354,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `opencode models` is TUI-config-only and Zen rejects it as unsupported.
   OpenRouter has no default: set `--model` to a pinned `:free` slug for
   latency, or `openrouter/free` for the pool. Flags > env > file.
+  The wire protocol is **explicit**: `--protocol chat|responses` (or
+  `ANAMN_EXTRACT_PROTOCOL`, or `protocol` in `[extract]`), defaulting to
+  the preset's own protocol. It is never inferred from the model name,
+  which used to route anything matching `muse-spark` to `/responses`
+  (#158). `--dry-run` resolves the settings and prints the endpoint that
+  would be called (`protocol`, `endpoint`, `api_key: set|unset`) without
+  sending anything — useful for checking a config before spending a call
+  (#173).
   Non-loopback `http://` is refused with **or without** a key: the memory
   text and the prompt must not travel in the clear (`extract-error` /
   `reflect-error`, exit 1). POST times out at 30s.
