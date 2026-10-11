@@ -617,11 +617,18 @@ impl Store {
         // Pre-create owner-only: `Connection::open` follows the process
         // umask (typically 0644), which left a world-readable window
         // before the late chmod. `restrict_file_mode` below stays as
-        // belt-and-braces for WAL sidecars and pre-existing files.
+        // belt-and-braces for pre-existing files.
         #[cfg(unix)]
         if !path.exists() {
             write_private_file(path, &[])?;
         }
+        // SQLite creates the WAL/SHM sidecars lazily — during the setup
+        // below or on a later write — so no chmod after open can cover
+        // them. Own the process umask instead: the process that owns a
+        // store creates its files 0600 from the first write onward
+        // (P5c, #142).
+        #[cfg(unix)]
+        set_owner_only_umask();
         let conn = Connection::open(path)?;
         // Key must be set before any other database use.
         conn.pragma_update(None, "key", key)?;
@@ -2805,6 +2812,23 @@ pub fn now_secs() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Set the process umask to 0o077 so SQLite's lazily created WAL and SHM
+/// sidecars — which hold plaintext memory pages — are owner-only from the
+/// moment they appear. Process-wide and not restored: the process that
+/// owns a store writes only store-owned files (P5c, #142).
+#[cfg(unix)]
+fn set_owner_only_umask() {
+    extern "C" {
+        fn umask(mask: u32) -> u32;
+    }
+    // SAFETY: `umask` is a libc call with no preconditions; the previous
+    // mask it returns is deliberately discarded (the store owns the
+    // process).
+    unsafe {
+        umask(0o077);
+    }
 }
 
 /// Best-effort 0600 on the database file (plus WAL/sidecar files when

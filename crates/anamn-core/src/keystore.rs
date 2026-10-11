@@ -17,6 +17,10 @@ pub const SERVICE: &str = "anamn";
 /// Keychain account name for the single database key.
 pub const ACCOUNT: &str = "default";
 
+/// Sentinel account used only by [`SecretStore::probe_write`]; never a key.
+#[cfg(feature = "os-keystore")]
+const PROBE_ACCOUNT: &str = "write-probe";
+
 /// Where the database key came from. Never printed with the key itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
@@ -50,6 +54,14 @@ pub enum StoreFault {
 pub trait SecretStore {
     fn get_key(&self) -> Result<Option<String>, StoreFault>;
     fn set_key(&self, secret: &str) -> Result<(), StoreFault>;
+
+    /// Prove a later `set_key` has a real chance, without disturbing the
+    /// live entry. Used as a pre-flight before an irreversible rekey
+    /// (P5c, #145). Backends that cannot fail a write may keep the no-op
+    /// default.
+    fn probe_write(&self) -> Result<(), StoreFault> {
+        Ok(())
+    }
 }
 
 /// The real OS keystore (Keychain / Secret Service / Credential Manager).
@@ -101,6 +113,21 @@ impl SecretStore for OsStore {
         let entry = keyring::Entry::new(SERVICE, ACCOUNT).map_err(map_fault)?;
         entry.set_password(secret).map_err(map_fault)
     }
+
+    fn probe_write(&self) -> Result<(), StoreFault> {
+        if test_keystore_off() {
+            return Err(StoreFault::Denied(
+                "ANAMN_TEST_KEYSTORE=off: OS keystore disabled for tests".to_string(),
+            ));
+        }
+        // A sentinel account, written and removed: proves the store accepts
+        // writes (unlocked, permitted) without touching the real entry.
+        let entry = keyring::Entry::new(SERVICE, PROBE_ACCOUNT).map_err(map_fault)?;
+        entry.set_password("probe").map_err(map_fault)?;
+        // Best-effort cleanup: a leftover probe entry is harmless but untidy.
+        let _ = entry.delete_credential();
+        Ok(())
+    }
 }
 
 #[cfg(not(feature = "os-keystore"))]
@@ -110,6 +137,12 @@ impl SecretStore for OsStore {
     }
 
     fn set_key(&self, _secret: &str) -> Result<(), StoreFault> {
+        Err(StoreFault::Denied(
+            "anamn built without os-keystore support".to_string(),
+        ))
+    }
+
+    fn probe_write(&self) -> Result<(), StoreFault> {
         Err(StoreFault::Denied(
             "anamn built without os-keystore support".to_string(),
         ))
@@ -297,5 +330,32 @@ mod tests {
         ] {
             assert!(!test_keystore_off_from(true, other), "{other:?}");
         }
+    }
+
+    /// P5c (#145): a rekey pre-flight asks the store to prove it accepts a
+    /// write before anything irreversible. The default is a no-op, so a
+    /// backend that cannot fail a write (and every test mock) stays
+    /// compatible.
+    #[test]
+    fn probe_write_default_is_a_no_op() {
+        let mock = Mock::with_get(Ok(None));
+        assert!(mock.probe_write().is_ok(), "the default must not fail");
+    }
+
+    #[cfg(feature = "os-keystore")]
+    #[test]
+    fn os_store_probe_write_refuses_when_disabled() {
+        let saved = std::env::var(TEST_KEYSTORE_ENV).ok();
+        unsafe { std::env::set_var(TEST_KEYSTORE_ENV, "off") };
+        let err = OsStore
+            .probe_write()
+            .expect_err("a disabled store must refuse a write");
+        assert!(matches!(err, StoreFault::Denied(_)), "{err:?}");
+        unsafe {
+            match saved {
+                Some(v) => std::env::set_var(TEST_KEYSTORE_ENV, v),
+                None => std::env::remove_var(TEST_KEYSTORE_ENV),
+            }
+        };
     }
 }

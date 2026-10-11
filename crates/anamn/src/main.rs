@@ -2261,6 +2261,28 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     message: "refusing empty key".to_string(),
                 });
             }
+            // Pre-flight the OS write-back: the rekey itself cannot be
+            // undone, so prove the keystore accepts a write first. A
+            // failure here leaves the store openable with the old key
+            // (P5c, #145).
+            if matches!(key_source, anamn_core::keystore::KeySource::Os) {
+                anamn_core::keystore::OsStore
+                    .probe_write()
+                    .map_err(keystore_fault)
+                    .map_err(|f: Failure| Failure {
+                        code: f.code,
+                        message: format!(
+                            "{} (nothing rekeyed; the store still opens with the old key)",
+                            f.message
+                        ),
+                    })?;
+            }
+            // Unconditional recovery hint, before anything irreversible:
+            // no later failure can leave the user without the instruction.
+            eprintln!(
+                "anamn: rekeying; if the write-back fails, recover with `anamn key set` using {}",
+                store::REKEY_ENV
+            );
             store.rekey(&new_key).map_err(Failure::new)?;
             // The store was opened with the OLD key; route the NEW key to
             // the source in use. Env-owned keys need a manual rc-file edit.

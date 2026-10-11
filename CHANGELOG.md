@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The store process takes ownership of its umask (0o077) at open, so SQLite's lazily created WAL/SHM sidecars — which hold plaintext memory pages — are owner-only from the moment they appear instead of inheriting a permissive shell umask (#142).
+- `key rekey` pre-flights the OS keystore with a sentinel write before the irreversible rekey, and prints the recovery instruction to stderr before touching the database; a keystore that refuses now leaves the store openable with the old key (#145).
 - `config.toml` secret detection is now case-insensitive and separator-insensitive and catches compounds, so `API_KEY`, `"api-key"`, `token`, `access_token` and `private_key` are refused like `api_key`; `api_key_env` stays the supported indirection (#144).
 
 ### Fixed
