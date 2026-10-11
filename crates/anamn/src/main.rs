@@ -4,7 +4,8 @@
 //! `context`, `export`, `import`.
 //! Global `--json` prints the versioned envelope
 //! `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
-//! Exit codes: 0 ok, 2 usage (clap), 1 failure (including `abstain`).
+//! Exit codes: 0 ok, 1 failure, 2 usage (clap), 3 abstained
+//! (`context` weak signal: no matches, not a failure).
 
 use anamn_core::keystore::SecretStore;
 use anamn_core::portable::{self, export_passphrase};
@@ -575,10 +576,15 @@ fn main() {
             } else {
                 eprintln!("anamn: error [{code}]: {message}");
             }
-            std::process::exit(1);
+            // Abstention is "no memory", not breakage: agents branch on
+            // the exit code instead of parsing `error.code` (issue #83).
+            std::process::exit(if code == ABSTAIN_CODE { 3 } else { 1 });
         }
     }
 }
+
+/// `error.code` (and exit code 3) for weak-signal `context` abstention.
+const ABSTAIN_CODE: &str = "abstained";
 
 /// `--json` detection for the usage-error path, where clap parsing
 /// failed so no parsed `Cli` exists. A standalone `--json` token before
@@ -1904,11 +1910,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
                 if anamn_sync::is_http_url(&url) {
                     if !anamn_sync::tls_or_loopback(&url) {
-                        return Err(Failure {
-                            code: "invalid".to_string(),
-                            message: "invalid: refuse HTTP (non-loopback); use https://"
-                                .to_string(),
-                        });
+                        return Err(Failure::new(Error::SyncBadUrl(
+                            "refuse HTTP (non-loopback); use https://".to_string(),
+                        )));
                     }
                     let token = std::env::var("ANAMN_MAILBOX_TOKEN")
                         .ok()
@@ -1919,10 +1923,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     match (&token, &key) {
                         (Some(_), Some(_)) | (None, None) => {}
                         _ => {
-                            return Err(Failure {
-                                code: "invalid".to_string(),
-                                message: "invalid: set both ANAMN_MAILBOX_TOKEN and ANAMN_MAILBOX_KEY, or neither".to_string(),
-                            });
+                            return Err(Failure::new(Error::SyncCredentials(
+                                "set both ANAMN_MAILBOX_TOKEN and ANAMN_MAILBOX_KEY, or neither"
+                                    .to_string(),
+                            )));
                         }
                     }
                     store.set_sync_url(&url).map_err(Failure::new)?;
@@ -1951,37 +1955,28 @@ fn run(cli: Cli) -> Result<(), Failure> {
             SyncAction::Now => {
                 let url = store.sync_url().map_err(Failure::new)?;
                 let Some(url) = url else {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "invalid: sync is not on (run: anamn sync on … or sync accept)"
-                            .to_string(),
-                    });
+                    return Err(Failure::new(Error::SyncNotOn(
+                        "sync is not on (run: anamn sync on … or sync accept)".to_string(),
+                    )));
                 };
                 if !store.sync_enabled().map_err(Failure::new)? {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "invalid: sync is off".to_string(),
-                    });
+                    return Err(Failure::new(Error::SyncOff("sync is off".to_string())));
                 }
                 if anamn_sync::is_http_url(&url) {
-                    let token = store.mailbox_token().map_err(Failure::new)?.ok_or_else(|| {
-                        Failure {
-                            code: "invalid".to_string(),
-                            message: "invalid: missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)".to_string(),
-                        }
-                    })?;
-                    let key =
-                        store
-                            .mailbox_key()
-                            .map_err(Failure::new)?
-                            .ok_or_else(|| {
-                                Failure {
-                            code: "invalid".to_string(),
-                            message:
-                                "invalid: missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)"
+                    let token = store
+                        .mailbox_token()
+                        .map_err(Failure::new)?
+                        .ok_or_else(|| {
+                            Failure::new(Error::SyncCredentials(
+                                "missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)"
                                     .to_string(),
-                        }
-                            })?;
+                            ))
+                        })?;
+                    let key = store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
+                        Failure::new(Error::SyncCredentials(
+                            "missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
+                        ))
+                    })?;
                     let (pushed, pulled, applied, skipped) =
                         anamn_sync::http_sync_now(&mut store, &url, &token, &key)
                             .map_err(Failure::new)?;
@@ -2017,19 +2012,15 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             }
             SyncAction::Invite => {
-                let url = store
-                    .sync_url()
-                    .map_err(Failure::new)?
-                    .ok_or_else(|| Failure {
-                        code: "invalid".to_string(),
-                        message: "invalid: set a Worker URL first (anamn sync on https://…)"
-                            .to_string(),
-                    })?;
+                let url = store.sync_url().map_err(Failure::new)?.ok_or_else(|| {
+                    Failure::new(Error::SyncNotOn(
+                        "set a Worker URL first (anamn sync on https://…)".to_string(),
+                    ))
+                })?;
                 if !anamn_sync::is_http_url(&url) {
-                    return Err(Failure {
-                        code: "invalid".to_string(),
-                        message: "invalid: invite requires an http(s) mailbox URL".to_string(),
-                    });
+                    return Err(Failure::new(Error::SyncBadUrl(
+                        "invite requires an http(s) mailbox URL".to_string(),
+                    )));
                 }
                 let (token, key) = match (
                     store.mailbox_token().map_err(Failure::new)?,
@@ -2070,21 +2061,17 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         }
                     }
                     Ok(_) => {}
+                    // Preserve the structured sync code (401/403/429/
+                    // network map to sync-* via error_code()).
                     Err(e) => {
-                        return Err(Failure {
-                            code: "invalid".to_string(),
-                            message: e.to_string(),
-                        });
+                        return Err(Failure::new(e));
                     }
                 }
                 // Probe first: a bad invite must not destroy working creds.
                 // Identify as this device: anonymous pulls 403 on active
                 // allowlists (we enrolled above when needed).
                 let own = store.device_id().map_err(Failure::new)?;
-                anamn_sync::probe_mailbox_as(&inv.url, &inv.token, &own).map_err(|e| Failure {
-                    code: "invalid".to_string(),
-                    message: e.to_string(),
-                })?;
+                anamn_sync::probe_mailbox_as(&inv.url, &inv.token, &own).map_err(Failure::new)?;
                 // silently skip the new mailbox's early rows.
                 let epoch_changed = store.sync_url().map_err(Failure::new)?.as_deref()
                     != Some(inv.url.as_str())
@@ -2207,11 +2194,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 if let Some(url) = mailbox {
                     if anamn_sync::is_http_url(&url) {
                         if !anamn_sync::tls_or_loopback(&url) {
-                            return Err(Failure {
-                                code: "invalid".to_string(),
-                                message: "invalid: refuse HTTP (non-loopback); use https://"
-                                    .to_string(),
-                            });
+                            return Err(Failure::new(Error::SyncBadUrl(
+                                "refuse HTTP (non-loopback); use https://".to_string(),
+                            )));
                         }
                         store.set_sync_url(&url).map_err(Failure::new)?;
                         store.set_sync_enabled(true).map_err(Failure::new)?;
@@ -2220,12 +2205,15 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         // the import — a later 403 would leave a half
                         // catch-up that conflicts on retry.
                         let token =
-                            store.mailbox_token().map_err(Failure::new)?.ok_or_else(|| {
-                                Failure {
-                                    code: "invalid".to_string(),
-                                    message: "invalid: missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)".to_string(),
-                                }
-                            })?;
+                            store
+                                .mailbox_token()
+                                .map_err(Failure::new)?
+                                .ok_or_else(|| {
+                                    Failure::new(Error::SyncCredentials(
+                                    "missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)"
+                                        .to_string(),
+                                ))
+                                })?;
                         if matches!(
                             anamn_sync::mailbox_membership(&url, &token).map_err(Failure::new)?,
                             anamn_sync::MailboxMembership::Active { .. }
@@ -2253,19 +2241,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
                             && anamn_sync::is_http_url(&url) =>
                     {
                         let token =
-                            store.mailbox_token().map_err(Failure::new)?.ok_or_else(|| {
-                                Failure {
-                                    code: "invalid".to_string(),
-                                    message: "invalid: missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)".to_string(),
-                                }
-                            })?;
-                        let key =
-                            store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
-                                Failure {
-                                    code: "invalid".to_string(),
-                                    message: "invalid: missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
-                                }
-                            })?;
+                            store
+                                .mailbox_token()
+                                .map_err(Failure::new)?
+                                .ok_or_else(|| {
+                                    Failure::new(Error::SyncCredentials(
+                                    "missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)"
+                                        .to_string(),
+                                ))
+                                })?;
+                        let key = store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
+                            Failure::new(Error::SyncCredentials(
+                                "missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)"
+                                    .to_string(),
+                            ))
+                        })?;
                         let (pulled, applied, skipped) =
                             anamn_sync::http_pull_apply(&mut store, &url, &token, &key)
                                 .map_err(Failure::new)?;
@@ -2370,9 +2360,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     out.join("\n")
                 }),
                 Err(CtxError::Abstain(reason)) => {
+                    // Bare reason: the human line already prints
+                    // `anamn: error [abstained]: ...`, so prefixing the
+                    // message again would double it (issue #83).
                     return Err(Failure {
-                        code: "abstain".to_string(),
-                        message: format!("abstain: {reason}"),
+                        code: ABSTAIN_CODE.to_string(),
+                        message: reason,
                     });
                 }
                 Err(CtxError::Store(e)) => return Err(Failure::new(e)),
@@ -2959,10 +2952,9 @@ fn init_finish(
             store.set_sync_enabled(true).map_err(Failure::new)?;
         } else if anamn_sync::is_http_url(&s) {
             if !anamn_sync::tls_or_loopback(&s) {
-                return Err(Failure {
-                    code: "invalid".to_string(),
-                    message: "invalid: refuse HTTP (non-loopback); use https://".to_string(),
-                });
+                return Err(Failure::new(Error::SyncBadUrl(
+                    "refuse HTTP (non-loopback); use https://".to_string(),
+                )));
             }
             store.set_sync_url(&s).map_err(Failure::new)?;
             store.set_sync_enabled(true).map_err(Failure::new)?;
@@ -3171,27 +3163,23 @@ fn caller_harness(flag: Option<String>) -> Option<String> {
 /// Stored HTTPS mailbox (url, token) for device commands. `file://`
 /// mailboxes have no server to enforce membership: P7 is HTTPS-only.
 fn http_mailbox_creds(store: &Store) -> Result<(String, String), Failure> {
-    let url = store
-        .sync_url()
-        .map_err(Failure::new)?
-        .ok_or_else(|| Failure {
-            code: "invalid".to_string(),
-            message: "invalid: sync is not on (run: anamn sync on … or sync accept)".to_string(),
-        })?;
+    let url = store.sync_url().map_err(Failure::new)?.ok_or_else(|| {
+        Failure::new(Error::SyncNotOn(
+            "sync is not on (run: anamn sync on … or sync accept)".to_string(),
+        ))
+    })?;
     if !anamn_sync::is_http_url(&url) {
-        return Err(Failure {
-            code: "invalid".to_string(),
-            message: "invalid: device commands need an HTTPS mailbox (file:// has no registry)"
-                .to_string(),
-        });
+        return Err(Failure::new(Error::SyncBadUrl(
+            "device commands need an HTTPS mailbox (file:// has no registry)".to_string(),
+        )));
     }
     let token = store
         .mailbox_token()
         .map_err(Failure::new)?
-        .ok_or_else(|| Failure {
-            code: "invalid".to_string(),
-            message: "invalid: missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)"
-                .to_string(),
+        .ok_or_else(|| {
+            Failure::new(Error::SyncCredentials(
+                "missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)".to_string(),
+            ))
         })?;
     Ok((url, token))
 }

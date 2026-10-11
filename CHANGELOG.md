@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Usage errors under `--json` now emit the versioned error envelope (`{"ok":false,"schema":1,"error":{"code":"invalid",...}}` on stdout, exit 2) instead of plain clap text; `--help`/`--version` stay plain (#187).
 - `--json` detection is deterministic: the parsed flag on success paths, a standalone `--json` token before `--` on usage-error paths. A `--json` *value* (`--text=--json`) or a token past `--` no longer flips output mode (#131, #157).
 - `docs/cli.md` now enumerates the only top-level envelope extras (`search` `total`/`truncated`, `remember --scrub` `scrubbed`); `get --linked` nests under `data` (#99, #82).
+
+### Changed
+
+- Weak-signal `context` abstention is now first-class: `error.code` is `abstained` (was `abstain`) and the process exits 3 (was 1), so agent hooks can distinguish "no memory" from breakage without parsing JSON; the human line no longer prints the code twice (#83, #100). Exit contract is now 0 ok · 1 failure · 2 usage · 3 abstained.
+- Sync precondition and deferral failures now carry stable `error.code` values instead of free-text `invalid` reasons: `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized` (HTTP 401), `sync-forbidden` (HTTP 403), `sync-quota` (HTTP 429, outbox kept), `sync-network` (transport failure, outbox kept), `sync-failed` (other unexpected mailbox failures, outbox kept) (#148, #168). Shell hooks matching on `invalid` for these paths must match the new codes.
+- `docs/cli.md` now enumerates every emitted code, including the previously undocumented `internal` (bug: unreachable state hit — report-worthy), `reflect-error`, and the new `sync-*` set; a test pins the emitted set as a subset of the documented set so new codes cannot be added silently (#156, #126).
 ## [0.6.0] — 2026-09-15
 
 ### Added

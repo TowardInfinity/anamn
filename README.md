@@ -129,6 +129,9 @@ method you have plus db/key/sync health.
 Agents. `anamn setup --dry-run` prints hook snippets per harness;
 everything speaks `--json` (`ok`/`schema`/`data` or `error.code`).
 
+Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal
+`context`: no matches, not breakage).
+
 Trouble. `missing key` → set the env var or run `key set`; `file is
 not a database` → wrong key for that file; surprising version →
 `doctor`'s `install_method` tells you which install actually runs.

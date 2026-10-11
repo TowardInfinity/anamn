@@ -72,13 +72,13 @@ fn context_flow_prefers_budget_abstains() {
         .sum();
     assert!(total as u64 <= used);
 
-    // Empty store abstains: exit 1, code abstain.
+    // Empty store abstains: exit 3, code abstained (not a failure).
     let empty_db = tmp_db();
     let (code, out) = run(&empty_db, &["context", "--json", "anything at all"]);
-    assert_eq!(code, 1, "abstain must exit 1, got: {out}");
+    assert_eq!(code, 3, "abstain must exit 3, got: {out}");
     let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
     assert_eq!(env["ok"], false);
-    assert_eq!(env["error"]["code"], "abstain");
+    assert_eq!(env["error"]["code"], "abstained");
 
     match saved_db {
         Some(v) => std::env::set_var("ANAMN_DB", v),

@@ -111,8 +111,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   prefers the caller's agent rows within each trust tier — tiers never
   mix. `--entity NAME` packs only memories carrying that entity (an
   explicit alias or an `entity:NAME` tag) in deterministic id order within
-  budget; it abstains (`abstain`) when the entity has no live memories.
-  On weak signal it abstains: exit 1, error code `abstain`.
+  budget; it abstains (`abstained`) when the entity has no live memories.
+  On weak signal it abstains: exit 3, error code `abstained` — "no
+  memory", not breakage, so a pre-turn hook under `set -e` must not
+  treat it as failure (exit 1 stays for real errors, 2 for usage).
   `--semantic URL` adds an opt-in embeddings arm: the question and every live
   body are embedded via that OpenAI-compatible endpoint and each row is scored
   `bm25 + cosine` (`ANAMN_SEMANTIC_API_KEY` supplies the bearer token). The
@@ -305,10 +307,21 @@ Documented top-level extras: `search --json` adds `total` and
 `truncated` (see `search` above); `remember --scrub --json` adds
 `scrubbed` (matched pattern labels, never secrets). Every other
 command's envelope is exactly the base keys.
-Exit codes: 0 ok, 2 usage, 1 failure. Error codes: `missing-key`,
-`not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`,
-`abstain`, `unsupported` (`sync on` on Windows), `extract-error`,
-`keystore-error` (locked/denied/malformed OS store; never the key).
+Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
+Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
+`unsupported` is `sync on` on Windows. `keystore-error` is a
+locked/denied/malformed OS store (never the key). `internal` means a bug:
+an unreachable state was hit — report-worthy, never retry as-is.
+Sync codes branch without message parsing: `sync-not-on` (no mailbox
+stored — run `sync on` / `sync accept`), `sync-off` (stored but
+disabled), `sync-credentials` (mailbox token/key missing or half-set —
+re-accept the invite), `sync-bad-url` (cleartext HTTP to a non-loopback
+host, or a non-HTTP(S) URL where the device registry is required),
+`sync-unauthorized` (HTTP 401: bad token — accept again),
+`sync-forbidden` (HTTP 403: device not enrolled or revoked — owner runs
+`sync enroll`), `sync-quota` (HTTP 429: retry later, outbox kept),
+`sync-network` (timeout/refused/DNS: retry later, outbox kept),
+`sync-failed` (any other unexpected mailbox failure, outbox kept).
 Usage errors (unknown flag, missing value) exit 2. Under `--json`
 they emit the error envelope with `code: "invalid"` on stdout
 (nothing on stderr; the message is a single line); without `--json`

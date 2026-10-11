@@ -57,6 +57,30 @@ pub enum Error {
     Crypto(String),
     /// Filesystem failure (permissions, temp paths, ...).
     Io(std::io::Error),
+    /// Sync has no mailbox URL stored (`sync on` / `sync accept` first).
+    SyncNotOn(String),
+    /// Sync is configured but disabled (`sync off` state).
+    SyncOff(String),
+    /// HTTP mailbox credential missing (bearer token, payload key) or
+    /// half-set on `sync on`. Re-accept the invite to fix.
+    SyncCredentials(String),
+    /// Mailbox URL unusable for this operation: cleartext HTTP to a
+    /// non-loopback host, or a non-HTTP(S) URL where the device
+    /// registry (invite/accept/enroll/devices/revoke) is required.
+    SyncBadUrl(String),
+    /// Mailbox answered HTTP 401: bad bearer token. Re-accept.
+    SyncUnauthorized(String),
+    /// Mailbox answered HTTP 403: device not enrolled or revoked.
+    /// Owner runs `sync enroll`; list with `sync devices`.
+    SyncForbidden(String),
+    /// Mailbox over quota (HTTP 429). Retry later; the outbox is kept.
+    SyncQuota(String),
+    /// Network/transport failure reaching the mailbox (timeout,
+    /// refused, DNS). Retry later; the outbox is kept.
+    SyncNetwork(String),
+    /// Mailbox answered with an unexpected failure (non-2xx other than
+    /// 401/403/429, undecodable JSON). Outbox kept.
+    SyncFailed(String),
 }
 
 impl std::fmt::Display for Error {
@@ -76,6 +100,18 @@ impl std::fmt::Display for Error {
             Error::Crypto(msg) => write!(f, "crypto error: {msg}"),
             Error::Sqlite(e) => write!(f, "sqlite error: {e}"),
             Error::Io(e) => write!(f, "io error: {e}"),
+            // Sync variants carry the full human detail already (the
+            // `--json` envelope reports the code separately), so the
+            // human line `anamn: error [<code>]: <message>` reads once.
+            Error::SyncNotOn(msg)
+            | Error::SyncOff(msg)
+            | Error::SyncCredentials(msg)
+            | Error::SyncBadUrl(msg)
+            | Error::SyncUnauthorized(msg)
+            | Error::SyncForbidden(msg)
+            | Error::SyncQuota(msg)
+            | Error::SyncNetwork(msg)
+            | Error::SyncFailed(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -104,6 +140,15 @@ pub fn error_code(e: &Error) -> &'static str {
         Error::Crypto(_) => "crypto-error",
         Error::Sqlite(_) => "storage-error",
         Error::Io(_) => "io-error",
+        Error::SyncNotOn(_) => "sync-not-on",
+        Error::SyncOff(_) => "sync-off",
+        Error::SyncCredentials(_) => "sync-credentials",
+        Error::SyncBadUrl(_) => "sync-bad-url",
+        Error::SyncUnauthorized(_) => "sync-unauthorized",
+        Error::SyncForbidden(_) => "sync-forbidden",
+        Error::SyncQuota(_) => "sync-quota",
+        Error::SyncNetwork(_) => "sync-network",
+        Error::SyncFailed(_) => "sync-failed",
     }
 }
 
