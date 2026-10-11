@@ -801,12 +801,25 @@ fn run(cli: Cli) -> Result<(), Failure> {
         hermes,
     } = &cli.cmd
     {
+        let any_harness = *claude || *codex || *opencode || *omp || *pi || *agy || *hermes;
         let text = setup_text(*claude, *codex, *opencode, *omp, *pi, *agy, *hermes);
-        if *dry_run {
+        // A bare `setup` (no harness flag) is a preview: print and write
+        // nothing, so a curious first run cannot silently drop an
+        // all-harness file into the config dir (#150, #165). Only an
+        // explicit harness flag writes.
+        if *dry_run || !any_harness {
             if cli.json {
                 print_json(true, &serde_json::json!({"snippets": text}));
             } else {
                 println!("{text}");
+            }
+            if !*dry_run {
+                if let Ok(path) = setup_hooks_path() {
+                    eprintln!(
+                        "anamn: no harness flag: printed the snippets and wrote nothing; pass --claude/--codex/--opencode/--omp/--pi/--agy/--hermes to write {}",
+                        path.display()
+                    );
+                }
             }
             return Ok(());
         }
@@ -1347,7 +1360,8 @@ struct DoctorReport {
     fts_rebuilt: Option<usize>,
 }
 
-fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
+/// Where `setup <harness>` writes the hook snippet.
+fn setup_hooks_path() -> Result<std::path::PathBuf, Error> {
     let base = match std::env::var("XDG_CONFIG_HOME") {
         Ok(xdg) if !xdg.is_empty() => std::path::PathBuf::from(xdg),
         _ => {
@@ -1356,9 +1370,14 @@ fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
             std::path::PathBuf::from(home).join(".config")
         }
     };
-    let dir = base.join("anamn").join("hooks");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("setup.md");
+    Ok(base.join("anamn").join("hooks").join("setup.md"))
+}
+
+fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {
+    let path = setup_hooks_path()?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     std::fs::write(&path, text)?;
     Ok(path)
 }

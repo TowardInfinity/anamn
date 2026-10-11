@@ -331,8 +331,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   symlinked notes are refused with `invalid` (writes never leave the vault).
 - `extract` distills raw `--text` or a markdown note `--file PATH` with an optional
   LLM (specialized note distillation prompt for `--file`). Mutually exclusive.
-- `setup --dry-run` prints a hook snippet and writes nothing. Without
-  `--dry-run`, `setup` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
+- `setup --dry-run` prints a hook snippet and writes nothing. A bare
+  `setup` (no harness flag) also prints every snippet and writes nothing.
+  Only an explicit harness flag writes
+  `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
   (else `~/.config/anamn/hooks/setup.md`). Never MCP. Harnesses:
   `--claude`, `--codex`, `--opencode`, `--omp`, `--pi`, `--agy`, and
   `--hermes` — a CLI hook that tells Hermes to run `context` before a turn

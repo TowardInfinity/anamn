@@ -168,6 +168,41 @@ fn setup_without_dry_run_writes_hooks_under_config() {
 }
 
 #[test]
+fn setup_without_a_harness_flag_prints_and_writes_nothing() {
+    // #150/#165: a bare `setup` is a preview, not a surprise write.
+    let home = tmp("homebare", "d");
+    std::fs::create_dir_all(&home).unwrap();
+    let before = snapshot(&home);
+    let out = Command::new(bin())
+        .args(["setup"])
+        .env("HOME", home.to_str().unwrap())
+        .env("XDG_CONFIG_HOME", home.join(".config").to_str().unwrap())
+        .output()
+        .expect("run anamn");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        stdout.contains("## claude"),
+        "prints every harness: {stdout}"
+    );
+    assert!(
+        stdout.contains("## hermes"),
+        "prints every harness: {stdout}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("wrote nothing"),
+        "bare setup must say it wrote nothing: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(snapshot(&home), before, "bare setup must write nothing");
+    assert!(!home.join(".config/anamn/hooks/setup.md").exists());
+    std::fs::remove_dir_all(&home).ok();
+}
+#[test]
 fn setup_hermes_dry_run_names_context_and_remember() {
     let home = tmp("hhome", "d");
     let work = tmp("hwork", "d");
