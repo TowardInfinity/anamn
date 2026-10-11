@@ -3,6 +3,10 @@
 
 ANAMN_TEST_KEY ?= test-key-wp1a
 export ANAMN_TEST_KEY
+# Debug builds only: the OS keystore stays silent, so `make test`/`make validate`
+# never pop a Keychain prompt (a rebuilt ad-hoc binary is a new app to macOS).
+ANAMN_TEST_KEYSTORE ?= off
+export ANAMN_TEST_KEYSTORE
 ROOT := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 help:

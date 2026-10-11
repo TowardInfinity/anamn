@@ -30,6 +30,9 @@ gate() {
 }
 
 export ANAMN_TEST_KEY="${ANAMN_TEST_KEY:-test-key-wp1a}"
+# Debug-build gate: no Keychain traffic, so the gate never blocks on a dialog
+# (each rebuild is a new ad-hoc binary to macOS). Release binaries ignore it.
+export ANAMN_TEST_KEYSTORE="${ANAMN_TEST_KEYSTORE:-off}"
 
 gate "cargo fmt --check" cargo fmt --check
 gate "cargo clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
