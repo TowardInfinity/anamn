@@ -679,6 +679,9 @@ enum KeyAction {
     Set,
     /// Report key sources only (env vs os vs missing; never values).
     Status,
+    /// Print the store key to stderr for safekeeping, after a typed
+    /// confirmation. Never stdout (P5d, #203).
+    ExportRecovery,
 }
 
 fn main() {
@@ -839,6 +842,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         match action {
             KeyAction::Set => return commands::key::set(cli.json),
             KeyAction::Status => return commands::key::status(cli.json),
+            KeyAction::ExportRecovery => return commands::key::export_recovery(cli.json),
             KeyAction::Rekey => {}
         }
     }
@@ -1726,13 +1730,15 @@ fn run(cli: Cli) -> Result<(), Failure> {
         }
         | Cmd::Key {
             action: KeyAction::Status,
-        } => {
-            return Err(Failure {
-                code: "internal".to_string(),
-                message: "internal: key set/status must be handled before the store opens"
-                    .to_string(),
-            })
         }
+        | Cmd::Key {
+            action: KeyAction::ExportRecovery,
+        } => return Err(Failure {
+            code: "internal".to_string(),
+            message:
+                "internal: key set/status/export-recovery must be handled before the store opens"
+                    .to_string(),
+        }),
         Cmd::Setup { .. } => {
             return Err(Failure {
                 code: "internal".to_string(),

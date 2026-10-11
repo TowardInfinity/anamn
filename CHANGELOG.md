@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn key export-recovery` prints the store key to stderr for safekeeping, after a warning and a typed `yes`; it refuses without a TTY so a script cannot pipe key material out, and `--json` never carries the value (#203).
 - `anamn completions <bash|zsh|fish>` prints a completion script for the whole command tree, generated from the clap definition so it cannot drift; it needs neither the store nor the key (#89).
 - `dash --token [TOKEN]` (or `ANAMN_DASH_TOKEN`) requires a bearer token on every route, `/api/shutdown` included; with no value the flag mints a random one and prints the URL that carries it. Without a token the dashboard still trusts every local user, which `SECURITY.md` now states explicitly (#80).
 - `anamn hook recall [--budget N] [<question>...]` is the programmatic pre-turn injector: it packs the turn prompt with the same offline ranker as `context` and prints only the packed bodies. It is silent and safe by construction — abstention, missing key, unreadable/corrupt store or endpoint failure all print nothing and exit 0, so a hook can never break a turn. `anamn hook install --hermes` prints the wrapper (#206).

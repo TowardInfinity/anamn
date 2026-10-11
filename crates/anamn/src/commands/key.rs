@@ -5,7 +5,7 @@
 use anamn_core::keystore::{KeySource, SecretStore as _};
 use anamn_core::store::{self, Store};
 
-use crate::{emit, keystore_fault, prompt_key, verify_join_candidate, Failure};
+use crate::{chunk_recovery, emit, keystore_fault, prompt_key, verify_join_candidate, Failure};
 
 /// `anamn key set`: prompt for the key twice and store it in the OS
 /// keystore, refusing while an environment key would shadow it.
@@ -164,5 +164,57 @@ pub fn rekey(store: &mut Store, key_source: KeySource, json: bool) -> Result<(),
             r["stored_in"].as_str().unwrap_or("?")
         )
     });
+    Ok(())
+}
+/// `anamn key export-recovery`: print the store key to stderr so it can be
+/// written down. Guarded twice - a TTY is required (no piping a secret out
+/// of a script) and the caller must type `yes` - and it never touches
+/// stdout (P5d, #203).
+pub fn export_recovery(json: bool) -> Result<(), Failure> {
+    use std::io::{IsTerminal, Write as _};
+    if !std::io::stdin().is_terminal() {
+        return Err(Failure {
+            code: "invalid".to_string(),
+            message: "invalid: refusing to print the key without a TTY confirmation; run it at a terminal"
+                .to_string(),
+        });
+    }
+    let key = match store::key_from_env() {
+        Some(k) => k,
+        None => anamn_core::keystore::OsStore
+            .get_key()
+            .map_err(keystore_fault)?
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| Failure {
+                code: "missing-key".to_string(),
+                message: "missing key: no key in the environment and none in the OS keystore"
+                    .to_string(),
+            })?,
+    };
+    eprintln!(
+        "This prints the store key to stderr. It is the only copy of the store and of\n\
+         every backup made with it, and it will sit in this terminal's scrollback.\n\
+         Write it down somewhere offline; anyone who reads it can open your memories."
+    );
+    eprint!("type yes to print it: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| Failure {
+        code: "io-error".to_string(),
+        message: format!("io error: {e}"),
+    })?;
+    if !line.trim().eq_ignore_ascii_case("yes") {
+        return Err(Failure {
+            code: "cancelled".to_string(),
+            message: "cancelled: nothing printed".to_string(),
+        });
+    }
+    eprintln!("{}", chunk_recovery(&key));
+    let report = serde_json::json!({
+        "printed": true,
+        "channel": "stderr",
+        "key": "redacted: see stderr",
+    });
+    emit(json, &report, |_| "key printed to stderr".to_string());
     Ok(())
 }

@@ -248,3 +248,28 @@ fn init_json_sync_refusal_still_prints_the_recovery_value() {
     );
     cleanup(&db);
 }
+#[test]
+fn key_export_recovery_refuses_without_a_tty() {
+    // P5d (#203): printing the key needs a terminal and a typed yes, so a
+    // script cannot pipe key material out of the store.
+    let db = tmp_db("export-recovery");
+    let secret = "wp-export-recovery-key";
+    let r = run(&db, &["init"], Some(secret));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+
+    let r = run(&db, &["key", "export-recovery", "--json"], Some(secret));
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("envelope");
+    assert_eq!(env["error"]["code"], "invalid", "{}", r.stdout);
+    assert!(
+        !r.stdout.contains(secret),
+        "the key must never reach stdout: {}",
+        r.stdout
+    );
+    assert!(
+        !r.stderr.contains(secret),
+        "nor stderr when it refuses: {}",
+        r.stderr
+    );
+    cleanup(&db);
+}
