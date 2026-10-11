@@ -36,11 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `context --entity` now matches the explicit alias and the `entity:<name>` tag in SQL and reads only the matching rows, instead of loading the whole live set and filtering in Rust. Output is byte-identical (#101).
 - A bare `anamn setup` (no harness flag) now prints every harness snippet and writes nothing; only an explicit `--claude`/`--codex`/`--opencode`/`--omp`/`--pi`/`--agy`/`--hermes` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`. It previously wrote the all-harness file silently, so a curious first run dropped a file into the config dir (#150, #165).
 
 ### Fixed
 
-- `get <id>` now marks a dropped/superseded row with `(tombstoned; see `anamn history <id>`)` in human output instead of printing it exactly like a live memory; `--json` already carried `tombstone`. `search` continues to omit it (#186).
+- `get <id>` now marks a dropped/superseded row with `(tombstoned; see anamn history <id>)` in human output instead of printing it exactly like a live memory; `--json` already carried `tombstone`. `search` continues to omit it (#186).
 - `entity <name>` without `<id>` (and vice versa) is now a clap usage error (exit 2) instead of a runtime `invalid` error; only a bare `entity` lists all names (#154).
 - `import-md` and `import-hermes` now name every skipped file/record and the reason in their human output instead of printing only a count; the JSON already carried the list (#194).
 - Every outbound request now carries an explicit User-Agent built from the crate manifest; the sync agent's literal had drifted to `anamn-sync/0.5.1` while the workspace was 0.6.0, and a test pins the source shape so it cannot drift again (#204).
