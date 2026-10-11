@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn hook recall [--budget N] [<question>...]` is the programmatic pre-turn injector: it packs the turn prompt with the same offline ranker as `context` and prints only the packed bodies. It is silent and safe by construction — abstention, missing key, unreadable/corrupt store or endpoint failure all print nothing and exit 0, so a hook can never break a turn. `anamn hook install --hermes` prints the wrapper (#206).
 - `search --recency-half-life DAYS` blends a recency decay into ranking (normalized BM25 minus `0.25 * 0.5^(age/half-life)`, ties by id). Off by default, so the default order stays pure BM25; `--as-of` search is unaffected (#178).
 - `context` packing now down-ranks rows outside their validity window (expired, or not yet valid) by 0.5 — the window says the fact stopped being true, so such rows are down-ranked but never hidden (#199, partial: the validity leg).
 - `anamn feedback <id> up|down|clear` records a local-only retrieval signal (a signed integer clamped to +/-3) that nudges `context` packing by 0.15 per point — at most 0.45, below the quarantined-tier penalty, so trust stays the gate. Feedback never queues a sync event and never changes trust (#170).

@@ -32,6 +32,8 @@ anamn import <path> [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--no-split] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
+anamn hook recall [--budget N] [<question>...] [--json]
+anamn hook install --hermes [--json]
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
@@ -244,6 +246,15 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   on its source file and text, so an edited entry arrives as a new row; an OMH
   record uses `record_id` when it carries one). Symlinks are never followed,
   and a non-`MEMORY.md`/`USER.md` L1 input is refused.
+- `hook recall [--budget N] [<question>...]` is the **programmatic**
+  pre-turn injector (#206): it packs the question (argv, else stdin) with
+  the same offline ranker as `context` and prints the packed bodies as
+  plain text, nothing else. It is safe by construction — abstention, a
+  missing key, an unreadable store, a corrupt file or an endpoint error
+  all print nothing and exit 0, so a hook can never break a turn. It
+  opens no listener and needs no key of its own beyond the store's.
+  `hook install --hermes` prints the wrapper that calls it before each
+  turn (and, commented, the session-end `capture-turn` retain).
 - `capture-turn` is the opt-in Hermes turn capture the `setup --hermes`
   hook calls: `--user` plus an optional `--assistant`, and the turn's
   `--agent-context`. `cron`, `subagent`, and `flush` turns are dropped and

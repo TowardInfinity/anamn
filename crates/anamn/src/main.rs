@@ -450,6 +450,12 @@ enum Cmd {
         #[arg(long)]
         hermes: bool,
     },
+    /// Programmatic harness hooks (W4, #206): a pre-turn injector that
+    /// never breaks a turn, plus the wrapper that calls it.
+    Hook {
+        #[command(subcommand)]
+        action: HookAction,
+    },
     /// Self-update from signed release artifacts (or just check).
     Update {
         /// Only report current vs latest; download nothing.
@@ -574,6 +580,43 @@ enum SyncAction {
         #[arg(long)]
         mailbox: Option<String>,
     },
+}
+
+/// Harness hook actions (`anamn hook ...`).
+#[derive(Subcommand, Debug)]
+enum HookAction {
+    /// Print the packed memory for a turn prompt as plain text: the
+    /// injector a harness hook runs before the provider call. Abstains —
+    /// and swallows every failure — as an empty output with exit 0, so a
+    /// turn is never broken (missing key, corrupt store, dead endpoint).
+    Recall {
+        /// Character budget for the injected pack.
+        #[arg(long, default_value_t = 1200)]
+        budget: usize,
+        /// The turn prompt (or the latest user message). Read from stdin
+        /// when omitted.
+        question: Vec<String>,
+    },
+    /// Print a wrapper that runs `hook recall` before each turn.
+    Install {
+        /// Emit the Hermes-shaped wrapper.
+        #[arg(long)]
+        hermes: bool,
+    },
+}
+
+/// The wrapper a harness calls. `hook recall` is silent and safe by
+/// construction, so the wrapper only has to forward the prompt.
+fn hook_snippet(hermes: bool) -> String {
+    let label = if hermes { "Hermes" } else { "generic" };
+    format!(
+        "# anamn auto-recall ({label}) — run before each turn.\n\
+         # Injects the packed memory for the turn prompt within the budget.\n\
+         # Silent no-op on any failure: a turn is never broken.\n\
+         anamn hook recall --budget 1200 -- \"$PROMPT\" 2>/dev/null || true\n\
+         # Optional session-end retain (quarantined; promote before it is trusted):\n\
+         # anamn capture-turn --user \"$USER_TURN\" --assistant \"$ASSISTANT_TURN\" >/dev/null 2>&1 || true\n"
+    )
 }
 
 /// Key material actions (`anamn key ...`).
@@ -753,6 +796,60 @@ fn run(cli: Cli) -> Result<(), Failure> {
     // `open_with_resolved_key` before reaching init.
     if let Cmd::Init { sync } = &cli.cmd {
         return init_flow(cli.json, sync.clone());
+    }
+
+    // Harness hooks (W4, #206) run before the store is even opened: a
+    // missing key, an unreadable store or a dead endpoint must inject
+    // nothing and exit 0, never break the caller's turn.
+    if let Cmd::Hook { action } = &cli.cmd {
+        match action {
+            HookAction::Recall { budget, question } => {
+                let prompt = if question.is_empty() {
+                    let mut buf = String::new();
+                    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).is_ok() {
+                        buf
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    question.join(" ")
+                };
+                let prompt = prompt.trim().to_string();
+                if !prompt.is_empty() && *budget > 0 {
+                    // Any failure — no key, unreadable store, abstention —
+                    // injects nothing. Success prints the bare bodies the
+                    // caller can paste into the prompt.
+                    if let Ok(path) = Store::default_path() {
+                        if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
+                            let prefer = caller_harness(None);
+                            if let Ok(pack) = recommend::context_with(
+                                &store,
+                                &prompt,
+                                *budget,
+                                None,
+                                prefer.as_deref(),
+                            ) {
+                                for item in pack.items {
+                                    println!("{}", item.memory.body);
+                                }
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            HookAction::Install { hermes } => {
+                let snippet = hook_snippet(*hermes);
+                let report = serde_json::json!({
+                    "harness": if *hermes { "hermes" } else { "generic" },
+                    "snippet": snippet,
+                });
+                emit(cli.json, &report, |r| {
+                    r["snippet"].as_str().unwrap_or("").to_string()
+                });
+                return Ok(());
+            }
+        }
     }
 
     // `notes` operations (init, new) operate purely on the Obsidian vault
@@ -1138,6 +1235,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 });
             }
         }
+        // Handled before the store opens (silent-no-op contract).
+        Cmd::Hook { .. } => return Ok(()),
         Cmd::Feedback { id, action } => {
             let score = match action.as_str() {
                 "up" => store
