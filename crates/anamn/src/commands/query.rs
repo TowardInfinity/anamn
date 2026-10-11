@@ -118,7 +118,16 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
         }
     } else {
         for m in &hits {
-            println!("{} (v{}): {}", m.id, m.version, m.body);
+            // Facets and tags are part of what a row is: `get` shows them,
+            // so search does too (P6g, #205).
+            print!("{} (v{}", m.id, m.version);
+            if !m.facets.is_empty() {
+                print!(", facets: {}", m.facets.join(", "));
+            }
+            if !m.tags.is_empty() {
+                print!(", tags: {}", m.tags.join(", "));
+            }
+            println!("): {}", m.body);
         }
         if truncated {
             println!(

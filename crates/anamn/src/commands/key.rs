@@ -89,6 +89,9 @@ pub fn status(json: bool) -> Result<(), Failure> {
         if let Some(e) = r["os_error"].as_str() {
             s.push_str(&format!(" [os store fault: {e}]"));
         }
+        if r["source"] == "missing" {
+            s.push_str("; run `anamn init` to create a store, or set a key env");
+        }
         s
     });
     Ok(())

@@ -191,6 +191,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   Idempotent. `unlink` removes one relation (`--as`) or all; removing
   nothing still exits 0 with `removed: 0`. Both queue sync events, so
   edges converge across devices (see `docs/sync-selfhost.md`).
+- `search` human output shows each hit's facets and tags beside its id and
+  version (the same labels `get` shows), so a row can be identified without a
+  second call (P6g, #205).
 - `search` returns live versions partitioned by trust tier (user, agent,
   imported, foreign); BM25 order holds within each tier. The index covers
   the body **plus** the stored tags and facets, so a tag or facet
@@ -428,6 +431,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   untouched.
   Refuses piped stdin and refuses while `ANAMN_TEST_KEY` is set (env would
   shadow it). Resolution order everywhere: env, then OS keystore.
+- `key status` says where the key came from, and when there is none it
+  names the next step (`anamn init`).
 - `key status` reports key sources only (`env_present`, `os_present`,
   `os_error`, `source` — `env`, `os-keystore`, `os-error`, or `missing`);
 - `doctor` reports the resolved key source (`env` or `os-keystore`).

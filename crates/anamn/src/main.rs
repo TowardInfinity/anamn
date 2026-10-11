@@ -449,7 +449,8 @@ enum Cmd {
         #[arg(long)]
         rebuild_fts: bool,
     },
-    /// Rewrite SQLCipher key material (`anamn key rekey`).
+    /// Manage the database key: set it in the OS keystore, report where it
+    /// comes from, rekey the database, or print it for safekeeping.
     Key {
         #[command(subcommand)]
         action: KeyAction,

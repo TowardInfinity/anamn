@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `search` human output now shows each hit's facets and tags beside its id and version, the same labels `get` prints (P6g, #205).
 - `anamn key export-recovery` prints the store key to stderr for safekeeping, after a warning and a typed `yes`; it refuses without a TTY so a script cannot pipe key material out, and `--json` never carries the value (#203).
 - `anamn completions <bash|zsh|fish>` prints a completion script for the whole command tree, generated from the clap definition so it cannot drift; it needs neither the store nor the key (#89).
 - `dash --token [TOKEN]` (or `ANAMN_DASH_TOKEN`) requires a bearer token on every route, `/api/shutdown` included; with no value the flag mints a random one and prints the URL that carries it. Without a token the dashboard still trusts every local user, which `SECURITY.md` now states explicitly (#80).
@@ -75,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `anamn key --help` describes the whole group instead of only `rekey`, and `key status` names `anamn init` as the next step when no key resolves (P6g, #205).
 - The test suite runs in parallel: only the handful of tests that touch the process environment self-serialize behind a per-binary lock, and the CLI integration tests pass env to their child processes (dead save/restore of `ANAMN_DB`/`ANAMN_TEST_KEY` removed). Measured on the reference host: 1m23s serial to 45s parallel (#204).
 - `make validate` now gates `cargo deny check advisories` (accepted advisories go in `deny.toml`'s `ignore` list). A host that cannot reach the advisory database gets a reported skip rather than a failure, so the gate never depends on the network (#204).
 - The LLM wire protocol is explicit: `--protocol chat|responses` on `extract`, `reflect` and `maintain --with-llm` (also `ANAMN_EXTRACT_PROTOCOL` or `protocol` under `[extract]` in `config.toml`). The old inference — anything matching `muse-spark` went to `/responses` — is gone; the opencode-zen preset still declares `responses` for its own default model. A bad value is an error, checked before any environment error (#158).
