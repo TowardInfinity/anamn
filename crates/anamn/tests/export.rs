@@ -152,3 +152,64 @@ fn plaintext_export_reminds_to_shred() {
         let _ = std::fs::remove_file(p);
     }
 }
+#[test]
+fn import_scrub_redacts_and_blocks_on_request() {
+    // #85: an export can carry secrets, so import scans on request.
+    let src = tmp("importsrc", "db");
+    let plain = tmp("importplain", "json");
+    let secret = format!("ghp_{}", "c".repeat(24));
+    let r = run(
+        &src,
+        &["remember", "--json", "--text", &format!("key {secret} end")],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let env: serde_json::Value = serde_json::from_slice(&r.stdout).expect("json");
+    let id = env["data"]["id"].as_str().unwrap().to_string();
+
+    let path = plain.to_str().unwrap();
+    let r = run(&src, &["export", "--plaintext", "--confirm", "--out", path]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+
+    // Redact: the secret is rewritten, the label reported.
+    let red_db = tmp("importred", "db");
+    let r = run(&red_db, &["import", "--json", "--scrub=redact", path]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let env: serde_json::Value = serde_json::from_slice(&r.stdout).expect("json");
+    assert_eq!(env["data"]["imported"], 1, "{env}");
+    assert_eq!(
+        env["data"]["scrubbed"],
+        serde_json::json!(["github"]),
+        "{env}"
+    );
+    let r = run(&red_db, &["get", "--json", &id]);
+    let body = serde_json::from_slice::<serde_json::Value>(&r.stdout).unwrap()["data"]["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(body.contains("[redacted:github]"), "{body}");
+    assert!(!body.contains(&secret), "{body}");
+
+    // Block: nothing is written and the id is named.
+    let block_db = tmp("importblock", "db");
+    let r = run(&block_db, &["import", "--json", "--scrub=block", path]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let env: serde_json::Value = serde_json::from_slice(&r.stdout).expect("json");
+    assert_eq!(env["data"]["imported"], 0, "{env}");
+    assert_eq!(env["data"]["blocked"], serde_json::json!([id]), "{env}");
+    let r = run(&block_db, &["get", "--json", &id]);
+    assert_ne!(r.code, 0, "blocked entry must not be written");
+
+    // A bad mode is refused before anything is written.
+    let bad_db = tmp("importbad", "db");
+    let r = run(&bad_db, &["import", "--json", "--scrub=bogus", path]);
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    assert!(
+        String::from_utf8_lossy(&r.stdout).contains("scrub"),
+        "{}",
+        String::from_utf8_lossy(&r.stdout)
+    );
+
+    for p in [&src, &plain, &red_db, &block_db, &bad_db] {
+        let _ = std::fs::remove_file(p);
+    }
+}

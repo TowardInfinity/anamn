@@ -16,6 +16,7 @@
 
 use std::io::{Read, Write};
 
+use crate::scrub::{scrub, ScrubMode};
 use crate::store::{Error, NewMemory, Store, WriteResult};
 
 /// age file header; also the plaintext-vs-encrypted detector.
@@ -38,6 +39,10 @@ pub struct ExportedMemory {
 pub struct ImportReport {
     pub imported: usize,
     pub conflicts: usize,
+    /// Pattern labels redacted across the imported bodies (`--scrub=redact`).
+    pub scrubbed: Vec<String>,
+    /// Entry ids refused by `--scrub=block`; they are not written.
+    pub blocked: Vec<String>,
 }
 
 /// Dedicated export passphrase, separating backups from the store key
@@ -291,18 +296,72 @@ pub fn import_bytes_with(
     Err(last.unwrap_or_else(|| Error::MissingKey))
 }
 
+/// Like [`import_bytes_with`], but applies `scrub_mode` to every imported
+/// body. The snapshot / `catch-up` path passes `None`, so a backup still
+/// round-trips exactly (#85).
+pub fn import_bytes_scrubbed(
+    store: &mut Store,
+    bytes: &[u8],
+    passphrases: &[String],
+    scrub_mode: Option<ScrubMode>,
+) -> Result<ImportReport, Error> {
+    if !bytes.starts_with(AGE_MAGIC) {
+        let json = std::str::from_utf8(bytes)
+            .map_err(|e| Error::Invalid(format!("export is not UTF-8 JSON: {e}")))?;
+        return import_json_scrubbed(store, json, scrub_mode);
+    }
+    let mut last: Option<Error> = None;
+    for passphrase in passphrases {
+        match decrypt_export(bytes, passphrase) {
+            Ok(json) => return import_json_scrubbed(store, &json, scrub_mode),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| Error::MissingKey))
+}
+
 /// Import a plaintext JSON export array.
 pub fn import_json(store: &mut Store, json: &str) -> Result<ImportReport, Error> {
+    import_json_scrubbed(store, json, None)
+}
+
+/// Like [`import_json`], but scans each body with `scrub_mode` before it is
+/// written (#85). [`ScrubMode::Redact`] rewrites matched shapes and records
+/// the labels; [`ScrubMode::Block`] skips the entry and records its id.
+pub fn import_json_scrubbed(
+    store: &mut Store,
+    json: &str,
+    scrub_mode: Option<ScrubMode>,
+) -> Result<ImportReport, Error> {
     let entries: Vec<ExportedMemory> = serde_json::from_str(json)
         .map_err(|e| Error::Invalid(format!("cannot parse export JSON: {e}")))?;
     let mut report = ImportReport {
         imported: 0,
         conflicts: 0,
+        scrubbed: Vec::new(),
+        blocked: Vec::new(),
     };
+    let mut labels: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
     for e in entries {
+        let body = match scrub_mode {
+            None => e.body,
+            Some(ScrubMode::Redact) => {
+                let s = scrub(&e.body, ScrubMode::Redact);
+                labels.extend(s.labels.iter().copied());
+                s.text
+            }
+            Some(ScrubMode::Block) => {
+                let s = scrub(&e.body, ScrubMode::Block);
+                if s.hits() > 0 {
+                    report.blocked.push(e.id);
+                    continue;
+                }
+                e.body
+            }
+        };
         match store.remember(NewMemory {
             id: Some(e.id),
-            body: e.body,
+            body,
             facets: e.facets,
             tags: e.tags,
             provenance: e.provenance,
@@ -313,5 +372,6 @@ pub fn import_json(store: &mut Store, json: &str) -> Result<ImportReport, Error>
             WriteResult::Conflict(_) => report.conflicts += 1,
         }
     }
+    report.scrubbed = labels.into_iter().map(str::to_string).collect();
     Ok(report)
 }
