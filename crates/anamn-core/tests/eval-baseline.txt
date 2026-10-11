@@ -1,0 +1,10 @@
+# anamn keyless retrieval eval baseline (P0c). Do not hand-edit: re-record with
+#   EVAL_RECORD=1 cargo test -p anamn-core --test eval_retrieval
+# (local only, refused under CI) and review the diff in the same PR.
+# Thresholds: recall@5 >= baseline - 0.02; abstention == 1.0 exactly.
+fixture_digest = 9906cbf18053538c
+recall_queries = 32
+abstain_queries = 10
+recall_at_1 = 1.0000
+recall_at_5 = 1.0000
+abstention = 1.0000
