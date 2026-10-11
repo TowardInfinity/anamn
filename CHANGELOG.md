@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- The 10k-row p95 budget (remember and search under 50 ms) is met and published in `crates/anamn-core/tests/latency.rs`: the test asserts a 50-hit ranked page whose total match count is 10,000 and prints both p95 values. Measured on aarch64 (debug build): remember p95 0 ms, search p95 40 ms against the 50 ms limit. It stays `#[ignore]`d only so shared CI runners never gate on wall-clock; run it with `cargo test -p anamn-core --test latency -- --ignored --nocapture` (#159).
 - `docs/cli.md` now has a "Paging and list caps" section: `search` is the only paged list, and the other list commands are unpaged by design because each is bounded by something other than the bank size (#135, #177).
 - `docs/sync-selfhost.md`: added the missing pairing step 3 (`anamn sync invite` — the docs jumped 2 → 4 with no command producing the invite string), added a "What each party can see" table (server sees ids/timestamps/device ids/ops/ciphertext; never bodies or `MAILBOX_KEY`), and documented the tombstone convergence limit (drops are local-only, deletion is not convergent across devices) (#146, #86, #112, #198, #113, #130, #116, #155).
 - `SECURITY.md`: supported-versions now covers 0.6.x (was 0.1.x-only for a 0.6.0 release), and the Windows note matches reality — Git Bash install works, local ops work, `sync on` / `sync accept` are refused there (#198).
@@ -36,11 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `context --entity` now matches the explicit alias and the `entity:<name>` tag in SQL and reads only the matching rows, instead of loading the whole live set and filtering in Rust. Output is byte-identical (#101).
 - A bare `anamn setup` (no harness flag) now prints every harness snippet and writes nothing; only an explicit `--claude`/`--codex`/`--opencode`/`--omp`/`--pi`/`--agy`/`--hermes` writes `$XDG_CONFIG_HOME/anamn/hooks/setup.md`. It previously wrote the all-harness file silently, so a curious first run dropped a file into the config dir (#150, #165).
 
 ### Fixed
 
-- `get <id>` now marks a dropped/superseded row with `(tombstoned; see `anamn history <id>`)` in human output instead of printing it exactly like a live memory; `--json` already carried `tombstone`. `search` continues to omit it (#186).
+- `get <id>` now marks a dropped/superseded row with `(tombstoned; see anamn history <id>)` in human output instead of printing it exactly like a live memory; `--json` already carried `tombstone`. `search` continues to omit it (#186).
 - `entity <name>` without `<id>` (and vice versa) is now a clap usage error (exit 2) instead of a runtime `invalid` error; only a bare `entity` lists all names (#154).
 - `import-md` and `import-hermes` now name every skipped file/record and the reason in their human output instead of printing only a count; the JSON already carried the list (#194).
 - Every outbound request now carries an explicit User-Agent built from the crate manifest; the sync agent's literal had drifted to `anamn-sync/0.5.1` while the workspace was 0.6.0, and a test pins the source shape so it cannot drift again (#204).

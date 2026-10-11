@@ -925,6 +925,49 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Live memory ids carrying `entity`, from an explicit alias or an
+    /// `entity:<name>` tag, ordered by id. The match happens in SQL and only
+    /// the matching ids cross into Rust, so an entity pack does not
+    /// materialize the whole bank (#101). `json_each` parses the tags array
+    /// and compares whole values, so `entity:alice` matches neither
+    /// `entity:alicia` nor a tag that merely contains the same text.
+    pub fn entity_memory_ids(&self, entity: &str) -> Result<Vec<String>, Error> {
+        let name = entity.trim();
+        let tag = format!("entity:{name}");
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id FROM memories m
+             WHERE m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0
+               AND (
+                 EXISTS (SELECT 1 FROM entity_aliases a
+                         WHERE a.memory_id = m.id AND a.entity = ?1)
+                 OR EXISTS (SELECT 1 FROM json_each(m.tags) t WHERE t.value = ?2)
+               )
+             ORDER BY m.id ASC",
+        )?;
+        let rows = stmt.query_map([name, tag.as_str()], |r| r.get::<_, String>(0))?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+    }
+
+    /// The live memories for [`Store::entity_memory_ids`], id order. Only
+    /// matching rows are read (bodies included), never the whole live set.
+    pub fn memories_for_entity(&self, entity: &str) -> Result<Vec<Memory>, Error> {
+        let ids = self.entity_memory_ids(entity)?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at
+             FROM memories m
+             WHERE m.id = ?1
+               AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0",
+        )?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(stmt.query_row([id], memory_from_row).map_err(Error::from)?);
+        }
+        Ok(out)
+    }
+
     /// Canonical entity names with counts, derived from `entity:<name>` tags
     /// plus explicit aliases. Each live memory counts once per entity, so a
     /// memory that is both tagged `entity:<name>` and explicitly aliased to

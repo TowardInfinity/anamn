@@ -6,7 +6,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::recommend::{context, context_with_filter, CtxError};
+use anamn_core::recommend::{context, context_entity, context_with_filter, CtxError};
 use anamn_core::store::{Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -397,6 +397,54 @@ fn context_filter_narrows_the_pack() {
         Err(CtxError::Abstain(_)) => {}
         other => panic!("expected abstain, got {other:?}"),
     }
+
+    drop(store);
+    cleanup(&path);
+}
+#[test]
+fn context_entity_matches_in_sql_not_by_scanning_the_bank() {
+    // #101: the entity path must select only the rows carrying the alias or
+    // `entity:<name>` tag. The SQL helper is that match, so its id set is the
+    // direct proof that unrelated live rows are never read.
+    let path = tmp_path("entity-sql");
+    let mut store = Store::open(&path, "wp2-key-ent").expect("open");
+
+    let tagged = match store
+        .remember(NewMemory {
+            body: "alice tagged wisteria".to_string(),
+            tags: vec!["entity:alice".to_string()],
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(m) => m,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    };
+    let aliased = remember(&mut store, "alice aliased kestrel", &["project"]);
+    store.alias_add("alice", &aliased.id).expect("alias");
+    let unrelated = remember(&mut store, "bob cobalt unrelated", &["project"]);
+    // A longer tag with the same prefix, and a tag that merely contains
+    // the quoted text, must not match (the tag is compared as a whole
+    // JSON value, not as a substring of the raw column).
+    for decoy in ["entity:alicia", "pre\"entity:alice"] {
+        store
+            .remember(NewMemory {
+                body: format!("decoy {decoy}"),
+                tags: vec![decoy.to_string()],
+                ..Default::default()
+            })
+            .expect("remember");
+    }
+
+    let mut expected = vec![tagged.id.clone(), aliased.id.clone()];
+    expected.sort();
+    let ids = store.entity_memory_ids("alice").expect("entity ids");
+    assert_eq!(ids, expected, "only the tagged and aliased ids");
+    assert!(!ids.contains(&unrelated.id), "unrelated rows never match");
+
+    let pack = context_entity(&store, "alice", 4000).expect("entity pack");
+    let got: Vec<String> = pack.items.iter().map(|i| i.memory.id.clone()).collect();
+    assert_eq!(got, expected, "pack is the same id-ordered set");
 
     drop(store);
     cleanup(&path);

@@ -398,16 +398,12 @@ pub fn context_entity(store: &Store, entity: &str, budget: usize) -> Result<Pack
     if name.is_empty() {
         return Err(CtxError::Abstain("empty entity".to_string()));
     }
-    let tag = format!("entity:{name}");
-    let aliased = store.alias_ids(name)?;
+    // SQL-side match (#101): only rows carrying the alias or the
+    // `entity:<name>` tag are read, in id order, so the pack does not
+    // materialize the whole bank to find a handful of rows.
     let mut items = Vec::new();
     let mut used_chars = 0usize;
-    for memory in store.list_live()? {
-        let matches =
-            memory.tags.iter().any(|t| t == &tag) || aliased.iter().any(|id| id == &memory.id);
-        if !matches {
-            continue;
-        }
+    for memory in store.memories_for_entity(name)? {
         let len: usize = memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
