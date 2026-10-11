@@ -423,14 +423,18 @@ fn context_entity_matches_in_sql_not_by_scanning_the_bank() {
     let aliased = remember(&mut store, "alice aliased kestrel", &["project"]);
     store.alias_add("alice", &aliased.id).expect("alias");
     let unrelated = remember(&mut store, "bob cobalt unrelated", &["project"]);
-    // A longer tag with the same prefix must not match.
-    store
-        .remember(NewMemory {
-            body: "alicia near miss".to_string(),
-            tags: vec!["entity:alicia".to_string()],
-            ..Default::default()
-        })
-        .expect("remember");
+    // A longer tag with the same prefix, and a tag that merely contains
+    // the quoted text, must not match (the tag is compared as a whole
+    // JSON value, not as a substring of the raw column).
+    for decoy in ["entity:alicia", "pre\"entity:alice"] {
+        store
+            .remember(NewMemory {
+                body: format!("decoy {decoy}"),
+                tags: vec![decoy.to_string()],
+                ..Default::default()
+            })
+            .expect("remember");
+    }
 
     let mut expected = vec![tagged.id.clone(), aliased.id.clone()];
     expected.sort();

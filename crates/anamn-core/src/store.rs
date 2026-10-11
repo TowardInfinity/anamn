@@ -928,8 +928,9 @@ impl Store {
     /// Live memory ids carrying `entity`, from an explicit alias or an
     /// `entity:<name>` tag, ordered by id. The match happens in SQL and only
     /// the matching ids cross into Rust, so an entity pack does not
-    /// materialize the whole bank (#101). The tag is compared against the
-    /// quoted JSON element, so `entity:alice` never matches `entity:alicia`.
+    /// materialize the whole bank (#101). `json_each` parses the tags array
+    /// and compares whole values, so `entity:alice` matches neither
+    /// `entity:alicia` nor a tag that merely contains the same text.
     pub fn entity_memory_ids(&self, entity: &str) -> Result<Vec<String>, Error> {
         let name = entity.trim();
         let tag = format!("entity:{name}");
@@ -940,7 +941,7 @@ impl Store {
                AND (
                  EXISTS (SELECT 1 FROM entity_aliases a
                          WHERE a.memory_id = m.id AND a.entity = ?1)
-                 OR instr(m.tags, char(34) || ?2 || char(34)) > 0
+                 OR EXISTS (SELECT 1 FROM json_each(m.tags) t WHERE t.value = ?2)
                )
              ORDER BY m.id ASC",
         )?;
