@@ -307,7 +307,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--version TAG` pins a mirror tag (older-or-equal pins error out).
   Never touches the store. Env: `ANAMN_SOURCE_REPO`,
   `ANAMN_RELEASE_BASE`, `ANAMN_API_BASE` (stub override), `ANAMN_SUMS_FILE`,
-  `GH_TOKEN`/`GITHUB_TOKEN`.
+  `GH_TOKEN`/`GITHUB_TOKEN`. `ANAMN_RELEASE_BASE` must be `https://`
+  or an exact-loopback `http://` URL (anything else is refused with
+  `invalid` before any request), and the bearer is only ever attached to
+  canonical GitHub hosts — a user-supplied mirror never receives it.
 
 ## JSON envelope (v1)
 
