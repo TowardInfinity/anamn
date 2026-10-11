@@ -41,14 +41,6 @@ local-only and are never synced. A replica that still holds the id keeps it live
 until it drops the memory itself. Deletion is not convergent across devices today;
 removing a memory everywhere means dropping it on every keeper and rotating.
 
-**Concurrent edits:** a remote `supersede` carries the version its origin
-held before the edit. If that base is not the version this device currently
-holds, the edit is recorded as a conflict (resolve it with
-`anamn resolve --promote|--keep`) instead of overwriting the local version.
-An event with no base — a `create`, or one written by an older anamn —
-applies as before, so the rule "an id is never silently overwritten" holds
-across devices, not just locally (#119).
-
 **Other local-only state:** explicit entity aliases (`anamn entity <name> <id>`)
 and trust promotions (`anamn promote <id>`) are also stored on the device that made
 them and never sync. A second device does not see the alias or the promotion

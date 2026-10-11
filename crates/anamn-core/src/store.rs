@@ -53,7 +53,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// On-disk schema version, stored in SQLite's `PRAGMA user_version`.
 /// Bump this whenever `SCHEMA` changes and add the matching step in
 /// `bring_to_current`; version 0 means "created before versioning".
-pub const DB_SCHEMA_VERSION: u32 = 5;
+pub const DB_SCHEMA_VERSION: u32 = 4;
 
 /// Absolute cap on a memory's local feedback score. Small on purpose: the
 /// ranking weight is a nudge, never a second source of truth for trust.
@@ -541,11 +541,6 @@ pub struct SyncEvent {
     /// `unlink`; `None` on `unlink` means all relations on the pair.
     #[serde(default)]
     pub link_relation: Option<String>,
-    /// Version the origin device held before a `supersede`. `None` in old
-    /// mailbox files or for non-supersede ops. A receiver whose current
-    /// version differs records a conflict instead of overwriting (#119).
-    #[serde(default)]
-    pub base_version: Option<i64>,
 }
 
 fn default_sync_op() -> String {
@@ -830,7 +825,6 @@ impl Store {
                     &origin,
                     now,
                     "create",
-                    None,
                     None,
                     None,
                 )?;
@@ -1612,7 +1606,6 @@ impl Store {
             &origin,
             now,
             "supersede",
-            Some(cur.memory.version),
             None,
             None,
         )?;
@@ -1688,7 +1681,6 @@ impl Store {
                     &origin,
                     now,
                     "supersede",
-                    Some(cur.memory.version),
                     None,
                     None,
                 )?;
@@ -1898,7 +1890,6 @@ impl Store {
             &origin,
             now,
             "link",
-            None,
             Some(to),
             Some(relation.name()),
         )?;
@@ -1943,7 +1934,6 @@ impl Store {
                 &origin,
                 now,
                 "unlink",
-                None,
                 Some(to),
                 relation.map(|r| r.name()),
             )?;
@@ -2106,7 +2096,7 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "SELECT event_id, memory_id, body, facets, tags, provenance,
                     valid_from, valid_to, origin, created_at, op,
-                    link_to, link_relation, base_version
+                    link_to, link_relation
              FROM sync_outbox ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -2126,7 +2116,6 @@ impl Store {
                 op: row.get(10)?,
                 link_to: row.get(11)?,
                 link_relation: row.get(12)?,
-                base_version: row.get(13)?,
             })
         })?;
         Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
@@ -2254,25 +2243,7 @@ impl Store {
                 true
             }
             Some(cur) => {
-                if ev.op == "supersede" && ev.base_version.is_some_and(|b| b != cur.memory.version)
-                {
-                    // The origin superseded a version this device no longer
-                    // holds (a concurrent edit). Record a conflict instead
-                    // of silently overwriting the local version (#119); the
-                    // user resolves it with `resolve --promote/--keep`.
-                    insert_conflict(
-                        &tx,
-                        &ev.memory_id,
-                        ev.base_version,
-                        cur.memory.version,
-                        &ev.body,
-                        &ev.facets,
-                        &ev.tags,
-                        ev.provenance.as_deref(),
-                        now,
-                    )?;
-                    true
-                } else if ev.op == "supersede" {
+                if ev.op == "supersede" {
                     tx.execute(
                         "UPDATE memories SET tombstone = 1 WHERE id = ?1 AND version = ?2",
                         rusqlite::params![ev.memory_id, cur.memory.version],
@@ -2476,8 +2447,7 @@ CREATE TABLE IF NOT EXISTS sync_outbox(
     created_at INTEGER NOT NULL,
     op TEXT NOT NULL DEFAULT 'create',
     link_to TEXT,
-    link_relation TEXT,
-    base_version INTEGER
+    link_relation TEXT
 );
 CREATE TABLE IF NOT EXISTS sync_applied(
     event_id TEXT PRIMARY KEY,
@@ -2600,29 +2570,8 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
                  updated_at INTEGER NOT NULL);",
         )?;
     }
-    if from < 5 {
-        // v5 records the base version a local supersede replaced, so a
-        // remote supersede from a different base is a conflict, not an
-        // overwrite (issue #119).
-        ensure_outbox_base_version_column(conn)?;
-    }
     if from != DB_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", DB_SCHEMA_VERSION as i64)?;
-    }
-    Ok(())
-}
-
-/// Add `sync_outbox.base_version` to pre-v5 databases.
-fn ensure_outbox_base_version_column(conn: &Connection) -> Result<(), Error> {
-    let mut stmt = conn.prepare("PRAGMA table_info(sync_outbox)")?;
-    let cols: Vec<String> = stmt
-        .query_map([], |r| r.get(1))?
-        .collect::<Result<_, _>>()?;
-    if !cols.iter().any(|c| c == "base_version") {
-        conn.execute(
-            "ALTER TABLE sync_outbox ADD COLUMN base_version INTEGER",
-            [],
-        )?;
     }
     Ok(())
 }
@@ -2849,7 +2798,6 @@ fn insert_outbox(
     origin: &str,
     now: i64,
     op: &str,
-    base_version: Option<i64>,
     link_to: Option<&str>,
     link_relation: Option<&str>,
 ) -> Result<(), Error> {
@@ -2859,8 +2807,8 @@ fn insert_outbox(
     tx.execute(
         "INSERT INTO sync_outbox(event_id, memory_id, body, facets, tags,
                                  provenance, valid_from, valid_to, origin, created_at, op,
-                                 link_to, link_relation, base_version)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                 link_to, link_relation)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         rusqlite::params![
             event_id,
             memory_id,
@@ -2875,7 +2823,6 @@ fn insert_outbox(
             op,
             link_to,
             link_relation,
-            base_version,
         ],
     )?;
     Ok(())
