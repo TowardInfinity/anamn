@@ -84,14 +84,13 @@ fn loopback_host(bind: &str) -> Result<&'static str, Error> {
 
 fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Result<(), Error> {
     let (method, target, headers, body) = match read_req(stream) {
-        Some(v) => v,
-        None => {
-            let _ = write_res(
-                stream,
-                "400 Bad Request",
-                "text/plain; charset=utf-8",
-                b"bad request",
-            );
+        Req::Ok(m, t, h, b) => (m, t, h, b),
+        other => {
+            let (status, msg) = match other {
+                Req::TooLarge => ("413 Payload Too Large", "request body too large"),
+                _ => ("400 Bad Request", "bad request"),
+            };
+            let _ = write_res(stream, status, "text/plain; charset=utf-8", msg.as_bytes());
             return Ok(());
         }
     };
@@ -158,6 +157,18 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
     // route so the form is trivial (#138). They sit behind the token check
     // above, exactly like `/api/shutdown`.
     if method == "POST" && path == "/api/action" {
+        // CSRF guard: a browser sends `Origin` on a cross-origin POST.
+        // Accept a missing Origin (curl/scripts) or a loopback one; refuse
+        // a foreign page even when no token is configured (#138).
+        if !origin_is_loopback(&headers) {
+            let _ = write_res(
+                stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                b"cross-origin action refused",
+            );
+            return Ok(());
+        }
         return dash_action(store, &target, &body, stream);
     }
     if method != "GET" {
@@ -381,6 +392,23 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
     Ok(())
 }
 
+/// True when a POST is same-origin or not from a browser. Only the
+/// `/api/action` route needs this: the read routes do not mutate.
+fn origin_is_loopback(headers: &str) -> bool {
+    for line in headers.lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("origin") {
+            let v = value.trim().to_ascii_lowercase();
+            return v.starts_with("http://127.0.0.1")
+                || v.starts_with("http://localhost")
+                || v.starts_with("http://[::1]");
+        }
+    }
+    true
+}
+
 /// Handle a POSTed action form. Reuses the exact store methods the CLI
 /// verbs call, so the two surfaces cannot drift (#138). The route sits
 /// behind the same token check as every other `/api/*` call.
@@ -590,7 +618,7 @@ fn page(store: &Store, q: &str) -> Result<String, Error> {
                 "<li class=\"conflict-card\"><div class=\"card-header\"><span class=\"badge badge-failure\">conflict</span>\
 <code>{}</code></div><p>Target Memory: <code>{}</code> (at version {})</p>\
 <pre class=\"card-body\">{}</pre>\
-<p class='actions'><form method='post' action='/api/action'><input type='hidden' name='action' value='resolve-promote'><input type='hidden' name='id' value='{}'><button type='submit'>promote attempt</button></form><form method='post' action='/api/action'><input type='hidden' name='action' value='resolve-keep'><input type='hidden' name='id' value='{}'><button type='submit'>keep current</button></form></p></li>",
+<div class='actions'><form method='post' action='/api/action'><input type='hidden' name='action' value='resolve-promote'><input type='hidden' name='id' value='{}'><button type='submit'>promote attempt</button></form><form method='post' action='/api/action'><input type='hidden' name='action' value='resolve-keep'><input type='hidden' name='id' value='{}'><button type='submit'>keep current</button></form></div></li>",
                 esc(&c.id),
                 esc(&c.memory_id),
                 c.current_version,
@@ -996,9 +1024,17 @@ fn cookie_token(headers: &str) -> Option<String> {
     })
 }
 
+/// Outcome of reading one request.
+enum Req {
+    /// method, target, raw headers, body.
+    Ok(String, String, String, String),
+    Bad,
+    TooLarge,
+}
+
 /// Read one request: method, target, raw headers, and body. The body is
 /// read only up to a small cap; the dashboard action forms are tiny (#138).
-fn read_req(stream: &mut TcpStream) -> Option<(String, String, String, String)> {
+fn read_req(stream: &mut TcpStream) -> Req {
     const MAX_BODY: usize = 64 * 1024;
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
@@ -1010,7 +1046,7 @@ fn read_req(stream: &mut TcpStream) -> Option<(String, String, String, String)> 
                 let head = String::from_utf8_lossy(&buf[..p]);
                 want = header_content_length(&head);
                 if want > MAX_BODY {
-                    return None;
+                    return Req::TooLarge;
                 }
                 header_end = Some(p + 4);
             }
@@ -1021,24 +1057,38 @@ fn read_req(stream: &mut TcpStream) -> Option<(String, String, String, String)> 
             }
         }
         if buf.len() > MAX_BODY + 8192 {
-            break;
+            return Req::TooLarge;
         }
-        let n = stream.read(&mut tmp).ok()?;
-        if n == 0 {
-            break;
-        }
+        let n = match stream.read(&mut tmp) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
         buf.extend_from_slice(&tmp[..n]);
     }
     let text = String::from_utf8_lossy(&buf).to_string();
-    let line = text.lines().next()?;
-    let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let body = match header_end {
-        Some(end) if buf.len() > end => String::from_utf8_lossy(&buf[end..]).to_string(),
-        _ => String::new(),
+    let Some(line) = text.lines().next() else {
+        return Req::Bad;
     };
-    Some((method, target, text, body))
+    let mut parts = line.split_whitespace();
+    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        return Req::Bad;
+    };
+    let method = method.to_string();
+    let target = target.to_string();
+    let body = match header_end {
+        Some(end) => {
+            if buf.len() < end + want {
+                // The client promised more than it sent: refuse rather
+                // than run an action on a truncated form.
+                return Req::Bad;
+            }
+            // Slice exactly the declared body; anything after it is a
+            // pipelined request and must not leak into the form.
+            String::from_utf8_lossy(&buf[end..end + want]).to_string()
+        }
+        None => String::new(),
+    };
+    Req::Ok(method, target, text, body)
 }
 
 /// First index of `needle` in `hay`.

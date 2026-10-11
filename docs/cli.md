@@ -443,8 +443,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   form body with `action=resolve-promote|resolve-keep|promote|unpromote|drop`
   and `id=...` runs the same store method as the matching CLI verb. Add
   `?json` for a small JSON result, otherwise it 303-redirects back to the
-  dashboard. Conflict cards render promote/keep buttons and review cards a
-  drop button (#138).
+  dashboard. A cross-origin browser `Origin` is refused (CSRF guard), while
+  a script with no `Origin` or a same-origin form passes. Conflict cards
+  render promote/keep buttons and review cards a drop button (#138).
   `/api/shutdown` stops the server from the browser (UI includes a "stop dash" button) or curl.
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.

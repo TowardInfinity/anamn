@@ -298,10 +298,14 @@ fn http_get_authed(url_path: &str, addr: &str, token: &str) -> (u16, String) {
 }
 
 fn http_post(url_path: &str, addr: &str, body: &str) -> (u16, String) {
+    http_post_with(url_path, addr, body, "")
+}
+
+fn http_post_with(url_path: &str, addr: &str, body: &str, extra: &str) -> (u16, String) {
     let mut s = TcpStream::connect(addr).expect("connect dash");
     s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let req = format!(
-        "POST {url_path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {url_path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     s.write_all(req.as_bytes()).unwrap();
@@ -466,15 +470,29 @@ fn dash_post_actions_are_token_gated_and_resolve() {
     let current = run(&["get", "--json", "dash-conflict"]);
     assert_eq!(current["data"]["body"], "first dash body");
 
+    // A cross-origin browser POST is refused even with a valid token, so a
+    // malicious page cannot drive the write route.
+    let (st, _) = http_post_with(
+        "/api/action?token=s3cret&json",
+        &addr,
+        &format!("action=resolve-keep&id={cid}"),
+        "Origin: https://evil.example\r\n",
+    );
+    assert_eq!(st, 403, "cross-origin refused");
+    let current = run(&["get", "--json", "dash-conflict"]);
+    assert_eq!(current["data"]["body"], "first dash body");
+
     // An unknown action is a clean 400.
     let (st, _) = http_post("/api/action?token=s3cret&json", &addr, "action=bogus&id=x");
     assert_eq!(st, 400);
 
-    // Keep current resolves the conflict and leaves the body in place.
-    let (st, body) = http_post(
-        "/api/action?token=s3cret&json",
+    // Keep current resolves the conflict; the token cookie authenticates a
+    // POST the same way it does a GET.
+    let (st, body) = http_post_with(
+        "/api/action?json",
         &addr,
         &format!("action=resolve-keep&id={cid}"),
+        "Cookie: anamn_dash_token=s3cret\r\n",
     );
     assert_eq!(st, 200, "{body}");
     assert!(body.contains("\"ok\":true"), "{body}");
@@ -484,13 +502,14 @@ fn dash_post_actions_are_token_gated_and_resolve() {
     let current = run(&["get", "--json", "dash-conflict"]);
     assert_eq!(current["data"]["body"], "first dash body");
 
-    // Drop tombstones a memory through the same route.
+    // Without `?json` the action 303-redirects back to the dashboard.
     let (st, body) = http_post(
-        "/api/action?token=s3cret&json",
+        "/api/action?token=s3cret",
         &addr,
         "action=drop&id=dash-drop",
     );
-    assert_eq!(st, 200, "{body}");
+    assert_eq!(st, 303, "{body}");
+    assert!(body.contains("Location: /"), "{body}");
     let (st, memories) = http_get("/api/memories?token=s3cret", &addr);
     assert_eq!(st, 200, "{memories}");
     assert!(
