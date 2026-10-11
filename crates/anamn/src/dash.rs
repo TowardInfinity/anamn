@@ -7,7 +7,7 @@ use std::time::Duration;
 use anamn_core::store::{Error, Memory, Store};
 
 pub fn serve(
-    store: &Store,
+    store: &mut Store,
     bind: &str,
     port: u16,
     json: bool,
@@ -82,16 +82,15 @@ fn loopback_host(bind: &str) -> Result<&'static str, Error> {
     }
 }
 
-fn handle(store: &Store, stream: &mut TcpStream, token: Option<&str>) -> Result<(), Error> {
-    let (method, target, headers) = match read_req(stream) {
-        Some(v) => v,
-        None => {
-            let _ = write_res(
-                stream,
-                "400 Bad Request",
-                "text/plain; charset=utf-8",
-                b"bad request",
-            );
+fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Result<(), Error> {
+    let (method, target, headers, body) = match read_req(stream) {
+        Req::Ok(m, t, h, b) => (m, t, h, b),
+        other => {
+            let (status, msg) = match other {
+                Req::TooLarge => ("413 Payload Too Large", "request body too large"),
+                _ => ("400 Bad Request", "bad request"),
+            };
+            let _ = write_res(stream, status, "text/plain; charset=utf-8", msg.as_bytes());
             return Ok(());
         }
     };
@@ -153,6 +152,24 @@ fn handle(store: &Store, stream: &mut TcpStream, token: Option<&str>) -> Result<
         }
         let _ = stream.flush();
         std::process::exit(0);
+    }
+    // State-changing calls reuse the same store methods as the CLI, in one
+    // route so the form is trivial (#138). They sit behind the token check
+    // above, exactly like `/api/shutdown`.
+    if method == "POST" && path == "/api/action" {
+        // CSRF guard: a browser sends `Origin` on a cross-origin POST.
+        // Accept a missing Origin (curl/scripts) or a loopback one; refuse
+        // a foreign page even when no token is configured (#138).
+        if !origin_is_loopback(&headers) {
+            let _ = write_res(
+                stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                b"cross-origin action refused",
+            );
+            return Ok(());
+        }
+        return dash_action(store, &target, &body, stream);
     }
     if method != "GET" {
         let _ = write_res(
@@ -375,6 +392,108 @@ fn handle(store: &Store, stream: &mut TcpStream, token: Option<&str>) -> Result<
     Ok(())
 }
 
+/// True when a POST is same-origin or not from a browser. Only the
+/// `/api/action` route needs this: the read routes do not mutate.
+fn origin_is_loopback(headers: &str) -> bool {
+    for line in headers.lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("origin") {
+            let v = value.trim().to_ascii_lowercase();
+            return v.starts_with("http://127.0.0.1")
+                || v.starts_with("http://localhost")
+                || v.starts_with("http://[::1]");
+        }
+    }
+    true
+}
+
+/// Handle a POSTed action form. Reuses the exact store methods the CLI
+/// verbs call, so the two surfaces cannot drift (#138). The route sits
+/// behind the same token check as every other `/api/*` call.
+fn dash_action(
+    store: &mut Store,
+    target: &str,
+    body: &str,
+    stream: &mut TcpStream,
+) -> Result<(), Error> {
+    let fields = parse_form(body);
+    let field = |k: &str| {
+        fields
+            .iter()
+            .find(|(name, _)| name == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let action = field("action");
+    let id = field("id");
+    if id.trim().is_empty() {
+        return write_res(
+            stream,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            b"missing id",
+        )
+        .map_err(Error::from);
+    }
+    let outcome = match action.as_str() {
+        "resolve-promote" => store
+            .resolve(&id, anamn_core::store::ResolvePreference::Promote)
+            .map(|_| ()),
+        "resolve-keep" => store
+            .resolve(&id, anamn_core::store::ResolvePreference::KeepCurrent)
+            .map(|_| ()),
+        "promote" => store.promote(&id),
+        "unpromote" => store.unpromote(&id),
+        "drop" => store.tombstone(&id),
+        other => {
+            let msg = format!("unknown action {other:?}");
+            return write_res(
+                stream,
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                msg.as_bytes(),
+            )
+            .map_err(Error::from);
+        }
+    };
+    match outcome {
+        Ok(()) => {
+            if target.contains("json") {
+                let report = serde_json::json!({"ok": true, "action": action, "id": id});
+                write_res(
+                    stream,
+                    "200 OK",
+                    "application/json",
+                    report.to_string().as_bytes(),
+                )
+                .map_err(Error::from)
+            } else {
+                // 303 so the browser re-GETs the dashboard after a write.
+                write_res_with(
+                    stream,
+                    "303 See Other",
+                    "text/plain; charset=utf-8",
+                    b"done",
+                    "Location: /\r\n",
+                )
+                .map_err(Error::from)
+            }
+        }
+        Err(e) => {
+            let status = match e {
+                Error::NotFound(_) => "404 Not Found",
+                Error::Invalid(_) => "400 Bad Request",
+                _ => "500 Internal Server Error",
+            };
+            let msg = format!("error: {e}");
+            write_res(stream, status, "text/plain; charset=utf-8", msg.as_bytes())
+                .map_err(Error::from)
+        }
+    }
+}
+
 fn page(store: &Store, q: &str) -> Result<String, Error> {
     let items: Vec<Memory> = if q.trim().is_empty() {
         store.list_live()?.into_iter().take(100).collect()
@@ -481,11 +600,12 @@ fn page(store: &Store, q: &str) -> Result<String, Error> {
     for c in review.iter().take(50) {
         review_rows.push_str(&format!(
             "<li class=\"review-card\"><div class=\"card-header\"><a href=\"/api/memory/{}\" class=\"card-id\"><code>{}</code></a>\
-<span class=\"badge badge-convention\">{:?}</span></div><p class=\"review-detail\">{}</p></li>",
+<span class=\"badge badge-convention\">{:?}</span></div><p class=\"review-detail\">{}</p><form method='post' action='/api/action'><input type='hidden' name='action' value='drop'><input type='hidden' name='id' value='{}'><button type='submit'>drop</button></form></li>",
             esc(&c.memory_id),
             esc(&c.memory_id),
             c.reason,
-            esc(&c.detail)
+            esc(&c.detail),
+            esc(&c.memory_id)
         ));
     }
 
@@ -498,13 +618,13 @@ fn page(store: &Store, q: &str) -> Result<String, Error> {
                 "<li class=\"conflict-card\"><div class=\"card-header\"><span class=\"badge badge-failure\">conflict</span>\
 <code>{}</code></div><p>Target Memory: <code>{}</code> (at version {})</p>\
 <pre class=\"card-body\">{}</pre>\
-<p><small>Resolve: <code>anamn resolve {} --prefer {}</code></small></p></li>",
+<div class='actions'><form method='post' action='/api/action'><input type='hidden' name='action' value='resolve-promote'><input type='hidden' name='id' value='{}'><button type='submit'>promote attempt</button></form><form method='post' action='/api/action'><input type='hidden' name='action' value='resolve-keep'><input type='hidden' name='id' value='{}'><button type='submit'>keep current</button></form></div></li>",
                 esc(&c.id),
                 esc(&c.memory_id),
                 c.current_version,
                 esc(&c.body),
                 esc(&c.id),
-                esc(&c.memory_id),
+                esc(&c.id),
             ));
         }
     }
@@ -904,23 +1024,104 @@ fn cookie_token(headers: &str) -> Option<String> {
     })
 }
 
-fn read_req(stream: &mut TcpStream) -> Option<(String, String, String)> {
+/// Outcome of reading one request.
+enum Req {
+    /// method, target, raw headers, body.
+    Ok(String, String, String, String),
+    Bad,
+    TooLarge,
+}
+
+/// Read one request: method, target, raw headers, and body. The body is
+/// read only up to a small cap; the dashboard action forms are tiny (#138).
+fn read_req(stream: &mut TcpStream) -> Req {
+    const MAX_BODY: usize = 64 * 1024;
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
+    let mut header_end: Option<usize> = None;
+    let mut want = 0usize;
     loop {
-        let n = stream.read(&mut tmp).ok()?;
-        if n == 0 {
-            break;
+        if header_end.is_none() {
+            if let Some(p) = find_subslice(&buf, b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..p]);
+                want = header_content_length(&head);
+                if want > MAX_BODY {
+                    return Req::TooLarge;
+                }
+                header_end = Some(p + 4);
+            }
         }
+        if let Some(end) = header_end {
+            if buf.len() >= end + want {
+                break;
+            }
+        }
+        if buf.len() > MAX_BODY + 8192 {
+            return Req::TooLarge;
+        }
+        let n = match stream.read(&mut tmp) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
         buf.extend_from_slice(&tmp[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 8192 {
-            break;
-        }
     }
     let text = String::from_utf8_lossy(&buf).to_string();
-    let line = text.lines().next()?;
+    let Some(line) = text.lines().next() else {
+        return Req::Bad;
+    };
     let mut parts = line.split_whitespace();
-    Some((parts.next()?.to_string(), parts.next()?.to_string(), text))
+    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        return Req::Bad;
+    };
+    let method = method.to_string();
+    let target = target.to_string();
+    let body = match header_end {
+        Some(end) => {
+            if buf.len() < end + want {
+                // The client promised more than it sent: refuse rather
+                // than run an action on a truncated form.
+                return Req::Bad;
+            }
+            // Slice exactly the declared body; anything after it is a
+            // pipelined request and must not leak into the form.
+            String::from_utf8_lossy(&buf[end..end + want]).to_string()
+        }
+        None => String::new(),
+    };
+    Req::Ok(method, target, text, body)
+}
+
+/// First index of `needle` in `hay`.
+fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// `Content-Length` from a raw header block, case-insensitive.
+fn header_content_length(head: &str) -> usize {
+    head.lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.eq_ignore_ascii_case("content-length") {
+                value.trim().parse().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
+}
+
+/// Parse an `application/x-www-form-urlencoded` body.
+fn parse_form(body: &str) -> Vec<(String, String)> {
+    body.split('&')
+        .filter(|p| !p.is_empty())
+        .filter_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            Some((url_decode(k), url_decode(v)))
+        })
+        .collect()
 }
 
 fn query_param(target: &str, key: &str) -> Option<String> {

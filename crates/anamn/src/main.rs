@@ -1184,7 +1184,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .ok()
                     .filter(|t| !t.is_empty()),
             };
-            dash::serve(&store, &bind, port, json, token).map_err(Failure::new)?;
+            dash::serve(&mut store, &bind, port, json, token).map_err(Failure::new)?;
         }
         Cmd::ConfigPath => {
             return Err(Failure {
