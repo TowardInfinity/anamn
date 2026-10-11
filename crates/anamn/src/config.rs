@@ -239,32 +239,27 @@ mod tests {
         assert!(!format!("{s:?}").contains("test-zen-key"));
     }
 
+    /// The scheme guard lives in `extract::complete`, which runs for
+    /// every call (keyed or keyless) and every caller, so resolution no
+    /// longer duplicates it. The refusal itself is pinned end-to-end in
+    /// `tests/extract.rs` (keyless and keyed).
     #[test]
-    fn remote_http_with_key_is_rejected() {
+    fn remote_http_resolution_defers_the_scheme_guard_to_the_transport() {
         std::env::set_var("ANAMN_LLM_API_KEY", "sk-live");
-        let err = resolve_extract(
-            &FileConfig::default(),
-            Some("openai-compatible".into()),
-            Some("stub".into()),
-            Some("http://evil.example/v1".into()),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("https://"));
-        let prefix = resolve_extract(
-            &FileConfig::default(),
-            Some("openai-compatible".into()),
-            Some("stub".into()),
-            Some("http://127.0.0.1.evil.com/v1".into()),
-        )
-        .unwrap_err();
-        assert!(prefix.to_string().contains("https://"));
-        let ok = resolve_extract(
-            &FileConfig::default(),
-            Some("openai-compatible".into()),
-            Some("stub".into()),
-            Some("http://127.0.0.1:9/v1".into()),
-        )
-        .expect("loopback http ok");
-        assert_eq!(ok.protocol, Protocol::ChatCompletions);
+        for base in [
+            "http://evil.example/v1",
+            "http://127.0.0.1.evil.com/v1",
+            "http://127.0.0.1:9/v1",
+        ] {
+            let s = resolve_extract(
+                &FileConfig::default(),
+                Some("openai-compatible".into()),
+                Some("stub".into()),
+                Some(base.into()),
+            )
+            .unwrap_or_else(|e| panic!("{base}: resolve must not guard: {e}"));
+            assert_eq!(s.base_url, base);
+            assert_eq!(s.protocol, Protocol::ChatCompletions);
+        }
     }
 }
