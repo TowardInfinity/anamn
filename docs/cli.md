@@ -29,7 +29,7 @@ anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] 
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--json]
@@ -168,6 +168,13 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--as-of`/`--prefer-harness`/`--semantic` are **refused** (`invalid`,
   naming the flag) instead of being silently dropped (#160). It abstains
   (`abstained`) when the entity has no live memories.
+  `--facet F` / `--tag T` keep only rows carrying **every** listed value,
+  sharing search's matching rules (trimmed tokens, case folded, empty token
+  = no constraint). The filter narrows the eligible set before scoring, so
+  a pack that matches nothing abstains rather than packing unfiltered rows;
+  neighbor expansion is not filtered. Refused with
+  `--as-of`/`--semantic`/`--entity`, which select their own candidate sets
+  (#205).
   Each packed item carries a `section`: `stable` for durable facts,
   `recent` for captured episodes (rows facetted `experience`), so a
   consumer can separate them without guessing (#124).
