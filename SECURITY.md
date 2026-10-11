@@ -38,13 +38,15 @@ encryption fails the gate loudly instead of shipping silently.
   takes about a second on the machine doing the export (fallback 18 when
   it cannot measure), with r=8, p=1 and a 32-byte key. The cost target is
   therefore "roughly one second on the exporting device", not a fixed N.
-- **One secret, two domains.** The key that opens the store is also the
-  passphrase for age exports (the headless environment variable). The
-  constructions differ, so this is not a known weakness, but it is a
-  deliberate v1 choice: the recovery value is a single point of failure.
-  Splitting the domains would derive subkeys with distinct context strings,
-  which must wait for a rekey opportunity so existing backups stay
-  readable.
+- **One secret, two domains — separable on request.** By default the key
+  that opens the store is also the passphrase for age exports, so the
+  recovery value is a single point of failure. Setting
+  `ANAMN_EXPORT_PASSPHRASE` gives backups an independent secret, and the
+  importer accepts either that or the store key, so files written before the
+  split keep opening. The default stays shared deliberately: it keeps the
+  recovery story one value, and it keeps exports openable by stock age (they
+  are ordinary age files). A derived-subkey default would break that
+  third-party readability, so it needs a deliberate decision.
 - **Recovery.** Treat the printed recovery/key value as the only copy of
   the store *and* of every backup made with it. Keep two copies, at least
   one offline, and never in the repository or a shared shell history.

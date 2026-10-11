@@ -2,7 +2,9 @@
 
 Key: `ANAMN_KEY` (preferred production name), else the legacy
 `ANAMN_TEST_KEY` (what tests and CI use; still honored, missing/empty
-aborts). Database:
+aborts). Backups use `ANAMN_EXPORT_PASSPHRASE` when set (recommended: it
+separates the backup secret from the store key) and otherwise the same key.
+Database:
 `$ANAMN_DB`, else XDG data `anamn/memory.db`.
 
 Run `anamn init` first — it creates the store and the key. Every other
@@ -212,8 +214,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   a typo or an unquoted shell variable cannot dump the bank (#127).
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
-  from the DB-key environment (`ANAMN_KEY`, else `ANAMN_TEST_KEY`; pure
-  Rust, no age binary needed) to stdout or
+  from `ANAMN_EXPORT_PASSPHRASE` when set, else the DB-key environment
+  (`ANAMN_KEY`, else `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to
+  stdout or
   `--out`. `--json` needs `--out` (ciphertext never mixes with the
   envelope). `export --plaintext --confirm` writes the raw JSON array
   instead; without `--confirm` it refuses.

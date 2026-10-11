@@ -1716,10 +1716,14 @@ fn run(cli: Cli) -> Result<(), Failure> {
             let bytes = std::fs::read(&path)
                 .map_err(Error::from)
                 .map_err(Failure::new)?;
-            // Plaintext imports need no key; age imports use ANAMN_TEST_KEY.
-            let passphrase = std::env::var("ANAMN_TEST_KEY").unwrap_or_default();
-            let report =
-                portable::import_bytes(&mut store, &bytes, &passphrase).map_err(Failure::new)?;
+            // Plaintext imports need no key; age imports accept the
+            // dedicated export passphrase or the DB key (P5d, #203).
+            let report = portable::import_bytes_with(
+                &mut store,
+                &bytes,
+                &portable::export_passphrase_candidates(),
+            )
+            .map_err(Failure::new)?;
             emit(json, &report, |r| {
                 format!("imported {}, conflicts {}", r.imported, r.conflicts)
             });
@@ -2653,11 +2657,15 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .map(|ev| ev.event_id)
                     .collect();
                 let bytes = anamn_sync::read_snapshot(&from).map_err(Failure::new)?;
-                // Snapshots are always age-encrypted; the passphrase is
-                // ANAMN_TEST_KEY like every other export on this VM.
-                let passphrase = portable::export_passphrase().map_err(Failure::new)?;
-                let import = portable::import_bytes(&mut store, &bytes, &passphrase)
-                    .map_err(Failure::new)?;
+                // Snapshots are always age-encrypted; accept the dedicated
+                // export passphrase or the DB key, so a snapshot written
+                // before the domains were separated still opens (P5d).
+                let import = portable::import_bytes_with(
+                    &mut store,
+                    &bytes,
+                    &portable::export_passphrase_candidates(),
+                )
+                .map_err(Failure::new)?;
                 let borrowed: Vec<String> = store
                     .outbox_pending()
                     .map_err(Failure::new)?
