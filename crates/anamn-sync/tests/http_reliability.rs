@@ -490,3 +490,52 @@ fn pull_stops_after_page_cap() {
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
+/// #204 item 9: a transient 5xx is retried a bounded number of times, so
+/// one bad response does not fail the whole sync.
+#[test]
+fn transient_5xx_is_retried_and_push_succeeds() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let seen = Arc::new(AtomicUsize::new(0));
+    let seen_srv = seen.clone();
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(8) {
+            let Ok(mut s) = incoming else { continue };
+            let _ = read_request(&mut s);
+            let n = seen_srv.fetch_add(1, Ordering::SeqCst);
+            let resp = if n < 2 {
+                "HTTP/1.1 500 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            } else {
+                let body = r#"{"events":[]}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let url = format!("http://{addr}");
+    let path = tmp_db("retry");
+    let mut store = Store::open(&path, "wp22-key").expect("open");
+    remember(&mut store, "retry survivor kelp");
+    assert_eq!(store.outbox_pending().expect("outbox").len(), 1);
+
+    let (pushed, _, _, _) = anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
+        .expect("two 500s are retried, then the push lands");
+    assert_eq!(pushed, 1);
+    assert_eq!(
+        store.outbox_pending().expect("outbox").len(),
+        0,
+        "the chunk is acked only after the retry succeeds"
+    );
+    assert!(
+        seen.load(Ordering::SeqCst) >= 3,
+        "two failures then success, saw {}",
+        seen.load(Ordering::SeqCst)
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}

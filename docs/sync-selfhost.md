@@ -48,6 +48,23 @@ until it repeats the command locally. `sync status` reports `diverged_risk: true
 while any of this local-only state — tombstone, alias, or promotion — exists, so
 a keeper can tell it may differ from its peers without a network round-trip (#155).
 
+**Concurrent supersede:** the wire format carries no causal parent, so a
+remote `supersede` is an ordered operation: it replaces whatever version the
+receiver holds and becomes the new current one, in mailbox order. If two
+keepers edit the same id while partitioned, both push a supersede; the later
+one wins and the earlier edit survives only in `history`. That is deliberate
+for the current protocol (shared key, no vector clock, no per-record signing
+— see A8), and it is why `sync status` reports `diverged_risk`; reconcile by
+hand with `resolve` or `export`/`import` (#119).
+
+**Transient failures:** one `sync now` request is retried up to three times
+with exponential backoff and jitter on a transport error (refused, timeout,
+DNS) or a 5xx. A 4xx is a caller error and surfaces immediately, and a 429
+is surfaced as `sync-deferred` rather than hammered. Retries are safe
+because sync is at-least-once: a push chunk is acked only after a 2xx and
+the Worker dedupes by event id, while pull resumes from the stored
+watermark (#204).
+
 ## Devices (P7 membership)
 
 This supersedes the old no-registry stance: the Worker keeps a `devices`
