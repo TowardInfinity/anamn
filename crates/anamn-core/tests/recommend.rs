@@ -240,3 +240,42 @@ fn feedback_moves_the_pack_and_stays_local() {
     drop(store);
     cleanup(&path);
 }
+/// P3d (#199): a row outside its validity window is down-ranked in the
+/// pack — never hidden, and never trusted as current.
+#[test]
+fn expired_validity_rows_are_down_ranked_not_hidden() {
+    let path = tmp_path("validity");
+    let mut store = Store::open(&path, "wp2-validity-key").expect("open");
+    let expired = match store
+        .remember(NewMemory {
+            body: "validity probe kelp validity probe".to_string(),
+            valid_to: Some(1_000),
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(m) => m,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    };
+    let valid = remember(&mut store, "validity probe kelp", &[]);
+
+    let pack = context(&store, "validity probe", 4000).expect("pack");
+    assert_eq!(
+        pack.items.len(),
+        2,
+        "an expired row is down-ranked, never hidden"
+    );
+    assert_eq!(
+        pack.items[0].memory.id,
+        valid.id,
+        "the valid row leads: {:?}",
+        pack.items
+            .iter()
+            .map(|i| (&i.memory.id, i.score))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(pack.items[1].memory.id, expired.id);
+
+    drop(store);
+    cleanup(&path);
+}

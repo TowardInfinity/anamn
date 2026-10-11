@@ -45,6 +45,22 @@ const ENTITY_BOOST: f64 = 0.3;
 /// tier penalties: feedback is a boost, trust stays the gate.
 const FEEDBACK_WEIGHT: f64 = 0.15;
 
+/// A row whose validity window has not started yet, or has expired, is
+/// down-ranked in packing — never hidden: the window says the fact
+/// stopped being true, not that it never happened (P3d, #199).
+const VALIDITY_PENALTY: f64 = 0.5;
+
+/// Penalty for a row outside its validity window at `now`.
+fn validity_penalty(memory: &Memory, now: i64) -> f64 {
+    let expired = memory.valid_to.is_some_and(|t| t < now);
+    let not_yet = memory.valid_from.is_some_and(|f| f > now);
+    if expired || not_yet {
+        VALIDITY_PENALTY
+    } else {
+        0.0
+    }
+}
+
 const LINK_BOOST: f64 = 0.05;
 /// Same-harness precedence boost: when the caller names its harness,
 /// its own agent's rows rank first within a trust tier. Smaller than
@@ -255,7 +271,8 @@ pub fn context_with(
                 + boost
                 + mine
                 + entity_boost(&memory, &mentioned, &aliased)
-                + FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64;
+                + FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64
+                - validity_penalty(&memory, now);
             (memory, relevance, score)
         })
         .collect();
@@ -477,7 +494,8 @@ pub fn context_with_semantic(
             memory.clone(),
             W_BM25 * rel + W_SEMANTIC * sim - penalty
                 + entity_boost(memory, &mentioned, &aliased)
-                + FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64,
+                + FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64
+                - validity_penalty(memory, store::now_secs()),
         ));
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));

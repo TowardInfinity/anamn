@@ -531,6 +531,43 @@ fn default_sync_op() -> String {
     "create".to_string()
 }
 
+/// Optional ranking adjustments for `search`. The default is today's
+/// pure-BM25 ordering, byte-identical; every knob is explicit and
+/// deterministic (P3d, #178).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RankingOptions {
+    /// Recency half-life in days; `None` or `<= 0` disables the blend.
+    /// When set, rows are ordered by BM25 normalized to the best match
+    /// minus `0.25 * 0.5^(age_days / half_life)`, ties by id.
+    pub recency_half_life_days: Option<f64>,
+}
+
+/// Weight of the recency term relative to the normalized BM25 range: a row
+/// a quarter of the range worse can be beaten by a fresh one.
+const RECENCY_WEIGHT: f64 = 0.25;
+
+/// Reorder BM25 rows by decayed score for [`RankingOptions`]. Normalizing
+/// by the best (most negative) BM25 keeps the blend independent of corpus
+/// scale, which varies wildly between stores.
+fn blend_recency(hits: Vec<(Memory, f64)>, half_life_days: f64) -> Vec<(Memory, f64)> {
+    let now = now_secs();
+    let scale = hits
+        .iter()
+        .map(|(_, s)| s.abs())
+        .fold(0.0f64, f64::max)
+        .max(f64::EPSILON);
+    let mut out: Vec<(Memory, f64, f64)> = hits
+        .into_iter()
+        .map(|(m, score)| {
+            let age_days = (now - m.updated_at).max(0) as f64 / 86_400.0;
+            let decay = 0.5f64.powf(age_days / half_life_days);
+            (m, score, score / scale - RECENCY_WEIGHT * decay)
+        })
+        .collect();
+    out.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.id.cmp(&b.0.id)));
+    out.into_iter().map(|(m, score, _)| (m, score)).collect()
+}
+
 /// Encrypted memory store. Owns a single [`Connection`].
 pub struct Store {
     conn: Connection,
@@ -888,6 +925,26 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<SearchPage, Error> {
+        self.search_ranked_preferring_page_with(
+            query,
+            prefer_harness,
+            limit,
+            offset,
+            RankingOptions::default(),
+        )
+    }
+
+    /// Like [`Store::search_ranked_preferring_page`], with explicit ranking
+    /// options (P3d, #178). Default options are byte-identical to the
+    /// plain call: the recency blend only runs when asked for.
+    pub fn search_ranked_preferring_page_with(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        opts: RankingOptions,
+    ) -> Result<SearchPage, Error> {
         let trimmed = query.trim();
         if trimmed.is_empty() || trimmed == "*" {
             let live = self.list_live()?;
@@ -923,6 +980,13 @@ impl Store {
                 run(&quoted).unwrap_or_default()
             }
             Err(e) => return Err(e),
+        };
+        // Recency blend (P3d, #178), opt-in: reorders the BM25 list before
+        // the tier partition, so tiers still dominate and ties fall back
+        // to id order.
+        let all = match opts.recency_half_life_days.filter(|h| *h > 0.0) {
+            Some(half_life) => blend_recency(all, half_life),
+            None => all,
         };
         let total = all.len();
         let hits = self.partition_by_trust(all)?;

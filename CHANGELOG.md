@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `search --recency-half-life DAYS` blends a recency decay into ranking (normalized BM25 minus `0.25 * 0.5^(age/half-life)`, ties by id). Off by default, so the default order stays pure BM25; `--as-of` search is unaffected (#178).
+- `context` packing now down-ranks rows outside their validity window (expired, or not yet valid) by 0.5 — the window says the fact stopped being true, so such rows are down-ranked but never hidden (#199, partial: the validity leg).
 - `anamn feedback <id> up|down|clear` records a local-only retrieval signal (a signed integer clamped to +/-3) that nudges `context` packing by 0.15 per point — at most 0.45, below the quarantined-tier penalty, so trust stays the gate. Feedback never queues a sync event and never changes trust (#170).
 - `context` now applies an entity-coverage boost: a query naming a known entity (an `entity:NAME` tag or an explicit alias) ranks rows carrying it above lexically stronger rows, and alias-only rows enter the candidate set even though the full-text index holds only tags and facets. `search` keeps its BM25 order; ties stay id-ordered (#171).
 - `context --semantic` now embeds a bounded candidate set (best-BM25 matches, or the newest rows when nothing matches lexically) instead of every live body; `--semantic-candidates N` (default 200) sets the cap and the JSON reports `semantic_candidates`. The arm was one HTTP round trip per live row per call (#136).

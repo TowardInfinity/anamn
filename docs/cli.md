@@ -21,7 +21,7 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
@@ -137,7 +137,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   rows are pulled in as candidates even though the index does not hold
   aliases) + local feedback (see `feedback`; bounded well below the tier
   penalties) + small boost for chained memories + smaller same-harness boost,
-  minus trust penalties for quarantined tiers)
+  minus trust penalties for quarantined tiers, minus a 0.5 penalty for a
+  row outside its validity window — expired or not-yet-valid rows are
+  down-ranked, never hidden or treated as current)
   within `--budget` body characters (default 4000). Neighbors of packed
   winners fill leftover budget one hop (packed with zero score:
   expansion, not relevance). `--as-of TS` packs over the live set as
@@ -175,6 +177,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--as-of TS` searches the live set as of then (token-overlap ranking,
   not BM25 — FTS indexes live rows only). `--prefer-harness H` (else
   `ANAMN_HARNESS`) sorts the caller's agent rows first within each tier.
+  `--recency-half-life DAYS` blends a decay into the ranking: rows are
+  ordered by BM25 normalized to the best match minus
+  `0.25 * 0.5^(age_days / half_life)`, ties by id. Off by default (0), so
+  the default order stays pure BM25; `--as-of` search is unaffected.
   `--limit N` (default 50) and `--offset N` page that same ranked,
   tier-partitioned sequence — the window is taken **after** the tier
   partition, so a tier-consistent result never depends on the page — and

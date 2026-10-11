@@ -1098,3 +1098,41 @@ fn feedback_command_records_locally() {
 
     let _ = std::fs::remove_file(&db);
 }
+
+#[test]
+fn search_recency_half_life_is_opt_in() {
+    // P3d (#178): the flag parses, defaults to off, and returns the same
+    // rows either way (the blend itself is pinned in core tests).
+    let db = tmp_db();
+    for _ in 0..2 {
+        let (code, out, _) = run(
+            &db,
+            &["remember", "--json", "--text", "recency cli probe kelp"],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+
+    let (code, off, _) = run(&db, &["search", "--json", "recency cli probe"]);
+    assert_eq!(code, 0, "{off}");
+    assert_eq!(envelope(&off)["total"], 2, "{off}");
+
+    let (code, on, _) = run(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--recency-half-life",
+            "30",
+            "recency cli probe",
+        ],
+    );
+    assert_eq!(code, 0, "{on}");
+    assert_eq!(envelope(&on)["total"], 2, "{on}");
+    assert_eq!(
+        envelope(&off)["data"].as_array().unwrap().len(),
+        envelope(&on)["data"].as_array().unwrap().len(),
+        "the blend reorders, it never drops rows"
+    );
+
+    let _ = std::fs::remove_file(&db);
+}

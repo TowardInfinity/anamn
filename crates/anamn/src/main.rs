@@ -168,6 +168,11 @@ enum Cmd {
         /// Ignored by `*`, which returns the whole live set.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// Blend a recency decay into the ranking: halves a row's recency
+        /// weight every DAYS. Off by default (0), which keeps today's
+        /// pure-BM25 order byte-identical.
+        #[arg(long, default_value_t = 0.0)]
+        recency_half_life: f64,
     },
     /// All versions of a memory, oldest first, plus open conflicts.
     History {
@@ -970,15 +975,23 @@ fn run(cli: Cli) -> Result<(), Failure> {
             prefer_harness,
             limit,
             offset,
+            recency_half_life,
         } => {
             let prefer = caller_harness(prefer_harness);
             let page = match as_of {
                 Some(ts) => {
                     store.search_ranked_as_of_page(&query, ts, prefer.as_deref(), limit, offset)
                 }
-                None => {
-                    store.search_ranked_preferring_page(&query, prefer.as_deref(), limit, offset)
-                }
+                None => store.search_ranked_preferring_page_with(
+                    &query,
+                    prefer.as_deref(),
+                    limit,
+                    offset,
+                    anamn_core::store::RankingOptions {
+                        recency_half_life_days: (recency_half_life > 0.0)
+                            .then_some(recency_half_life),
+                    },
+                ),
             }
             .map_err(Failure::new)?;
             let total = page.total;
