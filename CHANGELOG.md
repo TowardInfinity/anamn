@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Dependencies
 
+- Config/data majors: `toml` 0.8 → 1.1, `getrandom` 0.2 → 0.4, `base64` 0.21 → 0.23 (`getrandom::getrandom` → `getrandom::fill`); no behavior change, `make validate` green. Part of #211.
+
 - Compatible lockfile drift sweep, no manifest or code changes (#211): 41 crates moved within their existing ranges (cc 1.4.5→1.7.0, libc 0.2.189→0.2.190, rustix 1.1.4→1.1.5, rustls 0.23.44→0.23.45, syn 3.0.5→3.0.7, uuid 1.26.0→1.28.0, zerocopy 0.8.56→0.8.62, toml_edit 0.25.13→0.25.17, zeroize 1.9.0→1.9.1, and 32 more patch/minor bumps). No major-digit moves; rusqlite stays 0.40.x with `bundled-sqlcipher-vendored-openssl`.
 ## [0.6.0] — 2026-09-15
 

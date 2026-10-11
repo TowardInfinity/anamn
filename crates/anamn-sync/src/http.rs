@@ -59,7 +59,7 @@ pub fn mint_secrets() -> (String, String) {
 
 fn mint_token() -> String {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).expect("mint secrets needs OS randomness");
+    getrandom::fill(&mut bytes).expect("mint secrets needs OS randomness");
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 

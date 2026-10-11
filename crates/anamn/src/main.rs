@@ -2750,7 +2750,7 @@ fn key_status(json: bool) -> Result<(), Failure> {
 fn generate_db_key() -> Result<String, Failure> {
     use base64::Engine as _;
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|e| Failure {
+    getrandom::fill(&mut bytes).map_err(|e| Failure {
         code: "io-error".to_string(),
         message: format!("io error: cannot get randomness: {e}"),
     })?;
