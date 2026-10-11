@@ -15,6 +15,11 @@
   sees plaintext memory.
 - Same-user malware that can invoke `anamn` on an unlocked device is out
   of scope.
+- `anamn dash` binds loopback only, but loopback is not an access control
+  on a shared host: **without `--token` every local user can read the
+  served store while it runs.** Pass `--token` (or set
+  `ANAMN_DASH_TOKEN`) to require a bearer token on every route; the CLI
+  itself always needs the store key.
 
 ## Platform notes
 

@@ -39,7 +39,7 @@ anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--json]
 anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--evidence] [--json]
 anamn config-path [--json]
-anamn dash [--bind 127.0.0.1] [--port 7431] [--json]
+anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
 anamn doctor [--vault DIR] [--rebuild-fts] [--json]
 anamn notes init <DIR> [--project <NAME>] [--json]
 anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
@@ -357,6 +357,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
 - `config-path` prints the resolved config.toml path (no secrets).
 - `dash` serves a read-only UI + `/api/*` on loopback only (default
   `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.
+  **Without `--token` every local user can read the served store** (loopback
+  is not an access control on a shared host). `--token [TOKEN]` (or
+  `ANAMN_DASH_TOKEN`) requires the token on every route, including
+  `/api/shutdown`, accepted as `?token=` or an `Authorization: Bearer`
+  header; with no value the flag mints a random token and prints the URL
+  that carries it.
   Index shows live memories with link neighbors, the review queue, and
   conflict counts. APIs: `/api/memories`, `/api/search?q=`,
   `/api/memory/<id>`, `/api/history/<id>`, `/api/conflicts`,

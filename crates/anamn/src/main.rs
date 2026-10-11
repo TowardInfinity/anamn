@@ -408,6 +408,10 @@ enum Cmd {
         /// TCP port. 0 = ephemeral (tests).
         #[arg(long, default_value_t = 7431)]
         port: u16,
+        /// Require this token on every route (or `ANAMN_DASH_TOKEN`).
+        /// Pass `--token` with no value to mint a random one and print it.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        token: Option<String>,
     },
     /// Check the local store and report status (never prints the key).
     Doctor {
@@ -603,6 +607,19 @@ enum HookAction {
         #[arg(long)]
         hermes: bool,
     },
+}
+
+/// Mint a random dash token (32 CSPRNG bytes, base64url). Fails loudly
+/// rather than falling back to a guessable value.
+fn mint_dash_token() -> Result<String, Error> {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| {
+        Error::Io(std::io::Error::other(format!(
+            "dash: cannot get randomness: {e}"
+        )))
+    })?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// The wrapper a harness calls. `hook recall` is silent and safe by
@@ -2045,8 +2062,17 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 }
             }
         }
-        Cmd::Dash { bind, port } => {
-            dash::serve(&store, &bind, port, json).map_err(Failure::new)?;
+        Cmd::Dash { bind, port, token } => {
+            // Token precedence: the flag (empty = mint one), then the env
+            // var, then none (documented as trusting every local user).
+            let token = match token {
+                Some(t) if t.is_empty() => Some(mint_dash_token().map_err(Failure::new)?),
+                Some(t) => Some(t),
+                None => std::env::var("ANAMN_DASH_TOKEN")
+                    .ok()
+                    .filter(|t| !t.is_empty()),
+            };
+            dash::serve(&store, &bind, port, json, token).map_err(Failure::new)?;
         }
         Cmd::ConfigPath => {
             return Err(Failure {
