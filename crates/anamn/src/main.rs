@@ -1353,160 +1353,20 @@ fn run(cli: Cli) -> Result<(), Failure> {
             prune,
             keep_versions,
         } => {
-            use anamn_core::maintain;
-            if prune {
-                let report = store
-                    .prune(anamn_core::store::PruneOptions {
-                        keep_versions,
-                        older_than_secs: (older_than as i64).saturating_mul(86_400),
-                        dry_run: !apply,
-                    })
-                    .map_err(Failure::new)?;
-                emit(json, &report, |r| {
-                    format!(
-                        "{}\nversions: {}  conflicts: {}  sync_applied: {}  fts rows: {}\nwindow: keep {} version(s) per id, older than {} day(s)",
-                        if r.dry_run {
-                            "prune (dry run; pass --apply to delete)"
-                        } else {
-                            "pruned"
-                        },
-                        r.versions,
-                        r.conflicts,
-                        r.sync_applied,
-                        r.fts_rows,
-                        r.keep_versions,
-                        older_than
-                    )
-                });
-                return Ok(());
-            }
-            let now = store::now_secs();
-            let props = maintain::maintain_proposals(
-                &store,
-                now,
-                (older_than as i64).saturating_mul(86_400),
-            )
-            .map_err(Failure::new)?;
-            // Verdicts first (all-or-nothing): every Duplicate pair is
-            // judged before anything is tombstoned, so a model failure
-            // aborts with zero writes. Rejected pairs leave `applied`.
-            let mut verdicts: Vec<serde_json::Value> = Vec::new();
-            let mut rejected: Vec<String> = Vec::new();
-            if with_llm {
-                let dups: Vec<&maintain::Proposal> = props
-                    .iter()
-                    .filter(|p| p.kind == maintain::ProposalKind::Duplicate)
-                    .collect();
-                if !dups.is_empty() {
-                    let settings =
-                        judge::resolve_judge(provider, model, protocol).map_err(Failure::new)?;
-                    if !judge::is_local(&settings) {
-                        eprintln!(
-                            "anamn: warning: judge provider `{}` is remote; candidate text leaves this machine",
-                            settings.provider
-                        );
-                    }
-                    for p in dups {
-                        let bodies: Vec<String> = p
-                            .ids
-                            .iter()
-                            .map(|id| store.get(id).map(|m| m.body.clone()).map_err(Failure::new))
-                            .collect::<Result<_, _>>()?;
-                        let (a, b) = match bodies.as_slice() {
-                            [a, b] => (a, b),
-                            _ => {
-                                return Err(Failure {
-                                    code: "internal".to_string(),
-                                    message: "internal: duplicate proposal left pair shape"
-                                        .to_string(),
-                                })
-                            }
-                        };
-                        let v = judge::judge_pair(&settings, a, b).map_err(Failure::new)?;
-                        verdicts.push(serde_json::json!({
-                            "ids": p.ids,
-                            "duplicate": v.duplicate,
-                            "reason": v.reason,
-                        }));
-                        if !v.duplicate {
-                            let rid = p.drop_id.clone().ok_or_else(|| Failure {
-                                code: "internal".to_string(),
-                                message: "internal: duplicate proposal left drop_id".to_string(),
-                            })?;
-                            rejected.push(rid);
-                        }
-                    }
-                }
-            }
-            let mut applied: Vec<String> = Vec::new();
-            let mut skipped_nudge = 0usize;
-            if apply {
-                for p in &props {
-                    match (&p.kind, &p.drop_id) {
-                        (maintain::ProposalKind::ConflictNudge, _) => skipped_nudge += 1,
-                        (_, Some(id)) if !applied.contains(id) && !rejected.contains(id) => {
-                            store.tombstone(id).map_err(Failure::new)?;
-                            applied.push(id.clone());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let report = serde_json::json!({
-                "proposals": props,
-                "verdicts": verdicts,
-                "rejected": rejected,
-                "applied": applied,
-                "skipped_nudges": skipped_nudge,
-                "dry_run": !apply,
-            });
-            emit(json, &report, |r| {
-                let list = r["proposals"].as_array().cloned().unwrap_or_default();
-                let mut lines = vec![format!(
-                    "maintain: {} proposal(s){}",
-                    list.len(),
-                    if r["dry_run"] == true {
-                        " (dry run — re-run with --apply)"
-                    } else {
-                        ""
-                    }
-                )];
-                for p in &list {
-                    lines.push(format!(
-                        "- {} {} {}",
-                        p["kind"].as_str().unwrap_or("?"),
-                        p["ids"]
-                            .as_array()
-                            .map(|a| a
-                                .iter()
-                                .filter_map(|x| x.as_str())
-                                .collect::<Vec<_>>()
-                                .join(","))
-                            .unwrap_or_default(),
-                        p["detail"].as_str().unwrap_or("")
-                    ));
-                }
-                for v in r["verdicts"].as_array().cloned().unwrap_or_default() {
-                    lines.push(format!(
-                        "- verdict {}: {} ({})",
-                        if v["duplicate"] == true {
-                            "duplicate"
-                        } else {
-                            "keep-both"
-                        },
-                        v["ids"]
-                            .as_array()
-                            .map(|a| a
-                                .iter()
-                                .filter_map(|x| x.as_str())
-                                .collect::<Vec<_>>()
-                                .join(","))
-                            .unwrap_or_default(),
-                        v["reason"].as_str().unwrap_or("")
-                    ));
-                }
-                lines.join("\n")
-            });
+            commands::maintain::run(
+                &mut store,
+                commands::maintain::Options {
+                    older_than,
+                    apply,
+                    with_llm,
+                    provider,
+                    model,
+                    protocol,
+                    prune,
+                    keep_versions,
+                },
+                json,
+            )?;
         }
         Cmd::Export {
             out,
