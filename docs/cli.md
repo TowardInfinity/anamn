@@ -236,8 +236,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   (`ANAMN_KEY`, else `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to
   stdout or
   `--out`. `--json` needs `--out` (ciphertext never mixes with the
-  envelope). `export --plaintext --confirm` writes the raw JSON array
-  instead; without `--confirm` it refuses. Because that output is
+  envelope). `export --plaintext --confirm` writes the versioned
+  `{"schema": 1, "memories": [...]}` envelope instead; without `--confirm`
+  it refuses. Because that output is
   unencrypted, it prints a stderr reminder to delete the file (or the
   redirected stdout) when done, naming the path given to `--out` (#140).
 - `export-md` writes a deterministic `MEMORY.md` projection of the live
@@ -250,7 +251,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   as `linked:` lines.
 - `import` reads an age archive or plaintext JSON file (auto-detected) and
   replays entries through `remember`: existing ids become conflict rows,
-  never silent overwrites. `--scrub[=redact|block]` scans each body before
+  never silent overwrites. It accepts the current `{schema, memories}`
+  export envelope and the legacy bare array, and refuses a `schema` newer
+  than this anamn instead of misreading a future format (#201). `--scrub[=redact|block]` scans each body before
   it is written, using the same shapes as `remember`: `redact` rewrites the
   hits and reports the labels, `block` skips and names the entries that
   carry one. The `sync snapshot`/`catch-up` path never scrubs, so a backup

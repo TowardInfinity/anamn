@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Portable exports are versioned: `export`/`snapshot` write the `{"schema": 1, "memories": [...]}` envelope, `import` accepts both the envelope and the legacy bare array, and a `schema` newer than this anamn is refused with an upgrade message instead of being misread. `EXPORT_SCHEMA_VERSION` is the reader-side knob (#201).
 - `link --as` accepts two more typed relations: `extends` (a newer belief builds on the target) and `derives` (the source was derived from the target). They sync and render exactly like `follows`/`relates`; only `duplicates` feeds `maintain` proposals (#201).
 - `anamn dash` is no longer read-only: `POST /api/action`, behind the same token check as every route, runs `resolve --promote`/`--keep`, `promote`, `unpromote`, and `drop` by calling the same store methods as the CLI verbs. Conflict cards render promote/keep buttons and review cards a drop button; `?json` returns a small result instead of redirecting, a cross-origin browser `Origin` is refused (CSRF guard), and the body is capped at 64 KiB with a 413 otherwise (#138).
 - `export --plaintext --confirm` prints a stderr reminder that the output is unencrypted and should be removed when done, naming the `--out` path when there is one (#140).

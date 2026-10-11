@@ -106,12 +106,14 @@ fn plaintext_export_needs_confirm() {
     assert_eq!(r.code, 1, "plaintext without --confirm must fail");
     assert!(r.stderr.contains("--confirm"), "must say why: {}", r.stderr);
 
-    // With --confirm: raw JSON array on stdout.
+    // With --confirm: the versioned JSON envelope on stdout.
     let r = run(&db, &["export", "--plaintext", "--confirm"]);
     assert_eq!(r.code, 0, "confirm export: {}", r.stderr);
-    let parsed: serde_json::Value = serde_json::from_slice(&r.stdout).expect("json array");
-    assert_eq!(parsed.as_array().unwrap().len(), 1);
-    assert_eq!(parsed[0]["body"], "cli plaintext gate gibbous");
+    let parsed: serde_json::Value = serde_json::from_slice(&r.stdout).expect("json");
+    assert_eq!(parsed["schema"], 1);
+    let memories = parsed["memories"].as_array().unwrap();
+    assert_eq!(memories.len(), 1);
+    assert_eq!(memories[0]["body"], "cli plaintext gate gibbous");
 
     // Plaintext file imports into a fresh db.
     std::fs::write(&plain_file, &r.stdout).expect("write plaintext");
