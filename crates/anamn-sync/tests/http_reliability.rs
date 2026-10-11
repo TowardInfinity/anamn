@@ -74,6 +74,24 @@ fn read_request(s: &mut std::net::TcpStream) -> String {
     String::from_utf8_lossy(&req).into_owned()
 }
 
+/// P5b (#204): the outbound User-Agent is built from the crate manifest.
+/// It once drifted to a literal `anamn-sync/0.5.1` while the workspace was
+/// 0.6.0, so this pins the source shape (the same style as the install.sh
+/// asset check in `update`).
+#[test]
+fn user_agent_comes_from_the_manifest_not_a_literal() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/http.rs"))
+        .expect("read http.rs");
+    assert!(
+        src.contains("env!(\"CARGO_PKG_VERSION\")"),
+        "the user agent must take its version from the manifest"
+    );
+    assert!(
+        !src.contains("anamn-sync/0."),
+        "no version literal in the user agent"
+    );
+}
+
 #[test]
 fn content_length_header_is_case_insensitive() {
     assert_eq!(content_length("POST / HTTP/1.1\r\nContent-Length: 12"), 12);

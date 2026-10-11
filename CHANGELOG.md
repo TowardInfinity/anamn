@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ANAMN_RELEASE_BASE` is now validated like a mailbox URL — `https://` or an exact-loopback `http://` — and the `GH_TOKEN`/`GITHUB_TOKEN` bearer is attached only to canonical GitHub hosts. A cleartext remote base previously got the token and served bytes the Ed25519 check then vouched for (#191).
 - The LLM transport (`extract`, `reflect`, `maintain --with-llm`) now enforces the same TLS-or-loopback rule as the sync transport: a non-loopback `http://` base URL is refused **with or without** an API key, so memory text and prompts cannot travel in the clear (`extract-error` / `reflect-error`, exit 1) (#182).
 
+### Security
+
+- `config.toml` secret detection is now case-insensitive and separator-insensitive and catches compounds, so `API_KEY`, `"api-key"`, `token`, `access_token` and `private_key` are refused like `api_key`; `api_key_env` stays the supported indirection (#144).
+
+### Fixed
+
+- Every outbound request now carries an explicit User-Agent built from the crate manifest; the sync agent's literal had drifted to `anamn-sync/0.5.1` while the workspace was 0.6.0, and a test pins the source shape so it cannot drift again (#204).
+
 ### Added
 
 - `anamn completions <bash|zsh|fish>` prints a completion script for the whole command tree, generated from the clap definition so it cannot drift; it needs neither the store nor the key (#89).
@@ -60,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `make validate` now gates `cargo deny check advisories` (accepted advisories go in `deny.toml`'s `ignore` list). A host that cannot reach the advisory database gets a reported skip rather than a failure, so the gate never depends on the network (#204).
 - The LLM wire protocol is explicit: `--protocol chat|responses` on `extract`, `reflect` and `maintain --with-llm` (also `ANAMN_EXTRACT_PROTOCOL` or `protocol` under `[extract]` in `config.toml`). The old inference — anything matching `muse-spark` went to `/responses` — is gone; the opencode-zen preset still declares `responses` for its own default model. A bad value is an error, checked before any environment error (#158).
 - `extract` and `reflect` take `--dry-run`: resolve the settings and print the endpoint, protocol and key presence without sending anything (#173).
 - The `--scrub` shape list now covers GitHub fine-grained/app tokens, GitLab PATs, Slack tokens, Stripe live keys, npm and Google API keys, age secret keys, JWTs, `Bearer` headers and `user:password@` URL credentials, not just OpenAI/Anthropic/GitHub-classic/AWS/PEM. As before it is opt-in (#114).

@@ -43,8 +43,21 @@ gate "cargo deny bans" cargo deny check bans
 # behavior for zero safety gain.
 gate "sh scripts (warning+)" sh -c 'shellcheck -S warning scripts/*.sh install.sh'
 gate "anamn --version" cargo run -q -p anamn -- --version
+# Advisories are gated, with deny.toml's `ignore` list holding the ones we
+# have consciously accepted. A host that cannot reach the advisory database
+# cannot judge at all: that is a reported skip, never a build failure — the
+# gate must not depend on the network being up (P5b, #204).
+adv="$(cargo deny check advisories 2>&1 || true)"
+if printf '%s' "$adv" | grep -qi 'failed to fetch advisory database\|failed to fetch latest changes\|couldn.t connect'; then
+  say "skip: cargo deny advisories (advisory database unreachable)"
+elif printf '%s' "$adv" | grep -q 'error\[advisory\]\|advisories FAILED'; then
+  say "FAIL: cargo deny advisories"
+  printf '%s\n' "$adv" | tail -15
+  FAIL=1
+else
+  say "ok: cargo deny advisories"
+fi
 say "--- report-only (informational) ---"
-cargo deny check advisories 2>&1 | tail -3 || true
 cargo deny check licenses 2>&1 | tail -2 || true
 
 if [ "$FAIL" -ne 0 ]; then

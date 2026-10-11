@@ -103,14 +103,34 @@ pub fn load_file() -> Result<FileConfig, Error> {
     toml::from_str(&raw).map_err(|e| Error::Invalid(format!("config.toml: {e}")))
 }
 
+/// Reject any key that names a secret, however it is spelled. TOML keys
+/// are case-sensitive and may be quoted, and a user may write `api-key`
+/// where the docs say `api_key`, so the check normalizes case and `-`/`_`
+/// and also catches compounds such as `access_token` or `private_key`
+/// (P5c, #144). `api_key_env` — the supported indirection — stays legal.
 fn reject_secret_fields(raw: &str) -> Result<(), Error> {
     for line in raw.lines() {
         let line = line.trim();
-        if line.starts_with('#') || line.is_empty() {
+        if line.starts_with('#') || line.is_empty() || line.starts_with('[') {
             continue;
         }
-        let key = line.split('=').next().unwrap_or("").trim();
-        if matches!(key, "api_key" | "token" | "secret" | "password" | "key") {
+        let Some((left, _)) = line.split_once('=') else {
+            continue;
+        };
+        let key = left
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim()
+            .to_ascii_lowercase()
+            .replace('-', "_");
+        let names_a_secret = matches!(
+            key.as_str(),
+            "api_key" | "token" | "secret" | "password" | "key"
+        ) || key.ends_with("_key")
+            || key.ends_with("_token")
+            || key.ends_with("_secret")
+            || key.ends_with("_password");
+        if names_a_secret {
             return Err(Error::Invalid(format!(
                 "config.toml must not contain {key}; set api_key_env to an environment variable name"
             )));
@@ -263,6 +283,38 @@ mod tests {
     fn reject_api_key_in_toml() {
         let err = reject_secret_fields("api_key = \"sk-live\"\n").unwrap_err();
         assert!(err.to_string().contains("api_key"));
+    }
+
+    /// P5c (#144): the check was case-sensitive, so `API_KEY` slipped
+    /// through a control whose whole job is to keep secrets out of the
+    /// file.
+    #[test]
+    fn secret_keys_are_rejected_however_they_are_spelled() {
+        for raw in [
+            "API_KEY = \"sk-live\"\n",
+            "\"api-key\" = \"sk-live\"\n",
+            "Secret = \"x\"\n",
+            "TOKEN = \"x\"\n",
+            "password = \"x\"\n",
+            "access_token = \"x\"\n",
+            "private_key = \"x\"\n",
+            "[extract]\napi_token = \"x\"\n",
+        ] {
+            let err = match reject_secret_fields(raw) {
+                Ok(()) => panic!("accepted: {raw:?}"),
+                Err(e) => e,
+            };
+            assert!(err.to_string().contains("must not contain"), "{raw}");
+        }
+
+        // The supported indirection and ordinary settings stay legal.
+        for raw in [
+            "api_key_env = \"MY_KEY\"\n",
+            "[extract]\nprovider = \"opencode-zen\"\nmodel = \"m\"\nbase_url = \"https://x/v1\"\nprotocol = \"chat\"\n",
+            "# key = \"commented out\"\n",
+        ] {
+            assert!(reject_secret_fields(raw).is_ok(), "{raw:?}");
+        }
     }
 
     #[test]

@@ -134,6 +134,7 @@ pub(crate) fn complete(
 /// truncated body (the pre-ureq-3 shape).
 fn llm_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .user_agent(concat!("anamn-extract/", env!("CARGO_PKG_VERSION")))
         .http_status_as_error(false)
         // Never let an env proxy intercept loopback/self-hosted LLM traffic.
         .proxy(None)
