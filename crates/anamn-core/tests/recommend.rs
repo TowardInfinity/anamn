@@ -354,7 +354,13 @@ fn alias_only_query_packs_without_lexical_matches() {
 fn context_filter_narrows_the_pack() {
     let path = tmp_path("ctxfilter");
     let mut store = Store::open(&path, "wp2-ctxfilter").expect("open");
-    let keep = remember(&mut store, "ctxfilter probe alpha", &["project"]);
+    // The first row matches more strongly, so the field has a decided gap
+    // and the pack does not abstain on a near-tie.
+    let keep = remember(
+        &mut store,
+        "ctxfilter probe ctxfilter probe alpha",
+        &["project"],
+    );
     remember(&mut store, "ctxfilter probe beta", &["other"]);
 
     assert_eq!(
