@@ -5,6 +5,7 @@ pub mod completions;
 pub mod export;
 pub mod hook;
 pub mod key;
+pub mod links;
 pub mod maintain;
 pub mod query;
 pub mod remember;

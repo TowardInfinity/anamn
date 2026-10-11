@@ -1068,33 +1068,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
             });
         }
         Cmd::Link { from, to, as_ } => {
-            let relation = anamn_core::store::LinkRelation::parse(&as_).ok_or_else(|| Failure {
-                code: "invalid".to_string(),
-                message: "invalid: relation must be follows, relates, or duplicates".to_string(),
-            })?;
-            store.link(&from, &to, relation).map_err(Failure::new)?;
-            let rel = relation.name();
-            let report = serde_json::json!({"from": from, "to": to, "relation": rel});
-            emit(json, &report, |_| format!("linked {from} -> {to} ({rel})"));
+            commands::links::link(&mut store, from, to, as_, json)?;
         }
         Cmd::Unlink { from, to, as_ } => {
-            let relation = match as_.as_deref() {
-                None => None,
-                Some(s) => {
-                    Some(
-                        anamn_core::store::LinkRelation::parse(s).ok_or_else(|| Failure {
-                            code: "invalid".to_string(),
-                            message: "invalid: relation must be follows, relates, or duplicates"
-                                .to_string(),
-                        })?,
-                    )
-                }
-            };
-            let removed = store.unlink(&from, &to, relation).map_err(Failure::new)?;
-            let report = serde_json::json!({"from": from, "to": to, "removed": removed});
-            emit(json, &report, |_| {
-                format!("unlinked {from} <-> {to} ({removed})")
-            });
+            commands::links::unlink(&mut store, from, to, as_, json)?;
         }
         Cmd::Review { older_than, drop } => {
             use anamn_core::maintain;
