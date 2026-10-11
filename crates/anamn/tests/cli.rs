@@ -392,6 +392,67 @@ fn init_with_invite_enables_sync() {
 }
 
 #[test]
+fn sync_invite_json_stdout_has_no_invite_string() {
+    // P0e (#79, #97): `sync invite --json` must keep the invite
+    // (mailbox token + box key) off stdout. Stdout carries a redacted
+    // pointer; the live string goes to stderr.
+    let db = tmp_db();
+    let url = "https://anamn-mailbox.example.workers.dev";
+    let (code, _, _) = run(&db, &["init", "--json"]);
+    assert_eq!(code, 0);
+    let (code, _, _) = run(&db, &["sync", "on", url, "--json"]);
+    assert_eq!(code, 0);
+    let (code, out, err) = run(&db, &["sync", "invite", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env = envelope(&out);
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["invite"], "redacted: see stderr");
+    assert_eq!(env["data"]["url"], url);
+    assert!(
+        !out.contains("anamn-sync:1|"),
+        "stdout must never carry the invite: {out}"
+    );
+    let invite = err
+        .lines()
+        .find(|l| l.contains("anamn-sync:1|"))
+        .expect("stderr invite")
+        .to_string();
+    assert!(invite.contains(url), "{invite}");
+    assert!(
+        !out.contains(&invite),
+        "stdout must never carry the stderr invite"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn sync_invite_human_stdout_has_no_invite_string() {
+    // P0e extra path: the human `sync invite` rendering printed the
+    // bare invite to stdout via emit. Same channel rule: stderr only.
+    let db = tmp_db();
+    let url = "https://anamn-mailbox.example.workers.dev";
+    let (code, _, _) = run(&db, &["init", "--json"]);
+    assert_eq!(code, 0);
+    let (code, _, _) = run(&db, &["sync", "on", url, "--json"]);
+    assert_eq!(code, 0);
+    let (code, out, err) = run(&db, &["sync", "invite"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        !out.contains("anamn-sync:1|"),
+        "stdout must never carry the invite: {out}"
+    );
+    assert!(
+        out.contains("stderr"),
+        "stdout should point at stderr: {out}"
+    );
+    assert!(
+        err.lines().any(|l| l.contains("anamn-sync:1|")),
+        "stderr must carry the invite: {err}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
 fn export_md_as_of_and_prefer_flags() {
     let db = tmp_db();
     // Seed: one bare row, one claude row.

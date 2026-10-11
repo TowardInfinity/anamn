@@ -219,6 +219,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   enroll, devices, and revoke are HTTPS-only. Refused on Windows
   (`unsupported`); `sync off` disables while keeping the stored URL for
   `status`, and `sync now` pushes origin events then pulls/applies.
+- `sync invite` prints the `anamn-sync:1|…` string to stderr, never
+  stdout; `--json` reports `url` with `invite: "redacted: see stderr"`.
 - `sync snapshot --out PATH` writes an age-encrypted snapshot of the live
   set (same ciphertext as `export --out`). Over 128 KiB it chunks into raw
   `<out>.000`, `<out>.001`, ... files that concatenate back exactly.
@@ -240,8 +242,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
 
 - `init` creates the store (idempotent) and bootstraps the DB key on
   first run: generates + stores in the OS keystore with a one-time
-  recovery confirm (TTY), or prints an `export` line headless
-  (`key_source` in the report; `export` only for generated-printed).
+  recovery confirm (TTY), or prints an `export` line headless to
+  stderr — never stdout (`key_source` in the report; `--json` carries
+  only `export: "redacted: see stderr"` for generated-printed).
   Existing DB + missing key: TTY prompts for the recovery value and
   stores it only after it opens the store (`joined-os-keystore`);
   headless keeps erroring loudly (join with its key, never silent

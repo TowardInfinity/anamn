@@ -2034,8 +2034,18 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     }
                 };
                 let invite = anamn_sync::format_invite(&url, &token, &key);
-                let report = serde_json::json!({"invite": invite, "url": url});
-                emit(json, &report, |_| invite);
+                // Secret channel (#79, #97): the invite carries the
+                // mailbox token + box key, so it goes to stderr (visible
+                // in a terminal, never in a piped log). Stdout keeps a
+                // redacted pointer under the existing `invite` key.
+                eprintln!("{invite}");
+                let report = serde_json::json!({"invite": "redacted: see stderr", "url": url});
+                emit(json, &report, |r| {
+                    format!(
+                        "invite for {} written to stderr (never stdout)",
+                        r["url"].as_str().unwrap_or("?")
+                    )
+                });
             }
             SyncAction::Accept { invite } => {
                 if !anamn_sync::sync_allowed() {
@@ -2919,7 +2929,9 @@ fn bootstrap_key(
     let line = format!("export {}=\"{}\"", store::TEST_KEY_ENV, key);
     let store = Store::open(path, &key).map_err(Failure::new)?;
     if !json {
-        println!(
+        // Secret channel (#79): stderr, never stdout, so a piped log
+        // cannot persist the key.
+        eprintln!(
             "{line}\nno usable OS keystore here: set this in your shell before other commands"
         );
     }
@@ -2975,7 +2987,11 @@ fn init_finish(
         "key_source": key_source,
     });
     if let Some(line) = export_line {
-        report["export"] = serde_json::json!(line);
+        // Secret channel (#79, #97): the key line goes to stderr (still
+        // visible in a terminal, never in a piped `--json` log); the
+        // envelope keeps a redacted pointer under the existing key.
+        eprintln!("{line}");
+        report["export"] = serde_json::json!("redacted: see stderr");
     }
     emit(json, &report, |r| {
         format!(
