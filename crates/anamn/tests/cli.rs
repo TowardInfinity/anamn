@@ -505,6 +505,25 @@ fn sync_accept_bad_invite_keeps_old_creds() {
 }
 
 #[test]
+fn init_sync_refuses_a_typo_without_creating_a_mailbox_dir() {
+    // #91/#109: a value that is neither an invite, an https URL, nor a
+    // file:// URL must be refused, not joined as a local path (which
+    // would look like working sync that never replicates).
+    let db = tmp_db();
+    let dir = std::env::temp_dir().join(format!("anamn-typo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bare = dir.to_string_lossy().to_string();
+    let (code, out, _) = run(&db, &["init", "--json", "--sync", &bare]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "sync-bad-url", "{out}");
+    assert!(!dir.exists(), "a typo must not create a mailbox dir: {out}");
+
+    let (code, out, _) = run(&db, &["init", "--json", "--sync", "https:/typo"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(envelope(&out)["error"]["code"], "sync-bad-url", "{out}");
+    let _ = std::fs::remove_file(&db);
+}
+#[test]
 fn init_without_sync_stays_local() {
     let db = tmp_db();
     let (code, out, _) = run(&db, &["init", "--json"]);
