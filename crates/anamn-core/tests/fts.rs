@@ -172,3 +172,34 @@ fn a_v1_body_only_index_is_reindexed_on_open() {
     drop(store);
     cleanup(&path);
 }
+
+/// Review fix (P2b): a rebuild indexes **live current** rows only. A
+/// superseded version's index row was deleted when it was replaced;
+/// re-adding it would skew BM25 corpus statistics and make the index
+/// disagree with the rows `search` joins on.
+#[test]
+fn rebuild_fts_indexes_only_live_current_rows() {
+    let path = tmp_path("live-only");
+    let key = "fts-key-4";
+    let mut store = Store::open(&path, key).expect("open");
+    let id = remember(&mut store, "first live body kelp", "tag-one", "facet-one");
+    store
+        .supersede(&id, "second live body kelp", None, None)
+        .expect("supersede");
+    assert_eq!(store.history(&id).expect("history").len(), 2);
+
+    let indexed = store.rebuild_fts().expect("rebuild");
+    assert_eq!(indexed, 1, "only the live current row is indexed");
+    let count: i64 = raw(&path, key)
+        .query_row("SELECT COUNT(*) FROM memories_fts", [], |r| r.get(0))
+        .expect("fts count");
+    assert_eq!(count, 1, "no dead version came back");
+
+    // Search still finds the live version, never the replaced one.
+    let hits = store.search("kelp").expect("search");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].body.contains("second live body"), "{hits:?}");
+
+    drop(store);
+    cleanup(&path);
+}

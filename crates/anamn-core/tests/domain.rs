@@ -292,13 +292,30 @@ fn journey_records_supersede_and_conflict_outcomes() {
         vec![
             (Some(1), "superseded", None),
             (Some(2), "superseded", None),
-            (Some(3), "conflict-won", Some(promoted.as_str())),
+            // The head is always `current`; `by` still names the
+            // conflict that produced it.
+            (Some(3), "current", Some(promoted.as_str())),
             (None, "conflict-lost", Some(dismissed.as_str())),
         ],
         "journey order, reasons and triggers"
     );
     assert_eq!(journey[2].body, "third telling");
     assert_eq!(journey[3].body, "rejected telling");
+
+    // A dropped memory ends as `dropped`, not as a live `current`.
+    let dropped_id = created(
+        &mut store,
+        new_memory(
+            Some("mem-journey-drop"),
+            "journey drop candidate",
+            &["project"],
+        ),
+    )
+    .id;
+    store.tombstone(&dropped_id).expect("tombstone");
+    let dropped = store.journey(&dropped_id).expect("journey");
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(dropped[0].reason, "dropped", "{dropped:?}");
 
     drop(store);
     cleanup(&path);

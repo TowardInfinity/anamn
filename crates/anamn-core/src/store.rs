@@ -84,6 +84,9 @@ pub struct RowCounts {
     pub conflicts_open: i64,
     pub conflicts_resolved: i64,
     pub sync_applied: i64,
+    /// Rows in the full-text index; drift against `live` means the index
+    /// needs `doctor --rebuild-fts` (#174).
+    pub fts_rows: i64,
 }
 
 /// Errors from opening or using the encrypted store.
@@ -1133,7 +1136,7 @@ impl Store {
         let mut steps: Vec<JourneyStep> = Vec::new();
         {
             let mut stmt = self.conn.prepare_cached(
-                "SELECT id, body, resolved_version, resolution, created_at
+                "SELECT id, body, resolved_version, resolution, created_at, resolved_at
                  FROM conflicts WHERE memory_id = ?1 AND status = 'resolved'",
             )?;
             let rows = stmt.query_map([id], |r| {
@@ -1143,10 +1146,13 @@ impl Store {
                     r.get::<_, Option<i64>>(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
                 ))
             })?;
             for row in rows {
-                let (cid, body, resolved_version, resolution, at) = row?;
+                let (cid, body, resolved_version, resolution, created_at, resolved_at) = row?;
+                // Order by when it was resolved, not when it was raised.
+                let at = resolved_at.unwrap_or(created_at);
                 match (resolution.as_deref(), resolved_version) {
                     (Some("promoted"), Some(v)) => {
                         won_by.insert(v, cid);
@@ -1167,10 +1173,22 @@ impl Store {
         }
         let last = versions.len().saturating_sub(1);
         for (i, m) in versions.into_iter().enumerate() {
-            let (reason, by) = match won_by.get(&m.version) {
-                Some(cid) => ("conflict-won", Some(cid.clone())),
-                None if i == last => ("current", None),
-                None => ("superseded", None),
+            let won = won_by.get(&m.version);
+            // The head is always `current` (or `dropped` when it was
+            // tombstoned without a replacement) so a reader can find it;
+            // `by` still carries the conflict that produced it. Earlier
+            // versions say whether a conflict or a plain supersede moved
+            // them on.
+            let (reason, by) = if i == last {
+                if m.tombstone {
+                    ("dropped", None)
+                } else {
+                    ("current", won.cloned())
+                }
+            } else if let Some(cid) = won {
+                ("conflict-won", Some(cid.clone()))
+            } else {
+                ("superseded", None)
             };
             steps.push(JourneyStep {
                 version: Some(m.version),
@@ -1234,7 +1252,8 @@ impl Store {
             }
         }
         let conflicts = tx.execute(
-            "DELETE FROM conflicts WHERE status = 'resolved' AND created_at <= ?1",
+            "DELETE FROM conflicts WHERE status = 'resolved'
+               AND COALESCE(resolved_at, created_at) <= ?1",
             [cutoff],
         )?;
         let sync_applied =
@@ -1269,6 +1288,7 @@ impl Store {
             conflicts_open: one("SELECT COUNT(*) FROM conflicts WHERE status = 'open'")?,
             conflicts_resolved: one("SELECT COUNT(*) FROM conflicts WHERE status = 'resolved'")?,
             sync_applied: one("SELECT COUNT(*) FROM sync_applied")?,
+            fts_rows: one("SELECT COUNT(*) FROM memories_fts")?,
         })
     }
 
@@ -1461,9 +1481,10 @@ impl Store {
                     tx.execute("DELETE FROM memories_fts WHERE rowid = ?1", [fts])?;
                 }
                 tx.execute(
-                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1, resolution = 'promoted'
-                 WHERE id = ?2",
-                    rusqlite::params![mem.version, conflict.id],
+                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1, resolution = 'promoted',
+                            resolved_at = ?2
+                 WHERE id = ?3",
+                    rusqlite::params![mem.version, now, conflict.id],
                 )?;
                 mem
             }
@@ -1472,9 +1493,10 @@ impl Store {
                     .ok_or_else(|| Error::NotFound(conflict.memory_id.clone()))?;
                 let mem = cur.memory;
                 tx.execute(
-                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1, resolution = 'kept'
-                 WHERE id = ?2",
-                    rusqlite::params![mem.version, conflict.id],
+                    "UPDATE conflicts SET status = 'resolved', resolved_version = ?1, resolution = 'kept',
+                            resolved_at = ?2
+                 WHERE id = ?3",
+                    rusqlite::params![mem.version, now, conflict.id],
                 )?;
                 mem
             }
@@ -2106,7 +2128,10 @@ CREATE TABLE IF NOT EXISTS conflicts(
     resolved_version INTEGER,
     -- how it was resolved: 'promoted' (attempt won) or 'kept' (current
     -- version kept). NULL for rows resolved before this column existed.
-    resolution TEXT
+    resolution TEXT,
+    -- when it was resolved (prune and journey order use this, not the
+    -- creation time); NULL for rows resolved before this column existed.
+    resolved_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS conflicts_memory ON conflicts(memory_id, status);
 CREATE TABLE IF NOT EXISTS sync_meta(
@@ -2244,30 +2269,79 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
 /// Add `conflicts.resolution` to pre-P2d databases.
 fn ensure_conflicts_resolution_column(conn: &Connection) -> Result<(), Error> {
     let mut stmt = conn.prepare("PRAGMA table_info(conflicts)")?;
-    let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
-    for col in cols {
-        if col? == "resolution" {
-            return Ok(());
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get(1))?
+        .collect::<Result<_, _>>()?;
+    for col in ["resolution", "resolved_at"] {
+        if !cols.iter().any(|c| c == col) {
+            let ty = if col == "resolution" {
+                "TEXT"
+            } else {
+                "INTEGER"
+            };
+            conn.execute(&format!("ALTER TABLE conflicts ADD COLUMN {col} {ty}"), [])?;
         }
     }
-    conn.execute("ALTER TABLE conflicts ADD COLUMN resolution TEXT", [])?;
     Ok(())
 }
 
-/// Drop and repopulate the full-text index (body, tags, facets) from
-/// `memories`, reusing each
-/// row's existing `fts_rowid` so links survive. Also the manual repair
-/// path behind `doctor --rebuild-fts`. Returns the indexed row count.
+/// Rebuild the full-text index (body, tags, facets) from the **live
+/// current** rows, reusing each row's `fts_rowid` so links survive. A
+/// superseded version's index row was deleted when it was replaced, so
+/// re-indexing it would skew BM25 corpus statistics and make the index
+/// disagree with what `search` joins on; a live row that has no index
+/// row yet gets one. Runs in one transaction: an interruption must not
+/// leave the store without its index. Also the repair path behind
+/// `doctor --rebuild-fts`.
 fn rebuild_fts(conn: &Connection) -> Result<usize, Error> {
-    conn.execute_batch(
+    let tx = conn.unchecked_transaction()?;
+    let live: Vec<(String, i64, Option<i64>, String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, version, fts_rowid, body, tags, facets FROM memories m
+             WHERE m.tombstone = 0
+               AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?;
+        rows.collect::<SqliteResult<Vec<_>>>()?
+    };
+    tx.execute_batch(
         "DROP TABLE IF EXISTS memories_fts;
-         CREATE VIRTUAL TABLE memories_fts USING fts5(body, tags, facets);
-         INSERT INTO memories_fts(rowid, body, tags, facets)
-             SELECT fts_rowid, body, tags, facets
-             FROM memories WHERE fts_rowid IS NOT NULL;",
+         CREATE VIRTUAL TABLE memories_fts USING fts5(body, tags, facets);",
     )?;
-    let n: i64 = conn.query_row("SELECT count(*) FROM memories_fts", [], |r| r.get(0))?;
-    Ok(n.max(0) as usize)
+    let mut n = 0usize;
+    for (id, version, fts_rowid, body, tags, facets) in live {
+        match fts_rowid {
+            Some(rowid) => {
+                tx.execute(
+                    "INSERT INTO memories_fts(rowid, body, tags, facets) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![rowid, body, tags, facets],
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO memories_fts(body, tags, facets) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![body, tags, facets],
+                )?;
+                let rowid = tx.last_insert_rowid();
+                tx.execute(
+                    "UPDATE memories SET fts_rowid = ?1 WHERE id = ?2 AND version = ?3",
+                    rusqlite::params![rowid, id, version],
+                )?;
+            }
+        };
+        n += 1;
+    }
+    tx.commit()?;
+    Ok(n)
 }
 
 /// Drop the WP1a spike shape (`memories(id INTEGER PK, ...)` + content-sync

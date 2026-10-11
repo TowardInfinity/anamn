@@ -1531,11 +1531,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 let split = sections.len() > 1;
                 for section in sections {
                     let (id, prov, label) = if split {
-                        let key = if section.chain.is_empty() {
-                            "preamble".to_string()
-                        } else {
-                            section.chain.join("/")
-                        };
+                        let key = section.key.clone();
                         (
                             import_md::stable_id_str(&format!("{base_id}#{key}")),
                             format!("{base_prov}#{key}"),
@@ -1586,13 +1582,24 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 "dry_run": dry_run,
             });
             emit(json, &report, |r| {
-                format!(
+                let mut out = format!(
                     "import-md: {} imported, {} conflicts, {} skipped ({} bytes)",
                     r["imported"].as_array().map(|a| a.len()).unwrap_or(0),
                     r["conflicts"],
                     r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
                     r["bytes"]
-                )
+                );
+                // A dry run previews the resulting memories, one per line
+                // (a split file shows every section it would create).
+                if dry_run {
+                    if let Some(items) = r["imported"].as_array() {
+                        for item in items {
+                            out.push('\n');
+                            out.push_str(item.as_str().unwrap_or("?"));
+                        }
+                    }
+                }
+                out
             });
         }
         Cmd::ImportHermes {
@@ -1908,7 +1915,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 .map_err(Failure::new)?;
             emit(json, &report, |r| {
                 let mut out = format!(
-                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}\ndb_bytes: {}\nversions: {} conflicts_open: {} sync_applied: {}",
+                    "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}\ndb_bytes: {}\nversions: {} conflicts_open: {} sync_applied: {} fts_rows: {}",
                     r.db_path,
                     r.journal_mode,
                     r.file_mode,
@@ -1918,7 +1925,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     r.db_bytes,
                     r.rows.versions,
                     r.rows.conflicts_open,
-                    r.rows.sync_applied
+                    r.rows.sync_applied,
+                    r.rows.fts_rows
                 );
                 if let Some(v) = r.vault.as_ref() {
                     out.push_str(&format!(

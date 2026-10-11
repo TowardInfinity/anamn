@@ -19,6 +19,11 @@ pub struct Section {
     /// Heading chain, outermost first. Empty for a preamble or for a file
     /// that was not split.
     pub chain: Vec<String>,
+    /// Stable key for this section within its file: the heading chain, or
+    /// `preamble`. A repeated chain gets a `#2`/`#3` suffix so two
+    /// sections with the same heading never share one memory. Empty for a
+    /// file that was not split (the file itself is the unit).
+    pub key: String,
     /// The section text, including its own heading line.
     pub body: String,
 }
@@ -47,9 +52,26 @@ fn flush_section(chain: &[String], body: &mut String, out: &mut Vec<Section>) {
     } else {
         out.push(Section {
             chain: chain.to_vec(),
+            key: String::new(),
             body: std::mem::take(body),
         });
     }
+}
+
+/// A fence opening or closing line: three or more backticks or tildes.
+/// The character and length matter — a four-backtick block may contain
+/// three-backtick lines without closing.
+fn fence_marker(line: &str) -> Option<(char, usize)> {
+    let mut chars = line.chars();
+    let marker = chars.next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let len = 1 + chars.take_while(|c| *c == marker).count();
+    if len < 3 {
+        return None;
+    }
+    Some((marker, len))
 }
 
 /// Split markdown on ATX headings, keeping each section's heading chain.
@@ -59,15 +81,21 @@ pub fn split_sections(text: &str) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     let mut chain: Vec<String> = Vec::new();
     let mut body = String::new();
-    let mut in_fence = false;
+    let mut open_fence: Option<(char, usize)> = None;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+        if let Some((marker, len)) = fence_marker(trimmed) {
+            match open_fence {
+                None => open_fence = Some((marker, len)),
+                // Only a matching marker of at least the opening length
+                // closes the block.
+                Some((open, open_len)) if open == marker && len >= open_len => open_fence = None,
+                Some(_) => {}
+            }
             body.push_str(line);
             continue;
         }
-        if !in_fence {
+        if open_fence.is_none() {
             if let Some((level, title)) = atx_heading(trimmed) {
                 flush_section(&chain, &mut body, &mut out);
                 chain.truncate(level - 1);
@@ -89,18 +117,32 @@ pub fn sections_for(text: &str, split: bool) -> Vec<Section> {
     let whole = |t: &str| {
         vec![Section {
             chain: Vec::new(),
+            key: String::new(),
             body: t.to_string(),
         }]
     };
     if !split || text.len() < SPLIT_MIN_BYTES {
         return whole(text);
     }
-    let parts = split_sections(text);
+    let mut parts = split_sections(text);
     if parts.len() <= 1 {
-        whole(text)
-    } else {
-        parts
+        return whole(text);
     }
+    // Keys must be unique within a file: two `# Notes` sections would
+    // otherwise share an id and the second would conflict with the first
+    // during the very first import.
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for part in &mut parts {
+        let base = if part.chain.is_empty() {
+            "preamble".to_string()
+        } else {
+            part.chain.join("/")
+        };
+        let n = seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        part.key = if *n == 1 { base } else { format!("{base}#{n}") };
+    }
+    parts
 }
 
 pub struct Candidate {
@@ -389,6 +431,33 @@ mod tests {
             sections[2].body
         );
         assert!(sections[3].body.contains("# Beta"));
+    }
+
+    #[test]
+    fn nested_fences_do_not_split() {
+        let text = "````\n```\n# still code\n```\n````\n# Real\nbody\n";
+        let sections = split_sections(text);
+        let chains: Vec<Vec<String>> = sections.iter().map(|s| s.chain.clone()).collect();
+        assert_eq!(chains.len(), 2, "{chains:?}");
+        assert!(
+            sections[0].body.contains("# still code"),
+            "{:#?}",
+            sections[0].body
+        );
+        assert_eq!(sections[1].chain, vec!["Real".to_string()]);
+    }
+
+    #[test]
+    fn repeated_heading_chains_get_distinct_keys() {
+        let text = format!(
+            "# Notes\n{}\n# Notes\n{}\n",
+            "a\n".repeat(SPLIT_MIN_BYTES),
+            "b\n".repeat(10)
+        );
+        let sections = sections_for(&text, true);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].key, "Notes");
+        assert_eq!(sections[1].key, "Notes#2");
     }
 
     #[test]
