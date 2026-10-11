@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- `docs/sync-selfhost.md` now states supersede precedence explicitly: the wire format carries no causal parent, so a remote `supersede` replaces the receiver current version in mailbox order (last writer wins) and the replaced version stays in `history`. Concurrent edits are reconciled with `resolve` or `export`/`import` (#119).
 - The 10k-row p95 budget (remember and search under 50 ms) is met and published in `crates/anamn-core/tests/latency.rs`: the test asserts a 50-hit ranked page whose total match count is 10,000 and prints both p95 values. Measured on aarch64 (debug build): remember p95 0 ms, search p95 40 ms against the 50 ms limit. It stays `#[ignore]`d only so shared CI runners never gate on wall-clock; run it with `cargo test -p anamn-core --test latency -- --ignored --nocapture` (#159).
 - `docs/cli.md` now has a "Paging and list caps" section: `search` is the only paged list, and the other list commands are unpaged by design because each is bounded by something other than the bank size (#135, #177).
 - `docs/sync-selfhost.md`: added the missing pairing step 3 (`anamn sync invite` — the docs jumped 2 → 4 with no command producing the invite string), added a "What each party can see" table (server sees ids/timestamps/device ids/ops/ciphertext; never bodies or `MAILBOX_KEY`), and documented the tombstone convergence limit (drops are local-only, deletion is not convergent across devices) (#146, #86, #112, #198, #113, #130, #116, #155).
