@@ -2056,6 +2056,20 @@ impl Store {
         Ok(())
     }
 
+    /// Store only the mailbox key. A `file://` mailbox has no token but may
+    /// still encrypt its events (#115).
+    pub fn set_mailbox_key(&self, key: &str) -> Result<(), Error> {
+        if key.is_empty() {
+            return Err(Error::Invalid("mailbox key must not be empty".to_string()));
+        }
+        self.conn.execute(
+            "INSERT INTO sync_meta(k, v) VALUES ('mailbox_key', ?1)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            [key],
+        )?;
+        Ok(())
+    }
+
     /// Last pulled Worker sequence (0 if never pulled). A present but
     /// unparsable value is corruption: fail loudly instead of rewinding
     /// to a full re-pull.

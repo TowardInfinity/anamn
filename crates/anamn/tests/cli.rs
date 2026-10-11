@@ -1552,6 +1552,34 @@ fn context_facet_filters_and_conflicts() {
 }
 
 #[test]
+fn sync_on_file_mailbox_stores_a_key_without_a_token() {
+    // #115 review: setting only ANAMN_MAILBOX_KEY must be enough to
+    // encrypt a file:// mailbox (there is no token role there).
+    let db = tmp_db();
+    let dir = std::env::temp_dir().join(format!("anamn-f115-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let url = format!("file://{}", dir.display());
+    let out = Command::new(bin())
+        .args(["sync", "on", &url, "--json"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp1-cli-key")
+        .env_remove("ANAMN_KEY")
+        .env("ANAMN_TEST_KEYSTORE", "off")
+        .env("ANAMN_MAILBOX_KEY", "file-mailbox-key")
+        .output()
+        .expect("sync on");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (code, out, _) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["mailbox_creds"], "stored", "{out}");
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+#[test]
 fn sync_status_reports_convergence_counts() {
     // #176: status must answer "is this device converged", not just
     // "is sync on". Every field is local, so it works offline.
