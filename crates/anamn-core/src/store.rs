@@ -201,6 +201,57 @@ mod error_code_docs {
     }
 }
 
+/// True for the "the key did not open this file" class: SQLCipher
+/// reports a wrong key as `file is not a database` on the first read.
+fn is_not_a_database(e: &Error) -> bool {
+    matches!(e, Error::Sqlite(_)) && e.to_string().contains("not a database")
+}
+
+/// First `n` bytes of `path`, if readable.
+fn first_bytes(path: &Path, n: usize) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; n];
+    let read = file.read(&mut buf).ok()?;
+    buf.truncate(read);
+    Some(buf)
+}
+
+/// Translate a failed open into an actionable story, naming the recovery
+/// path. A wrong key and a file that is not an anamn store both surface
+/// as `file is not a database`; the file's shape tells them apart where
+/// it can (a plaintext SQLite header, or a file too small to be an
+/// SQLCipher store) and both branches name the same recovery commands.
+fn explain_open_failure(path: &Path, e: Error) -> Error {
+    if !is_not_a_database(&e) {
+        return e;
+    }
+    let hint = "run `anamn key status` to see which key source is in use, set ANAMN_TEST_KEY to that store's key, or re-store the recovery value with `anamn key set`";
+    let shown = path.display();
+    let header = first_bytes(path, 16);
+    if header.as_deref() == Some(&b"SQLite format 3\0"[..]) {
+        return Error::Crypto(format!(
+            "{shown} is a plaintext SQLite database, not an anamn store: {hint} will not help here, this file was never an SQLCipher store"
+        ));
+    }
+    // An SQLCipher database is at least a page (>= 512 B) with a random
+    // salt header; a tiny or zero-filled file is something else entirely.
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let plausible = size >= 512
+        && header
+            .as_ref()
+            .map(|h| h.iter().any(|b| *b != 0))
+            .unwrap_or(false);
+    if !plausible {
+        return Error::Crypto(format!(
+            "{shown} is not a usable anamn store (empty, truncated, or not an SQLCipher database): re-copy it from a device that opens it, or point ANAMN_DB at the right file ({hint})"
+        ));
+    }
+    Error::Crypto(format!(
+        "wrong key for {shown}, or the file is damaged: this SQLCipher store does not open with the key in use; {hint}"
+    ))
+}
+
 /// Trust tier for ranking: who vouches for a memory. Derived at read
 /// time from provenance + origin (never stored on the row), with an
 /// explicit local promotion overriding everything. Display only for
@@ -452,15 +503,24 @@ impl Store {
         let conn = Connection::open(path)?;
         // Key must be set before any other database use.
         conn.pragma_update(None, "key", key)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
-        migrate_spike_schema(&conn)?;
-        conn.execute_batch(SCHEMA)?;
-        ensure_memories_origin_column(&conn)?;
-        ensure_outbox_op_column(&conn)?;
-        ensure_outbox_edge_columns(&conn)?;
-        // Probe read: proves the key is correct (wrong key -> error here).
-        let _: i64 = conn.query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
+        // Every statement from here on can be the file's first real read
+        // (the journal-mode pragma is), so run the setup as one step and
+        // translate its failure once (P1f, #192).
+        let setup = || -> Result<(), Error> {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+            conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
+            migrate_spike_schema(&conn)?;
+            conn.execute_batch(SCHEMA)?;
+            ensure_memories_origin_column(&conn)?;
+            ensure_outbox_op_column(&conn)?;
+            ensure_outbox_edge_columns(&conn)?;
+            // Probe read: proves the key is correct (wrong key -> error here).
+            let _: i64 = conn.query_row("SELECT count(*) FROM memories", [], |r| r.get(0))?;
+            Ok(())
+        };
+        if let Err(e) = setup() {
+            return Err(explain_open_failure(path, e));
+        }
         restrict_file_mode(path)?;
         Ok(Store { conn })
     }
@@ -748,11 +808,6 @@ impl Store {
             let hits = self.apply_harness_prefer(hits, prefer_harness)?;
             return Ok(SearchPage { hits, total });
         }
-        const COUNT_SQL: &str = "SELECT COUNT(*)
-             FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
-             WHERE memories_fts MATCH ?1
-               AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
-               AND m.tombstone = 0";
         const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
                     m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
                     bm25(memories_fts)
@@ -760,38 +815,31 @@ impl Store {
              WHERE memories_fts MATCH ?1
                AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
                AND m.tombstone = 0
-             ORDER BY bm25(memories_fts)
-             LIMIT ?2 OFFSET ?3";
-        let run = |q: &str| -> Result<SearchPage, Error> {
-            let total: i64 = self.conn.query_row(COUNT_SQL, [q], |row| row.get(0))?;
+             ORDER BY bm25(memories_fts)";
+        // Rank in SQL, then partition by tier and apply the harness
+        // preference, and only then take the window. Paging the raw BM25
+        // union in SQL dropped rows that belong on page 1 and made the
+        // tier order page-dependent (issue #185).
+        let run = |q: &str| -> Result<Vec<(Memory, f64)>, Error> {
             let mut stmt = self.conn.prepare_cached(SQL)?;
-            let rows = stmt
-                .query_map(rusqlite::params![q, limit as i64, offset as i64], |row| {
-                    Ok((memory_from_row(row)?, row.get::<_, f64>(12)?))
-                })?;
-            let hits = rows.collect::<SqliteResult<Vec<_>>>()?;
-            Ok(SearchPage {
-                hits,
-                total: total.max(0) as usize,
-            })
+            let rows = stmt.query_map([q], |row| {
+                Ok((memory_from_row(row)?, row.get::<_, f64>(12)?))
+            })?;
+            Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
         };
-        let page = match run(query) {
-            Ok(page) => page,
+        let all = match run(query) {
+            Ok(all) => all,
             Err(Error::Sqlite(_)) => {
                 let quoted = format!("\"{}\"", query.replace('"', "\"\""));
-                run(&quoted).unwrap_or(SearchPage {
-                    hits: Vec::new(),
-                    total: 0,
-                })
+                run(&quoted).unwrap_or_default()
             }
             Err(e) => return Err(e),
         };
-        let hits = self.partition_by_trust(page.hits)?;
+        let total = all.len();
+        let hits = self.partition_by_trust(all)?;
         let hits = self.apply_harness_prefer(hits, prefer_harness)?;
-        Ok(SearchPage {
-            hits,
-            total: page.total,
-        })
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+        Ok(SearchPage { hits, total })
     }
 
     /// Full-text search over the live set as of `as_of` (unix seconds).
@@ -857,9 +905,11 @@ impl Store {
         // Most overlap first; id order breaks ties deterministically.
         hits.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.id.cmp(&b.0.id)));
         let total = hits.len();
-        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+        // Same order as the live path: score -> tier partition -> harness
+        // prefer -> window (issue #185).
         let hits = self.partition_by_trust(hits)?;
         let hits = self.apply_harness_prefer(hits, prefer_harness)?;
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
         Ok(SearchPage { hits, total })
     }
 
@@ -963,12 +1013,13 @@ impl Store {
             })
             .collect();
         ranked.sort();
+        // Move each row once instead of cloning the whole match set:
+        // this partition runs on every search/context call, and search
+        // now ranks the full match list before the window (P1e).
+        let mut slots: Vec<Option<(Memory, f64)>> = hits.into_iter().map(Some).collect();
         Ok(ranked
             .into_iter()
-            .map(|(_, i)| {
-                let (m, r) = &hits[i];
-                (m.clone(), *r)
-            })
+            .map(|(_, i)| slots[i].take().expect("ranked holds each index once"))
             .collect())
     }
 

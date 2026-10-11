@@ -309,3 +309,82 @@ fn tampered_sums_fail_closed() {
     let _ = std::fs::remove_dir_all(&st.dir);
     let _ = std::fs::remove_dir_all(&out);
 }
+
+/// Like `run`, but with `ANAMN_RELEASE_BASE` set (P1b, #191).
+fn run_with_release_base(api_base: &str, release_base: &str, args: &[&str]) -> Child {
+    let out = Command::new(bin())
+        .args(args)
+        .env("ANAMN_SOURCE_REPO", "test/repo")
+        .env("ANAMN_API_BASE", api_base)
+        .env("ANAMN_RELEASE_BASE", release_base)
+        .env_remove("ANAMN_TEST_KEY")
+        .env_remove("ANAMN_SUMS_FILE")
+        .output()
+        .expect("run anamn");
+    Child {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+    }
+}
+
+/// P1b (#191): a cleartext non-loopback release base would let an
+/// attacker serve the bytes the Ed25519 check then vouches for.
+#[test]
+fn release_base_refuses_cleartext_non_loopback() {
+    let started = std::time::Instant::now();
+    let r = run_with_release_base(
+        "http://127.0.0.1:9",
+        "http://198.51.100.7",
+        &["update", "--version", TAG, "--json"],
+    );
+    let elapsed = started.elapsed();
+    assert_ne!(r.code, 0, "cleartext remote base must be refused");
+    let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("error envelope");
+    assert_eq!(env["error"]["code"], "invalid");
+    let msg = env["error"]["message"].as_str().expect("message");
+    assert!(msg.contains("ANAMN_RELEASE_BASE"), "names the rule: {msg}");
+    assert!(msg.contains("198.51.100.7"), "names the value: {msg}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "fails before any request, took {elapsed:?}"
+    );
+}
+
+/// Prefix tricks must not smuggle a remote host past the loopback rule.
+#[test]
+fn release_base_refuses_loopback_prefix_tricks() {
+    let r = run_with_release_base(
+        "http://127.0.0.1:9",
+        "http://127.0.0.1.evil.com",
+        &["update", "--version", TAG, "--json"],
+    );
+    assert_ne!(r.code, 0);
+    let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("error envelope");
+    let msg = env["error"]["message"].as_str().expect("message");
+    assert!(msg.contains("ANAMN_RELEASE_BASE"), "{msg}");
+}
+
+/// Loopback stays allowed — a non-regression guard for existing stub
+/// workflows (it would also pass without the guard, since the base was
+/// previously unchecked); the discriminating cases are the two refusal
+/// tests above.
+#[test]
+fn release_base_allows_loopback() {
+    let r = run_with_release_base(
+        "http://127.0.0.1:9",
+        "http://127.0.0.1:9",
+        &["update", "--version", TAG, "--yes", "--json"],
+    );
+    assert_ne!(r.code, 0);
+    let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("error envelope");
+    let msg = env["error"]["message"].as_str().expect("message");
+    assert!(
+        !msg.contains("ANAMN_RELEASE_BASE must be"),
+        "loopback is allowed by the rule: {msg}"
+    );
+    assert!(
+        msg.contains("127.0.0.1:9"),
+        "it must fail at the download instead: {msg}"
+    );
+}

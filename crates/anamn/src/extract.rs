@@ -31,6 +31,20 @@ pub fn note_system_prompt() -> &'static str {
 /// (chat) or `SYSTEM\n\nuser` input (responses); `temperature` is sent
 /// only when given so existing callers keep byte-identical bodies.
 /// Shared by `distill` and the maintain judge (no duplicated parse).
+/// TLS-or-loopback guard for every LLM POST (same rule as the sync
+/// transport, `anamn_sync::tls_or_loopback`). The memory text and the
+/// user's question must not traverse cleartext to a remote host, and the
+/// rule is about where the payload goes, not whether a key is set — so
+/// the keyless case is refused too.
+fn guard_base_url(ns_transport: &str, base_url: &str) -> Result<(), Error> {
+    if anamn_sync::tls_or_loopback(base_url) {
+        return Ok(());
+    }
+    Err(Error::Invalid(format!(
+        "{ns_transport}: refuse cleartext HTTP to a non-loopback host ({base_url}); use https:// or a loopback address"
+    )))
+}
+
 pub(crate) fn complete(
     settings: &ExtractSettings,
     system: &str,
@@ -39,6 +53,7 @@ pub(crate) fn complete(
     ns_content: &str,
     temperature: Option<f64>,
 ) -> Result<String, Error> {
+    guard_base_url(ns_transport, &settings.base_url)?;
     match settings.protocol {
         Protocol::ChatCompletions => {
             let url = format!("{}/chat/completions", settings.base_url);
@@ -128,4 +143,23 @@ pub(crate) fn post_json_as(
     };
     resp.into_json()
         .map_err(|e| Error::Invalid(format!("{ns}: bad json: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P1a (#182): the guard accepts TLS always and `http://` only for an
+    /// exact-loopback host — the same predicate the sync transport uses.
+    #[test]
+    fn guard_accepts_https_and_exact_loopback_only() {
+        assert!(guard_base_url("extract", "https://api.example.com/v1").is_ok());
+        assert!(guard_base_url("extract", "http://127.0.0.1:8080").is_ok());
+        assert!(guard_base_url("extract", "http://localhost:9").is_ok());
+        assert!(guard_base_url("extract", "http://[::1]:9").is_ok());
+        assert!(guard_base_url("extract", "http://198.51.100.7").is_err());
+        assert!(guard_base_url("extract", "http://127.0.0.1.evil.com").is_err());
+        assert!(guard_base_url("extract", "http://user@127.0.0.1").is_err());
+        assert!(guard_base_url("extract", "file:///tmp/x").is_err());
+    }
 }

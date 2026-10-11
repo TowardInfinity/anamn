@@ -144,9 +144,13 @@ anamn get missing-id --json
 Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal
 `context`: no matches, not breakage).
 
-Trouble. `missing key` → set the env var or run `key set`; `file is
-not a database` → wrong key for that file; surprising version →
-`doctor`'s `install_method` tells you which install actually runs.
+Trouble. `missing key` → set the env var or run `key set`. A store
+that does not open now says which case it is (`wrong key for <path>`,
+`plaintext SQLite database`, or `not a usable anamn store`) and names
+the recovery path: `anamn key status` for the key source in use,
+`ANAMN_TEST_KEY` to override, `anamn key set` to re-store the recovery
+value. Surprising version → `doctor`'s `install_method` tells you
+which install actually runs.
 
 ## Build / test
 

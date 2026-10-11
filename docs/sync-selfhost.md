@@ -106,7 +106,10 @@ HTTPS-only.
 
 - Push: `POST /v1/push` with Bearer token and opaque base64 age payloads.
 - Pull: `GET /v1/pull?since=&limit=` (`&device=<own-id>`; required once
-  the allowlist is active, ignored otherwise).
+  the allowlist is active, ignored otherwise). One `sync now` pulls at
+  most 5000 pages (20 events each — far above the 50 000-row GC ceiling);
+  a full page that does not advance the watermark stops the pull and is
+  reported rather than re-requested.
 - Devices: `GET /v1/devices` (list), `POST /v1/devices` (`{device_id}`),
   `DELETE /v1/devices?device_id=` (revoke). Unknown route on pre-P7
   workers (404): clients treat that as shared-token mode.

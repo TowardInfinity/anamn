@@ -61,11 +61,13 @@ pub fn run_update(opts: &UpdateOptions) -> Result<UpdateReport, Error> {
     let repo = std::env::var("ANAMN_SOURCE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string());
 
     let target = install_target(opts)?;
+    // Fail fast on an unusable override: no network, no staged files.
+    let release_base = release_base_override()?;
 
     let tag = match &opts.version {
         Some(t) => t.clone(),
         None => {
-            if std::env::var("ANAMN_RELEASE_BASE").is_ok() {
+            if release_base.is_some() {
                 return Err(Error::Invalid(
                     "update: ANAMN_RELEASE_BASE needs --version (no latest endpoint)".to_string(),
                 ));
@@ -263,8 +265,7 @@ fn file_urls(
     tag: &str,
     names: &[&str],
 ) -> Result<Vec<String>, Error> {
-    if let Ok(base) = std::env::var("ANAMN_RELEASE_BASE") {
-        let base = base.trim_end_matches('/');
+    if let Some(base) = release_base_override()? {
         return Ok(names.iter().map(|n| format!("{base}/{n}")).collect());
     }
     let url = format!("{}/repos/{repo}/releases/tags/{tag}", api_base(opts));
@@ -284,7 +285,52 @@ fn file_urls(
         .collect()
 }
 
-fn auth_header(req: ureq::Request) -> ureq::Request {
+/// `ANAMN_RELEASE_BASE` override, validated like a mailbox URL: `https://`
+/// always, `http://` only for an exact-loopback host. The download path
+/// must be at least as strict as sync — otherwise the Ed25519 check is a
+/// signature over attacker-controlled bytes fetched in the clear.
+fn release_base_override() -> Result<Option<String>, Error> {
+    let Ok(raw) = std::env::var("ANAMN_RELEASE_BASE") else {
+        return Ok(None);
+    };
+    let base = raw.trim().trim_end_matches('/').to_string();
+    if !anamn_sync::tls_or_loopback(&base) {
+        return Err(Error::Invalid(format!(
+            "update: ANAMN_RELEASE_BASE must be https:// or an exact-loopback http:// URL (got {raw:?}); prefix tricks and other schemes are refused"
+        )));
+    }
+    Ok(Some(base))
+}
+
+/// True only for canonical GitHub hosts. A token must never be attached
+/// to a user-supplied mirror (`ANAMN_RELEASE_BASE`/`ANAMN_API_BASE`).
+fn is_canonical_gh_host(url: &str) -> bool {
+    let rest = match url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    {
+        Some(rest) => rest,
+        None => return false,
+    };
+    if rest.contains('@') {
+        return false;
+    }
+    let hostport = rest.split('/').next().unwrap_or("");
+    let host = if let Some(inner) = hostport.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    host == "github.com"
+        || host.ends_with(".github.com")
+        || host == "githubusercontent.com"
+        || host.ends_with(".githubusercontent.com")
+}
+
+fn auth_header(req: ureq::Request, url: &str) -> ureq::Request {
+    if !is_canonical_gh_host(url) {
+        return req;
+    }
     match std::env::var("GH_TOKEN").or_else(|_| std::env::var("GITHUB_TOKEN")) {
         Ok(t) if !t.trim().is_empty() => req.set("Authorization", &format!("Bearer {}", t.trim())),
         _ => req,
@@ -297,6 +343,7 @@ fn get_json(url: &str) -> Result<serde_json::Value, Error> {
             .timeout(std::time::Duration::from_secs(30))
             .set("User-Agent", "anamn-update")
             .set("Accept", "application/vnd.github+json"),
+        url,
     )
     .call()
     .map_err(|e| Error::Invalid(format!("update: GET {url}: {e}")))?;
@@ -313,6 +360,7 @@ fn download(url: &str) -> Result<Vec<u8>, Error> {
         ureq::get(url)
             .timeout(std::time::Duration::from_secs(120))
             .set("User-Agent", "anamn-update"),
+        url,
     )
     .call()
     .map_err(|e| Error::Invalid(format!("update: download {url}: {e}")))?;
@@ -631,6 +679,22 @@ fn install_binary(staged: &Path, target: &Path) -> Result<PathBuf, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P1b (#191): the bearer is attached only to canonical GitHub hosts,
+    /// so an `ANAMN_RELEASE_BASE`/`ANAMN_API_BASE` override never sees it.
+    #[test]
+    fn bearer_scope_is_canonical_github_only() {
+        assert!(is_canonical_gh_host("https://api.github.com/repos/x/y"));
+        assert!(is_canonical_gh_host("https://github.com/x/y/releases"));
+        assert!(is_canonical_gh_host(
+            "https://objects.githubusercontent.com/x"
+        ));
+        assert!(!is_canonical_gh_host("https://github.evil.com/x"));
+        assert!(!is_canonical_gh_host("http://127.0.0.1:8080/files/x"));
+        assert!(!is_canonical_gh_host("https://evil.com/github.com/x"));
+        assert!(!is_canonical_gh_host("https://user@github.com/x"));
+        assert!(!is_canonical_gh_host("file:///tmp/x"));
+    }
 
     #[test]
     fn mirror_tags_parse() {

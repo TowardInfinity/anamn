@@ -139,8 +139,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--as-of TS` searches the live set as of then (token-overlap ranking,
   not BM25 — FTS indexes live rows only). `--prefer-harness H` (else
   `ANAMN_HARNESS`) sorts the caller's agent rows first within each tier.
-  `--limit N` (default 50) and `--offset N` page the ranked set, so a
-  plain `search <q>` returns at most 50 rows. `--json` adds top-level
+  `--limit N` (default 50) and `--offset N` page that same ranked,
+  tier-partitioned sequence — the window is taken **after** the tier
+  partition, so a tier-consistent result never depends on the page — and
+  a plain `search <q>` returns at most 50 rows. `--json` adds top-level
   `total` (the full match count) and `truncated`, so a caller can tell
   "50 matches" from "50 of 72" and fetch the rest with `--offset`.
   `search "*"` returns the whole live set and ignores `--limit`/`--offset`.
@@ -207,7 +209,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   flat 9-key frontmatter schema, TL;DR quote block, and an empty pointer fence.
   Refuses to clobber existing files.
 - `notes link <note> <id>... --vault DIR` backfills memory IDs into a note's
-  `anamn_ids` frontmatter and `## Links` pointer fence, leaving body text untouched.
+  `anamn_ids` frontmatter and `## Links` pointer fence, leaving body text
+  untouched. `<note>` is vault-relative or an absolute path **inside** the
+  vault: `..` components, paths that resolve outside the vault, and
+  symlinked notes are refused with `invalid` (writes never leave the vault).
 - `extract` distills raw `--text` or a markdown note `--file PATH` with an optional
   LLM (specialized note distillation prompt for `--file`). Mutually exclusive.
 - `setup --dry-run` prints a hook snippet and writes nothing. Without
@@ -262,7 +267,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `opencode models` is TUI-config-only and Zen rejects it as unsupported.
   OpenRouter has no default: set `--model` to a pinned `:free` slug for
   latency, or `openrouter/free` for the pool. Flags > env > file.
-  Non-loopback `http://` is refused when a key is set. POST times out at 30s.
+  Non-loopback `http://` is refused with **or without** a key: the memory
+  text and the prompt must not travel in the clear (`extract-error` /
+  `reflect-error`, exit 1). POST times out at 30s.
 - `reflect [<question>...]` (or `--ids ID,...`) reads the current context pack
   (or the named memories) and, **only when a provider is explicitly configured**
   (flag / `ANAMN_EXTRACT_PROVIDER` / config; never a default cloud call), writes
@@ -284,6 +291,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   If the key came from the OS keystore, the new key is written back there.
   A failed write-back is fatal with recovery (`anamn key set`); if env
   shadows an OS key, rekey warns that the OS copy is stale.
+- A store opened with the wrong key (SQLCipher reports this as `file is
+  not a database`) fails with `crypto-error` and an actionable message:
+  it names the file, whether the file looks like an SQLCipher store at
+  all, and the recovery path (`key status`, `ANAMN_TEST_KEY`, `key set`).
+  A plaintext SQLite file or a truncated file is reported distinctly, not
+  as a wrong key.
 - `key set` stores the database key in the OS keystore (Keychain / Secret
   Service / Credential Manager) via a TTY prompt with confirm; each
   keystroke echoes `*` (length leaks, content never does). When a store
@@ -305,7 +318,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--version TAG` pins a mirror tag (older-or-equal pins error out).
   Never touches the store. Env: `ANAMN_SOURCE_REPO`,
   `ANAMN_RELEASE_BASE`, `ANAMN_API_BASE` (stub override), `ANAMN_SUMS_FILE`,
-  `GH_TOKEN`/`GITHUB_TOKEN`.
+  `GH_TOKEN`/`GITHUB_TOKEN`. `ANAMN_RELEASE_BASE` must be `https://`
+  or an exact-loopback `http://` URL (anything else is refused with
+  `invalid` before any request), and the bearer is only ever attached to
+  canonical GitHub hosts — a user-supplied mirror never receives it.
 
 ## JSON envelope (v1)
 
