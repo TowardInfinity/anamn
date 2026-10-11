@@ -121,8 +121,15 @@ fn file_mailbox_encrypts_when_a_key_is_set() {
     assert_eq!((rep.seen, rep.applied), (1, 1));
     assert_eq!(b.search("larkspur").expect("search")[0].body, body);
 
-    // A peer without the key skips the ciphertext instead of crashing.
+    // A peer with the wrong key cannot decrypt, and the skip is counted
+    // rather than silent (#115 review).
     let mut c = Store::open(&db_c, KEY).expect("open C");
+    let rep = anamn_sync::pull_apply_with_key(&mut c, &mailbox, Some("wrong-key"))
+        .expect("pull with wrong key");
+    assert_eq!(rep.skipped_undecryptable, 1, "wrong key is visible");
+    assert_eq!((rep.seen, rep.applied), (0, 0));
+
+    // A peer with no key at all also skips it instead of crashing.
     let rep = anamn_sync::pull_apply(&mut c, &mailbox).expect("pull without key");
     assert_eq!((rep.seen, rep.applied), (0, 0), "ciphertext is skipped");
 

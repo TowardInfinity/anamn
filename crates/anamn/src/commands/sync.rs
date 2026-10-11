@@ -6,6 +6,17 @@ use anamn_core::store::{Error, Store};
 
 use crate::{emit, http_mailbox_creds, Failure, SyncAction};
 
+/// Mailbox key for a `file://` mailbox: the stored key, else
+/// `ANAMN_MAILBOX_KEY` so a runtime-only key encrypts too (#115).
+fn file_mailbox_key(store: &Store) -> Result<Option<String>, Failure> {
+    if let Some(k) = store.mailbox_key().map_err(Failure::new)? {
+        return Ok(Some(k));
+    }
+    Ok(std::env::var("ANAMN_MAILBOX_KEY")
+        .ok()
+        .filter(|s| !s.is_empty()))
+}
+
 /// Run a sync action. The action arrives by value, exactly as the
 /// dispatch arm owned it, so no borrow semantics change in the move.
 pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Failure> {
@@ -121,16 +132,13 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     .map_err(Error::from)
                     .map_err(Failure::new)?;
                 // A file:// mailbox needs no credentials to work, but a
-                // mailbox key encrypts the events it writes (#115). Accept
-                // the same env pair as an http mailbox so it can be set.
-                let token = std::env::var("ANAMN_MAILBOX_TOKEN")
+                // mailbox key encrypts the events it writes (#115). There
+                // is no token role here, so the key alone is enough.
+                if let Some(k) = std::env::var("ANAMN_MAILBOX_KEY")
                     .ok()
-                    .filter(|s| !s.is_empty());
-                let key = std::env::var("ANAMN_MAILBOX_KEY")
-                    .ok()
-                    .filter(|s| !s.is_empty());
-                if let (Some(t), Some(k)) = (token, key) {
-                    store.set_mailbox_creds(&t, &k).map_err(Failure::new)?;
+                    .filter(|s| !s.is_empty())
+                {
+                    store.set_mailbox_key(&k).map_err(Failure::new)?;
                 }
                 store.set_sync_url(&url).map_err(Failure::new)?;
             }
@@ -188,7 +196,7 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 });
             } else {
                 let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                let key = store.mailbox_key().map_err(Failure::new)?;
+                let key = file_mailbox_key(store)?;
                 if key.is_none() {
                     eprintln!(
                         "anamn: warning: file:// mailbox events are unencrypted on disk; set ANAMN_MAILBOX_KEY on every device to encrypt them (#115)"
@@ -203,10 +211,21 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                         anamn_sync::MAX_MAILBOX_FILE_BYTES
                     );
                 }
+                if report.skipped_undecryptable > 0 {
+                    eprintln!(
+                        "anamn: warning: {} mailbox file(s) did not decrypt; every device needs the same ANAMN_MAILBOX_KEY (#115)",
+                        report.skipped_undecryptable
+                    );
+                }
                 emit(json, &report, |r| {
                     format!(
-                        "sync now: pushed {} pulled {} applied {} skipped_over_budget {} ({})",
-                        r.pushed, r.pulled, r.applied, r.skipped_over_budget, r.mailbox
+                        "sync now: pushed {} pulled {} applied {} skipped_over_budget {} undecryptable {} ({})",
+                        r.pushed,
+                        r.pulled,
+                        r.applied,
+                        r.skipped_over_budget,
+                        r.skipped_undecryptable,
+                        r.mailbox
                     )
                 });
             }
@@ -469,12 +488,13 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     anamn_sync::PullReport {
                         seen: pulled,
                         applied,
-                        skipped_over_budget: skipped,
+                        skipped_over_budget: 0,
+                        skipped_undecryptable: skipped,
                     }
                 }
                 Some(url) if store.sync_enabled().map_err(Failure::new)? => {
                     let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                    let key = store.mailbox_key().map_err(Failure::new)?;
+                    let key = file_mailbox_key(store)?;
                     anamn_sync::pull_apply_with_key(store, &dir, key.as_deref())
                         .map_err(Failure::new)?
                 }
@@ -482,13 +502,20 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     seen: 0,
                     applied: 0,
                     skipped_over_budget: 0,
+                    skipped_undecryptable: 0,
                 },
             };
             if pull.skipped_over_budget > 0 {
                 eprintln!(
-                    "anamn: warning: {} tail row(s) skipped (undecryptable or over {} bytes)",
+                    "anamn: warning: {} tail row(s) skipped for exceeding {} bytes",
                     pull.skipped_over_budget,
                     anamn_sync::MAX_MAILBOX_FILE_BYTES
+                );
+            }
+            if pull.skipped_undecryptable > 0 {
+                eprintln!(
+                    "anamn: warning: {} tail row(s) did not decrypt; every device needs the same ANAMN_MAILBOX_KEY (#115)",
+                    pull.skipped_undecryptable
                 );
             }
             let report = serde_json::json!({

@@ -35,9 +35,11 @@ airgap drive). It is otherwise unencrypted: set `ANAMN_MAILBOX_KEY` to the
 same value on every device and `sync now` / `catch-up` age-encrypt each
 event file and decrypt on read. Without it the files are plaintext JSON on
 disk and `sync now` prints a warning. Events written before the key was set
-still open (a file that does not decrypt is read as plaintext), so turning
-encryption on does not strand an existing mailbox. `sync invite` does not
-apply here: there is no Worker and no registry (#115).
+still open (a file that neither decrypts nor parses as plaintext JSON is
+counted as undecryptable and warned, so a wrong key is never silent), so
+turning encryption on does not strand an existing mailbox. Setting
+`ANAMN_MAILBOX_KEY` alone is enough; there is no token role. `sync invite`
+does not apply here: there is no Worker and no registry (#115).
 
 ## What each party can see
 

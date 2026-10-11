@@ -146,6 +146,10 @@ pub struct PullReport {
     /// never silent: with the push-side guard above, a nonzero count
     /// means a foreign or hand-planted file, and the CLI warns.
     pub skipped_over_budget: usize,
+    /// Files that are not plaintext JSON and did not decrypt with the
+    /// configured key (wrong key, or corruption). Counted so a wrong key
+    /// is visible instead of silently skipping the whole mailbox (#115).
+    pub skipped_undecryptable: usize,
 }
 
 /// Read remote events from the mailbox dir and apply them. Skips our
@@ -167,6 +171,7 @@ pub fn pull_apply_with_key(
         seen: 0,
         applied: 0,
         skipped_over_budget: 0,
+        skipped_undecryptable: 0,
     };
     if !dir.exists() {
         return Ok(report);
@@ -204,11 +209,22 @@ pub fn pull_apply_with_key(
                 "mailbox exceeds {MAX_MAILBOX_TOTAL_BYTES} bytes"
             )));
         }
+        // A configured key applies to new files; a legacy plaintext event
+        // still parses. Anything that is neither is counted, so a wrong key
+        // cannot silently skip the whole mailbox.
         let plain = match key {
-            Some(k) => decrypt_blob(&bytes, k).unwrap_or(bytes),
-            None => bytes,
+            Some(k) => match decrypt_blob(&bytes, k) {
+                Ok(p) => Some(p),
+                Err(_) if serde_json::from_slice::<SyncEvent>(&bytes).is_ok() => None,
+                Err(_) => {
+                    report.skipped_undecryptable += 1;
+                    continue;
+                }
+            },
+            None => None,
         };
-        let ev: SyncEvent = match serde_json::from_slice(&plain) {
+        let json = plain.as_deref().unwrap_or(&bytes);
+        let ev: SyncEvent = match serde_json::from_slice(json) {
             Ok(ev) => ev,
             Err(_) => continue,
         };
@@ -227,6 +243,7 @@ pub struct SyncReport {
     pub pulled: usize,
     pub applied: usize,
     pub skipped_over_budget: usize,
+    pub skipped_undecryptable: usize,
     pub mailbox: String,
 }
 
@@ -249,6 +266,7 @@ pub fn sync_now_with_key(
         pulled: pull.seen,
         applied: pull.applied,
         skipped_over_budget: pull.skipped_over_budget,
+        skipped_undecryptable: pull.skipped_undecryptable,
         mailbox: dir.display().to_string(),
     })
 }
