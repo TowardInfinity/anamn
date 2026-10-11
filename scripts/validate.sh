@@ -3,7 +3,8 @@
 # on "it worked on my machine". Run before every PR and release.
 #
 # Gates (all blocking):
-#   fmt check, clippy with -D warnings, serial cargo test,
+#   fmt check, clippy with -D warnings, cargo test (parallel: the few
+#   env-touching tests serialize themselves), 
 #   deny bans (local-first rule), static analysis of shell scripts,
 #   and a live --version run. (The proc-macro-error2 future-compat
 #   note is a rustc advisory, not a clippy lint.)
@@ -36,7 +37,7 @@ export ANAMN_TEST_KEYSTORE="${ANAMN_TEST_KEYSTORE:-off}"
 
 gate "cargo fmt --check" cargo fmt --check
 gate "cargo clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
-gate "cargo test (serial)" cargo test -- --test-threads=1
+gate "cargo test" cargo test
 gate "cargo deny bans" cargo deny check bans
 # -S warning: errors + warnings only. Info-level (e.g. SC2012 ls-vs-find
 # on our constrained dist globs) is noise; changing those lines risks

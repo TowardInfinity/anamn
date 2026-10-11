@@ -236,7 +236,13 @@ mod tests {
         }
     }
 
+    /// The process environment is shared by every test in this binary, so
+    /// env-touching tests serialize themselves rather than forcing the
+    /// whole suite onto one thread (P5b, #204).
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn with_env(key: &str, f: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved = std::env::var(TEST_KEY_ENV).ok();
         unsafe { std::env::set_var(TEST_KEY_ENV, key) };
         f();
@@ -249,6 +255,7 @@ mod tests {
     }
 
     fn without_env(f: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved = std::env::var(TEST_KEY_ENV).ok();
         unsafe { std::env::remove_var(TEST_KEY_ENV) };
         f();
@@ -345,6 +352,7 @@ mod tests {
     #[cfg(feature = "os-keystore")]
     #[test]
     fn os_store_probe_write_refuses_when_disabled() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved = std::env::var(TEST_KEYSTORE_ENV).ok();
         unsafe { std::env::set_var(TEST_KEYSTORE_ENV, "off") };
         let err = OsStore

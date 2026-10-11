@@ -70,8 +70,6 @@ fn serve_empty_pull() -> String {
 #[test]
 fn cli_flow_remember_get_search_conflict_resolve() {
     let db = tmp_db();
-    let saved_db = std::env::var("ANAMN_DB").ok();
-    let saved_key = std::env::var("ANAMN_TEST_KEY").ok();
 
     // remember with two facets
     let (code, out, _) = run(
@@ -165,14 +163,6 @@ fn cli_flow_remember_get_search_conflict_resolve() {
     assert_eq!(env["error"]["code"], "invalid");
     assert!(err.is_empty(), "json usage errors print nothing on stderr");
 
-    match saved_db {
-        Some(v) => std::env::set_var("ANAMN_DB", v),
-        None => std::env::remove_var("ANAMN_DB"),
-    }
-    match saved_key {
-        Some(v) => std::env::set_var("ANAMN_TEST_KEY", v),
-        None => std::env::remove_var("ANAMN_TEST_KEY"),
-    }
     let _ = std::fs::remove_file(&db);
 }
 

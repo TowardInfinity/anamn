@@ -34,8 +34,6 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
 #[test]
 fn context_flow_prefers_budget_abstains() {
     let db = tmp_db();
-    let saved_db = std::env::var("ANAMN_DB").ok();
-    let saved_key = std::env::var("ANAMN_TEST_KEY").ok();
 
     for body in [
         "halcyon drumlin cartography atlas",
@@ -80,14 +78,6 @@ fn context_flow_prefers_budget_abstains() {
     assert_eq!(env["ok"], false);
     assert_eq!(env["error"]["code"], "abstained");
 
-    match saved_db {
-        Some(v) => std::env::set_var("ANAMN_DB", v),
-        None => std::env::remove_var("ANAMN_DB"),
-    }
-    match saved_key {
-        Some(v) => std::env::set_var("ANAMN_TEST_KEY", v),
-        None => std::env::remove_var("ANAMN_TEST_KEY"),
-    }
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_file(&empty_db);
 }

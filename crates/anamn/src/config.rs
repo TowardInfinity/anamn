@@ -279,6 +279,11 @@ fn first_nonempty(vals: impl IntoIterator<Item = Option<String>>) -> Option<Stri
 mod tests {
     use super::*;
 
+    /// Resolution reads the process environment, which every test in this
+    /// binary shares, so env-touching tests serialize themselves rather
+    /// than forcing the whole suite onto one thread (P5b, #204).
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn reject_api_key_in_toml() {
         let err = reject_secret_fields("api_key = \"sk-live\"\n").unwrap_err();
@@ -319,6 +324,7 @@ mod tests {
 
     #[test]
     fn missing_file_is_default() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("XDG_CONFIG_HOME", "/no/such/anamn-config-dir-xyz");
         let cfg = load_file().expect("missing ok");
         assert!(cfg.extract.provider.is_none());
@@ -326,6 +332,7 @@ mod tests {
 
     #[test]
     fn zen_default_is_muse_responses() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("OPENCODE_API_KEY", "test-zen-key");
         let s = resolve_extract(&FileConfig::default(), None, None, None, None).expect("zen");
         assert_eq!(
@@ -344,6 +351,7 @@ mod tests {
     /// `tests/extract.rs` (keyless and keyed).
     #[test]
     fn remote_http_resolution_defers_the_scheme_guard_to_the_transport() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("ANAMN_LLM_API_KEY", "sk-live");
         for base in [
             "http://evil.example/v1",
@@ -368,6 +376,7 @@ mod tests {
     /// longer decides anything.
     #[test]
     fn protocol_is_explicit_never_sniffed() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("OPENCODE_API_KEY", "test-zen-key");
         // The openai-compatible preset wants this before it resolves at all.
         std::env::set_var("ANAMN_LLM_API_KEY", "sk-test-key");
