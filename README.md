@@ -65,8 +65,12 @@ make install   # or ./install.sh [--build] [--dir DIR] [--version TAG]
 
 ## Use
 
-First run (local-only is the default; nothing leaves the machine).
-`init` makes the key for you — save the recovery value it shows once:
+First run is `anamn init` — it creates the local store and the key for you.
+Nothing else works until it has run once; every other command fails with
+`missing key` / no-store until then. Save the recovery value it shows **once**:
+it is not stored anywhere, and losing it means losing the store (and any
+`export` / snapshot you made, since they are keyed from the same value).
+Local-only is the default; nothing leaves the machine.
 
 ```sh
 anamn init
@@ -123,11 +127,22 @@ ANAMN_REKEY="new-key" anamn key rekey   # re-encrypts; old key then fails
 
 Staying current. Each install method owns its updater:
 `brew upgrade anamn`, `cargo install anamn`, or `anamn update --yes`
-(script installs; `--check` only reports). `anamn doctor` shows which
-method you have plus db/key/sync health.
+(script installs; `--check` only reports). `anamn doctor` shows the db
+path, journal mode, file mode, which key source is in use, and which
+install method actually runs (sync health is on the roadmap).
 
 Agents. `anamn setup --dry-run` prints hook snippets per harness;
-everything speaks `--json` (`ok`/`schema`/`data` or `error.code`).
+everything speaks `--json`:
+
+```sh
+anamn search "deploys" --json
+# {"ok":true,"schema":1,"data":[...],"total":12,"truncated":false}
+anamn get missing-id --json
+# {"ok":false,"schema":1,"error":{"code":"not-found","message":"not found: missing-id"}}
+```
+
+Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal
+`context`: no matches, not breakage).
 
 Trouble. `missing key` → set the env var or run `key set`; `file is
 not a database` → wrong key for that file; surprising version →

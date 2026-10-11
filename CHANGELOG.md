@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- `docs/sync-selfhost.md`: added the missing pairing step 3 (`anamn sync invite` — the docs jumped 2 → 4 with no command producing the invite string), added a "What each party can see" table (server sees ids/timestamps/device ids/ops/ciphertext; never bodies or `MAILBOX_KEY`), and documented the tombstone convergence limit (drops are local-only, deletion is not convergent across devices) (#146, #86, #112, #198, #113, #130, #116, #155).
+- `SECURITY.md`: supported-versions now covers 0.6.x (was 0.1.x-only for a 0.6.0 release), and the Windows note matches reality — Git Bash install works, local ops work, `sync on` / `sync accept` are refused there (#198).
+- `README.md`: `doctor` claim trimmed to the fields it actually reports (db path, journal mode, file mode, key source, install method; sync health is roadmap), first-run now names `anamn init` explicitly and states the recovery value is shown once and unrecoverable if lost, and a `--json` example block shows the envelope and exit codes (#95, #84, #102).
+- `docs/cli.md`: first-run note names `anamn init` (#84, #102).
+
 ### Added
 
+- Keyless retrieval eval harness: `crates/anamn-core/tests/eval_retrieval.rs` runs inside `make validate` (#196, #105, #120) — 155-memory committed fixture (151 live: 8 tagged entities, project facts, superseded/dropped/conflict rows that must not surface, link edges), 32 labeled recall queries + 10 zero-overlap abstain queries, baseline in `crates/anamn-core/tests/eval-baseline.txt` (fixture digest + metrics; `recall@5 >= baseline - 0.02`, abstention exactly 1.0). Baseline (anamn-core 0.6.0, keyless BM25 path, 2026-10-11): recall@1 1.0000, recall@5 1.0000, abstention 1.0000; eval runtime ~0.1 s (report-only, never gates). Re-record with `EVAL_RECORD=1 cargo test -p anamn-core --test eval_retrieval` (local only, refused under CI, reviewed diff). No network, no keys, no new CLI surface; `--semantic` out of scope.
 - `remember --valid-from <ts|duration>` / `--valid-until <ts|duration>` set a validity window (#66): a unix-second integer or a duration from now (`30s`/`12h`/`7d`/`2w`). Once `valid-until` passes, `review` and `maintain` list the memory under expired validity; the window round-trips through sync. Offline, no new dependencies.
 - Opt-in secret scrub on `remember --scrub[=redact|block]` and `import-md --scrub` (#63): known token shapes (OpenAI `sk-`, Anthropic `sk-ant-`, GitHub `ghp_`/`gho_`, AWS `AKIA`, PEM private-key blocks) are rewritten to `[redacted:<label>]` or, with `block`, refused. Default off; only pattern labels are reported, never the secret. No network, no new dependencies.
 - `anamn import-hermes --l1 PATH [--omh DIR]` quarantine-imports Hermes L1 (`MEMORY.md`/`USER.md`, split on the `\n§\n` delimiter) and/or OMH records (#59). Rows land `import:`-quarantined (down-ranked in `search`/`context` until `promote`, the existing trust behavior); `--dry-run` reports counts + facets and writes nothing; `--include-volatile` keeps volatile OMH records; ids are stable per source so re-imports conflict, not duplicate.
@@ -20,9 +28,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Secrets never reach stdout (#79, #97): the headless `init` recovery line and the `sync invite` string print to stderr only (still visible in a terminal, never in a piped log), and `--json` reports a `"redacted: see stderr"` pointer under the existing `export`/`invite` keys instead of live key material. `key set`/`key rekey`/`export` paths verified secret-free on stdout.
 - `search` no longer caps results silently: `--limit`/`--offset` page the ranked set and `--json` carries top-level `total` and `truncated`, so a caller can tell "50 matches" from "50 of 72" (#65).
 - `link` help no longer claims edges are "Local-only, never synced": `link`/`unlink` queue sync events and converge across devices (see `docs/sync-selfhost.md`).
 - `sync on` help and the `sync` group line now mention both mailbox kinds (`file:///...` dir and `https://...` Worker); invite/accept/enroll/devices/revoke are HTTPS-only.
+- Usage errors under `--json` now emit the versioned error envelope (`{"ok":false,"schema":1,"error":{"code":"invalid",...}}` on stdout, exit 2) instead of plain clap text; `--help`/`--version` stay plain (#187).
+- `--json` detection is deterministic: the parsed flag on success paths, a standalone `--json` token before `--` on usage-error paths. A `--json` *value* (`--text=--json`) or a token past `--` no longer flips output mode (#131, #157).
+- `docs/cli.md` now enumerates the only top-level envelope extras (`search` `total`/`truncated`, `remember --scrub` `scrubbed`); `get --linked` nests under `data` (#99, #82).
+
+### Changed
+
+- Weak-signal `context` abstention is now first-class: `error.code` is `abstained` (was `abstain`) and the process exits 3 (was 1), so agent hooks can distinguish "no memory" from breakage without parsing JSON; the human line no longer prints the code twice (#83, #100). Exit contract is now 0 ok · 1 failure · 2 usage · 3 abstained.
+- Sync precondition and deferral failures now carry stable `error.code` values instead of free-text `invalid` reasons: `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized` (HTTP 401), `sync-forbidden` (HTTP 403), `sync-quota` (HTTP 429, outbox kept), `sync-network` (transport failure, outbox kept), `sync-failed` (other unexpected mailbox failures, outbox kept) (#148, #168). Shell hooks matching on `invalid` for these paths must match the new codes.
+- `docs/cli.md` now enumerates every emitted code, including the previously undocumented `internal` (bug: unreachable state hit — report-worthy), `reflect-error`, and the new `sync-*` set; a test pins the emitted set as a subset of the documented set so new codes cannot be added silently (#156, #126).
+
+### Dependencies
+
+- Compatible lockfile drift sweep, no manifest or code changes (#211): 41 crates moved within their existing ranges (cc 1.4.5→1.7.0, libc 0.2.189→0.2.190, rustix 1.1.4→1.1.5, rustls 0.23.44→0.23.45, syn 3.0.5→3.0.7, uuid 1.26.0→1.28.0, zerocopy 0.8.56→0.8.62, toml_edit 0.25.13→0.25.17, zeroize 1.9.0→1.9.1, and 32 more patch/minor bumps). No major-digit moves; rusqlite stays 0.40.x with `bundled-sqlcipher-vendored-openssl`.
 ## [0.6.0] — 2026-09-15
 
 ### Added

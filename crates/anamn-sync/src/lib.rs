@@ -74,9 +74,9 @@ pub const MAX_MAILBOX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 pub fn mailbox_dir_from_url(url: &str) -> Result<PathBuf, Error> {
     let path = url
         .strip_prefix("file://")
-        .ok_or_else(|| Error::Invalid(format!("sync url must be a file:// URL, got {url:?}")))?;
+        .ok_or_else(|| Error::SyncBadUrl(format!("sync url must be a file:// URL, got {url:?}")))?;
     if path.trim().is_empty() {
-        return Err(Error::Invalid("sync url has an empty path".to_string()));
+        return Err(Error::SyncBadUrl("sync url has an empty path".to_string()));
     }
     let path = PathBuf::from(path);
     if path.exists() {

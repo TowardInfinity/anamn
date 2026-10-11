@@ -12,11 +12,14 @@ queues); never upgrade to Paid to fix a miss.
    Not `memory.toin.in` — ever.
 2. On device A: `anamn sync on https://anamn.toin.in`
    (`http://` is refused except exact loopback).
+3. On the device that will share its store: `anamn sync invite`.
+   It prints the invite string — that string *is* the invite:
 
    ```text
    anamn-sync:1|<url>|<MAILBOX_TOKEN>|<MAILBOX_KEY>
    ```
 
+   Hand it to the other device out-of-band. It is not written to any file.
 4. Put `MAILBOX_TOKEN` in the Worker as `SYNC_TOKEN` (`wrangler secret put`).
    The Worker never sees `MAILBOX_KEY`.
 5. On device B: `anamn sync accept '<invite>'`
@@ -24,6 +27,19 @@ queues); never upgrade to Paid to fix a miss.
    `anamn sync now` on either box.
 
 Windows: `sync on` / `sync accept` are refused (`unsupported`). Use export/import.
+
+## What each party can see
+
+| Party | Can see | Cannot see |
+| --- | --- | --- |
+| The sync Worker / mailbox host | event ids, timestamps, device ids, op types, parent ids, opaque ciphertext blobs | memory bodies, `MAILBOX_KEY`, plaintext metadata |
+| A paired device | everything it decrypts with `MAILBOX_KEY` | n/a |
+| A removed device | its own stale local plaintext (unstoppable — it is on its disk) | new events once revoked (403) |
+
+**Convergence limit:** tombstones (`review --drop`, `maintain --apply` drops) are
+local-only and are never synced. A replica that still holds the id keeps it live
+until it drops the memory itself. Deletion is not convergent across devices today;
+removing a memory everywhere means dropping it on every keeper and rotating.
 
 ## Devices (P7 membership)
 

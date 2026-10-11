@@ -4,7 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.1.x   | Yes (prerelease; API unstable) |
+| 0.6.x   | Yes |
+| < 0.6   | No (upgrade; the store format and sync protocol are not frozen pre-0.6) |
 
 ## Threat model (summary)
 
@@ -17,8 +18,13 @@
 
 ## Platform notes
 
-- The Windows link is not run on this aarch64 Linux host (no Windows
-  toolchain here); Windows stays a compile+local-run target for later.
+- **Windows (x86_64):** installs and runs from Git Bash (the installer needs
+  `curl`, `unzip`, `openssl`). Local memory operations work. `sync on` and
+  `sync accept` are refused there (`unsupported` error) — sync is Linux + macOS
+  only, so Windows devices use `export` / `import` to move memories.
+  The Windows link is not exercised in CI (ubuntu-only runners), so treat it
+  as supported-but-less-tested than the macOS/Linux paths.
+- **macOS / Linux:** fully tested and the reference platforms.
 
 ## Reporting a vulnerability
 

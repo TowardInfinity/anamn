@@ -3,6 +3,10 @@
 Key: `ANAMN_TEST_KEY` (test key only; missing/empty aborts). Database:
 `$ANAMN_DB`, else XDG data `anamn/memory.db`.
 
+Run `anamn init` first — it creates the store and the key. Every other
+command fails until it has run once (it reports the missing store, not a
+generic error).
+
 ## Global
 
 ```text
@@ -111,8 +115,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   prefers the caller's agent rows within each trust tier — tiers never
   mix. `--entity NAME` packs only memories carrying that entity (an
   explicit alias or an `entity:NAME` tag) in deterministic id order within
-  budget; it abstains (`abstain`) when the entity has no live memories.
-  On weak signal it abstains: exit 1, error code `abstain`.
+  budget; it abstains (`abstained`) when the entity has no live memories.
+  On weak signal it abstains: exit 3, error code `abstained` — "no
+  memory", not breakage, so a pre-turn hook under `set -e` must not
+  treat it as failure (exit 1 stays for real errors, 2 for usage).
   `--semantic URL` adds an opt-in embeddings arm: the question and every live
   body are embedded via that OpenAI-compatible endpoint and each row is scored
   `bm25 + cosine` (`ANAMN_SEMANTIC_API_KEY` supplies the bearer token). The
@@ -217,6 +223,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   enroll, devices, and revoke are HTTPS-only. Refused on Windows
   (`unsupported`); `sync off` disables while keeping the stored URL for
   `status`, and `sync now` pushes origin events then pulls/applies.
+- `sync invite` prints the `anamn-sync:1|…` string to stderr, never
+  stdout; `--json` reports `url` with `invite: "redacted: see stderr"`.
 - `sync snapshot --out PATH` writes an age-encrypted snapshot of the live
   set (same ciphertext as `export --out`). Over 128 KiB it chunks into raw
   `<out>.000`, `<out>.001`, ... files that concatenate back exactly.
@@ -238,8 +246,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
 
 - `init` creates the store (idempotent) and bootstraps the DB key on
   first run: generates + stores in the OS keystore with a one-time
-  recovery confirm (TTY), or prints an `export` line headless
-  (`key_source` in the report; `export` only for generated-printed).
+  recovery confirm (TTY), or prints an `export` line headless to
+  stderr — never stdout (`key_source` in the report; `--json` carries
+  only `export: "redacted: see stderr"` for generated-printed).
   Existing DB + missing key: TTY prompts for the recovery value and
   stores it only after it opens the store (`joined-os-keystore`);
   headless keeps erroring loudly (join with its key, never silent
@@ -301,9 +310,31 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
 ## JSON envelope (v1)
 
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
-`search --json` additionally carries top-level `total` and `truncated`
-(see `search` above); every other command's envelope is exactly these keys.
-Exit codes: 0 ok, 2 usage, 1 failure. Error codes: `missing-key`,
-`not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`,
-`abstain`, `unsupported` (`sync on` on Windows), `extract-error`,
-`keystore-error` (locked/denied/malformed OS store; never the key).
+Documented top-level extras: `search --json` adds `total` and
+`truncated` (see `search` above); `remember --scrub --json` adds
+`scrubbed` (matched pattern labels, never secrets). Every other
+command's envelope is exactly the base keys.
+Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
+Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
+`unsupported` is `sync on` on Windows. `keystore-error` is a
+locked/denied/malformed OS store (never the key). `internal` means a bug:
+an unreachable state was hit — report-worthy, never retry as-is.
+Sync codes branch without message parsing: `sync-not-on` (no mailbox
+stored — run `sync on` / `sync accept`), `sync-off` (stored but
+disabled), `sync-credentials` (mailbox token/key missing or half-set —
+re-accept the invite), `sync-bad-url` (cleartext HTTP to a non-loopback
+host, or a non-HTTP(S) URL where the device registry is required),
+`sync-unauthorized` (HTTP 401: bad token — accept again),
+`sync-forbidden` (HTTP 403: device not enrolled or revoked — owner runs
+`sync enroll`), `sync-quota` (HTTP 429: retry later, outbox kept),
+`sync-network` (timeout/refused/DNS: retry later, outbox kept),
+`sync-failed` (any other unexpected mailbox failure, outbox kept).
+Usage errors (unknown flag, missing value) exit 2. Under `--json`
+they emit the error envelope with `code: "invalid"` on stdout
+(nothing on stderr; the message is a single line); without `--json`
+clap's message goes to stderr unchanged. `--help`/`--version` are
+never enveloped.
+`--json` is on when it appears as its own argv token before any
+`--` separator, in either order (`anamn --json <verb>` and
+`anamn <verb> --json`). A value such as `--text=--json`, or any
+token after `--`, does not enable JSON output.

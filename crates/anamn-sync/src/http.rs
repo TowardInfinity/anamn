@@ -83,10 +83,10 @@ pub fn parse_invite(s: &str) -> Result<Invite, Error> {
     let token = parts[1].trim();
     let key = parts[2].trim();
     if !is_http_url(url) {
-        return Err(Error::Invalid("invite url must be http(s)".to_string()));
+        return Err(Error::SyncBadUrl("invite url must be http(s)".to_string()));
     }
     if !tls_or_loopback(url) {
-        return Err(Error::Invalid(
+        return Err(Error::SyncBadUrl(
             "invite: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
@@ -113,24 +113,34 @@ pub fn probe_mailbox(url: &str, token: &str) -> Result<(), Error> {
 /// anonymous pulls are 403.
 pub fn probe_mailbox_as(url: &str, token: &str, device_id: &str) -> Result<(), Error> {
     if !tls_or_loopback(url) {
-        return Err(Error::Invalid(
+        return Err(Error::SyncBadUrl(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
-    let resp = sync_agent()
+    // NB: ureq errors on any non-2xx status, so HTTP failures are
+    // mapped here (the `resp` below is always 2xx).
+    sync_agent()
         .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
         .set("Authorization", &format!("Bearer {token}"))
         .query("since", "0")
         .query("limit", "1")
         .query("device", device_id)
         .call()
-        .map_err(map_ureq)?;
-    if resp.status() != 200 {
-        return Err(Error::Invalid(format!(
-            "accept: mailbox probe failed: HTTP {}",
-            resp.status()
-        )));
-    }
+        .map_err(|e| match http_status(&e) {
+            Some(401) => Error::SyncUnauthorized(
+                "accept: mailbox probe failed: HTTP 401 (bad token)".to_string(),
+            ),
+            Some(403) => Error::SyncForbidden(
+                "accept: mailbox probe failed: HTTP 403 (device not enrolled or revoked; owner runs `anamn sync enroll`)".to_string(),
+            ),
+            Some(429) => Error::SyncQuota(
+                "accept: mailbox probe failed: HTTP 429 (over quota); retry later".to_string(),
+            ),
+            Some(status) => {
+                Error::SyncFailed(format!("accept: mailbox probe failed: HTTP {status}"))
+            }
+            None => map_ureq(e),
+        })?;
     Ok(())
 }
 /// Mailbox membership state for P7 adoption.
@@ -149,7 +159,7 @@ pub enum MailboxMembership {
 /// owner-gated the same way pushes are.
 pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, Error> {
     if !tls_or_loopback(url) {
-        return Err(Error::Invalid(
+        return Err(Error::SyncBadUrl(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
@@ -161,7 +171,7 @@ pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, E
         Ok(resp) => {
             let value: serde_json::Value = resp
                 .into_json()
-                .map_err(|e| Error::Invalid(format!("devices json: {e}")))?;
+                .map_err(|e| Error::SyncFailed(format!("devices json: {e}")))?;
             let members = value["devices"]
                 .as_array()
                 .cloned()
@@ -176,8 +186,12 @@ pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, E
             }
         }
         Err(e) if http_status(&e) == Some(404) => Ok(MailboxMembership::Legacy),
-        Err(e) if http_status(&e) == Some(401) => Err(Error::Invalid(
-            "accept: mailbox probe failed: HTTP 401 (bad token)".to_string(),
+        Err(e) if http_status(&e) == Some(401) => Err(Error::SyncUnauthorized(
+            "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
+                .to_string(),
+        )),
+        Err(e) if http_status(&e) == Some(403) => Err(Error::SyncForbidden(
+            "mailbox refused the device: HTTP 403 (not enrolled or revoked; owner runs `anamn sync enroll`)".to_string(),
         )),
         Err(e) => Err(map_ureq(e)),
     }
@@ -187,24 +201,29 @@ pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, E
 /// when already a member. Idempotent: safe to repeat per keeper.
 pub fn enroll_device(url: &str, token: &str, device_id: &str) -> Result<bool, Error> {
     if !tls_or_loopback(url) {
-        return Err(Error::Invalid(
+        return Err(Error::SyncBadUrl(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
+    // NB: ureq errors on any non-2xx status, so HTTP failures are
+    // mapped in the closure (the `resp` below is always 2xx).
     let resp = sync_agent()
         .post(&format!("{}/v1/devices", url.trim_end_matches('/')))
         .set("Authorization", &format!("Bearer {token}"))
         .send_json(serde_json::json!({ "device_id": device_id }))
-        .map_err(map_ureq)?;
-    if resp.status() != 200 {
-        return Err(Error::Invalid(format!(
-            "enroll failed: HTTP {}",
-            resp.status()
-        )));
-    }
+        .map_err(|e| match http_status(&e) {
+            Some(401) => Error::SyncUnauthorized(
+                "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
+                    .to_string(),
+            ),
+            Some(403) => Error::SyncForbidden(
+                "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+            ),
+            _ => map_ureq(e),
+        })?;
     let value: serde_json::Value = resp
         .into_json()
-        .map_err(|e| Error::Invalid(format!("enroll json: {e}")))?;
+        .map_err(|e| Error::SyncFailed(format!("enroll json: {e}")))?;
     Ok(value["enrolled"].as_bool().unwrap_or(true))
 }
 
@@ -212,25 +231,29 @@ pub fn enroll_device(url: &str, token: &str, device_id: &str) -> Result<bool, Er
 /// `false` when it was already absent. Idempotent.
 pub fn revoke_device(url: &str, token: &str, device_id: &str) -> Result<bool, Error> {
     if !tls_or_loopback(url) {
-        return Err(Error::Invalid(
+        return Err(Error::SyncBadUrl(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
+    // NB: ureq errors on any non-2xx status (the `resp` below is 2xx).
     let resp = sync_agent()
         .delete(&format!("{}/v1/devices", url.trim_end_matches('/')))
         .set("Authorization", &format!("Bearer {token}"))
         .query("device_id", device_id)
         .call()
-        .map_err(map_ureq)?;
-    if resp.status() != 200 {
-        return Err(Error::Invalid(format!(
-            "revoke failed: HTTP {}",
-            resp.status()
-        )));
-    }
+        .map_err(|e| match http_status(&e) {
+            Some(401) => Error::SyncUnauthorized(
+                "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
+                    .to_string(),
+            ),
+            Some(403) => Error::SyncForbidden(
+                "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+            ),
+            _ => map_ureq(e),
+        })?;
     let value: serde_json::Value = resp
         .into_json()
-        .map_err(|e| Error::Invalid(format!("revoke json: {e}")))?;
+        .map_err(|e| Error::SyncFailed(format!("revoke json: {e}")))?;
     Ok(value["revoked"].as_bool().unwrap_or(true))
 }
 
@@ -252,7 +275,7 @@ pub fn http_sync_now(
     key: &str,
 ) -> Result<(usize, usize, usize, usize), Error> {
     if !tls_or_loopback(url) {
-        return Err(Error::Invalid(
+        return Err(Error::SyncBadUrl(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
@@ -277,7 +300,7 @@ pub fn http_sync_now(
         let mut events = Vec::with_capacity(chunk.len());
         for ev in chunk {
             let json = serde_json::to_vec(ev)
-                .map_err(|e| Error::Invalid(format!("cannot encode sync event: {e}")))?;
+                .map_err(|e| Error::SyncFailed(format!("cannot encode sync event: {e}")))?;
             let cipher = encrypt_blob(&json, key)?;
             events.push(serde_json::json!({
                 "event_id": ev.event_id,
@@ -287,26 +310,25 @@ pub fn http_sync_now(
         }
 
         let body = serde_json::json!({ "events": events });
-        let resp = sync_agent()
+        // NB: ureq errors on any non-2xx status, so the `resp` below is
+        // always 2xx — HTTP failures are mapped in the closure.
+        sync_agent()
             .post(&format!("{}/v1/push", url.trim_end_matches('/')))
             .set("Authorization", &format!("Bearer {token}"))
             .send_json(body)
-            .map_err(|e| {
-                if http_status(&e) == Some(403) {
-                    Error::Invalid(
-                        "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
-                    )
-                } else {
-                    map_ureq(e)
-                }
+            .map_err(|e| match http_status(&e) {
+                Some(401) => Error::SyncUnauthorized(
+                    "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
+                        .to_string(),
+                ),
+                Some(403) => Error::SyncForbidden(
+                    "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+                ),
+                Some(429) => Error::SyncQuota(
+                    "sync-deferred: quota-exceeded (HTTP 429); retry later, outbox kept".to_string(),
+                ),
+                _ => map_ureq(e),
             })?;
-        let status = resp.status();
-        if status == 429 {
-            return Err(Error::Invalid("sync-deferred: quota-exceeded".to_string()));
-        }
-        if status != 200 {
-            return Err(Error::Invalid(format!("push failed: HTTP {status}")));
-        }
         store.ack_outbox(&chunk_ids)?;
         total_pushed += chunk_ids.len();
     }
@@ -325,7 +347,7 @@ pub fn http_pull_apply(
     key: &str,
 ) -> Result<(usize, usize, usize), Error> {
     if !tls_or_loopback(url) {
-        return Err(Error::Invalid(
+        return Err(Error::SyncBadUrl(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
@@ -337,6 +359,7 @@ pub fn http_pull_apply(
     let mut page = 1;
     loop {
         let since = store.pull_seq()?;
+        // NB: ureq errors on any non-2xx status (the `resp` below is 2xx).
         let resp = sync_agent()
             .get(&format!("{}/v1/pull", url.trim_end_matches('/')))
             .set("Authorization", &format!("Bearer {token}"))
@@ -344,24 +367,22 @@ pub fn http_pull_apply(
             .query("limit", "20")
             .query("device", &device_id)
             .call()
-            .map_err(|e| {
-                if http_status(&e) == Some(403) {
-                    Error::Invalid(
-                        "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
-                    )
-                } else {
-                    map_ureq(e)
-                }
+            .map_err(|e| match http_status(&e) {
+                Some(401) => Error::SyncUnauthorized(
+                    "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
+                        .to_string(),
+                ),
+                Some(403) => Error::SyncForbidden(
+                    "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+                ),
+                Some(429) => Error::SyncQuota(
+                    "sync-deferred: quota-exceeded (HTTP 429); retry later, outbox kept".to_string(),
+                ),
+                _ => map_ureq(e),
             })?;
-        if resp.status() != 200 {
-            return Err(Error::Invalid(format!(
-                "pull failed: HTTP {}",
-                resp.status()
-            )));
-        }
         let value: serde_json::Value = resp
             .into_json()
-            .map_err(|e| Error::Invalid(format!("pull json: {e}")))?;
+            .map_err(|e| Error::SyncFailed(format!("pull json: {e}")))?;
         let remote = value["events"].as_array().cloned().unwrap_or_default();
         if remote.is_empty() {
             break;
@@ -431,7 +452,20 @@ fn sync_agent() -> ureq::Agent {
 }
 
 fn map_ureq(e: ureq::Error) -> Error {
-    Error::Invalid(format!("http: {e}"))
+    match http_status(&e) {
+        // Error::Status only reaches here from call sites without a
+        // dedicated arm (e.g. a 429 on pull, a 500 anywhere).
+        Some(403) => Error::SyncForbidden(
+            "sync: HTTP 403 (device not enrolled or revoked); owner runs `anamn sync enroll`"
+                .to_string(),
+        ),
+        Some(429) => Error::SyncQuota(
+            "sync-deferred: quota-exceeded (HTTP 429); retry later, outbox kept".to_string(),
+        ),
+        Some(_) => Error::SyncFailed(format!("http: {e}")),
+        // Transport-level: refused, timeout, DNS. Never the credentials.
+        None => Error::SyncNetwork(format!("http: {e}")),
+    }
 }
 
 #[cfg(test)]
