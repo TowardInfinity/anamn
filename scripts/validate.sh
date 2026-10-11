@@ -9,7 +9,7 @@
 #   and a live --version run. (The proc-macro-error2 future-compat
 #   note is a rustc advisory, not a clippy lint.)
 # Report-only (never block: pre-existing upstream findings):
-#   cargo deny check advisories / licenses
+#   cargo deny check advisories (blocking; only licenses stays report-only)
 #
 # Usage: scripts/validate.sh  (or `make validate`)
 set -eu

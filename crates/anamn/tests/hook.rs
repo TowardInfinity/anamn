@@ -34,6 +34,11 @@ fn run(db: &std::path::Path, key: Option<&str>, args: &[&str]) -> Out {
             cmd.env_remove("ANAMN_TEST_KEY");
         }
     }
+    // A developer with the production name exported must not change what
+    // this hook observes (W5 review).
+    {
+        cmd.env_remove("ANAMN_KEY");
+    }
     let out = cmd.output().expect("run anamn");
     Out {
         code: out.status.code().unwrap_or(-1),

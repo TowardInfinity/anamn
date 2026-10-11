@@ -240,10 +240,18 @@ mod tests {
     /// whole suite onto one thread (P5b, #204).
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Run `f` with the legacy name set and the preferred name cleared, so
+    /// the resolution under test is the legacy one either way. Both names
+    /// are saved and restored: a developer with ANAMN_KEY exported must not
+    /// change what these tests observe (W5 review).
     fn with_env(key: &str, f: impl FnOnce()) {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved = std::env::var(TEST_KEY_ENV).ok();
-        unsafe { std::env::set_var(TEST_KEY_ENV, key) };
+        let saved_preferred = std::env::var(KEY_ENV).ok();
+        unsafe {
+            std::env::set_var(TEST_KEY_ENV, key);
+            std::env::remove_var(KEY_ENV);
+        }
         f();
         unsafe {
             match saved {
@@ -251,18 +259,33 @@ mod tests {
                 None => std::env::remove_var(TEST_KEY_ENV),
             }
         };
+        unsafe {
+            match saved_preferred {
+                Some(v) => std::env::set_var(KEY_ENV, v),
+                None => std::env::remove_var(KEY_ENV),
+            }
+        };
     }
 
+    /// Run `f` with no key in the environment at all (both names cleared),
+    /// restoring whatever was there afterwards.
     fn without_env(f: impl FnOnce()) {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved = std::env::var(TEST_KEY_ENV).ok();
-        unsafe { std::env::remove_var(TEST_KEY_ENV) };
-        f();
+        let saved_preferred = std::env::var(KEY_ENV).ok();
         unsafe {
-            if let Some(v) = saved {
-                std::env::set_var(TEST_KEY_ENV, v);
-            }
-        };
+            std::env::remove_var(TEST_KEY_ENV);
+            std::env::remove_var(KEY_ENV);
+        }
+        f();
+        for (name, saved) in [(TEST_KEY_ENV, saved), (KEY_ENV, saved_preferred)] {
+            unsafe {
+                match saved {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            };
+        }
     }
 
     #[test]

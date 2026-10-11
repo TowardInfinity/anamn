@@ -114,26 +114,37 @@ fn reject_secret_fields(raw: &str) -> Result<(), Error> {
         if line.starts_with('#') || line.is_empty() || line.starts_with('[') {
             continue;
         }
-        let Some((left, _)) = line.split_once('=') else {
-            continue;
-        };
-        let key = left
-            .trim()
-            .trim_matches(|c| c == '"' || c == '\'')
-            .trim()
-            .to_ascii_lowercase()
-            .replace('-', "_");
-        let names_a_secret = matches!(
-            key.as_str(),
-            "api_key" | "token" | "secret" | "password" | "key"
-        ) || key.ends_with("_key")
-            || key.ends_with("_token")
-            || key.ends_with("_secret")
-            || key.ends_with("_password");
-        if names_a_secret {
-            return Err(Error::Invalid(format!(
-                "config.toml must not contain {key}; set api_key_env to an environment variable name"
-            )));
+        // One line can hold several assignments: a plain `key = value`, a
+        // dotted `extract.api_key = value`, or an inline table
+        // `extract = { api_key = value }`. Scan every `key =` fragment and
+        // judge the leaf name (W5 review).
+        for fragment in line.split(['{', ',', '}']) {
+            let Some((left, _)) = fragment.split_once('=') else {
+                continue;
+            };
+            let key = left
+                .trim()
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+                .trim()
+                .to_ascii_lowercase()
+                .replace('-', "_")
+                .replace(' ', "");
+            let names_a_secret = matches!(
+                key.as_str(),
+                "api_key" | "apikey" | "api_secret" | "token" | "secret" | "password" | "key"
+            ) || key.ends_with("_key")
+                || key.ends_with("_token")
+                || key.ends_with("_secret")
+                || key.ends_with("_password");
+            if names_a_secret {
+                return Err(Error::Invalid(format!(
+                    "config.toml must not contain {key}; set api_key_env to an environment variable name"
+                )));
+            }
         }
     }
     Ok(())
@@ -284,6 +295,30 @@ mod tests {
     /// than forcing the whole suite onto one thread (P5b, #204).
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Set `vars` and return what to restore afterwards, so a test never
+    /// leaves the environment changed for the next one (W5 review).
+    fn set_env(vars: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+        let saved: Vec<(String, Option<String>)> = vars
+            .iter()
+            .map(|(k, _)| ((*k).to_string(), std::env::var(k).ok()))
+            .collect();
+        for (k, v) in vars {
+            unsafe { std::env::set_var(k, v) };
+        }
+        saved
+    }
+
+    fn restore_env(saved: Vec<(String, Option<String>)>) {
+        for (k, v) in saved {
+            unsafe {
+                match v {
+                    Some(v) => std::env::set_var(&k, v),
+                    None => std::env::remove_var(&k),
+                }
+            };
+        }
+    }
+
     #[test]
     fn reject_api_key_in_toml() {
         let err = reject_secret_fields("api_key = \"sk-live\"\n").unwrap_err();
@@ -304,6 +339,12 @@ mod tests {
             "access_token = \"x\"\n",
             "private_key = \"x\"\n",
             "[extract]\napi_token = \"x\"\n",
+            // Dotted and inline-table spellings, and no separator at all
+            // (W5 review).
+            "extract.api_key = \"x\"\n",
+            "extract = { api_key = \"x\" }\n",
+            "apikey = \"x\"\n",
+            "extract = { model = \"m\", token = \"x\" }\n",
         ] {
             let err = match reject_secret_fields(raw) {
                 Ok(()) => panic!("accepted: {raw:?}"),
@@ -315,6 +356,8 @@ mod tests {
         // The supported indirection and ordinary settings stay legal.
         for raw in [
             "api_key_env = \"MY_KEY\"\n",
+            "extract.api_key_env = \"MY_KEY\"\n",
+            "extract = { model = \"m\" }\n",
             "[extract]\nprovider = \"opencode-zen\"\nmodel = \"m\"\nbase_url = \"https://x/v1\"\nprotocol = \"chat\"\n",
             "# key = \"commented out\"\n",
         ] {
@@ -325,15 +368,16 @@ mod tests {
     #[test]
     fn missing_file_is_default() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("XDG_CONFIG_HOME", "/no/such/anamn-config-dir-xyz");
+        let saved = set_env(&[("XDG_CONFIG_HOME", "/no/such/anamn-config-dir-xyz")]);
         let cfg = load_file().expect("missing ok");
         assert!(cfg.extract.provider.is_none());
+        restore_env(saved);
     }
 
     #[test]
     fn zen_default_is_muse_responses() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("OPENCODE_API_KEY", "test-zen-key");
+        let saved = set_env(&[("OPENCODE_API_KEY", "test-zen-key")]);
         let s = resolve_extract(&FileConfig::default(), None, None, None, None).expect("zen");
         assert_eq!(
             s.protocol,
@@ -343,6 +387,7 @@ mod tests {
         assert_eq!(s.model, "muse-spark-1.3-contributor-free");
         assert_eq!(s.base_url, "https://opencode.ai/zen/v1");
         assert!(!format!("{s:?}").contains("test-zen-key"));
+        restore_env(saved);
     }
 
     /// The scheme guard lives in `extract::complete`, which runs for
@@ -352,7 +397,7 @@ mod tests {
     #[test]
     fn remote_http_resolution_defers_the_scheme_guard_to_the_transport() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("ANAMN_LLM_API_KEY", "sk-live");
+        let saved = set_env(&[("ANAMN_LLM_API_KEY", "sk-live")]);
         for base in [
             "http://evil.example/v1",
             "http://127.0.0.1.evil.com/v1",
@@ -369,6 +414,7 @@ mod tests {
             assert_eq!(s.base_url, base);
             assert_eq!(s.protocol, Protocol::ChatCompletions);
         }
+        restore_env(saved);
     }
 
     /// P4f (#158): the protocol is an explicit setting — a flag wins over
@@ -377,9 +423,11 @@ mod tests {
     #[test]
     fn protocol_is_explicit_never_sniffed() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("OPENCODE_API_KEY", "test-zen-key");
-        // The openai-compatible preset wants this before it resolves at all.
-        std::env::set_var("ANAMN_LLM_API_KEY", "sk-test-key");
+        let saved = set_env(&[
+            ("OPENCODE_API_KEY", "test-zen-key"),
+            // The openai-compatible preset wants this before it resolves at all.
+            ("ANAMN_LLM_API_KEY", "sk-test-key"),
+        ]);
         let file = FileConfig::default();
 
         // The flag overrides the Zen preset's responses default.
@@ -426,5 +474,6 @@ mod tests {
         )
         .expect_err("unknown protocol");
         assert!(err.to_string().contains("chat|responses"), "{err}");
+        restore_env(saved);
     }
 }

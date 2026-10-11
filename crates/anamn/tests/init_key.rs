@@ -38,6 +38,9 @@ fn run(db: &std::path::Path, args: &[&str], key: Option<&str>) -> Child {
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEYSTORE", "off")
         .env_remove("ANAMN_TEST_KEY")
+        // The preferred production name would otherwise shadow the key this
+        // test passes in (W5 review).
+        .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION");
     if let Some(k) = key {
