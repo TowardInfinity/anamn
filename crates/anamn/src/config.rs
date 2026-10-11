@@ -156,7 +156,8 @@ pub fn resolve_extract(
     };
 
     let base_url = base_url.trim_end_matches('/').to_string();
-    reject_cleartext_remote_key(&base_url, api_key.is_some())?;
+    // The scheme guard lives in `extract::complete` (one place, covers
+    // keyless calls too and every caller); nothing to check here.
 
     Ok(ExtractSettings {
         provider,
@@ -165,18 +166,6 @@ pub fn resolve_extract(
         api_key,
         protocol,
     })
-}
-
-fn reject_cleartext_remote_key(base_url: &str, has_key: bool) -> Result<(), Error> {
-    if !has_key {
-        return Ok(());
-    }
-    if anamn_sync::tls_or_loopback(base_url) {
-        return Ok(());
-    }
-    Err(Error::Invalid(
-        "extract: refuse HTTP (non-loopback) when an API key is set; use https://".into(),
-    ))
 }
 
 struct Preset {

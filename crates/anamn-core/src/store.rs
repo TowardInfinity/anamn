@@ -1013,12 +1013,13 @@ impl Store {
             })
             .collect();
         ranked.sort();
+        // Move each row once instead of cloning the whole match set:
+        // this partition runs on every search/context call, and search
+        // now ranks the full match list before the window (P1e).
+        let mut slots: Vec<Option<(Memory, f64)>> = hits.into_iter().map(Some).collect();
         Ok(ranked
             .into_iter()
-            .map(|(_, i)| {
-                let (m, r) = &hits[i];
-                (m.clone(), *r)
-            })
+            .map(|(_, i)| slots[i].take().expect("ranked holds each index once"))
             .collect())
     }
 

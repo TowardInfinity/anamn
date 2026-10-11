@@ -310,6 +310,10 @@ fn refuses_non_loopback_http_keyless() {
     assert_refused_cleartext("http://198.51.100.7", None);
 }
 
+/// Regression guard: the keyed case was already refused before P1a
+/// (`config.rs` rejected cleartext when an API key was set), so this
+/// test alone would pass against the unfixed code. The discriminating
+/// case is `refuses_non_loopback_http_keyless` below.
 #[test]
 fn refuses_non_loopback_http_with_key() {
     assert_refused_cleartext("http://198.51.100.7", Some("stub-key"));

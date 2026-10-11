@@ -149,12 +149,24 @@ pub fn judge_pair(settings: &ExtractSettings, a: &str, b: &str) -> Result<Verdic
 /// "available": true}]}`. Returns Ready with the first available model (or
 /// the override), Down when nothing answers, or UpButEmpty when healthy
 /// but modeless/unavailable.
+/// Probe URLs obey the same TLS-or-loopback rule as the extraction
+/// transport: discovery must not reach a cleartext remote host either.
+fn guard_probe_base(what: &str, base: &str) -> Result<(), Error> {
+    if anamn_sync::tls_or_loopback(base) {
+        return Ok(());
+    }
+    Err(Error::Invalid(format!(
+        "{what}: refuse cleartext HTTP to a non-loopback host ({base}); use https:// or a loopback address"
+    )))
+}
+
 fn probe_apple(model_override: Option<String>) -> Result<AppleProbe, Error> {
     let base = std::env::var("ANAMN_APPLE_FM_BASE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| APPLE_DEFAULT_BASE.to_string());
     let base = base.trim_end_matches('/').to_string();
+    guard_probe_base("judge (apple-fm)", &base)?;
     let health_url = format!("{}/health", base.strip_suffix("/v1").unwrap_or(&base));
     let body: serde_json::Value = match ureq::get(&health_url)
         .timeout(PROBE_TIMEOUT)
@@ -206,6 +218,7 @@ fn probe_ollama(model_override: Option<String>) -> Result<Option<ExtractSettings
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| OLLAMA_DEFAULT_BASE.to_string());
     let base = base.trim_end_matches('/').to_string();
+    guard_probe_base("judge (ollama)", &base)?;
     let tags: serde_json::Value = match ureq::get(&format!("{base}/api/tags"))
         .timeout(PROBE_TIMEOUT)
         .call()

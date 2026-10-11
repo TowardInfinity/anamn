@@ -365,8 +365,10 @@ fn release_base_refuses_loopback_prefix_tricks() {
     assert!(msg.contains("ANAMN_RELEASE_BASE"), "{msg}");
 }
 
-/// Loopback stays allowed: the refusal must come from the connection
-/// attempt, not from the URL rule (existing stub tests rely on this).
+/// Loopback stays allowed — a non-regression guard for existing stub
+/// workflows (it would also pass without the guard, since the base was
+/// previously unchecked); the discriminating cases are the two refusal
+/// tests above.
 #[test]
 fn release_base_allows_loopback() {
     let r = run_with_release_base(
