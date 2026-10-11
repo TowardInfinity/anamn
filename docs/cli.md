@@ -425,6 +425,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   If the key came from the OS keystore, the new key is written back there.
   A failed write-back is fatal with recovery (`anamn key set`); if env
   shadows an OS key, rekey warns that the OS copy is stale.
+- `get --json` has two shapes and they are **not** the same path: without
+  `--linked`, `data` is the memory object itself; with `--linked`, `data` is
+  `{"memory": …, "linked": […]}`. Human output shows the neighbor lines in
+  both cases. Consumers should branch on `--linked`; stabilizing this would
+  be a breaking change to the envelope (#205).
 - A store opened with the wrong key (SQLCipher reports this as `file is
   not a database`) fails with `crypto-error` and an actionable message:
   it names the file, whether the file looks like an SQLCipher store at
