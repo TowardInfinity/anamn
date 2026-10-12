@@ -79,6 +79,32 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
   swapped by a repository compromise; the key itself is public and lives in
   `keys/release.pub`. Treat any release whose hash you cannot confirm out of
   band as unverified.
+- **Checking the installer itself.** `install.sh` carries the pinned release
+  key, so whoever serves that file controls the trust anchor, and HTTPS is
+  otherwise the only protection. It is listed in the same signed manifest —
+  the `install.sh` line of `anamn-sha256sums.txt` — and the release entry
+  repeats the value as `install.sh sha256: <hash>`. Compare before running it:
+
+  ```sh
+  curl -fsSLO https://github.com/TowardInfinity/dots-releases/releases/download/anamn-vX.Y.Z-N/install.sh
+  sha256sum install.sh      # Linux; macOS: shasum -a 256 install.sh
+  ```
+
+  `scripts/release.sh publish` refuses to un-draft a release whose attached
+  installer does not match that signed line, so a checkout that moved on
+  after `sums` cannot sign one installer and ship another (#181).
+
+  The signature is the anchor, not the release page: whoever can replace
+  release assets can replace `install.sh` and the manifest together, so
+  compare the hash *and*, if you want to rule that out, verify the manifest
+  itself against the public key in this repository:
+
+  ```sh
+  curl -fsSLO https://github.com/TowardInfinity/dots-releases/releases/download/anamn-vX.Y.Z-N/anamn-sha256sums.txt
+  curl -fsSLO https://github.com/TowardInfinity/dots-releases/releases/download/anamn-vX.Y.Z-N/anamn-sha256sums.txt.sig
+  openssl pkeyutl -verify -pubin -inkey keys/release.pub \
+    -sigfile anamn-sha256sums.txt.sig -in anamn-sha256sums.txt -rawin
+  ```
 - **Rotating the trust root.** The public key exists in **three** places and
   a rotation must update all of them in one reviewed change:
   `keys/release.pub` (the repo's copy), `crates/anamn/keys/release.pub`
@@ -89,9 +115,12 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
   depends on it — old signatures stay verifiable with it.
 - **What the release scripts do not do.** `scripts/release.sh` refuses to
   publish until the full asset set is attached (archives + sums + sig +
-  installer), and `smoke` exercises a built archive (binary `--version`, then
-  an offline-tolerant `update --check`). Neither signs for you: signing is a
-  separate, key-machine-only step on purpose.
+  installer), the attached manifest verifies against `keys/release.pub` (or an
+  `ANAMN_RELEASE_PUBKEY` override) with `openssl`, and the attached installer
+  matches the sum that manifest names; only then does it un-draft and write the
+  hash into the release entry. `smoke` exercises a built archive (binary
+  `--version`, then an offline-tolerant `update --check`). Signing itself still
+  happens only on the key machine, in a separate step.
 
 ## Local agent interfaces (MCP)
 

@@ -69,6 +69,16 @@ curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/ana
 anamn --version
 ```
 
+That installer carries the pinned release key, so it is hashed into the signed
+`anamn-sha256sums.txt` and repeated in the release entry as
+`install.sh sha256: <hash>`. Compare before running it (`SECURITY.md`,
+"Release integrity"):
+
+```sh
+curl -fsSLO https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.6.0-1/install.sh
+sha256sum install.sh    # macOS: shasum -a 256 install.sh
+```
+
 Windows (Git Bash — ships curl, unzip, openssl): same one-liner installs
 `anamn.exe`; `sync on` stays refused there:
 
