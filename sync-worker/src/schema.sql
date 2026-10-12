@@ -20,6 +20,15 @@ CREATE TABLE IF NOT EXISTS devices (
     approved_at INTEGER NOT NULL
 );
 
+-- Per-device write secrets (#87/#107). The Worker verifies an HMAC-SHA256
+-- over each write, so a revoke can stop a device writing instead of only
+-- blocking the name it claims. A device without a row here is legacy:
+-- Bearer + allowlist only. Created by re-applying this file.
+CREATE TABLE IF NOT EXISTS device_keys (
+    device_id TEXT PRIMARY KEY,
+    secret TEXT NOT NULL
+);
+
 -- Fail-closed Free-tier guard: daily write reservations. When the day's
 -- reserved writes plus the incoming batch exceed the budget, the push is
 -- rejected (HTTP 429) and nothing is written; the local outbox queues.

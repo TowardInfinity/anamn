@@ -54,7 +54,7 @@ export default {
       return handleDevicesRevoke(url, env);
     }
     if (request.method === "POST" && url.pathname === "/v1/gc") {
-      return handleGc(env);
+      return handleGc(request, env);
     }
     return json(404, err("not-found", "unknown route"));
   },
@@ -78,9 +78,11 @@ function checkAuth(request, env) {
 }
 
 async function handlePush(request, env) {
+  // Read the raw text once: the signature covers these exact bytes.
+  const raw = await request.text();
   let body;
   try {
-    body = await request.json();
+    body = JSON.parse(raw);
   } catch {
     return json(400, err("invalid", "push body must be JSON"));
   }
@@ -113,16 +115,39 @@ async function handlePush(request, env) {
   // P7 membership: when the allowlist is non-empty, every distinct
   // event device must be enrolled. Checked before quota so rejected
   // devices consume no budget and write nothing (local outbox queues).
+  let state;
   try {
-    const allowed = await enrolledDevices(env);
-    if (allowed !== null) {
-      const unknown = [...new Set(clean.map((e) => e.device_id))].filter((d) => !allowed.has(d));
-      if (unknown.length > 0) {
-        return json(403, err("unknown-device", "device not enrolled; owner runs `anamn sync enroll` per keeper"));
-      }
-    }
+    state = await deviceState(env);
   } catch (e) {
-    return json(500, err("storage-error", `device check failed: ${e && e.message}`));
+    return json(500, err("storage-error", "device check failed: " + (e && e.message)));
+  }
+  if (state.ids !== null) {
+    const unknown = [...new Set(clean.map((e) => e.device_id))].filter((d) => !state.ids.has(d));
+    if (unknown.length > 0) {
+      return json(403, err("unknown-device", "device not enrolled; owner runs `anamn sync enroll` per keeper"));
+    }
+  }
+  // Per-device write signature (#87/#107): an event from a device that
+  // registered a key must be signed by that device, and a signed push may
+  // only carry the sender's own events.
+  const senders = new Set(clean.map((e) => e.device_id));
+  const sender = request.headers.get("x-device") || "";
+  if (sender) {
+    // A keyed sender must sign; either way it may only push its own events,
+    // so one device can never write as another.
+    if (state.secrets.has(sender)) {
+      const denied = await verifySignature(
+        request,
+        state.secrets.get(sender),
+        "POST /v1/push\n" + raw,
+      );
+      if (denied) return denied;
+    }
+    if ([...senders].some((d) => d !== sender)) {
+      return json(403, err("bad-signature", "a push may only carry the sender's own device_id"));
+    }
+  } else if ([...senders].some((d) => state.secrets.has(d))) {
+    return json(403, err("bad-signature", "this device registered a write key: X-Device, X-Timestamp and X-Signature are required"));
   }
   const budget = Number(env.QUOTA_DAILY_WRITES || DEFAULT_DAILY_WRITE_BUDGET);
   const day = new Date(now).toISOString().slice(0, 10);
@@ -179,15 +204,15 @@ async function handlePull(url, env) {
   // P7 membership: callers send ?device=<own-id>; unknown or missing
   // devices are rejected once the owner enrolls the first keeper.
   try {
-    const allowed = await enrolledDevices(env);
-    if (allowed !== null) {
+    const state = await deviceState(env);
+    if (state.ids !== null) {
       const device = url.searchParams.get("device") || "";
-      if (!allowed.has(device)) {
+      if (!state.ids.has(device)) {
         return json(403, err("unknown-device", "device not enrolled; owner runs `anamn sync enroll` per keeper"));
       }
     }
   } catch (e) {
-    return json(500, err("storage-error", `device check failed: ${e && e.message}`));
+    return json(500, err("storage-error", "device check failed: " + (e && e.message)));
   }
   try {
     const res = await env.DB.prepare(
@@ -202,14 +227,83 @@ async function handlePull(url, env) {
 }
 
 /**
- * Enrolled device ids, or null when the allowlist is empty (legacy
- * shared-token mode: all Bearer-authed traffic allowed).
+ * The allowlist plus per-device write secrets, in one query (#87/#107).
+ * `ids` is null when the allowlist is empty (legacy shared-token mode: all
+ * Bearer-authed traffic allowed). `secrets` holds only devices that
+ * registered a key; the rest are legacy and are not signature-checked.
  */
-async function enrolledDevices(env) {
-  const res = await env.DB.prepare("SELECT device_id FROM devices").all();
+async function deviceState(env) {
+  const res = await env.DB.prepare(
+    "SELECT d.device_id AS device_id, k.secret AS secret FROM devices d LEFT JOIN device_keys k ON k.device_id = d.device_id",
+  ).all();
   const rows = res.results || [];
-  if (rows.length === 0) return null;
-  return new Set(rows.map((r) => r.device_id));
+  const ids = rows.length === 0 ? null : new Set(rows.map((r) => r.device_id));
+  const secrets = new Map(
+    rows.filter((r) => r.secret).map((r) => [r.device_id, r.secret]),
+  );
+  return { ids, secrets };
+}
+
+/**
+ * Verify a keyed device's write signature. Returns null when the request
+ * may proceed, or a 403 Response. The signed string is
+ * "<unix seconds>\n<canonical>", HMAC-SHA256 with the device secret, so
+ * the Worker can attribute a write to a key it holds (#87/#107).
+ */
+async function verifySignature(request, secret, canonical) {
+  const rawTs = request.headers.get("x-timestamp");
+  const ts = rawTs === null || rawTs === "" ? NaN : Number(rawTs);
+  const sig = request.headers.get("x-signature") || "";
+  if (!Number.isInteger(ts) || sig === "") {
+    return json(
+      403,
+      err("bad-signature", "X-Timestamp and X-Signature are required for a keyed device"),
+    );
+  }
+  const now = Math.floor(Date.now() / 1000);
+  if (Math.abs(now - ts) > 600) {
+    return json(403, err("bad-signature", "signature timestamp is outside the 10 minute window"));
+  }
+  const want = await hmacB64(secret, String(ts) + "\n" + canonical);
+  if (!timingSafeEqual(sig, want)) {
+    return json(403, err("bad-signature", "signature does not match the device key"));
+  }
+  return null;
+}
+
+async function hmacB64(secretB64, message) {
+  const keyBytes = b64urlDecode(secretB64);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return b64urlEncode(new Uint8Array(mac));
+}
+
+function b64urlDecode(s) {
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+  const bin = atob(b64 + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function b64urlEncode(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function timingSafeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 async function handleDevicesList(env) {
@@ -232,14 +326,27 @@ async function handleDevicesEnroll(request, env) {
   if (typeof id !== "string" || id.trim() === "" || id.length > 128) {
     return json(400, err("invalid", "enroll needs a non-empty device_id (max 128 chars)"));
   }
+  // Optional per-device write secret (#87/#107): 32 bytes, base64url.
+  const secret = body && body.secret;
+  if (
+    secret !== undefined &&
+    (typeof secret !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(secret))
+  ) {
+    return json(400, err("invalid", "secret must be 43 base64url chars (32 bytes)"));
+  }
   try {
     const res = await env.DB.prepare(
       "INSERT OR IGNORE INTO devices(device_id, approved_at) VALUES(?, ?)",
     ).bind(id, Date.now()).run();
+    if (secret) {
+      await env.DB.prepare(
+        "INSERT INTO device_keys(device_id, secret) VALUES(?, ?) ON CONFLICT(device_id) DO UPDATE SET secret = excluded.secret",
+      ).bind(id, secret).run();
+    }
     const enrolled = res && res.meta ? res.meta.changes > 0 : true;
     return json(200, { ok: true, enrolled, device_id: id });
   } catch (e) {
-    return json(500, err("storage-error", `enroll failed: ${e && e.message}`));
+    return json(500, err("storage-error", "enroll failed: " + (e && e.message)));
   }
 }
 
@@ -249,15 +356,35 @@ async function handleDevicesRevoke(url, env) {
     return json(400, err("invalid", "revoke needs ?device_id=<id>"));
   }
   try {
-    const res = await env.DB.prepare("DELETE FROM devices WHERE device_id = ?").bind(id).run();
-    const revoked = res && res.meta ? res.meta.changes > 0 : false;
+    // Revoke the key with the membership: leaving the key behind would
+    // resurrect it through the LEFT JOIN if the id were re-enrolled, and a
+    // legacy re-enroll would then be silently held to a signature.
+    const res = await env.DB.batch([
+      env.DB.prepare("DELETE FROM devices WHERE device_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM device_keys WHERE device_id = ?").bind(id),
+    ]);
+    const revoked = res && res[0] && res[0].meta ? res[0].meta.changes > 0 : false;
     return json(200, { ok: true, revoked, device_id: id });
   } catch (e) {
-    return json(500, err("storage-error", `revoke failed: ${e && e.message}`));
+    return json(500, err("storage-error", "revoke failed: " + (e && e.message)));
   }
 }
 
-async function handleGc(env) {
+async function handleGc(request, env) {
+  // The same per-device signature rule as a push (#87/#107).
+  const sender = request.headers.get("x-device") || "";
+  if (sender) {
+    let state;
+    try {
+      state = await deviceState(env);
+    } catch (e) {
+      return json(500, err("storage-error", "device check failed: " + (e && e.message)));
+    }
+    if (state.secrets.has(sender)) {
+      const denied = await verifySignature(request, state.secrets.get(sender), "POST /v1/gc\n");
+      if (denied) return denied;
+    }
+  }
   const cap = Number(env.MAILBOX_MAX_EVENTS || MAILBOX_MAX_EVENTS);
   const keep = Number(env.MAILBOX_KEEP_EVENTS || MAILBOX_KEEP_EVENTS);
   let row;

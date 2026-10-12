@@ -284,7 +284,8 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 Ok(anamn_sync::MailboxMembership::Active { members }) => {
                     let device = store.device_id().map_err(Failure::new)?;
                     if !members.iter().any(|m| m == &device) {
-                        anamn_sync::enroll_device(&inv.url, &inv.token, &device)
+                        let secret = store.device_secret().map_err(Failure::new)?;
+                        anamn_sync::enroll_device(&inv.url, &inv.token, &device, &secret)
                             .map_err(Failure::new)?;
                         enrolled_now = true;
                     }
@@ -324,7 +325,9 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
         SyncAction::Enroll => {
             let (url, token) = http_mailbox_creds(store)?;
             let device = store.device_id().map_err(Failure::new)?;
-            let fresh = anamn_sync::enroll_device(&url, &token, &device).map_err(Failure::new)?;
+            let secret = store.device_secret().map_err(Failure::new)?;
+            let fresh =
+                anamn_sync::enroll_device(&url, &token, &device, &secret).map_err(Failure::new)?;
             let report = serde_json::json!({"device_id": device, "enrolled": fresh});
             emit(json, &report, |_| {
                 if fresh {
@@ -448,7 +451,9 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                         anamn_sync::MailboxMembership::Active { .. }
                     ) {
                         let device = store.device_id().map_err(Failure::new)?;
-                        anamn_sync::enroll_device(&url, &token, &device).map_err(Failure::new)?;
+                        let secret = store.device_secret().map_err(Failure::new)?;
+                        anamn_sync::enroll_device(&url, &token, &device, &secret)
+                            .map_err(Failure::new)?;
                     }
                 } else {
                     let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;

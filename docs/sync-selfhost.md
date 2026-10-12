@@ -100,7 +100,36 @@ everyone not yet enrolled):
 
 New keepers join via invite: `anamn sync accept '<invite>'`
 auto-enrolls on active allowlists (reports `enrolled: true`) and
-needs no extra step. On empty allowlists accept behaves as before.
+needs no extra step. On empty allowlists accept behaves as before. Every
+enroll also registers that device's write secret (see the signing section);
+re-run `sync enroll` once after upgrading an older Worker.
+
+## Per-device write signing (#87/#107)
+
+`sync enroll` (and the auto-enroll inside `sync accept`) mints a 32-byte
+secret on the device, keeps it in the encrypted store, and registers it
+with the Worker. From then on every push is signed:
+
+    POST /v1/push
+    Authorization: Bearer <MAILBOX_TOKEN>
+    X-Device: <device-id>
+    X-Timestamp: <unix seconds>
+    X-Signature: base64url(HMAC-SHA256(secret, "<timestamp>\nPOST /v1/push\n<body>"))
+
+The Worker recomputes that over the raw body and refuses a mismatch, a
+missing header, or a timestamp more than 10 minutes from its clock
+(`bad-signature`). A signed push may only carry the sender's own
+`device_id`, so one device can no longer write as another.
+`POST /v1/gc` follows the same rule when the caller sends `X-Device`.
+
+Upgrading an existing mailbox: apply `sync-worker/src/schema.sql` (it
+creates `device_keys`) **before** deploying the new Worker — the code
+fails closed without the table, so every push and pull answers
+`storage-error` until the schema lands. A device with no row there is
+legacy and still pushes with the Bearer token alone, so pairing keeps
+working until each keeper runs `sync enroll` once. The Worker holds the device secrets — it
+must, to verify an HMAC — so treat the mailbox as trusted for attribution,
+not confidentiality; it still never sees `MAILBOX_KEY` or any plaintext.
 
 ## Removing a device (revoke, then rotate the token when it matters)
 
@@ -135,17 +164,21 @@ Half-rotation (new token, old key, or vice versa) fails loudly: pushes
 under a mismatched key are unreadable to re-paired peers, and `sync on`
 refuses exactly one of `ANAMN_MAILBOX_TOKEN` / `ANAMN_MAILBOX_KEY` being set.
 
-Limits (accepted, shared-key model): no per-record write auth (a key holder
-can force-`supersede` any id it has seen — rotate promptly on suspicion),
-device ids are cleartext metadata, and already-synced plaintext on a
-removed disk is unrecoverable by design. GC stays token-gated (a revoked
-device holding the token can still prune — rotate the token to eject
-fully). `file://` mailboxes have no server and no registry: P7 is
-HTTPS-only.
+Limits (accepted, shared-key model): **enrollment** is still token-gated,
+so a leaked invite can enroll a fresh device and needs the rotation runbook
+below. Writes themselves are signed per device (above): a key holder
+without that device's secret can no longer write as it. GC is signed when
+the caller identifies a keyed device, but a Bearer-only call still prunes,
+so rotate the token to eject a revoked holder fully (nonce-gated enrollment
+is the next step). Device ids are cleartext metadata, and already-synced
+plaintext on a removed disk is unrecoverable by design. `file://`
+mailboxes have no server and no registry: P7 is HTTPS-only.
 
 ## Wire
 
-- Push: `POST /v1/push` with Bearer token and opaque base64 age payloads.
+- Push: `POST /v1/push` with Bearer token, the per-device
+  `X-Device`/`X-Timestamp`/`X-Signature` signature (above), and opaque
+  base64 age payloads.
 - Pull: `GET /v1/pull?since=&limit=` (`&device=<own-id>`; required once
   the allowlist is active, ignored otherwise). One `sync now` pulls at
   most 5000 pages (20 events each — far above the 50 000-row GC ceiling);

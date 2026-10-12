@@ -1,8 +1,13 @@
 //! HTTPS mailbox client (WP6b). Worker sees Bearer token + ciphertext only.
 
 use anamn_core::portable::{decrypt_blob, encrypt_blob};
-use anamn_core::store::{Error, Store, SyncEvent};
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use anamn_core::store::{now_secs, Error, Store, SyncEvent};
+use base64::{
+    engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64URL},
+    Engine,
+};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 
 /// Pasteable pairing string: `anamn-sync:1|<url>|<token>|<key>`.
 #[derive(Clone, PartialEq, Eq)]
@@ -102,6 +107,21 @@ pub fn parse_invite(s: &str) -> Result<Invite, Error> {
     })
 }
 
+/// HMAC-SHA256 of `<ts>\n<request>`, base64url. The Worker holds the same
+/// per-device secret and refuses a write whose signature it cannot verify
+/// (#87/#107). `request` is a canonical, newline-joined description of the
+/// call — the raw body for a push — so the two sides cannot disagree about
+/// what was signed.
+fn sign(secret_b64: &str, ts: i64, request: &str) -> Result<String, Error> {
+    let key = B64URL
+        .decode(secret_b64)
+        .map_err(|e| Error::SyncFailed(format!("device secret is not base64url: {e}")))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key)
+        .map_err(|e| Error::SyncFailed(format!("cannot key the signer: {e}")))?;
+    mac.update(format!("{ts}\n{request}").as_bytes());
+    Ok(B64URL.encode(mac.finalize().into_bytes()))
+}
+
 /// Probe a mailbox with candidate credentials without changing any state.
 /// Used by `sync accept` so a bad invite cannot destroy working creds.
 pub fn probe_mailbox(url: &str, token: &str) -> Result<(), Error> {
@@ -199,9 +219,10 @@ pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, E
     }
 }
 
-/// Enroll one device id. Returns `true` when newly enrolled, `false`
-/// when already a member. Idempotent: safe to repeat per keeper.
-pub fn enroll_device(url: &str, token: &str, device_id: &str) -> Result<bool, Error> {
+/// Enroll one device id and register its write secret, so the Worker can
+/// verify this device's signed writes. Returns `true` when newly enrolled,
+/// `false` when already a member. Idempotent: safe to repeat per keeper.
+pub fn enroll_device(url: &str, token: &str, device_id: &str, secret: &str) -> Result<bool, Error> {
     if !tls_or_loopback(url) {
         return Err(Error::SyncBadUrl(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
@@ -212,7 +233,7 @@ pub fn enroll_device(url: &str, token: &str, device_id: &str) -> Result<bool, Er
     let mut resp = sync_agent()
         .post(&format!("{}/v1/devices", url.trim_end_matches('/')))
         .header("Authorization", &format!("Bearer {token}"))
-        .send_json(serde_json::json!({ "device_id": device_id }))
+        .send_json(serde_json::json!({ "device_id": device_id, "secret": secret }))
         .map_err(|e| match http_status(&e) {
             Some(401) => Error::SyncUnauthorized(
                 "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
@@ -285,6 +306,7 @@ pub fn http_sync_now(
     }
     let pending = store.outbox_pending()?;
     let device_id = store.device_id()?;
+    let device_secret = store.device_secret()?;
     let mut total_pushed = 0usize;
 
     let total_pending = pending.len();
@@ -314,13 +336,24 @@ pub fn http_sync_now(
         }
 
         let body = serde_json::json!({ "events": events });
+        // Sign the exact bytes we send, then send those bytes. `send_json`
+        // re-serializes (pretty-printed, as it happens), which would make
+        // the Worker verify a different body than the client signed.
+        let body_text = serde_json::to_string(&body)
+            .map_err(|e| Error::SyncFailed(format!("cannot encode push body: {e}")))?;
+        let ts = now_secs();
+        let signature = sign(&device_secret, ts, &format!("POST /v1/push\n{body_text}"))?;
         // NB: ureq errors on any non-2xx status, so the `resp` below is
         // always 2xx — HTTP failures are mapped in the closure.
         with_retry(|| {
             sync_agent()
                 .post(&format!("{}/v1/push", url.trim_end_matches('/')))
                 .header("Authorization", &format!("Bearer {token}"))
-                .send_json(body.clone())
+                .header("Content-Type", "application/json")
+                .header("X-Device", &device_id)
+                .header("X-Timestamp", ts.to_string())
+                .header("X-Signature", &signature)
+                .send(body_text.as_str())
         })
         .map_err(|e| match http_status(&e) {
                 Some(401) => Error::SyncUnauthorized(
@@ -328,7 +361,7 @@ pub fn http_sync_now(
                         .to_string(),
                 ),
                 Some(403) => Error::SyncForbidden(
-                    "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+                    "sync: mailbox refused this device (not enrolled or revoked; a signed write can also be refused for a bad signature); owner: `anamn sync enroll` / `anamn sync devices`".to_string(),
                 ),
                 Some(429) => Error::SyncQuota(
                     "sync-deferred: quota-exceeded (HTTP 429); retry later, outbox kept".to_string(),
@@ -407,7 +440,7 @@ pub fn http_pull_apply(
                         .to_string(),
                 ),
                 Some(403) => Error::SyncForbidden(
-                    "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+                    "sync: mailbox refused this device (not enrolled or revoked; a signed write can also be refused for a bad signature); owner: `anamn sync enroll` / `anamn sync devices`".to_string(),
                 ),
                 Some(429) => Error::SyncQuota(
                     "sync-deferred: quota-exceeded (HTTP 429); retry later, outbox kept".to_string(),
@@ -576,5 +609,15 @@ mod tests {
         assert!(parse_invite("anamn-sync:1|file:///x|t|k").is_err());
         assert!(parse_invite("anamn-sync:1|http://evil.example|t|k").is_err());
         assert!(parse_invite("anamn-sync:1|http://127.0.0.1:9|t|k").is_ok());
+    }
+
+    /// Known answer: HMAC-SHA256 over "1700000000\nPOST /v1/push\n{}" with a
+    /// 32-zero-byte key (base64url "AAAA…"), base64url. Pins the exact wire
+    /// format the Worker recomputes (#87/#107).
+    #[test]
+    fn signature_known_answer() {
+        let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let sig = sign(secret, 1_700_000_000, "POST /v1/push\n{}").expect("sign");
+        assert_eq!(sig, "3Je5Y7ZL69IJrJsa1pmutAMaVSNICKAV-eytJyiezeU");
     }
 }

@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Mailbox writes are signed per device (#87/#107): `sync enroll`/`sync accept` register a 32-byte secret with the Worker, and every push carries `X-Device`, `X-Timestamp` and an HMAC-SHA256 `X-Signature` over the exact body. A keyed device may only push its own events; a wrong, stale or missing signature is refused as `bad-signature`. Legacy devices without a secret keep working with the Bearer token until they re-enroll, and enrollment stays token-gated until the next step.
 - `anamn search --sketch` ranks the live set by an offline 256-bit SimHash of each body (stored on write, local-only) using Hamming distance, so keyless "more like this" search needs no vector database, ANN, or network. `doctor --rebuild-sketches` backfills rows written before schema v6 (#201).
 - `anamn reflect --consolidate` refines an existing belief instead of minting an isolated observation: when the verdict is a near-duplicate of a live `observation`, the new sources join that memory's `relates` evidence and the report carries `consolidated: true` and the `proof` count. The body is never rewritten, so repeated reflection cannot drift it (#201).
 - `anamn remember --dedup` / `anamn capture-turn --dedup` refuse a body that is a near-duplicate (normalized-token Jaccard >= 0.85) of a live memory: nothing is written and the canonical id comes back with `deduplicated: true` and `similarity`, so a caller cannot re-add the same note by accident (#201).
