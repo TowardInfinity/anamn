@@ -1,5 +1,5 @@
-//! WP4/WP23 agents tests: doctor report, setup --dry-run writes nothing,
-//! and setup/help must not advertise MCP.
+//! WP4 agents tests: doctor report, setup --dry-run writes nothing, and
+//! setup/help pointing MCP hosts at the mcp command.
 //!
 //! The dry-run test redirects HOME and cwd into temp dirs and asserts the
 //! filesystem is byte-identical before and after.
@@ -128,8 +128,8 @@ fn setup_dry_run_prints_cli_hooks_and_writes_nothing() {
         "setup must not print MCP server config"
     );
     assert!(
-        !stdout.contains("anamn mcp"),
-        "setup must not tell harnesses to run anamn mcp"
+        stdout.contains("anamn mcp"),
+        "setup must point MCP hosts at the command"
     );
 
     assert_eq!(snapshot(&home), before_home, "HOME must be unchanged");
@@ -162,8 +162,11 @@ fn setup_without_dry_run_writes_hooks_under_config() {
     let written = home.join(".config/anamn/hooks/setup.md");
     let body = std::fs::read_to_string(&written).expect("hook file");
     assert!(body.contains("context"));
-    assert!(!body.contains("mcpServers"));
-    assert!(!body.contains("anamn mcp"));
+    assert!(!body.contains("mcpServers"), "no MCP config is written");
+    assert!(
+        body.contains("anamn mcp"),
+        "the setup file must point MCP hosts at the command"
+    );
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -232,7 +235,7 @@ fn setup_hermes_dry_run_names_context_and_remember() {
         "must state it does not occupy the provider slot: {stdout}"
     );
     assert!(!stdout.contains("mcpServers"), "{stdout}");
-    assert!(!stdout.contains("anamn mcp"), "{stdout}");
+    assert!(stdout.contains("anamn mcp"), "{stdout}");
     // Dry-run still writes nothing.
     assert_eq!(snapshot(&home), before, "HOME unchanged");
     std::fs::remove_dir_all(&home).ok();
@@ -251,7 +254,7 @@ fn setup_help_lists_hermes() {
 }
 
 #[test]
-fn help_does_not_advertise_mcp() {
+fn help_lists_the_mcp_command() {
     let out = Command::new(bin())
         .arg("--help")
         .output()
@@ -259,9 +262,9 @@ fn help_does_not_advertise_mcp() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        !stdout
+        stdout
             .lines()
             .any(|l| l.split_whitespace().next() == Some("mcp")),
-        "anamn --help must not list an mcp subcommand:\n{stdout}"
+        "anamn --help must list the mcp subcommand:\n{stdout}"
     );
 }
