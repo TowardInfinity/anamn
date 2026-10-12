@@ -130,6 +130,36 @@ enum Cmd {
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub_noise: Option<String>,
     },
+    /// Ingest a repository's commit history as memories (offline; one
+    /// memory per commit, merge commits skipped). Re-imports conflict.
+    ImportGit {
+        /// Repository directory (defaults to the current directory).
+        #[arg(long, default_value = ".")]
+        repo: std::path::PathBuf,
+        /// Newest N commits to read (1..=2000).
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        /// Only commits after REV: the `REV..HEAD` range. A value that
+        /// starts with `-` is refused, so it can never become a git option.
+        #[arg(long)]
+        after: Option<String>,
+        /// Facet (repeatable; defaults to `project` when omitted).
+        #[arg(long = "facet")]
+        facets: Vec<String>,
+        /// Tag (repeatable).
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Print what would import; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Opt-in secret scrub (`redact` default, or `block`).
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
+        scrub: Option<String>,
+        /// Opt-in noise scrub (`redact` default, or `block`): heartbeat
+        /// keep-alives, `NO_REPLY` no-ops, and restated system prompts.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
+        scrub_noise: Option<String>,
+    },
     /// Opt-in Hermes turn capture: drops cron/subagent/flush turns and stores
     /// `primary` turns as quarantined experience rows (`promote` to use).
     CaptureTurn {
@@ -1150,6 +1180,31 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     omh,
                     dry_run,
                     include_volatile,
+                    scrub,
+                    noise: scrub_noise,
+                },
+                json,
+            )?;
+        }
+        Cmd::ImportGit {
+            repo,
+            limit,
+            after,
+            facets,
+            tags,
+            dry_run,
+            scrub,
+            scrub_noise,
+        } => {
+            commands::import_git::run(
+                &mut store,
+                commands::import_git::ImportGitOptions {
+                    repo,
+                    limit,
+                    after,
+                    facets,
+                    tags,
+                    dry_run,
                     scrub,
                     noise: scrub_noise,
                 },

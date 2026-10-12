@@ -35,6 +35,7 @@ anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--no-split] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
+anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
 anamn hook recall [--budget N] [<question>...] (plain text only)
 anamn hook install --hermes [--json]
@@ -96,9 +97,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   secret. Omit the flag to store verbatim. The shape list is best-effort,
   not a guarantee: a secret in a shape it does not know passes through.
 - `--scrub-noise[=redact|block]` is the same opt-in scan for conversational
-  *noise* rather than secrets (#201 item 3), and exists on the three import
-  commands (`import`, `import-md`, `import-hermes`). It matches whole lines
-  only, so a heartbeat word inside a sentence is prose and stays: keep-alive
+  *noise* rather than secrets (#201 item 3), and exists on the four import
+  commands (`import`, `import-md`, `import-hermes`, `import-git`). It
+  matches whole lines only, so a heartbeat word inside a sentence is prose
+  and stays: keep-alive
   markers (`heartbeat`, `keep-alive`), protocol no-ops (`NO_REPLY`, `no-op`,
   `noreply`), and lines that *begin* with restated system-prompt boilerplate
   (`You are a helpful assistant…`, `System prompt…`, `<system>…`). Wrappers
@@ -107,7 +109,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   to `[noise:<label>]`; `block` skips the entry. A body that is *nothing but*
   noise is skipped whichever mode is chosen, because storing an empty marker
   would still be junk: `import` names those ids under `skipped_noise`, while
-  `import-md`/`import-hermes` skip with reason `noise:skipped (<labels>)`.
+  `import-md`/`import-hermes`/`import-git` skip with reason
+  `noise:skipped (<labels>)`.
   Off by default, so omitting the flag changes nothing.
 - `feedback <id> up|down|clear` records local retrieval feedback: a signed
   integer clamped to +/-3 that nudges `context` packing (weight 0.15 per
@@ -317,6 +320,25 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   names each skipped record and reason (`--json` carries the same list).
   `--scrub-noise[=redact|block]` adds the noise-class scan; a record that is
   only chatter is skipped the same way.
+- `import-git` ingests a repository's commit history offline (#201 item 11):
+  `--repo DIR` (default `.`) is read with `git log`, and one memory is
+  stored per commit with provenance `git:<repo>@<short-hash>` and an id
+  keyed on the full hash, so a re-import records conflicts instead of
+  duplicating. Merge commits are skipped (their message is a branch name,
+  not content), and only the newest `--limit` commits are read
+  (default 200, at most 2000); `--after REV` narrows to `REV..HEAD`, and a
+  value starting with `-` is refused so it can never reach git as an
+  option.
+  `--facet`/`--tag` behave as they do for `import-md`, and the body keeps
+  the subject plus any message body, in the normal trust tier (the commits
+  are your own); the row's validity window starts at the commit time
+  (`--as-of` is write time, not this window). Commit messages that
+  are empty, larger than 256 KiB, or malformed are skipped with a named
+  reason, and the human summary names each skipped commit. `--dry-run`
+  writes nothing. `--scrub`/`--scrub-noise` apply the same opt-in scans
+  as the other importers. A missing `git`, a directory that is not a
+  repository, and an empty repository are reported distinctly; nothing is
+  sent over the network.
 - `hook recall [--budget N] [<question>...]` is the **programmatic**
   pre-turn injector (#206): it packs the question (argv, else stdin) with
   the same offline ranker as `context` and prints the packed bodies as

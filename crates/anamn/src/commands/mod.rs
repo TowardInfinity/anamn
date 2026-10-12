@@ -10,6 +10,7 @@ pub mod export;
 pub mod extract;
 pub mod hook;
 pub mod import;
+pub mod import_git;
 pub mod key;
 pub mod links;
 pub mod maintain;

@@ -12,7 +12,7 @@ use crate::{emit, import_hermes, import_md, Failure};
 /// Parse a `--scrub`-style mode flag, naming the flag in the error so a
 /// typo points at the right one. A bad value is a usage error even when
 /// there would be nothing to scrub.
-fn parse_mode<T>(
+pub(crate) fn parse_mode<T>(
     flag: &str,
     value: Option<&str>,
     parse: fn(&str) -> Option<T>,
