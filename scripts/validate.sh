@@ -44,6 +44,14 @@ gate "cargo deny bans" cargo deny check bans
 # behavior for zero safety gain.
 gate "sh scripts (warning+)" sh -c 'shellcheck -S warning scripts/*.sh install.sh'
 gate "anamn --version" cargo run -q -p anamn -- --version
+# The sync Worker's JS is outside cargo, and its signature checks are part
+# of the sync security story (#87/#107). CI installs the deps first; a
+# checkout without them skips with a note instead of blocking the gate.
+if [ -d sync-worker/node_modules ]; then
+  gate "worker tests" sh -c 'cd sync-worker && npm test'
+else
+  say "skip: worker tests (run \`npm ci\` in sync-worker to enable)"
+fi
 # Advisories are gated, with deny.toml's `ignore` list holding the ones we
 # have consciously accepted. A host that cannot reach the advisory database
 # cannot judge at all: that is a reported skip, never a build failure — the

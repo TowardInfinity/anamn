@@ -38,6 +38,13 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sync-worker/package-lock.json
+      - name: install sync-worker deps (validate.sh runs its tests)
+        run: npm ci --prefix sync-worker
       - name: make ci
         run: make ci
       - name: env-only build (no OS keystore)

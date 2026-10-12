@@ -547,3 +547,26 @@ fn open_precreates_owner_only_db() {
     drop(store);
     cleanup(&path);
 }
+
+/// #87/#107: the per-device write secret is minted once, stays in the
+/// encrypted store, and is well formed (32 bytes, base64url).
+#[test]
+fn device_secret_is_stable_and_well_formed() {
+    let path = tmp_path("devsecret");
+    let store = Store::open(&path, "dev-secret-key").expect("open");
+    let first = store.device_secret().expect("secret");
+    assert_eq!(first.len(), 43, "32 bytes base64url");
+    assert!(
+        first
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "{first}"
+    );
+    assert_ne!(first, store.device_id().expect("id"), "not the device id");
+    drop(store);
+
+    let again = Store::open(&path, "dev-secret-key").expect("reopen");
+    assert_eq!(again.device_secret().expect("secret"), first, "stable");
+    drop(again);
+    cleanup(&path);
+}

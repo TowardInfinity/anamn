@@ -3,7 +3,31 @@
 
 use super::*;
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
 impl Store {
+    /// This device's per-device write secret: 32 CSPRNG bytes, base64url
+    /// (43 chars), minted once and kept inside the encrypted store. It is
+    /// registered with the mailbox Worker when this device enrolls, so the
+    /// Worker can verify its signed writes and a revoke can actually eject
+    /// it (#87/#107). Local-only: never synced, never logged, never sent
+    /// anywhere but the mailbox it belongs to.
+    pub fn device_secret(&self) -> Result<String, Error> {
+        if let Some(s) = self.meta_get("device_secret")? {
+            return Ok(s);
+        }
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("device secret needs OS randomness");
+        let s = URL_SAFE_NO_PAD.encode(bytes);
+        self.conn.execute(
+            "INSERT INTO sync_meta(k, v) VALUES ('device_secret', ?1)
+             ON CONFLICT(k) DO NOTHING",
+            [&s],
+        )?;
+        // A concurrent first-open may have won the mint; converge on the row.
+        Ok(self.meta_get("device_secret")?.unwrap_or(s))
+    }
+
     /// This device's id, minting and persisting a ULID on first use.
     /// Stable across opens; distinct per database file.
     pub fn device_id(&self) -> Result<String, Error> {

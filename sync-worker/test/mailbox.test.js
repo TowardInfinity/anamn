@@ -7,13 +7,13 @@ import worker from "../src/index.js";
 import { HARD_MAX_BYTES, HARD_MAX_EVENTS } from "../src/config.js";
 import { createFakeDb, env } from "./fake-d1.js";
 
-function req(path, { method = "GET", token = "test-token", body } = {}) {
-  const headers = {};
-  if (token) headers["authorization"] = `Bearer ${token}`;
-  return new Request(`https://mailbox.local${path}`, {
+function req(path, { method = "GET", token = "test-token", body, raw, headers: extra } = {}) {
+  const headers = { ...(extra || {}) };
+  if (token) headers["authorization"] = "Bearer " + token;
+  return new Request("https://mailbox.local" + path, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: raw !== undefined ? raw : body === undefined ? undefined : JSON.stringify(body),
   });
 }
 
@@ -262,3 +262,173 @@ describe("P7 device allowlist", () => {
     expect((await push(e, { events: events(1, "dev-X") })).status).toBe(200);
   });
 });
+
+describe("per-device write signature", () => {
+  const SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 32 zero bytes
+
+  function b64url(bytes) {
+    let s = "";
+    for (const b of bytes) s += String.fromCharCode(b);
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  async function hmac(secret, message) {
+    const b64 = secret.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+    const bin = atob(b64 + pad);
+    const keyBytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) keyBytes[i] = bin.charCodeAt(i);
+    const key = await crypto.subtle.importKey(
+      "raw",
+      keyBytes,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+    return b64url(new Uint8Array(mac));
+  }
+
+  async function enrollKeyed(e, deviceId) {
+    const res = await worker.fetch(
+      req("/v1/devices", { method: "POST", body: { device_id: deviceId, secret: SECRET } }),
+      e,
+    );
+    return res.status;
+  }
+
+  async function signedPush(e, body, opts = {}) {
+    const deviceId = opts.deviceId || "dev-A";
+    const raw = JSON.stringify(body);
+    const ts = opts.ts === undefined ? Math.floor(Date.now() / 1000) : opts.ts;
+    const canonical = "POST /v1/push\n" + raw;
+    let sig = await hmac(opts.secret || SECRET, String(ts) + "\n" + canonical);
+    if (opts.tamper) sig = sig.slice(0, -1) + (sig.endsWith("A") ? "B" : "A");
+    return worker.fetch(
+      req("/v1/push", {
+        method: "POST",
+        raw,
+        headers: { "x-device": deviceId, "x-timestamp": String(ts), "x-signature": sig },
+      }),
+      e,
+    );
+  }
+
+  it("a keyed device must sign, and a correct signature is accepted", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    expect(await enrollKeyed(e, "dev-A")).toBe(200);
+    const unsigned = await push(e, { events: events(1, "dev-A") });
+    expect(unsigned.status).toBe(403);
+    expect(unsigned.json.error.code).toBe("bad-signature");
+    expect(fake.state.events).toHaveLength(0);
+    const ok = await signedPush(e, { events: events(1, "dev-A") });
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).accepted).toBe(1);
+  });
+
+  it("rejects a tampered signature, a stale timestamp and a missing header", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    await enrollKeyed(e, "dev-A");
+    const tampered = await signedPush(e, { events: events(1, "dev-A") }, { tamper: true });
+    expect(tampered.status).toBe(403);
+    const stale = await signedPush(
+      e,
+      { events: events(1, "dev-A") },
+      { ts: Math.floor(Date.now() / 1000) - 3600 },
+    );
+    expect(stale.status).toBe(403);
+    const noDevice = await worker.fetch(
+      req("/v1/push", {
+        method: "POST",
+        body: { events: events(1, "dev-A") },
+        headers: { "x-timestamp": "1", "x-signature": "x" },
+      }),
+      e,
+    );
+    expect(noDevice.status).toBe(403);
+    expect(fake.state.events).toHaveLength(0);
+  });
+
+  it("a signed push may only carry the sender's own events", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    await enrollKeyed(e, "dev-A");
+    await enrollKeyed(e, "dev-B");
+    const mixed = await signedPush(e, { events: events(1, "dev-B") }, { deviceId: "dev-A" });
+    expect(mixed.status).toBe(403);
+    expect((await mixed.json()).error.code).toBe("bad-signature");
+    expect(fake.state.events).toHaveLength(0);
+  });
+
+  it("a legacy device with no secret still pushes with the Bearer", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    await worker.fetch(req("/v1/devices", { method: "POST", body: { device_id: "dev-legacy" } }), e);
+    const ok = await push(e, { events: events(1, "dev-legacy") });
+    expect(ok.status).toBe(200);
+  });
+
+
+  it("revoke also drops the key, so a legacy re-enroll works", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    await enrollKeyed(e, "dev-A");
+    const rev = await worker.fetch(req("/v1/devices?device_id=dev-A", { method: "DELETE" }), e);
+    expect(rev.status).toBe(200);
+    // Re-enroll without a secret: it must be legacy, not silently keyed.
+    await worker.fetch(req("/v1/devices", { method: "POST", body: { device_id: "dev-A" } }), e);
+    const ok = await push(e, { events: events(1, "dev-A") });
+    expect(ok.status).toBe(200);
+  });
+
+  it("a legacy sender may only push its own events", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    for (const d of ["dev-a", "dev-b"]) {
+      await worker.fetch(req("/v1/devices", { method: "POST", body: { device_id: d } }), e);
+    }
+    const res = await worker.fetch(
+      req("/v1/push", {
+        method: "POST",
+        body: { events: events(1, "dev-b") },
+        headers: { "x-device": "dev-a" },
+      }),
+      e,
+    );
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("bad-signature");
+  });
+
+  it("rejects a keyed push with a missing timestamp as a missing header", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    await enrollKeyed(e, "dev-A");
+    const res = await worker.fetch(
+      req("/v1/push", {
+        method: "POST",
+        body: { events: events(1, "dev-A") },
+        headers: { "x-device": "dev-A", "x-signature": "x" },
+      }),
+      e,
+    );
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toContain("required");
+  });
+
+  it("gc needs a signature from a keyed device", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    await enrollKeyed(e, "dev-A");
+    const bare = await worker.fetch(req("/v1/gc", { method: "POST" }), e);
+    expect(bare.status).toBe(200);
+    const unsigned = await worker.fetch(
+      req("/v1/gc", { method: "POST", headers: { "x-device": "dev-A" } }),
+      e,
+    );
+    expect(unsigned.status).toBe(403);
+    expect((await unsigned.json()).error.code).toBe("bad-signature");
+  });
+});
+

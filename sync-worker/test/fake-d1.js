@@ -7,6 +7,7 @@ export function createFakeDb(options = {}) {
     byId: new Map(),
     quota: new Map(),
     devices: [],
+    deviceKeys: new Map(),
     seq: 0,
     // Every prepare() call: used to assert the <50-statement budget.
     statements: [],
@@ -23,8 +24,11 @@ export function createFakeDb(options = {}) {
       const [since, limit] = args;
       return state.events.filter((e) => e.seq > since).slice(0, limit);
     }
-    if (sql.startsWith("SELECT device_id FROM devices")) {
-      return state.devices.map((d) => ({ device_id: d.device_id }));
+    if (sql.startsWith("SELECT d.device_id AS device_id")) {
+      return state.devices.map((d) => ({
+        device_id: d.device_id,
+        secret: state.deviceKeys.get(d.device_id) ?? null,
+      }));
     }
     if (sql.startsWith("SELECT device_id, approved_at FROM devices")) {
       return [...state.devices];
@@ -60,6 +64,16 @@ export function createFakeDb(options = {}) {
       }
       state.devices.push({ device_id, approved_at });
       return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.startsWith("INSERT INTO device_keys")) {
+      const [device_id, secret] = args;
+      state.deviceKeys.set(device_id, secret);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.startsWith("DELETE FROM device_keys WHERE device_id =")) {
+      const [device_id] = args;
+      const had = state.deviceKeys.delete(device_id);
+      return { success: true, meta: { changes: had ? 1 : 0 } };
     }
     if (sql.startsWith("DELETE FROM devices WHERE device_id =")) {
       const [device_id] = args;

@@ -335,7 +335,9 @@ fn device_registry_membership_enroll_revoke_and_403() {
         mailbox_membership(&open, "tok").expect("open"),
         MailboxMembership::Open
     );
-    assert!(enroll_device(&open, "tok", "dev-keeper").expect("enroll"));
+    // 32 zero bytes, base64url: the Worker only checks the shape.
+    let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    assert!(enroll_device(&open, "tok", "dev-keeper", secret).expect("enroll"));
     assert!(revoke_device(&open, "tok", "dev-keeper").expect("revoke"));
     // Active allowlist: members listed.
     let active = serve_devices("active");
@@ -536,6 +538,79 @@ fn transient_5xx_is_retried_and_push_succeeds() {
         "two failures then success, saw {}",
         seen.load(Ordering::SeqCst)
     );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A mailbox that records the first POST it sees (the push) and answers the
+/// pull with an empty tail. Returns the URL and the captured request.
+fn serve_capture_push() -> (String, std::sync::Arc<std::sync::Mutex<Option<String>>>) {
+    use std::sync::{Arc, Mutex};
+    let captured = Arc::new(Mutex::new(None));
+    let sink = Arc::clone(&captured);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(4) {
+            let Ok(mut s) = incoming else { continue };
+            let req = read_request(&mut s);
+            let body = if req.starts_with("POST") {
+                *sink.lock().unwrap() = Some(req.clone());
+                r#"{"ok":true}"#.to_string()
+            } else {
+                r#"{"events":[]}"#.to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    (format!("http://{addr}"), captured)
+}
+
+/// #87/#107: a push carries X-Device plus an HMAC-SHA256 signature over the
+/// exact body, keyed by the device's own secret, so the Worker can attribute
+/// a write to a device and a revoke can refuse it.
+#[test]
+fn push_is_signed_with_the_device_secret() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    let path = tmp_db("signed-push");
+    let mut store = Store::open(&path, "wp-signed-key").expect("open");
+    remember(&mut store, "signed push kelp");
+    let secret = store.device_secret().expect("secret");
+    let device = store.device_id().expect("device");
+
+    let (url, captured) = serve_capture_push();
+    let (pushed, _, _, _) = anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
+        .expect("push + empty pull");
+    assert_eq!(pushed, 1);
+
+    let req = captured.lock().unwrap().clone().expect("a push arrived");
+    let (head, body) = req.split_once("\r\n\r\n").expect("headers + body");
+    let header = |name: &str| -> Option<String> {
+        head.lines()
+            .find(|l| l.to_ascii_lowercase().starts_with(&format!("{name}:")))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim().to_string())
+    };
+    assert_eq!(header("x-device").as_deref(), Some(device.as_str()));
+    let ts: i64 = header("x-timestamp")
+        .expect("x-timestamp")
+        .parse()
+        .expect("seconds");
+    let sig = header("x-signature").expect("x-signature");
+
+    let key = B64URL.decode(&secret).expect("secret decodes");
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("mac");
+    mac.update(format!("{ts}\nPOST /v1/push\n{body}").as_bytes());
+    let want = B64URL.encode(mac.finalize().into_bytes());
+    assert_eq!(sig, want, "signature must cover the exact body sent");
+
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
