@@ -25,9 +25,9 @@ person (or per repo) instead of a hosted tenant.
 | Network surface | loopback only; optional sync to a Worker you self-host | always on | varies |
 | Dependencies | no provider client crates (`deny.toml` bans them) | n/a | often a provider SDK |
 
-What it deliberately is not: a hosted service, a vector database, an MCP
-server (see [SECURITY.md](SECURITY.md)), or a cloud that reads your
-memories. Sync exists, is optional, and moves ciphertext plus metadata
+What it deliberately is not: a hosted service, a vector database, a hosted
+MCP server (a local stdio `anamn mcp` shim exists; see
+[SECURITY.md](SECURITY.md)), or a cloud that reads your memories. Sync exists, is optional, and moves ciphertext plus metadata
 only.
 
 ## Install
@@ -172,8 +172,9 @@ could reach the release index
 path, journal mode, file mode, which key source is in use, and which
 install method actually runs (sync health is on the roadmap).
 
-Agents. `anamn setup --dry-run` prints hook snippets per harness;
-everything speaks `--json`:
+Agents. `anamn setup --dry-run` prints hook snippets per harness, and
+`anamn mcp` serves the same store to MCP hosts over stdio (local only).
+Everything speaks `--json`:
 
 ```sh
 anamn search "deploys" --json

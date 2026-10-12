@@ -93,6 +93,25 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
   an offline-tolerant `update --check`). Neither signs for you: signing is a
   separate, key-machine-only step on purpose.
 
+## Local agent interfaces (MCP)
+
+`anamn mcp` is a Model Context Protocol server on stdin/stdout. It adds no
+listener and no network path: the transport is the process's own pipes, so
+reachability is exactly the reachability of the CLI. It inherits the CLI's
+trust posture in full, because it calls the same binary:
+
+- The store key comes from the same sources (`ANAMN_KEY`, the OS keystore),
+  and a call that needs a key the process cannot resolve fails the same way
+  the CLI does.
+- Every tool is a thin call into the existing `--json` envelope, so MCP can
+  do nothing the CLI could not do in the same shell with the same
+  environment.
+- `--read-only` drops `remember` from `tools/list` and refuses it, which is
+  the right mode for a host that should only recall.
+- Whoever can start the process can read the store. An MCP host is not a
+  sandbox and does not lower the bar; do not hand the stdio pipes to a remote
+  party.
+
 ## Platform notes
 
 - **Windows (x86_64):** installs and runs from Git Bash (the installer needs

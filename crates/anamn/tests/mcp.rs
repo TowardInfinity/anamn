@@ -1,0 +1,312 @@
+//! `anamn mcp`: the stdio Model Context Protocol server. Framing, tool
+//! list, dispatch, and the read-only switch.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::Value;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
+}
+
+fn tmp(tag: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let p = std::env::temp_dir().join(format!("anamn-mcp-{}-{}-{}", std::process::id(), n, tag));
+    std::fs::create_dir_all(&p).expect("temp dir");
+    p
+}
+
+fn env_cmd(db: &Path) -> Command {
+    let mut cmd = Command::new(bin());
+    cmd.env("ANAMN_DB", db)
+        .env("ANAMN_TEST_KEY", "test-key-wp1a")
+        .env("ANAMN_TEST_KEYSTORE", "off")
+        .env_remove("ANAMN_KEY");
+    cmd
+}
+
+/// Create the store the server reads.
+fn init(db: &Path) {
+    let out = env_cmd(db)
+        .args(["init", "--json"])
+        .output()
+        .expect("run init");
+    assert!(
+        out.status.success(),
+        "init: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Send every request line, close stdin, and return the response lines.
+fn serve(db: &Path, read_only: bool, requests: &[&str]) -> Vec<Value> {
+    let mut cmd = env_cmd(db);
+    cmd.arg("mcp");
+    if read_only {
+        cmd.arg("--read-only");
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn anamn mcp");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        for r in requests {
+            writeln!(stdin, "{r}").expect("write request");
+        }
+    }
+    let out = child.wait_with_output().expect("wait");
+    assert!(
+        out.status.success(),
+        "server exit: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad response line {l}: {e}")))
+        .collect()
+}
+
+fn tool_names(list: &Value) -> Vec<String> {
+    list.pointer("/result/tools")
+        .and_then(Value::as_array)
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect()
+}
+
+fn content_text(call: &Value) -> &str {
+    call.pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .expect("tool content text")
+}
+
+#[test]
+fn initialize_and_tools_list() {
+    let dir = tmp("init");
+    let db = dir.join("m.db");
+    init(&db);
+    let out = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        ],
+    );
+    assert_eq!(out.len(), 2, "a notification must not be answered: {out:?}");
+    assert_eq!(out[0]["id"], 1);
+    assert_eq!(out[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(out[0]["result"]["serverInfo"]["name"], "anamn");
+    assert!(out[0]["result"]["capabilities"]["tools"].is_object());
+    assert_eq!(
+        tool_names(&out[1]),
+        vec!["search", "get", "history", "context", "remember"]
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_unknown_revision_falls_back_to_the_default() {
+    let dir = tmp("rev");
+    let db = dir.join("m.db");
+    init(&db);
+    let out = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#,
+        ],
+    );
+    assert_eq!(out[0]["result"]["protocolVersion"], "2025-06-18");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn read_only_hides_and_refuses_remember() {
+    let dir = tmp("readonly");
+    let db = dir.join("m.db");
+    init(&db);
+    let out = serve(
+        &db,
+        true,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"remember","arguments":{"text":"nope"}}}"#,
+        ],
+    );
+    let names = tool_names(&out[0]);
+    assert!(!names.contains(&"remember".to_string()), "{names:?}");
+    assert_eq!(out[1]["result"]["isError"], true);
+    assert!(content_text(&out[1]).contains("read-only"), "{:?}", out[1]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn search_returns_the_json_envelope() {
+    let dir = tmp("search");
+    let db = dir.join("m.db");
+    init(&db);
+    let remembered = env_cmd(&db)
+        .args([
+            "remember",
+            "--text",
+            "the deploy pipeline uses a signed mirror",
+            "--facet",
+            "project",
+            "--json",
+        ])
+        .output()
+        .expect("run remember");
+    assert!(remembered.status.success());
+    let out = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"deploy","limit":5}}}"#,
+        ],
+    );
+    assert_eq!(out[0]["result"]["isError"], false);
+    let env: Value = serde_json::from_str(content_text(&out[0])).expect("envelope");
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["total"], 1);
+    assert!(
+        env["data"][0]["body"]
+            .as_str()
+            .unwrap_or("")
+            .contains("signed mirror"),
+        "{env}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_argument_that_looks_like_a_flag_stays_data() {
+    let dir = tmp("flags");
+    let db = dir.join("m.db");
+    init(&db);
+    let out = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"--limit 5"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get","arguments":{"id":"--linked"}}}"#,
+        ],
+    );
+    // A usage error exits 2 with no envelope, so an ok envelope proves the
+    // argument reached the command as data.
+    for call in &out {
+        let env: Value = serde_json::from_str(content_text(call)).expect("envelope");
+        assert!(env["ok"].is_boolean(), "{env}");
+    }
+    assert_eq!(out[0]["result"]["isError"], false, "{:?}", out[0]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn bad_input_is_answered_and_the_loop_survives() {
+    let dir = tmp("errors");
+    let db = dir.join("m.db");
+    init(&db);
+    let out = serve(
+        &db,
+        false,
+        &[
+            "not json at all",
+            r#"{"jsonrpc":"2.0","id":7,"method":"no/such/method"}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"search","arguments":{}}}"#,
+        ],
+    );
+    assert_eq!(out.len(), 4, "{out:?}");
+    assert_eq!(out[0]["error"]["code"], -32700);
+    assert_eq!(out[1]["error"]["code"], -32601);
+    assert_eq!(out[2]["result"], serde_json::json!({}));
+    assert_eq!(out[3]["error"]["code"], -32602);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn remember_writes_and_history_and_context_read_it_back() {
+    let dir = tmp("write");
+    let db = dir.join("m.db");
+    init(&db);
+    let out = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"remember","arguments":{"text":"the rollout gate needs a signed sums file","facet":["project"]}}}"#,
+        ],
+    );
+    assert_eq!(out[0]["result"]["isError"], false, "{:?}", out[0]);
+    let env: Value = serde_json::from_str(content_text(&out[0])).expect("envelope");
+    assert_eq!(env["ok"], true, "{env}");
+    let id = env["data"]["id"].as_str().expect("stored id").to_string();
+
+    let read = serve(
+        &db,
+        false,
+        &[
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"history","arguments":{{"id":"{id}"}}}}}}"#
+            ),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"context","arguments":{"question":"rollout gate","budget":2000}}}"#,
+        ],
+    );
+    for call in &read {
+        assert_eq!(call["result"]["isError"], false, "{call:?}");
+        let env: Value = serde_json::from_str(content_text(call)).expect("envelope");
+        assert_eq!(env["ok"], true, "{env}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_server_serves_without_a_prebuilt_store() {
+    let dir = tmp("nostore");
+    let db = dir.join("m.db"); // never initialized
+    let out = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"query":"anything"}}}"#,
+        ],
+    );
+    // The handshake must not depend on the store existing; that is why the
+    // server is dispatched before the CLI opens one.
+    assert_eq!(out[0]["result"]["serverInfo"]["name"], "anamn");
+    assert_eq!(out[1]["result"]["isError"], false, "{:?}", out[1]);
+    let env: Value = serde_json::from_str(content_text(&out[1])).expect("envelope");
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["total"], 0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_missing_memory_is_a_tool_error_not_a_protocol_error() {
+    let dir = tmp("missing");
+    let db = dir.join("m.db");
+    init(&db);
+    let out = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get","arguments":{"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}}}"#,
+        ],
+    );
+    assert!(out[0].get("error").is_none(), "{:?}", out[0]);
+    assert_eq!(out[0]["result"]["isError"], true);
+    let env: Value = serde_json::from_str(content_text(&out[0])).expect("envelope");
+    assert_eq!(env["ok"], false);
+    assert_eq!(env["error"]["code"], "not-found");
+    std::fs::remove_dir_all(&dir).ok();
+}

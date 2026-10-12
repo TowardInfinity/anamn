@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A local stdio Model Context Protocol server: `anamn mcp` speaks JSON-RPC over stdin/stdout and exposes `search`, `get`, `history`, `context`, and `remember` as thin calls into the existing `--json` envelope. `--read-only` drops the writer. Stdio only: no listener, no new dependency, and the server inherits the same store and key as the CLI (#128, #200).
 - Issue forms for work packets, bugs, and owner decisions, a pull request template, `CONTRIBUTING.md` with the packet loop and the gate, and a cross-session section in `AGENTS.md` that keeps durable state in issues rather than repo files (#129, #202).
 - Enrollment is nonce-gated on an active allowlist (#87/#107): `sync invite` mints a one-time 15-minute nonce from an enrolled, keyed device, `sync accept` presents it, and `revoke` deletes the membership *and* the write key — so a revoked device can no longer re-enroll itself, and only an enrolled device can mint an invite or revoke another.
 - Mailbox writes are signed per device (#87/#107): `sync enroll`/`sync accept` register a 32-byte secret with the Worker, and every push carries `X-Device`, `X-Timestamp` and an HMAC-SHA256 `X-Signature` over the exact body. A keyed device may only push its own events; a wrong, stale or missing signature is refused as `bad-signature`. Legacy devices without a secret keep working with the Bearer token until they re-enroll, and enrollment stays token-gated until the next step.

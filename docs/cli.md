@@ -39,6 +39,7 @@ anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
 anamn hook recall [--budget N] [<question>...] (plain text only)
 anamn hook install --hermes [--json]
+anamn mcp [--read-only] [--json]
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--json]
@@ -428,12 +429,20 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `setup` (no harness flag) also prints every snippet and writes nothing.
   Only an explicit harness flag writes
   `$XDG_CONFIG_HOME/anamn/hooks/setup.md`
-  (else `~/.config/anamn/hooks/setup.md`). Never MCP. Harnesses:
+  (else `~/.config/anamn/hooks/setup.md`). It writes no MCP config; an
+  MCP host runs `anamn mcp`. Harnesses:
   `--claude`, `--codex`, `--opencode`, `--omp`, `--pi`, `--agy`, and
   `--hermes` — a CLI hook that tells Hermes to run `context` before a turn
   and `remember` only durable facts (skipping cron/subagent/flush turns).
   It is CLI-only: it does not occupy `memory.provider` and does not replace
   the OMH plugin tools.
+- `mcp` serves the Model Context Protocol over stdio (one JSON-RPC message
+  per line) for agent hosts that speak MCP. Tools: `search`, `get`,
+  `history`, `context`, and `remember`; `--read-only` drops `remember`
+  and refuses it. Each tool runs this same binary with `--json` and returns
+  that envelope as text, so there is no second code path to drift. Stdio
+  only: no listener, no network, and the server inherits the same store,
+  key, and permissions as the CLI.
 - `sync status` reports the device id, whether sync is enabled, the
   mailbox URL, pending outbox events, and `mailbox_creds`
   (`stored`/`partial`/`missing`; a `file://` mailbox reports

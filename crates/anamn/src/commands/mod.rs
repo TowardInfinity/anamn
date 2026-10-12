@@ -14,6 +14,7 @@ pub mod import_git;
 pub mod key;
 pub mod links;
 pub mod maintain;
+pub mod mcp;
 pub mod notes;
 pub mod profile;
 pub mod query;

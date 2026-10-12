@@ -571,7 +571,7 @@ enum Cmd {
         #[command(subcommand)]
         action: KeyAction,
     },
-    /// Print or write harness setup snippets (CLI hooks, never MCP).
+    /// Print or write harness setup snippets (CLI hooks; MCP hosts run `anamn mcp`).
     Setup {
         /// Print snippets to stdout and write nothing.
         #[arg(long)]
@@ -597,6 +597,12 @@ enum Cmd {
         /// Hermes hook snippet (CLI hook; does not occupy `memory.provider`).
         #[arg(long)]
         hermes: bool,
+    },
+    /// Serve the Model Context Protocol over stdio (local only; no listener).
+    Mcp {
+        /// Expose read tools only: `remember` is refused.
+        #[arg(long)]
+        read_only: bool,
     },
     /// Programmatic harness hooks (W4, #206): a pre-turn injector that
     /// never breaks a turn, plus the wrapper that calls it.
@@ -1003,6 +1009,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
         return commands::notes::run(action, cli.json);
     }
 
+    // The MCP server owns its own process lifetime and opens no store of its
+    // own: each tool call opens what it needs. Handling it here means the
+    // server answers the handshake even when the store is missing or unkeyed,
+    // and the per-call failure is reported where the model can read it.
+    if let Cmd::Mcp { read_only } = &cli.cmd {
+        return commands::mcp::run(commands::mcp::Options {
+            read_only: *read_only,
+        });
+    }
+
     let path = Store::default_path().map_err(Failure::new)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1369,6 +1385,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: setup must be handled before the store opens".to_string(),
+            })
+        }
+        Cmd::Mcp { .. } => {
+            return Err(Failure {
+                code: "internal".to_string(),
+                message: "internal: mcp must be handled before the store opens".to_string(),
             })
         }
         Cmd::Notes { .. } => {
@@ -1861,21 +1883,21 @@ fn setup_text(
         #   export ANAMN_HARNESS=opencode  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
         #   anamn remember --text \"…\" --facet project";
-    const OMP: &str = "# omp: shell out to the CLI (no MCP)\n\
+    const OMP: &str = "# omp: shell out to the CLI (MCP hosts: anamn mcp)\n\
         #   export ANAMN_HARNESS=omp  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"<task>\"\n\
         #   anamn remember --text \"…\" --facet project";
-    const PI: &str = "# pi: shell out to the CLI (no MCP)\n\
+    const PI: &str = "# pi: shell out to the CLI (MCP hosts: anamn mcp)\n\
         #   export ANAMN_HARNESS=pi  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"<task>\"\n\
         #   anamn remember --text \"…\" --facet project";
-    const AGY: &str = "# agy: shell out to the CLI (no MCP)\n\
+    const AGY: &str = "# agy: shell out to the CLI (MCP hosts: anamn mcp)\n\
         #   export ANAMN_HARNESS=agy  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"<task>\"\n\
         #   anamn remember --text \"…\" --facet project";
     const HERMES: &str = "# target: Hermes Agent hooks or AGENTS.md (shell out to the CLI)\n\
         #   This is a CLI hook. It does NOT occupy Hermes `memory.provider`\n\
-        #   and does not replace the OMH plugin tools; no MCP server is added.\n\
+        #   and does not replace the OMH plugin tools; MCP hosts run anamn mcp.\n\
         #   export ANAMN_HARNESS=hermes  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"   # abstain when the pack is empty\n\
         #   anamn remember --json --text \"…\" --facet project  # durable facts only, never chatter\n\
@@ -1886,6 +1908,7 @@ fn setup_text(
     const HOOK: &str = "## Generic capture hook (any shell)\n\
         #   Explicit only - never auto-remember on Stop.\n\
         #   Facets: project (default), idea, tech.\n\
+        #   MCP hosts: anamn mcp serves the same store over stdio.\n\
         anamn remember --text \"...\" --facet project";
 
     let selected = [
