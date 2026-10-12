@@ -2116,12 +2116,14 @@ pub fn now_secs() -> i64 {
 /// owns a store writes only store-owned files (P5c, #142).
 #[cfg(unix)]
 fn set_owner_only_umask() {
-    extern "C" {
-        fn umask(mask: u32) -> u32;
-    }
     // SAFETY: `umask` is a libc call with no preconditions; the previous
     // mask it returns is deliberately discarded (the store owns the
-    // process).
+    // process). The block is `unsafe extern` because a declaration that
+    // does not match the C symbol is UB, and Rust 2024 requires the marker
+    // (#211).
+    unsafe extern "C" {
+        fn umask(mask: u32) -> u32;
+    }
     unsafe {
         umask(0o077);
     }

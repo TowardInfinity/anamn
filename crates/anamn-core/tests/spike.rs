@@ -184,21 +184,28 @@ fn env_key_roundtrip_and_missing() {
 
     // Missing key -> error, nothing created. The production name wins when
     // set, so clear both before asserting absence (P5d, #203).
-    std::env::remove_var(anamn_core::store::KEY_ENV);
-    std::env::remove_var(anamn_core::store::TEST_KEY_ENV);
+    // SAFETY: this test is the only env writer in the binary and it holds
+    // `ENV_LOCK` for its whole body, so no thread reads the environment
+    // while these calls run (#211).
+    unsafe {
+        std::env::remove_var(anamn_core::store::KEY_ENV);
+        std::env::remove_var(anamn_core::store::TEST_KEY_ENV);
+    }
     assert!(
         matches!(Store::open_with_env_key(&path), Err(Error::MissingKey)),
         "missing env key must error"
     );
     // Empty key -> error as well.
-    std::env::set_var(anamn_core::store::TEST_KEY_ENV, "");
+    // SAFETY: as above — the sole env writer in this binary, under `ENV_LOCK`.
+    unsafe { std::env::set_var(anamn_core::store::TEST_KEY_ENV, "") };
     assert!(
         matches!(Store::open_with_env_key(&path), Err(Error::MissingKey)),
         "empty env key must error"
     );
 
     // Present key -> full roundtrip through the env-only path.
-    std::env::set_var(anamn_core::store::TEST_KEY_ENV, "wp1a-env-key");
+    // SAFETY: as above — the sole env writer in this binary, under `ENV_LOCK`.
+    unsafe { std::env::set_var(anamn_core::store::TEST_KEY_ENV, "wp1a-env-key") };
     let mut store = Store::open_with_env_key(&path).expect("env open");
     created(&mut store, PHRASE);
     let hits = store.search("vulpine").expect("search");
@@ -206,13 +213,19 @@ fn env_key_roundtrip_and_missing() {
     assert_eq!(hits[0].body, PHRASE);
     drop(store);
 
-    match saved {
-        Some(v) => std::env::set_var(anamn_core::store::TEST_KEY_ENV, v),
-        None => std::env::remove_var(anamn_core::store::TEST_KEY_ENV),
+    // SAFETY: as above — the sole env writer in this binary, under `ENV_LOCK`.
+    unsafe {
+        match saved {
+            Some(v) => std::env::set_var(anamn_core::store::TEST_KEY_ENV, v),
+            None => std::env::remove_var(anamn_core::store::TEST_KEY_ENV),
+        }
     }
-    match saved_preferred {
-        Some(v) => std::env::set_var(anamn_core::store::KEY_ENV, v),
-        None => std::env::remove_var(anamn_core::store::KEY_ENV),
+    // SAFETY: as above — the sole env writer in this binary, under `ENV_LOCK`.
+    unsafe {
+        match saved_preferred {
+            Some(v) => std::env::set_var(anamn_core::store::KEY_ENV, v),
+            None => std::env::remove_var(anamn_core::store::KEY_ENV),
+        }
     }
     cleanup(&path);
 }
