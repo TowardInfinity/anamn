@@ -37,9 +37,10 @@ env -u ANAMN_HARNESS -u ANAMN_SESSION sh scripts/validate.sh
 # must end with: validate: all gates green
 ```
 
-Two of its lines are not gates: `licenses` is report-only (do not silence it, and
-see the owner-decisions rule before touching it) and the drift check is opt-in
-(`ANAMN_DRIFT=1`; a weekly workflow runs it).
+One line is not a gate: the drift check is opt-in (`ANAMN_DRIFT=1`; a weekly
+workflow runs it). `cargo deny licenses` **is** a gate — the allow list was
+reviewed against the tree (#250), so a dependency whose licence nobody approved
+fails it, and approving a licence is an owner decision (`CONTRIBUTING.md`).
 
 ## Known local-only failures (owner's Mac) — check these before debugging code
 

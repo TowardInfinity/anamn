@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The dependency licence allow list is reviewed and enforced (#250). `deny.toml` now lists exactly the licences crates in the tree declare — `Zlib` for `foldhash` (inside `rusqlite`'s hashlink) and `dispatch2` (via `ctrlc`), `Unicode-3.0` for `tinystr` (linked in through `age`'s i18n stack) and for `unicode-ident` (a proc-macro dependency of `clap_derive`, build time only), and `CDLA-Permissive-2.0` for the Mozilla/CCADB certificate store `ureq` verifies TLS against — and drops the three entries nothing declared (`Unicode-DFS-2016`, superseded when the dependency modernization bumped `unicode-ident`; `CC0-1.0`; `MPL-2.0`). All three accepted licences are permissive and notice-shaped, so nothing about anamn's own MIT licensing or what the binaries contain changes. `cargo deny check licenses` moves from the report-only line it occupied since the first commit to a blocking gate, so a dependency whose licence nobody approved now fails CI instead of shipping quietly. The notices file that discharges those licences' notice obligation is still missing (#249).
+
 ### Documentation
 
 - Agent-facing documentation now ships with the code, which the private-repo decision does not block: three project skills under `.agents/skills/` (`anamn-packet` — the change loop plus the local gate's macOS-only failures; `anamn-cli` — throwaway-store verification, the JSON envelope, exit codes; `anamn-release` — the signed mirror flow and the installer-hash trust chain), the docs allowlist extended to cover them, and an "Agent assets" section recording that `AGENTS.md` stays the single instruction file (Codex, Copilot, Cursor, Gemini CLI, opencode and Zed all read it, so there are no per-client copies to drift). `README.md` gains static badges (license, `rustc` floor, edition, platforms) and a table pointing at those skills; dynamic badges are deliberately absent because the repository is private and neither shields.io nor GitHub's badge endpoints can read a private repository's workflow status, so they would render broken rather than useful (#202).

@@ -13,7 +13,7 @@ help:
 	@echo "make install  install anamn to ~/.local/bin"
 	@echo "make test     cargo test (needs ANAMN_TEST_KEY)"
 	@echo "make version  cargo run -p anamn -- --version"
-	@echo "make validate scripts/validate.sh (fmt, clippy, test, deny bans, shellcheck, version)"
+	@echo "make validate scripts/validate.sh (fmt, clippy, test, deny bans + licences, shellcheck, version)"
 	@echo "make ci       validate (GitHub Actions)"
 	@echo "make linux    dist/anamn-<os>-<arch>.tar.gz (also: make unix)"
 	@echo "make windows  dist/anamn-windows-x86_64.zip (mingw)"
