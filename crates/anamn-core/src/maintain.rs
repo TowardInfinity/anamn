@@ -313,12 +313,27 @@ pub fn near_duplicate_of(
     body: &str,
     threshold: f64,
 ) -> Result<Option<(String, f64)>, crate::store::Error> {
+    near_duplicate_of_where(store, body, threshold, |_| true)
+}
+
+/// Like [`near_duplicate_of`], but only rows the predicate admits.
+/// `reflect --consolidate` looks among existing observations only, so a
+/// fact that happens to read alike cannot absorb a belief (#201 item 1).
+pub fn near_duplicate_of_where(
+    store: &Store,
+    body: &str,
+    threshold: f64,
+    only: impl Fn(&crate::store::Memory) -> bool,
+) -> Result<Option<(String, f64)>, crate::store::Error> {
     let want = normalize_tokens(body);
     if want.is_empty() {
         return Ok(None);
     }
     let mut best: Option<(String, f64)> = None;
     for m in store.list_live()? {
+        if !only(&m) {
+            continue;
+        }
         let have = normalize_tokens(&m.body);
         if have.is_empty() {
             continue;

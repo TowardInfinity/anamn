@@ -3,8 +3,8 @@
 //! now and query with a future `now`.
 
 use anamn_core::maintain::{
-    is_near_duplicate, maintain_proposals, near_duplicate_of, review_candidates, ProposalKind,
-    ReviewReason, DEFAULT_STALE_SECS, DUP_JACCARD_THRESHOLD,
+    is_near_duplicate, maintain_proposals, near_duplicate_of, near_duplicate_of_where,
+    review_candidates, ProposalKind, ReviewReason, DEFAULT_STALE_SECS, DUP_JACCARD_THRESHOLD,
 };
 use anamn_core::store::{NewMemory, Store, WriteResult};
 
@@ -173,6 +173,61 @@ fn near_duplicate_lookup_picks_the_lowest_id() {
     assert!(near_duplicate_of(&store, "a b", DUP_JACCARD_THRESHOLD)
         .expect("lookup")
         .is_none());
+
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn near_duplicate_lookup_can_be_filtered() {
+    let path = tmp_path("nearfilter");
+    let mut store = Store::open(&path, "maintain-key-nearfilter").expect("open");
+    let body = "prefer wisteria for the release";
+    let fact = match store
+        .remember(NewMemory {
+            body: body.to_string(),
+            facets: vec!["project".to_string()],
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(m) => m.id,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    };
+    let obs = match store
+        .remember(NewMemory {
+            body: body.to_string(),
+            facets: vec!["observation".to_string()],
+            ..Default::default()
+        })
+        .expect("remember")
+    {
+        WriteResult::Created(m) => m.id,
+        WriteResult::Conflict(_) => panic!("unexpected conflict"),
+    };
+
+    // The filter restricts the search to beliefs, so a similar fact cannot
+    // absorb one (#201 item 1).
+    let got = near_duplicate_of_where(&store, body, DUP_JACCARD_THRESHOLD, |m| {
+        m.facets.iter().any(|f| f == "observation")
+    })
+    .expect("lookup")
+    .expect("a match");
+    assert_eq!(got.0, obs);
+
+    // Unfiltered, the lowest id wins as before.
+    let want = if fact < obs {
+        fact.clone()
+    } else {
+        obs.clone()
+    };
+    assert_eq!(
+        near_duplicate_of(&store, body, DUP_JACCARD_THRESHOLD)
+            .expect("lookup")
+            .expect("a match")
+            .0,
+        want
+    );
 
     drop(store);
     cleanup(&path);

@@ -42,7 +42,7 @@ anamn hook install --hermes [--json]
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--json]
-anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--evidence] [--skip-served] [--json]
+anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--evidence] [--skip-served] [--consolidate] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
 anamn completions <bash|zsh|fish>
@@ -505,7 +505,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   off, so the default envelope is unchanged (#122). `--skip-served`
   drops sources whose bodies a previous `context --record` pack already
   served; if nothing is left it reports `wrote: false` with reason
-  `all sources already served` and exits 0 (#201 item 2).
+  `all sources already served` and exits 0 (#201 item 2). `--consolidate`
+  is evidence-backed consolidation (#201 item 1): when the verdict reads
+  like an existing live `observation` (Jaccard >= 0.85), no new memory is
+  written — the new sources are linked to that belief as `relates` edges
+  and the JSON reports `wrote: false, consolidated: true`, its `id` and
+  the `proof` count (the number of supporting sources). The belief's body
+  is never rewritten, so repeated reflection cannot drift the text; a
+  verdict that matches nothing is stored as today.
 - `config-path` prints the resolved config.toml path (no secrets).
 - `completions <bash|zsh|fish>` prints a completion script for the whole
   command tree to stdout (generated from the clap definition, so it never
@@ -613,8 +620,9 @@ Documented top-level extras: `search --json` adds `total` and
 command's envelope is exactly the base keys. Extras that live *inside*
 `data` are named with their command: `get --linked` nests `linked`, and
 `import --json` carries `noise`, `skipped_noise` and `skipped_served`
-under `data` when the matching flag is given, and `context --json
---record` adds `recorded` there too.
+under `data` when the matching flag is given, `context --json --record`
+adds `recorded`, and `reflect --json` adds `proof` (and `consolidated`
+when it refined a belief) there too.
 Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
 Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
 `unsupported` is `sync on` on Windows. `keystore-error` is a

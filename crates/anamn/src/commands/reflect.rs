@@ -18,6 +18,7 @@ pub struct ReflectOptions {
     pub dry_run: bool,
     pub evidence: bool,
     pub skip_served: bool,
+    pub consolidate: bool,
 }
 
 /// Reflect over the bank and store the observation.
@@ -33,6 +34,7 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
         dry_run,
         evidence,
         skip_served,
+        consolidate,
     } = opts;
 
     // Never on the hot path and never a default cloud call: a model is
@@ -181,6 +183,51 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
         code: "reflect-error".to_string(),
         message: e.to_string(),
     })?;
+    // Opt-in evidence-backed consolidation (#201 item 1): refine an
+    // existing belief instead of minting an isolated observation each
+    // call. The belief's body is never rewritten — only its evidence
+    // grows — so repeated reflection cannot drift the text.
+    if consolidate {
+        if let Some((existing, _score)) = anamn_core::maintain::near_duplicate_of_where(
+            store,
+            &observation,
+            anamn_core::maintain::DUP_JACCARD_THRESHOLD,
+            |m| m.facets.iter().any(|f| f == "observation"),
+        )
+        .map_err(Failure::new)?
+        {
+            for id in &source_ids {
+                // The belief can itself be in the source pack (a question
+                // reflect packs live observations too); a self-link is
+                // refused by the store, so skip it.
+                if id == &existing {
+                    continue;
+                }
+                store
+                    .link(&existing, id, anamn_core::store::LinkRelation::Relates)
+                    .map_err(Failure::new)?;
+            }
+            let proof = store.relates_count(&existing).map_err(Failure::new)?;
+            let mut report = serde_json::json!({
+                "wrote": false,
+                "consolidated": true,
+                "id": existing,
+                "ids": &source_ids,
+                "proof": proof,
+            });
+            if let Some(ev) = evidence_block(&sources) {
+                report["evidence"] = ev;
+            }
+            emit(json, &report, |r| {
+                format!(
+                    "reflected into {} (observation; proof {})",
+                    r["id"].as_str().unwrap_or("?"),
+                    r["proof"]
+                )
+            });
+            return Ok(());
+        }
+    }
     let prov = format!("import:reflect:{}:{}", settings.provider, settings.model);
     let mem = match store
         .remember(NewMemory {
@@ -208,10 +255,14 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
             .link(&mem.id, id, anamn_core::store::LinkRelation::Relates)
             .map_err(Failure::new)?;
     }
+    // The proof count is the number of supporting sources this belief
+    // carries, derivable from its `relates` edges (#201 item 1).
+    let proof = store.relates_count(&mem.id).map_err(Failure::new)?;
     let mut report = serde_json::json!({
         "wrote": true,
         "id": mem.id,
         "ids": source_ids,
+        "proof": proof,
         "provider": settings.provider,
         "model": settings.model,
     });

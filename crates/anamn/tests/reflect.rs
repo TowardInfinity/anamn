@@ -185,6 +185,129 @@ fn reflect_with_stub_writes_quarantined_observation_linked_to_sources() {
     cleanup(&home, &db);
 }
 
+/// #201 item 1: `--consolidate` refines an existing observation instead of
+/// minting an isolated one, and the proof count is its supporting sources.
+#[test]
+fn reflect_consolidate_refines_an_existing_observation() {
+    let home = tmp("home-cons");
+    std::fs::create_dir_all(&home).unwrap();
+    let db = tmp("db-cons");
+    let a = remember(&home, &db, "alpha wisteria decision");
+    let b = remember(&home, &db, "beta wisteria decision");
+    let c = remember(&home, &db, "gamma wisteria decision");
+
+    let canned = r#"{"choices":[{"message":{"content":"Prefer wisteria for the release"}}]}"#;
+    let ids_ab = format!("{a},{b}");
+    let url = serve_json(canned);
+    let (code, out) = run(
+        &home,
+        &db,
+        &[
+            "reflect",
+            "--json",
+            "--consolidate",
+            "--ids",
+            &ids_ab,
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "stub-fast",
+            "--base-url",
+            &url,
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let d = data(&out);
+    assert_eq!(d["wrote"], true, "{d}");
+    assert_eq!(d["proof"], 2, "{d}");
+    let obs = d["id"].as_str().unwrap().to_string();
+
+    // A later verdict that reads the same refines that belief: no new row,
+    // the new source joins its evidence, and the body is untouched.
+    let url = serve_json(canned);
+    let (code, out) = run(
+        &home,
+        &db,
+        &[
+            "reflect",
+            "--json",
+            "--consolidate",
+            "--ids",
+            &c,
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "stub-fast",
+            "--base-url",
+            &url,
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let d = data(&out);
+    assert_eq!(d["wrote"], false, "{d}");
+    assert_eq!(d["consolidated"], true, "{d}");
+    assert_eq!(d["id"], serde_json::json!(obs), "{d}");
+    assert_eq!(d["proof"], 3, "{d}");
+
+    let (_c, out) = run(&home, &db, &["get", "--json", &obs]);
+    assert_eq!(data(&out)["body"], "Prefer wisteria for the release");
+    let (_c, out) = run(&home, &db, &["get", "--linked", &obs]);
+    assert!(out.contains(&format!("linked {c} [relates:out]")), "{out}");
+
+    // The belief can be in the source pack (a question reflect packs live
+    // observations too). That must not become a self-link failure.
+    let self_ids = format!("{obs},{a}");
+    let url = serve_json(canned);
+    let (code, out) = run(
+        &home,
+        &db,
+        &[
+            "reflect",
+            "--json",
+            "--consolidate",
+            "--ids",
+            &self_ids,
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "stub-fast",
+            "--base-url",
+            &url,
+        ],
+    );
+    assert_eq!(code, 0, "self-link must be skipped: {out}");
+    let d = data(&out);
+    assert_eq!(d["consolidated"], true, "{d}");
+    assert_eq!(d["id"], serde_json::json!(obs), "{d}");
+    // obs -> a already existed, and obs -> obs is skipped, so proof stays 3.
+    assert_eq!(d["proof"], 3, "{d}");
+
+    // Without the flag the same verdict mints a second observation.
+    let url = serve_json(canned);
+    let (code, out) = run(
+        &home,
+        &db,
+        &[
+            "reflect",
+            "--json",
+            "--ids",
+            &a,
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "stub-fast",
+            "--base-url",
+            &url,
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let d = data(&out);
+    assert_eq!(d["wrote"], true, "{d}");
+    assert_ne!(d["id"], serde_json::json!(obs), "{d}");
+
+    cleanup(&home, &db);
+}
+
 /// P2d (#122): the evidence block is opt-in, and when present it names the
 /// sources the verdict was built from (ids, versions, sizes, a quote).
 #[test]

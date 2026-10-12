@@ -451,6 +451,12 @@ enum Cmd {
         /// already served (#201). Off by default.
         #[arg(long)]
         skip_served: bool,
+        /// Refine an existing observation instead of minting a new one
+        /// (#201 item 1): when the verdict is a near-duplicate of a live
+        /// observation, link the new sources to it and report the proof
+        /// count. Its body is never rewritten. Off by default.
+        #[arg(long)]
+        consolidate: bool,
     },
     /// Export live memories as an age-encrypted archive (stdout or --out).
     Export {
@@ -1397,6 +1403,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             dry_run,
             evidence,
             skip_served,
+            consolidate,
         } => {
             commands::reflect::run(
                 &mut store,
@@ -1411,6 +1418,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     dry_run,
                     evidence,
                     skip_served,
+                    consolidate,
                 },
                 json,
             )?;
