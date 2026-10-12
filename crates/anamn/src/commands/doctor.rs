@@ -15,10 +15,18 @@ pub fn run(
     key_source: KeySource,
     vault: Option<PathBuf>,
     rebuild_fts: bool,
+    rebuild_sketches: bool,
     json: bool,
 ) -> Result<(), Failure> {
-    let report =
-        doctor_report(path, store, key_source.name(), vault, rebuild_fts).map_err(Failure::new)?;
+    let report = doctor_report(
+        path,
+        store,
+        key_source.name(),
+        vault,
+        rebuild_fts,
+        rebuild_sketches,
+    )
+    .map_err(Failure::new)?;
     emit(json, &report, |r| {
         let mut out = format!(
             "db: {}\njournal_mode: {}\nfile_mode: {}\nkey_source: {}\ninstall_method: {}\nmemories_live: {}\ndb_bytes: {}\nversions: {} conflicts_open: {} sync_applied: {} fts_rows: {}",
@@ -34,6 +42,9 @@ pub fn run(
             r.rows.sync_applied,
             r.rows.fts_rows
         );
+        if let Some(n) = r.sketches_rebuilt {
+            out.push_str(&format!("\nsketches_rebuilt: {n}"));
+        }
         if let Some(v) = r.vault.as_ref() {
             out.push_str(&format!(
                 "\nvault: {} files, {} dangling, {} missing-ids, {} drift, {} oversize, {} crlf, {} case-collisions, {} backslash-links, {} unreadable",

@@ -57,7 +57,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// On-disk schema version, stored in SQLite's `PRAGMA user_version`.
 /// Bump this whenever `SCHEMA` changes and add the matching step in
 /// `bring_to_current`; version 0 means "created before versioning".
-pub const DB_SCHEMA_VERSION: u32 = 5;
+pub const DB_SCHEMA_VERSION: u32 = 6;
 
 /// Absolute cap on a memory's local feedback score. Small on purpose: the
 /// ranking weight is a nudge, never a second source of truth for trust.
@@ -1257,6 +1257,53 @@ impl Store {
         Ok(rows.collect::<SqliteResult<std::collections::HashSet<_>>>()?)
     }
 
+    /// Every stored sketch, by memory id (#201 item 10). A blob that is not
+    /// exactly one sketch wide is skipped rather than guessed at.
+    pub fn all_sketches(
+        &self,
+    ) -> Result<std::collections::HashMap<String, [u8; crate::sketch::SKETCH_BYTES]>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT memory_id, sketch FROM memory_sketches")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (id, bytes) = row?;
+            if bytes.len() == crate::sketch::SKETCH_BYTES {
+                let mut sk = [0u8; crate::sketch::SKETCH_BYTES];
+                sk.copy_from_slice(&bytes);
+                out.insert(id, sk);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Recompute and store the sketch of every live memory; returns how many
+    /// rows were written. The backfill for rows created before v6 (#201 item
+    /// 10), exposed as `doctor --rebuild-sketches`.
+    pub fn rebuild_sketches(&self) -> Result<usize, Error> {
+        let now = now_secs();
+        let tx = self.conn.unchecked_transaction()?;
+        let mut n = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO memory_sketches(memory_id, sketch, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(memory_id) DO UPDATE SET
+                     sketch = excluded.sketch,
+                     updated_at = excluded.updated_at",
+            )?;
+            for m in self.list_live()? {
+                let sk = crate::sketch::sketch(&m.body);
+                stmt.execute(rusqlite::params![m.id, &sk[..], now])?;
+                n += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
     /// True when `id` carries a local promotion.
     pub fn is_promoted(&self, id: &str) -> Result<bool, Error> {
         let n: i64 = self.conn.query_row(
@@ -1523,6 +1570,13 @@ CREATE TABLE IF NOT EXISTS serve_log(
     memory_id TEXT NOT NULL,
     packed_at INTEGER NOT NULL
 );
+-- Local-only binary embedding sketches (#201 item 10): a 256-bit SimHash
+-- per current memory, for the opt-in offline `search --sketch` arm.
+CREATE TABLE IF NOT EXISTS memory_sketches(
+    memory_id TEXT PRIMARY KEY,
+    sketch BLOB NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 ";
 
 /// Add `sync_outbox.op` to pre-WP6b databases.
@@ -1626,6 +1680,16 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
                  body_hash TEXT PRIMARY KEY,
                  memory_id TEXT NOT NULL,
                  packed_at INTEGER NOT NULL);",
+        )?;
+    }
+    if from < 6 {
+        // v6 adds the local-only embedding sketches (#201 item 10). Rows
+        // written before it are backfilled with `doctor --rebuild-sketches`.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS memory_sketches(
+                 memory_id TEXT PRIMARY KEY,
+                 sketch BLOB NOT NULL,
+                 updated_at INTEGER NOT NULL);",
         )?;
     }
     if from != DB_SCHEMA_VERSION {
@@ -1823,6 +1887,16 @@ fn insert_version(
     tx.execute(
         "UPDATE memories SET fts_rowid = ?1 WHERE id = ?2 AND version = ?3",
         rusqlite::params![fts_rowid, id, version],
+    )?;
+    // The sketch follows the current body (#201 item 10). It is local-only
+    // like the serve log: never queued for sync.
+    let sk = crate::sketch::sketch(body);
+    tx.execute(
+        "INSERT INTO memory_sketches(memory_id, sketch, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(memory_id) DO UPDATE SET
+             sketch = excluded.sketch,
+             updated_at = excluded.updated_at",
+        rusqlite::params![id, &sk[..], now],
     )?;
     Ok(Memory {
         id: id.to_string(),

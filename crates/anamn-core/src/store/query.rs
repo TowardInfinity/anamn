@@ -259,6 +259,59 @@ impl Store {
         Ok(SearchPage { hits, total })
     }
 
+    /// Offline sketch search (#201 item 10): rank the live rows by Hamming
+    /// distance between the query's SimHash and each row's stored sketch,
+    /// closest first, ties by id. Rows without a sketch (created before v6
+    /// and not yet backfilled) are skipped; the same trust partition and
+    /// harness preference as text search apply.
+    pub fn search_sketch_page(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        opts: &RankingOptions,
+    ) -> Result<SearchPage, Error> {
+        // The same contract as text search: an empty query is a typo or an
+        // unquoted variable, never "everything" (#127).
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Err(Error::Invalid(
+                "search: empty query; use \"*\" for the whole live set".to_string(),
+            ));
+        }
+        let want = crate::sketch::sketch(trimmed);
+        if crate::sketch::is_empty(&want) {
+            // No usable token: there is nothing to be similar to.
+            return Ok(SearchPage {
+                hits: Vec::new(),
+                total: 0,
+            });
+        }
+        let sketches = self.all_sketches()?;
+        let mut hits: Vec<(Memory, f64)> = Vec::new();
+        for m in self.list_live()? {
+            if !opts.admits(&m) {
+                continue;
+            }
+            let Some(sk) = sketches.get(&m.id) else {
+                continue;
+            };
+            if crate::sketch::is_empty(sk) {
+                continue;
+            }
+            // Higher is better, so store the negated distance and sort
+            // descending: the closest row (distance 0) leads.
+            hits.push((m, -(crate::sketch::hamming(&want, sk) as f64)));
+        }
+        hits.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+        let total = hits.len();
+        let hits = self.partition_by_trust(hits)?;
+        let hits = self.apply_harness_prefer(hits, prefer_harness)?;
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+        Ok(SearchPage { hits, total })
+    }
+
     /// Full-text search over the live set as of `as_of` (unix seconds).
     pub fn search_as_of(&self, query: &str, as_of: i64) -> Result<Vec<Memory>, Error> {
         Ok(self
