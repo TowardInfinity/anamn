@@ -9,12 +9,17 @@ use base64::{
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-/// Pasteable pairing string: `anamn-sync:1|<url>|<token>|<key>`.
+/// Pasteable pairing string. v1 is `anamn-sync:1|<url>|<token>|<key>`;
+/// v2 adds a one-time enrollment nonce
+/// (`anamn-sync:2|<url>|<token>|<key>|<nonce>`) so an active allowlist can
+/// admit a device without letting a revoked one re-enroll itself (#107).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Invite {
     pub url: String,
     pub token: String,
     pub key: String,
+    /// Present on a v2 invite: a keeper-minted, single-use enrollment nonce.
+    pub nonce: Option<String>,
 }
 
 impl std::fmt::Debug for Invite {
@@ -68,21 +73,31 @@ fn mint_token() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Format an ADR-0002 invite.
-pub fn format_invite(url: &str, token: &str, key: &str) -> String {
-    format!("anamn-sync:1|{url}|{token}|{key}")
+/// Format an invite: v2 when a one-time nonce is supplied, else v1.
+pub fn format_invite(url: &str, token: &str, key: &str, nonce: Option<&str>) -> String {
+    match nonce {
+        Some(n) => format!("anamn-sync:2|{url}|{token}|{key}|{n}"),
+        None => format!("anamn-sync:1|{url}|{token}|{key}"),
+    }
 }
 
-/// Parse an ADR-0002 invite. Rejects extra/missing fields.
+/// Parse an invite, v1 or v2. Rejects extra/missing fields.
 pub fn parse_invite(s: &str) -> Result<Invite, Error> {
-    let rest = s
-        .strip_prefix("anamn-sync:1|")
-        .ok_or_else(|| Error::Invalid("invite must start with anamn-sync:1|".to_string()))?;
-    let parts: Vec<&str> = rest.split('|').collect();
-    if parts.len() != 3 {
+    let (rest, version) = if let Some(r) = s.strip_prefix("anamn-sync:1|") {
+        (r, 1u8)
+    } else if let Some(r) = s.strip_prefix("anamn-sync:2|") {
+        (r, 2u8)
+    } else {
         return Err(Error::Invalid(
-            "invite must be anamn-sync:1|<url>|<token>|<key>".to_string(),
+            "invite must start with anamn-sync:1| or anamn-sync:2|".to_string(),
         ));
+    };
+    let parts: Vec<&str> = rest.split('|').collect();
+    if parts.len() != 3 + (version as usize - 1) {
+        return Err(Error::Invalid(format!(
+            "invite must be anamn-sync:{version}|<url>|<token>|<key>{}",
+            if version == 2 { "|<nonce>" } else { "" }
+        )));
     }
     let url = parts[0].trim();
     let token = parts[1].trim();
@@ -100,10 +115,22 @@ pub fn parse_invite(s: &str) -> Result<Invite, Error> {
             "invite token/key must not be empty".to_string(),
         ));
     }
+    let nonce = if version == 2 {
+        let n = parts[3].trim();
+        if n.is_empty() {
+            return Err(Error::Invalid(
+                "v2 invite nonce must not be empty".to_string(),
+            ));
+        }
+        Some(n.to_string())
+    } else {
+        None
+    };
     Ok(Invite {
         url: url.to_string(),
         token: token.to_string(),
         key: key.to_string(),
+        nonce,
     })
 }
 
@@ -222,25 +249,42 @@ pub fn mailbox_membership(url: &str, token: &str) -> Result<MailboxMembership, E
 /// Enroll one device id and register its write secret, so the Worker can
 /// verify this device's signed writes. Returns `true` when newly enrolled,
 /// `false` when already a member. Idempotent: safe to repeat per keeper.
-pub fn enroll_device(url: &str, token: &str, device_id: &str, secret: &str) -> Result<bool, Error> {
+pub fn enroll_device(
+    url: &str,
+    token: &str,
+    device_id: &str,
+    secret: &str,
+    nonce: Option<&str>,
+) -> Result<bool, Error> {
     if !tls_or_loopback(url) {
         return Err(Error::SyncBadUrl(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
+    let mut body = serde_json::json!({ "device_id": device_id, "secret": secret });
+    if let Some(n) = nonce {
+        body["nonce"] = serde_json::json!(n);
+    }
+    // Sign even a fresh enroll: the Worker ignores it when the id has no
+    // key yet, and requires it when an existing keyed device re-registers.
+    let ts = now_secs();
+    let signature = sign(secret, ts, "POST /v1/devices\n")?;
     // NB: ureq errors on any non-2xx status, so HTTP failures are
     // mapped in the closure (the `resp` below is always 2xx).
     let mut resp = sync_agent()
         .post(&format!("{}/v1/devices", url.trim_end_matches('/')))
         .header("Authorization", &format!("Bearer {token}"))
-        .send_json(serde_json::json!({ "device_id": device_id, "secret": secret }))
+        .header("X-Device", device_id)
+        .header("X-Timestamp", ts.to_string())
+        .header("X-Signature", &signature)
+        .send_json(body)
         .map_err(|e| match http_status(&e) {
             Some(401) => Error::SyncUnauthorized(
                 "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
                     .to_string(),
             ),
             Some(403) => Error::SyncForbidden(
-                "sync: device not enrolled or revoked (owner: `anamn sync enroll`; list: `anamn sync devices`)".to_string(),
+                "sync: enroll refused (the allowlist is active and this device has no valid one-time invite; ask a keeper for `anamn sync invite`)".to_string(),
             ),
             _ => map_ureq(e),
         })?;
@@ -251,19 +295,79 @@ pub fn enroll_device(url: &str, token: &str, device_id: &str, secret: &str) -> R
     Ok(value["enrolled"].as_bool().unwrap_or(true))
 }
 
-/// Revoke one device id. Returns `true` when a row was removed,
-/// `false` when it was already absent. Idempotent.
-pub fn revoke_device(url: &str, token: &str, device_id: &str) -> Result<bool, Error> {
+/// Mint a one-time enrollment nonce from an enrolled, keyed device
+/// (#107). Returns `(nonce, expires_at)`; the Worker only answers an
+/// enrolled device whose signature it can verify.
+pub fn mint_invite(
+    url: &str,
+    token: &str,
+    device_id: &str,
+    secret: &str,
+) -> Result<(String, i64), Error> {
     if !tls_or_loopback(url) {
         return Err(Error::SyncBadUrl(
             "sync: refuse HTTP (non-loopback); use https://".to_string(),
         ));
     }
+    let ts = now_secs();
+    let signature = sign(secret, ts, "POST /v1/invites\n")?;
+    let mut resp = sync_agent()
+        .post(&format!("{}/v1/invites", url.trim_end_matches('/')))
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("X-Device", device_id)
+        .header("X-Timestamp", ts.to_string())
+        .header("X-Signature", &signature)
+        .send("")
+        .map_err(|e| match http_status(&e) {
+            Some(401) => Error::SyncUnauthorized(
+                "mailbox refused the token: HTTP 401 (bad token; run `anamn sync accept` again)"
+                    .to_string(),
+            ),
+            Some(403) => Error::SyncForbidden(
+                "invite: only an enrolled device with a registered key can mint one (run `anamn sync enroll`)".to_string(),
+            ),
+            _ => map_ureq(e),
+        })?;
+    let value: serde_json::Value = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| Error::SyncFailed(format!("invite json: {e}")))?;
+    let nonce = value["nonce"].as_str().unwrap_or("").to_string();
+    if nonce.is_empty() {
+        return Err(Error::SyncFailed(
+            "invite: the mailbox returned no nonce".to_string(),
+        ));
+    }
+    Ok((nonce, value["expires_at"].as_i64().unwrap_or(0)))
+}
+
+/// Revoke one device id. Returns `true` when a row was removed,
+/// `false` when it was already absent. Idempotent.
+pub fn revoke_device(
+    url: &str,
+    token: &str,
+    caller: &str,
+    secret: &str,
+    device_id: &str,
+) -> Result<bool, Error> {
+    if !tls_or_loopback(url) {
+        return Err(Error::SyncBadUrl(
+            "sync: refuse HTTP (non-loopback); use https://".to_string(),
+        ));
+    }
+    // The Worker refuses a keyed caller it cannot verify, so a revoked
+    // device cannot pass itself off as a keeper to wipe the allowlist.
+    let ts = now_secs();
+    let signature = sign(secret, ts, "DELETE /v1/devices\n")?;
     // NB: ureq errors on any non-2xx status (the `resp` below is 2xx).
     let mut resp = sync_agent()
         .delete(&format!("{}/v1/devices", url.trim_end_matches('/')))
         .header("Authorization", &format!("Bearer {token}"))
+        .header("X-Device", caller)
+        .header("X-Timestamp", ts.to_string())
+        .header("X-Signature", &signature)
         .query("device_id", device_id)
+        .query("caller", caller)
         .call()
         .map_err(|e| match http_status(&e) {
             Some(401) => Error::SyncUnauthorized(
@@ -599,16 +703,35 @@ mod tests {
 
     #[test]
     fn invite_roundtrip() {
-        let s = format_invite("https://example.workers.dev", "tok", "keykey");
+        let s = format_invite("https://example.workers.dev", "tok", "keykey", None);
         let inv = parse_invite(&s).unwrap();
         assert_eq!(inv.url, "https://example.workers.dev");
         assert_eq!(inv.token, "tok");
         assert_eq!(inv.key, "keykey");
+        assert_eq!(inv.nonce, None, "v1 has no nonce");
         assert!(!format!("{inv:?}").contains("keykey"));
         assert!(parse_invite("nope").is_err());
         assert!(parse_invite("anamn-sync:1|file:///x|t|k").is_err());
         assert!(parse_invite("anamn-sync:1|http://evil.example|t|k").is_err());
         assert!(parse_invite("anamn-sync:1|http://127.0.0.1:9|t|k").is_ok());
+    }
+
+    /// v2 carries the one-time enrollment nonce (#107).
+    #[test]
+    fn invite_v2_roundtrip() {
+        let s = format_invite(
+            "https://example.workers.dev",
+            "tok",
+            "keykey",
+            Some("nonce123"),
+        );
+        assert!(s.starts_with("anamn-sync:2|"), "{s}");
+        let inv = parse_invite(&s).unwrap();
+        assert_eq!(inv.nonce.as_deref(), Some("nonce123"));
+        // A v2 invite without the nonce, or a v1 invite with one, is refused.
+        assert!(parse_invite("anamn-sync:2|https://example.workers.dev|t|k").is_err());
+        assert!(parse_invite("anamn-sync:1|https://example.workers.dev|t|k|n").is_err());
+        assert!(parse_invite("anamn-sync:2|https://example.workers.dev|t|k|").is_err());
     }
 
     /// Known answer: HMAC-SHA256 over "1700000000\nPOST /v1/push\n{}" with a

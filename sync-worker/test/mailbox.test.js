@@ -25,6 +25,101 @@ function events(n, device = "dev-A") {
   }));
 }
 
+const SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 32 zero bytes
+
+function b64url(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function hmac(secret, message) {
+  const b64 = secret.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+  const bin = atob(b64 + pad);
+  const keyBytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) keyBytes[i] = bin.charCodeAt(i);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return b64url(new Uint8Array(mac));
+}
+
+/** Enroll one device, signing the request like the real client does. */
+async function enrollDevice(e, device_id, secret, nonce) {
+  const body = { device_id };
+  if (secret) body.secret = secret;
+  if (nonce) body.nonce = nonce;
+  const ts = Math.floor(Date.now() / 1000);
+  const sig = secret ? await hmac(secret, String(ts) + "\n" + "POST /v1/devices\n") : null;
+  const headers = sig
+    ? { "x-device": device_id, "x-timestamp": String(ts), "x-signature": sig }
+    : {};
+  const res = await worker.fetch(req("/v1/devices", { method: "POST", body, headers }), e);
+  return { status: res.status, json: await res.json() };
+}
+
+/** Mint a one-time enrollment invite from an enrolled, keyed keeper. */
+async function mintInvite(e, device_id, secret) {
+  const ts = Math.floor(Date.now() / 1000);
+  const sig = await hmac(secret, String(ts) + "\n" + "POST /v1/invites\n");
+  const res = await worker.fetch(
+    req("/v1/invites", {
+      method: "POST",
+      raw: "",
+      headers: { "x-device": device_id, "x-timestamp": String(ts), "x-signature": sig },
+    }),
+    e,
+  );
+  return { status: res.status, json: await res.json() };
+}
+
+
+/** Push with a device signature (the keyed-device path). */
+async function signedPush(e, body, opts = {}) {
+  const deviceId = opts.deviceId || "dev-A";
+  const raw = JSON.stringify(body);
+  const ts = opts.ts === undefined ? Math.floor(Date.now() / 1000) : opts.ts;
+  const canonical = "POST /v1/push\n" + raw;
+  let sig = await hmac(opts.secret || SECRET, String(ts) + "\n" + canonical);
+  if (opts.tamper) sig = sig.slice(0, -1) + (sig.endsWith("A") ? "B" : "A");
+  return worker.fetch(
+    req("/v1/push", {
+      method: "POST",
+      raw,
+      headers: { "x-device": deviceId, "x-timestamp": String(ts), "x-signature": sig },
+    }),
+    e,
+  );
+}
+
+/** Revoke with a keyed caller's signature (the Worker requires it). */
+async function signedRevoke(e, caller, target, secret = SECRET) {
+  const ts = Math.floor(Date.now() / 1000);
+  const sig = await hmac(secret, String(ts) + "\n" + "DELETE /v1/devices\n");
+  return worker.fetch(
+    req("/v1/devices?device_id=" + target + "&caller=" + caller, {
+      method: "DELETE",
+      headers: { "x-device": caller, "x-timestamp": String(ts), "x-signature": sig },
+    }),
+    e,
+  );
+}
+
+/** Admit a keeper: the first bootstraps, later ones arrive by invite. */
+async function enrollByInvite(e, device_id) {
+  const list = await worker.fetch(req("/v1/devices"), e);
+  const devices = (await list.json()).devices || [];
+  if (devices.length === 0) return enrollDevice(e, device_id, SECRET);
+  const nonce = (await mintInvite(e, "dev-A", SECRET)).json.nonce;
+  return enrollDevice(e, device_id, SECRET, nonce);
+}
+
 async function push(envObj, body, token = "test-token") {
   const res = await worker.fetch(
     req("/v1/push", { method: "POST", token, body }),
@@ -184,11 +279,7 @@ describe("gc prefix prune", () => {
 
 describe("P7 device allowlist", () => {
   async function enroll(e, device_id) {
-    const res = await worker.fetch(
-      req("/v1/devices", { method: "POST", body: { device_id } }),
-      e,
-    );
-    return { status: res.status, json: await res.json() };
+    return enrollByInvite(e, device_id);
   }
 
   it("empty allowlist allows all traffic (legacy shared-token mode)", async () => {
@@ -216,8 +307,8 @@ describe("P7 device allowlist", () => {
     const list = await worker.fetch(req("/v1/devices"), e);
     expect(list.status).toBe(200);
     expect((await list.json()).devices.map((d) => d.device_id).sort()).toEqual(["dev-A", "dev-B"]);
-    // Keeper push/pull works with ?device=.
-    const ok = await push(e, { events: events(2, "dev-A") });
+    // Keeper push/pull works with ?device= (A is keyed, so it signs).
+    const ok = await signedPush(e, { events: events(2, "dev-A") });
     expect(ok.status).toBe(200);
     const pull = await worker.fetch(req("/v1/pull?since=0&device=dev-B"), e);
     expect(pull.status).toBe(200);
@@ -236,15 +327,15 @@ describe("P7 device allowlist", () => {
     const fake = createFakeDb();
     const e = env(fake);
     for (const d of ["dev-A", "dev-B", "dev-C"]) await enroll(e, d);
-    const revoke = await worker.fetch(req("/v1/devices?device_id=dev-C", { method: "DELETE" }), e);
+    const revoke = await signedRevoke(e, "dev-A", "dev-C");
     expect(revoke.status).toBe(200);
     expect((await revoke.json()).revoked).toBe(true);
     // Revoking again is idempotent success with revoked:false.
-    const again = await worker.fetch(req("/v1/devices?device_id=dev-C", { method: "DELETE" }), e);
+    const again = await signedRevoke(e, "dev-A", "dev-C");
     expect((await again.json()).revoked).toBe(false);
     // C is now rejected; A and B still push/pull.
     expect((await push(e, { events: events(1, "dev-C") })).status).toBe(403);
-    expect((await push(e, { events: events(1, "dev-A") })).status).toBe(200);
+    expect((await signedPush(e, { events: events(1, "dev-A") })).status).toBe(200);
     const pull = await worker.fetch(req("/v1/pull?since=0&device=dev-B"), e);
     expect(pull.status).toBe(200);
   });
@@ -264,54 +355,8 @@ describe("P7 device allowlist", () => {
 });
 
 describe("per-device write signature", () => {
-  const SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 32 zero bytes
-
-  function b64url(bytes) {
-    let s = "";
-    for (const b of bytes) s += String.fromCharCode(b);
-    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-
-  async function hmac(secret, message) {
-    const b64 = secret.replace(/-/g, "+").replace(/_/g, "/");
-    const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
-    const bin = atob(b64 + pad);
-    const keyBytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) keyBytes[i] = bin.charCodeAt(i);
-    const key = await crypto.subtle.importKey(
-      "raw",
-      keyBytes,
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"],
-    );
-    const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
-    return b64url(new Uint8Array(mac));
-  }
-
   async function enrollKeyed(e, deviceId) {
-    const res = await worker.fetch(
-      req("/v1/devices", { method: "POST", body: { device_id: deviceId, secret: SECRET } }),
-      e,
-    );
-    return res.status;
-  }
-
-  async function signedPush(e, body, opts = {}) {
-    const deviceId = opts.deviceId || "dev-A";
-    const raw = JSON.stringify(body);
-    const ts = opts.ts === undefined ? Math.floor(Date.now() / 1000) : opts.ts;
-    const canonical = "POST /v1/push\n" + raw;
-    let sig = await hmac(opts.secret || SECRET, String(ts) + "\n" + canonical);
-    if (opts.tamper) sig = sig.slice(0, -1) + (sig.endsWith("A") ? "B" : "A");
-    return worker.fetch(
-      req("/v1/push", {
-        method: "POST",
-        raw,
-        headers: { "x-device": deviceId, "x-timestamp": String(ts), "x-signature": sig },
-      }),
-      e,
-    );
+    return (await enrollByInvite(e, deviceId)).status;
   }
 
   it("a keyed device must sign, and a correct signature is accepted", async () => {
@@ -375,7 +420,7 @@ describe("per-device write signature", () => {
     const fake = createFakeDb();
     const e = env(fake);
     await enrollKeyed(e, "dev-A");
-    const rev = await worker.fetch(req("/v1/devices?device_id=dev-A", { method: "DELETE" }), e);
+    const rev = await signedRevoke(e, "dev-A", "dev-A");
     expect(rev.status).toBe(200);
     // Re-enroll without a secret: it must be legacy, not silently keyed.
     await worker.fetch(req("/v1/devices", { method: "POST", body: { device_id: "dev-A" } }), e);
@@ -386,9 +431,10 @@ describe("per-device write signature", () => {
   it("a legacy sender may only push its own events", async () => {
     const fake = createFakeDb();
     const e = env(fake);
-    for (const d of ["dev-a", "dev-b"]) {
-      await worker.fetch(req("/v1/devices", { method: "POST", body: { device_id: d } }), e);
-    }
+    await worker.fetch(req("/v1/devices", { method: "POST", body: { device_id: "dev-a" } }), e);
+    // Pre-seed a second legacy keeper (no key): the allowlist is active,
+    // and only the sender's own events may be pushed.
+    fake.state.devices.push({ device_id: "dev-b", approved_at: 1 });
     const res = await worker.fetch(
       req("/v1/push", {
         method: "POST",
@@ -429,6 +475,96 @@ describe("per-device write signature", () => {
     );
     expect(unsigned.status).toBe(403);
     expect((await unsigned.json()).error.code).toBe("bad-signature");
+  });
+
+  // --- one-time enrollment invites (#107) ---
+
+  it("an empty allowlist needs no invite, and minting says so", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    expect((await enrollDevice(e, "dev-A", SECRET)).status).toBe(200);
+    const minted = await mintInvite(env(createFakeDb()), "dev-A", SECRET);
+    expect(minted.status).toBe(409);
+    expect(minted.json.error.code).toBe("invite-not-needed");
+  });
+
+  it("an active allowlist requires a keeper-minted one-time invite", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    expect((await enrollDevice(e, "dev-A", SECRET)).status).toBe(200);
+    const bare = await enrollDevice(e, "dev-B", SECRET);
+    expect(bare.status).toBe(403);
+    expect(bare.json.error.code).toBe("invite-required");
+    const minted = await mintInvite(e, "dev-A", SECRET);
+    expect(minted.status).toBe(200);
+    const nonce = minted.json.nonce;
+    expect(typeof nonce).toBe("string");
+    expect((await enrollDevice(e, "dev-B", SECRET, nonce)).status).toBe(200);
+    // Single use: the same nonce cannot admit a second device.
+    expect((await enrollDevice(e, "dev-C", SECRET, nonce)).status).toBe(403);
+  });
+
+  it("a revoked device cannot re-enroll itself", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    expect((await enrollDevice(e, "dev-A", SECRET)).status).toBe(200);
+    const n1 = (await mintInvite(e, "dev-A", SECRET)).json.nonce;
+    expect((await enrollDevice(e, "dev-B", SECRET, n1)).status).toBe(200);
+    const rev = await signedRevoke(e, "dev-A", "dev-B");
+    expect(rev.status).toBe(200);
+    const back = await enrollDevice(e, "dev-B", SECRET);
+    expect(back.status).toBe(403);
+    expect(back.json.error.code).toBe("invite-required");
+    // A keeper can still re-admit it deliberately.
+    const n2 = (await mintInvite(e, "dev-A", SECRET)).json.nonce;
+    expect((await enrollDevice(e, "dev-B", SECRET, n2)).status).toBe(200);
+  });
+
+  it("a keyed caller must sign a revoke", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    await enrollDevice(e, "dev-A", SECRET);
+    const spoof = await worker.fetch(
+      req("/v1/devices?device_id=dev-A&caller=dev-A", { method: "DELETE" }),
+      e,
+    );
+    expect(spoof.status).toBe(403);
+    expect((await spoof.json()).error.code).toBe("bad-signature");
+    // Still there: a Bearer holder cannot wipe the allowlist.
+    const list = await worker.fetch(req("/v1/devices"), e);
+    expect((await list.json()).devices.map((d) => d.device_id)).toEqual(["dev-A"]);
+    expect((await signedRevoke(e, "dev-A", "dev-A")).status).toBe(200);
+  });
+
+  it("an expired invite is refused", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    await enrollDevice(e, "dev-A", SECRET);
+    fake.state.invites.set("expired-nonce", {
+      nonce: "expired-nonce",
+      created_at: 1,
+      expires_at: 1,
+      used_at: null,
+    });
+    const res = await enrollDevice(e, "dev-B", SECRET, "expired-nonce");
+    expect(res.status).toBe(403);
+    expect(res.json.error.code).toBe("invite-required");
+  });
+
+  it("only an enrolled device can revoke, and minting needs a signature", async () => {
+    const fake = createFakeDb();
+    const e = env(fake);
+    await enrollDevice(e, "dev-A", SECRET);
+    const foreign = await worker.fetch(
+      req("/v1/devices?device_id=dev-A&caller=dev-Z", { method: "DELETE" }),
+      e,
+    );
+    expect(foreign.status).toBe(403);
+    const noCaller = await worker.fetch(req("/v1/devices?device_id=dev-A", { method: "DELETE" }), e);
+    expect(noCaller.status).toBe(403);
+    expect((await mintInvite(e, "dev-Z", SECRET)).status).toBe(403);
+    const unsigned = await worker.fetch(req("/v1/invites", { method: "POST" }), e);
+    expect(unsigned.status).toBe(403);
   });
 });
 

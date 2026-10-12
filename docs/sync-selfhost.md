@@ -85,24 +85,23 @@ watermark (#204).
 ## Devices (P7 membership)
 
 This supersedes the old no-registry stance: the Worker keeps a `devices`
-allowlist (membership only — no per-record signing, no DPoP). Empty
-allowlist = legacy shared-token mode (any Bearer-authed traffic
-allowed, pre-P7 workers behave this way forever). The first enroll
-activates enforcement: unknown devices then get `unknown-device` 403
-on push and pull.
+allowlist and a per-device write key (see the signing section). Empty
+allowlist = bootstrap mode: the first `sync enroll` (or `sync accept`)
+registers a device and activates enforcement. After that an unknown device
+gets `unknown-device` 403 on push and pull, and joining needs a one-time
+invite.
 
-Adoption (enroll every keeper in one pass — the first enroll blocks
-everyone not yet enrolled):
+Adoption:
 
-1. On keeper A: `anamn sync enroll`. On keeper B: `anamn sync enroll`.
-2. On either: `anamn sync devices` shows both ids.
-3. `anamn sync now` on each keeper; confirm `skipped: 0`.
+1. On keeper A: `anamn sync enroll` (the first one bootstraps).
+2. On A: `anamn sync invite` → hand the printed string to keeper B.
+3. On keeper B: `anamn sync accept '<invite>'` (enrolls with the nonce).
+4. On either: `anamn sync devices` shows both ids; `anamn sync now` on
+   each keeper, confirm `skipped: 0`.
 
-New keepers join via invite: `anamn sync accept '<invite>'`
-auto-enrolls on active allowlists (reports `enrolled: true`) and
-needs no extra step. On empty allowlists accept behaves as before. Every
-enroll also registers that device's write secret (see the signing section);
-re-run `sync enroll` once after upgrading an older Worker.
+Re-running `sync enroll` on an already-enrolled device refreshes its write
+key (signed with the key it already has). Run it once after upgrading an
+older Worker.
 
 ## Per-device write signing (#87/#107)
 
@@ -123,24 +122,47 @@ missing header, or a timestamp more than 10 minutes from its clock
 `POST /v1/gc` follows the same rule when the caller sends `X-Device`.
 
 Upgrading an existing mailbox: apply `sync-worker/src/schema.sql` (it
-creates `device_keys`) **before** deploying the new Worker — the code
-fails closed without the table, so every push and pull answers
-`storage-error` until the schema lands. A device with no row there is
-legacy and still pushes with the Bearer token alone, so pairing keeps
-working until each keeper runs `sync enroll` once. The Worker holds the device secrets — it
+creates `device_keys` and `invites`) **before** deploying the new Worker —
+the code fails closed without the tables, so every push and pull answers
+`storage-error` until the schema lands. A device with no key row is legacy
+and still pushes with the Bearer token alone, so pairing keeps working
+until each keeper runs `sync enroll` once. Run that on every keeper
+promptly: until a legacy id has a key, any Bearer holder can re-register it
+(the shared token is its only credential). The Worker holds the device secrets — it
 must, to verify an HMAC — so treat the mailbox as trusted for attribution,
 not confidentiality; it still never sees `MAILBOX_KEY` or any plaintext.
+
+## Invites and enrollment (#107)
+
+On an active allowlist, `anamn sync invite` mints a one-time nonce with
+the Worker (only an enrolled device with a registered key can) and prints
+
+    anamn-sync:2|<url>|<MAILBOX_TOKEN>|<MAILBOX_KEY>|<nonce>
+
+The nonce lives 15 minutes and is consumed by the first `anamn sync
+accept` that presents it. A v1 invite (no nonce) still works on an empty
+allowlist, where the joiner bootstraps itself; on an active one, `accept`
+reports that an invite from a keeper is required.
+
+Because only a keeper can mint a nonce, **a revoked device cannot re-enroll
+itself**: `sync revoke` deletes the membership and the key, and the next
+enroll is refused with `invite-required` until a keeper deliberately
+invites it back. Revoking also requires an enrolled keeper, and a keyed one
+must sign the request, so a revoked device cannot wipe the allowlist to
+re-open the bootstrap path.
 
 ## Removing a device (revoke, then rotate the token when it matters)
 
 1. On a keeper: `anamn sync revoke <device-id>` (see `sync devices`).
-   Idempotent. The removed device keeps its stale local data
-   (unstoppable — it is on its disk) but every push/pull fails 403,
-   so it reads/writes nothing new. Keepers converge untouched.
-2. The Bearer token is still shared: a removed keeper that kept the
-   invite token can re-enroll itself. When that matters, rotate
-   **both** secrets afterwards (old rotation runbook below) — revoke
-   is fast ejection from event traffic, rotation is full ejection.
+   Idempotent. It deletes the membership and the device's write key, so
+   every push/pull fails 403 and the device cannot re-enroll itself (that
+   needs a fresh one-time invite from a keeper). Keepers converge
+   untouched; the removed device keeps its stale local plaintext
+   (unstoppable — it is on its disk).
+2. The Bearer token is still shared, so a removed keeper that kept the
+   invite token can still *read* ciphertext. When that matters, rotate
+   **both** secrets afterwards (runbook below) — revoke ejects writes and
+   the allowlist, rotation is full ejection including reads.
 
 ### Full rotation (token + key)
 
@@ -164,15 +186,15 @@ Half-rotation (new token, old key, or vice versa) fails loudly: pushes
 under a mismatched key are unreadable to re-paired peers, and `sync on`
 refuses exactly one of `ANAMN_MAILBOX_TOKEN` / `ANAMN_MAILBOX_KEY` being set.
 
-Limits (accepted, shared-key model): **enrollment** is still token-gated,
-so a leaked invite can enroll a fresh device and needs the rotation runbook
-below. Writes themselves are signed per device (above): a key holder
-without that device's secret can no longer write as it. GC is signed when
-the caller identifies a keyed device, but a Bearer-only call still prunes,
-so rotate the token to eject a revoked holder fully (nonce-gated enrollment
-is the next step). Device ids are cleartext metadata, and already-synced
-plaintext on a removed disk is unrecoverable by design. `file://`
-mailboxes have no server and no registry: P7 is HTTPS-only.
+Limits (accepted, shared-key model): the Bearer token is still one shared
+read credential, so a leaked invite can read ciphertext and needs the
+rotation runbook below to eject fully; enrollment itself is nonce-gated on
+an active allowlist. Writes are signed per device (above), and GC is signed
+when the caller identifies a keyed device (a Bearer-only call still prunes —
+rotate the token to stop a revoked holder pruning). Device ids are cleartext
+metadata, and already-synced plaintext on a removed disk is unrecoverable
+by design. `file://` mailboxes have no server and no registry: P7 is
+HTTPS-only.
 
 ## Wire
 

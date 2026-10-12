@@ -29,6 +29,16 @@ CREATE TABLE IF NOT EXISTS device_keys (
     secret TEXT NOT NULL
 );
 
+-- One-time enrollment nonces (#107). On an active allowlist only a
+-- keeper-minted, unused, unexpired nonce can add a device, so a revoked
+-- device cannot re-enroll itself. Created by re-applying this file.
+CREATE TABLE IF NOT EXISTS invites (
+    nonce TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+);
+
 -- Fail-closed Free-tier guard: daily write reservations. When the day's
 -- reserved writes plus the incoming batch exceed the budget, the push is
 -- rejected (HTTP 429) and nothing is written; the local outbox queues.

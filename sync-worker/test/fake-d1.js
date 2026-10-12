@@ -8,6 +8,7 @@ export function createFakeDb(options = {}) {
     quota: new Map(),
     devices: [],
     deviceKeys: new Map(),
+    invites: new Map(),
     seq: 0,
     // Every prepare() call: used to assert the <50-statement budget.
     statements: [],
@@ -32,6 +33,12 @@ export function createFakeDb(options = {}) {
     }
     if (sql.startsWith("SELECT device_id, approved_at FROM devices")) {
       return [...state.devices];
+    }
+    if (sql.startsWith("SELECT nonce FROM invites")) {
+      const [nonce, now] = args;
+      const row = state.invites.get(nonce);
+      if (!row || row.used_at !== null || row.expires_at <= now) return null;
+      return { nonce };
     }
     if (sql.startsWith("SELECT COUNT(*) AS n")) {
       const maxSeq = state.events.length
@@ -63,6 +70,20 @@ export function createFakeDb(options = {}) {
         return { success: true, meta: { changes: 0 } };
       }
       state.devices.push({ device_id, approved_at });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.startsWith("INSERT INTO invites")) {
+      const [nonce, created_at, expires_at] = args;
+      state.invites.set(nonce, { nonce, created_at, expires_at, used_at: null });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.startsWith("UPDATE invites SET used_at")) {
+      const [used_at, nonce, now] = args;
+      const row = state.invites.get(nonce);
+      if (!row || row.used_at !== null || row.expires_at <= now) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      row.used_at = used_at;
       return { success: true, meta: { changes: 1 } };
     }
     if (sql.startsWith("INSERT INTO device_keys")) {

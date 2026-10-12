@@ -51,7 +51,10 @@ export default {
       return handleDevicesEnroll(request, env);
     }
     if (request.method === "DELETE" && url.pathname === "/v1/devices") {
-      return handleDevicesRevoke(url, env);
+      return handleDevicesRevoke(request, url, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/invites") {
+      return handleInvitesMint(request, env);
     }
     if (request.method === "POST" && url.pathname === "/v1/gc") {
       return handleGc(request, env);
@@ -315,6 +318,60 @@ async function handleDevicesList(env) {
   }
 }
 
+/// Enrollment nonce lifetime, seconds.
+const INVITE_TTL_SECONDS = 900;
+
+/**
+ * Mint a one-time enrollment nonce (#107). Only an enrolled device that
+ * signed the request can mint one, so a revoked device cannot invite
+ * itself back in. On an empty allowlist there is nothing to gate yet.
+ */
+async function handleInvitesMint(request, env) {
+  const sender = request.headers.get("x-device") || "";
+  let state;
+  try {
+    state = await deviceState(env);
+  } catch (e) {
+    return json(500, err("storage-error", "device check failed: " + (e && e.message)));
+  }
+  if (state.ids === null) {
+    return json(
+      409,
+      err("invite-not-needed", "the allowlist is empty: enroll freely, no invite needed"),
+    );
+  }
+  if (!sender || !state.ids.has(sender)) {
+    return json(403, err("unknown-device", "only an enrolled device can mint an invite"));
+  }
+  if (!state.secrets.has(sender)) {
+    return json(
+      403,
+      err("bad-signature", "this device has no registered write key: run `anamn sync enroll`"),
+    );
+  }
+  const denied = await verifySignature(request, state.secrets.get(sender), "POST /v1/invites\n");
+  if (denied) return denied;
+  const nonce = mintNonce();
+  const now = Math.floor(Date.now() / 1000);
+  const expires = now + INVITE_TTL_SECONDS;
+  try {
+    await env.DB.prepare(
+      "INSERT INTO invites(nonce, created_at, expires_at, used_at) VALUES(?, ?, ?, NULL)",
+    )
+      .bind(nonce, now, expires)
+      .run();
+  } catch (e) {
+    return json(500, err("storage-error", "invite mint failed: " + (e && e.message)));
+  }
+  return json(200, { ok: true, nonce, expires_at: expires });
+}
+
+function mintNonce() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return b64urlEncode(bytes);
+}
+
 async function handleDevicesEnroll(request, env) {
   let body;
   try {
@@ -334,6 +391,50 @@ async function handleDevicesEnroll(request, env) {
   ) {
     return json(400, err("invalid", "secret must be 43 base64url chars (32 bytes)"));
   }
+  // On an active allowlist a device may only join with a keeper-minted,
+  // unused, unexpired one-time nonce (#107), so a revoked device cannot
+  // re-enroll itself. An empty allowlist is the bootstrap: enroll freely.
+  const nonce = body && body.nonce;
+  let state;
+  try {
+    state = await deviceState(env);
+  } catch (e) {
+    return json(500, err("storage-error", "device check failed: " + (e && e.message)));
+  }
+  if (state.ids !== null) {
+    if (state.ids.has(id)) {
+      // Refreshing an existing membership (registering or rotating a
+      // secret): a device that already has a key must sign, so a Bearer
+      // holder cannot take the id over by re-registering it.
+      if (state.secrets.has(id)) {
+        const denied = await verifySignature(request, state.secrets.get(id), "POST /v1/devices\n");
+        if (denied) return denied;
+      }
+    } else {
+      if (typeof nonce !== "string" || nonce === "") {
+        return json(403, err("invite-required", "the allowlist is active: enroll needs a one-time invite from a keeper (`anamn sync invite`)"));
+      }
+      if (!secret) {
+        return json(400, err("invalid", "enroll on an active allowlist needs a write secret"));
+      }
+      const now = Math.floor(Date.now() / 1000);
+      // Consume the nonce in one atomic statement: a SELECT-then-UPDATE
+      // would let two concurrent enrolls both pass the check.
+      let consumed;
+      try {
+        consumed = await env.DB.prepare(
+          "UPDATE invites SET used_at = ? WHERE nonce = ? AND used_at IS NULL AND expires_at > ?",
+        )
+          .bind(now, nonce, now)
+          .run();
+      } catch (e) {
+        return json(500, err("storage-error", "invite consume failed: " + (e && e.message)));
+      }
+      if (!consumed || !consumed.meta || consumed.meta.changes < 1) {
+        return json(403, err("invite-required", "invite is unknown, already used, or expired; ask a keeper for a new one"));
+      }
+    }
+  }
   try {
     const res = await env.DB.prepare(
       "INSERT OR IGNORE INTO devices(device_id, approved_at) VALUES(?, ?)",
@@ -350,10 +451,31 @@ async function handleDevicesEnroll(request, env) {
   }
 }
 
-async function handleDevicesRevoke(url, env) {
+async function handleDevicesRevoke(request, url, env) {
   const id = url.searchParams.get("device_id") || "";
   if (id === "") {
     return json(400, err("invalid", "revoke needs ?device_id=<id>"));
+  }
+  // Only an enrolled device may revoke, so a device that was ejected
+  // cannot turn around and eject a keeper (#107).
+  let state;
+  try {
+    state = await deviceState(env);
+  } catch (e) {
+    return json(500, err("storage-error", "device check failed: " + (e && e.message)));
+  }
+  if (state.ids !== null) {
+    const caller = url.searchParams.get("caller") || "";
+    if (!state.ids.has(caller)) {
+      return json(403, err("unknown-device", "only an enrolled device can revoke another"));
+    }
+    // A keyed caller must sign, so a revoked device (key deleted) or any
+    // other Bearer holder cannot pass itself off as a keeper to wipe the
+    // allowlist and re-bootstrap (#107).
+    if (state.secrets.has(caller)) {
+      const denied = await verifySignature(request, state.secrets.get(caller), "DELETE /v1/devices\n");
+      if (denied) return denied;
+    }
   }
   try {
     // Revoke the key with the membership: leaving the key behind would
