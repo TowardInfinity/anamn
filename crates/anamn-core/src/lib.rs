@@ -8,6 +8,7 @@ pub mod maintain;
 pub mod portable;
 pub mod recommend;
 pub mod scrub;
+pub mod sketch;
 pub mod store;
 
 /// WP0 smoke helper. Returns a static greeting so `cargo test` has

@@ -230,6 +230,12 @@ enum Cmd {
         /// comma-separated). Refused with `--as-of`.
         #[arg(long = "tag", value_delimiter = ',', conflicts_with = "as_of")]
         tag: Vec<String>,
+        /// Rank by the offline SimHash sketch instead of BM25: closest by
+        /// Hamming distance first. v6 rows carry a sketch; older ones need
+        /// `doctor --rebuild-sketches`. Refused with `--as-of` and
+        /// `--recency-half-life` (#201 item 10).
+        #[arg(long)]
+        sketch: bool,
     },
     /// All versions of a memory, oldest first, plus open conflicts.
     History {
@@ -555,6 +561,9 @@ enum Cmd {
         /// Rebuild the full-text index from the live rows, then report.
         #[arg(long)]
         rebuild_fts: bool,
+        /// Recompute every live row's embedding sketch, then report (#201).
+        #[arg(long)]
+        rebuild_sketches: bool,
     },
     /// Manage the database key: set it in the OS keystore, report where it
     /// comes from, rekey the database, or print it for safekeeping.
@@ -1047,6 +1056,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             recency_half_life,
             facet,
             tag,
+            sketch,
         } => {
             commands::query::search(
                 &mut store,
@@ -1059,6 +1069,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     recency_half_life,
                     facet,
                     tag,
+                    sketch,
                 },
                 json,
             )?;
@@ -1320,8 +1331,20 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Cmd::Profile => {
             commands::profile::run(&store, json)?;
         }
-        Cmd::Doctor { vault, rebuild_fts } => {
-            commands::doctor::run(&store, &path, key_source, vault, rebuild_fts, json)?;
+        Cmd::Doctor {
+            vault,
+            rebuild_fts,
+            rebuild_sketches,
+        } => {
+            commands::doctor::run(
+                &store,
+                &path,
+                key_source,
+                vault,
+                rebuild_fts,
+                rebuild_sketches,
+                json,
+            )?;
         }
         Cmd::Key {
             action: KeyAction::Rekey,
@@ -1433,9 +1456,15 @@ fn doctor_report(
     key_source: &str,
     vault: Option<std::path::PathBuf>,
     rebuild_fts: bool,
+    rebuild_sketches: bool,
 ) -> Result<DoctorReport, Error> {
     let fts_rebuilt = if rebuild_fts {
         Some(store.rebuild_fts()?)
+    } else {
+        None
+    };
+    let sketches_rebuilt = if rebuild_sketches {
+        Some(store.rebuild_sketches()?)
     } else {
         None
     };
@@ -1466,6 +1495,7 @@ fn doctor_report(
         rows: store.row_counts()?,
         vault: vault_report,
         fts_rebuilt,
+        sketches_rebuilt,
     })
 }
 
@@ -1488,6 +1518,9 @@ struct DoctorReport {
     /// Present only when `--rebuild-fts` ran: rows now in the index.
     #[serde(skip_serializing_if = "Option::is_none")]
     fts_rebuilt: Option<usize>,
+    /// Present only when `--rebuild-sketches` ran: rows now sketched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sketches_rebuilt: Option<usize>,
 }
 
 /// Where `setup <harness>` writes the hook snippet.

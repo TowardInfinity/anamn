@@ -25,7 +25,7 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates|extends|derives] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
@@ -47,7 +47,7 @@ anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
 anamn completions <bash|zsh|fish>
 anamn profile [--json]
-anamn doctor [--vault DIR] [--rebuild-fts] [--json]
+anamn doctor [--vault DIR] [--rebuild-fts] [--rebuild-sketches] [--json]
 anamn notes init <DIR> [--project <NAME>] [--json]
 anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
 anamn notes link <NOTE> <ID>... --vault <DIR> [--json]
@@ -260,6 +260,15 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `search "*"` returns the whole live set and ignores `--limit`/`--offset`;
   an **empty** query is refused (`invalid`) rather than treated as `*`, so
   a typo or an unquoted shell variable cannot dump the bank (#127).
+  `--sketch` ranks by the offline binary embedding instead of BM25: every
+  current row carries a 256-bit SimHash of its body's token bigrams
+  (computed on write, local-only), and the query's sketch orders them by
+  Hamming distance, closest first, ties by id. It is keyless and offline —
+  no vector database, no ANN, no network — and the FTS index stays
+  authoritative everywhere else. Rows written before schema v6 have no
+  sketch until `doctor --rebuild-sketches`; rows without one are skipped.
+  It is refused with `--as-of` (history has no sketches) and with
+  `--recency-half-life` (a second ranking would contradict it).
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_EXPORT_PASSPHRASE` when set, else the DB-key environment
@@ -396,7 +405,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
   `doctor --rebuild-fts` drops and rebuilds the full-text index from the
   stored rows (repair path for a drifted index) and reports the count as
-  `fts_rebuilt`.
+  `fts_rebuilt`. `doctor --rebuild-sketches` recomputes every live row's
+  embedding sketch (the backfill for rows written before v6) and reports
+  the count as `sketches_rebuilt`.
 - `notes init DIR` scaffolds standard Obsidian project folders
   (`decisions`, `flow`, `refs`, `notes`) and root `README.md` (idempotent).
 - `notes new <type> <title> --vault DIR` creates a markdown note with the

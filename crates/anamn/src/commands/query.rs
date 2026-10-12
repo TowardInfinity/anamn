@@ -87,6 +87,7 @@ pub struct SearchOptions {
     pub recency_half_life: f64,
     pub facet: Vec<String>,
     pub tag: Vec<String>,
+    pub sketch: bool,
 }
 
 /// `anamn search`: BM25 (optionally recency-blended), trust-partitioned,
@@ -101,22 +102,52 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
         recency_half_life,
         facet,
         tag,
+        sketch,
     } = opts;
 
+    // The sketch arm ranks current rows by Hamming distance: history has no
+    // sketches, and a second ranking would contradict it (#201 item 10).
+    if sketch && as_of.is_some() {
+        return Err(Failure::new(store::Error::Invalid(
+            "search --sketch ranks current rows only; it cannot be combined with --as-of"
+                .to_string(),
+        )));
+    }
+    if sketch && recency_half_life > 0.0 {
+        return Err(Failure::new(store::Error::Invalid(
+            "search --sketch ranks by Hamming distance; drop --recency-half-life".to_string(),
+        )));
+    }
     let prefer = caller_harness(prefer_harness);
-    let page = match as_of {
-        Some(ts) => store.search_ranked_as_of_page(&query, ts, prefer.as_deref(), limit, offset),
-        None => store.search_ranked_preferring_page_with(
+    let page = if sketch {
+        store.search_sketch_page(
             &query,
             prefer.as_deref(),
             limit,
             offset,
-            anamn_core::store::RankingOptions {
-                recency_half_life_days: (recency_half_life > 0.0).then_some(recency_half_life),
+            &store::RankingOptions {
                 require_facets: facet,
                 require_tags: tag,
+                ..Default::default()
             },
-        ),
+        )
+    } else {
+        match as_of {
+            Some(ts) => {
+                store.search_ranked_as_of_page(&query, ts, prefer.as_deref(), limit, offset)
+            }
+            None => store.search_ranked_preferring_page_with(
+                &query,
+                prefer.as_deref(),
+                limit,
+                offset,
+                anamn_core::store::RankingOptions {
+                    recency_half_life_days: (recency_half_life > 0.0).then_some(recency_half_life),
+                    require_facets: facet,
+                    require_tags: tag,
+                },
+            ),
+        }
     }
     .map_err(Failure::new)?;
     let total = page.total;
