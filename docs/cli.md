@@ -566,9 +566,11 @@ to it (#135, #177).
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
 Documented top-level extras: `search --json` adds `total` and
 `truncated` (see `search` above); `remember --scrub --json` adds
-`scrubbed` (matched pattern labels, never secrets); `import --json` adds
-`noise` and `skipped_noise` when `--scrub-noise` is given. Every other
-command's envelope is exactly the base keys.
+`scrubbed` (matched pattern labels, never secrets). Every other
+command's envelope is exactly the base keys. Extras that live *inside*
+`data` are named with their command: `get --linked` nests `linked`, and
+`import --json` carries `noise` and `skipped_noise` under `data` when
+`--scrub-noise` is given.
 Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
 Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
 `unsupported` is `sync on` on Windows. `keystore-error` is a

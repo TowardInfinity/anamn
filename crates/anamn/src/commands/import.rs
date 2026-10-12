@@ -27,6 +27,33 @@ fn parse_mode<T>(
     }
 }
 
+/// A split section's body keeps its own ATX heading (see
+/// [`import_md::sections_for`]). A heading is structure, not content, so it is
+/// dropped before asking whether the section has anything left but chatter:
+/// otherwise a section titled `# Heartbeat` whose only line is `HEARTBEAT`
+/// would never count as noise-only.
+fn section_is_noise_only(body: &str) -> bool {
+    let content: String = body
+        .lines()
+        .filter(|line| !is_atx_heading(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    anamn_core::scrub::scrub_noise(&content, NoiseMode::Redact).noise_only
+}
+
+/// 1–6 `#` followed by a space or the end of the line, the ATX heading shape.
+/// This only classifies sections for skipping; the importer's own parser stays
+/// the authority on what splits.
+fn is_atx_heading(line: &str) -> bool {
+    let t = line.trim_start();
+    let hashes = t.chars().take_while(|&c| c == '#').count();
+    if !(1..=6).contains(&hashes) {
+        return false;
+    }
+    let rest = &t[hashes..];
+    rest.is_empty() || rest.starts_with(' ')
+}
+
 /// `anamn import <path>`: replay an age archive or plaintext JSON.
 pub fn run(
     store: &mut Store,
@@ -139,32 +166,6 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
                 s.text
             }
         };
-        // Opt-in noise scrub (#201 item 3). A section that is nothing but
-        // chatter is skipped, never stored as an empty `[noise:..]` marker.
-        let body = match noise_mode {
-            None => body,
-            Some(mode) => {
-                let s = anamn_core::scrub::scrub_noise(&body, mode);
-                let reason = if s.noise_only {
-                    Some("noise:skipped")
-                } else if mode == NoiseMode::Block && s.noise_hits() > 0 {
-                    Some("noise:blocked")
-                } else {
-                    None
-                };
-                if let Some(reason) = reason {
-                    skipped.push(import_md::Skipped {
-                        path: cand.display.clone(),
-                        reason: format!("{reason} ({})", s.noise.join(", ")),
-                    });
-                    continue;
-                }
-                for label in s.noise {
-                    noised.insert(label);
-                }
-                s.text
-            }
-        };
         let facets = if facets.is_empty() {
             vec!["project".to_string()]
         } else {
@@ -189,7 +190,7 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
         // duplicating. Small files stay atomic.
         let sections = import_md::sections_for(&body, !no_split);
         let split = sections.len() > 1;
-        for section in sections {
+        for mut section in sections {
             let (id, prov, label) = if split {
                 let key = section.key.clone();
                 (
@@ -200,6 +201,35 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
             } else {
                 (base_id.clone(), base_prov.clone(), cand.display.clone())
             };
+            // Opt-in noise scrub (#201 item 3) is per *section*: a section
+            // that is nothing but chatter is skipped, never stored as an
+            // empty `[noise:..]` marker, and `block` drops only that
+            // section rather than every section of the file (review fix).
+            if let Some(mode) = noise_mode {
+                let s = anamn_core::scrub::scrub_noise(&section.body, mode);
+                // A clean section has no noise lines, and stripping its
+                // headings cannot create one, so only rescan when it does.
+                let reason = if s.noise_only
+                    || (s.noise_hits() > 0 && section_is_noise_only(&section.body))
+                {
+                    Some("noise:skipped")
+                } else if mode == NoiseMode::Block && s.noise_hits() > 0 {
+                    Some("noise:blocked")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    skipped.push(import_md::Skipped {
+                        path: label,
+                        reason: format!("{reason} ({})", s.noise.join(", ")),
+                    });
+                    continue;
+                }
+                for label in s.noise {
+                    noised.insert(label);
+                }
+                section.body = s.text;
+            }
             if dry_run {
                 // Preview the resulting memories (one per section).
                 imported.push(label);
@@ -222,11 +252,14 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
         }
     }
     let conflicts = conflict_ids.len();
-    // Exit nonzero only if nothing was imported at all.
+    // Exit nonzero only if nothing was imported at all. The report below
+    // never prints on this path, so name each skip here.
     if !dry_run && imported.is_empty() && conflicts == 0 && any_seen {
-        return Err(Failure::new(Error::Invalid(
-            "import-md: all files skipped".to_string(),
-        )));
+        let mut msg = "import-md: all files skipped".to_string();
+        for s in &skipped {
+            msg.push_str(&format!("\n  skipped {}: {}", s.path, s.reason));
+        }
+        return Err(Failure::new(Error::Invalid(msg)));
     }
     let skipped: Vec<serde_json::Value> = skipped
         .iter()

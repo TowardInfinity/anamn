@@ -474,16 +474,56 @@ const NO_REPLY_MARKERS: &[&str] = &[
     "no_reply", "no-reply", "no reply", "noreply", "no_op", "no-op", "no op", "noop",
 ];
 
-/// Leading boilerplate of a restated system prompt. A prefix, not an
-/// equality: the restatement continues past the opening words.
-const SYSTEM_PROMPT_PREFIXES: &[&str] = &[
+/// Boilerplate openers that are full clauses: the restatement continues
+/// after them, so a space or a sentence mark may follow.
+const SYSTEM_CLAUSE_PREFIXES: &[&str] = &[
     "you are a helpful assistant",
     "you are an ai assistant",
     "you are a large language model",
     "you are chatgpt",
-    "system prompt",
-    "system message",
 ];
+
+/// Noun-phrase openers. These only name a restatement when a delimiter
+/// follows: `System prompt: be terse` is one, but `System prompt injection
+/// is a real risk` is prose.
+const SYSTEM_NOUN_PREFIXES: &[&str] = &["system prompt", "system message"];
+
+/// Markdown/quote wrappers, kept separate from [`is_noise_wrapper`] so a
+/// literal `<system>` tag survives wrapper stripping.
+fn is_md_wrapper(c: char) -> bool {
+    matches!(c, '`' | '\'' | '"' | '*' | '_' | '~')
+}
+
+/// A prefix match that must stop at a word boundary. `allow_space`
+/// distinguishes a clause ("you are a helpful assistant who codes") from a
+/// noun phrase, where a following word means prose, not a restatement.
+fn prefix_at_word(core: &str, allow_space: bool, prefix: &str) -> bool {
+    match core.strip_prefix(prefix) {
+        None => false,
+        Some(rest) => match rest.chars().next() {
+            None => true,
+            Some(c) if c.is_alphanumeric() => false,
+            Some(' ') => allow_space,
+            Some(_) => true,
+        },
+    }
+}
+
+/// Does this line open a `<system>`-style tag (optionally after a markdown
+/// wrapper)? The character after `system` must end the tag name, so
+/// `<systemd>` and `<systemic>` are prose, not a system prompt.
+fn starts_system_tag(s: &str) -> bool {
+    let lead = s.trim_start_matches(is_md_wrapper);
+    for open in ["<system", "</system"] {
+        if let Some(rest) = lead.strip_prefix(open) {
+            return match rest.chars().next() {
+                None => true,
+                Some(c) => matches!(c, '>' | '/' | '-' | '_') || c.is_whitespace(),
+            };
+        }
+    }
+    false
+}
 
 /// Classify one trimmed line as noise, if it is.
 fn classify_noise(trimmed: &str) -> Option<&'static str> {
@@ -496,10 +536,16 @@ fn classify_noise(trimmed: &str) -> Option<&'static str> {
         return Some("no-reply");
     }
     // A restated `<system>...</system>` block, however it is wrapped.
-    if lower.starts_with("<system") || lower.starts_with("</system") {
+    if starts_system_tag(&lower) {
         return Some("system-prompt");
     }
-    if SYSTEM_PROMPT_PREFIXES.iter().any(|p| core.starts_with(p)) {
+    if SYSTEM_CLAUSE_PREFIXES
+        .iter()
+        .any(|p| prefix_at_word(core, true, p))
+        || SYSTEM_NOUN_PREFIXES
+            .iter()
+            .any(|p| prefix_at_word(core, false, p))
+    {
         return Some("system-prompt");
     }
     None
@@ -785,5 +831,47 @@ mod tests {
         assert!(NoiseMode::parse("redact").is_some());
         assert!(NoiseMode::parse("block").is_some());
         assert!(NoiseMode::parse("bogus").is_none());
+    }
+
+    /// Review fix: `system prompt`/`system message` are prefixes, so a
+    /// note that merely starts with those words used to be dropped whole.
+    /// The match now stops at a word boundary.
+    #[test]
+    fn prose_starting_with_system_words_is_not_noise() {
+        for text in [
+            "System prompts are checked into git.",
+            "System messages are logged to syslog.",
+            "systematic review of the parser",
+            "System prompt injection is a real risk.",
+            "<systemd> units start after the mount",
+            "<systemic> risk in the ledger",
+        ] {
+            let r = scrub_noise(text, NoiseMode::Redact);
+            assert_eq!(r.noise_hits(), 0, "{text:?}: {:?}", r.noise);
+            assert!(!r.noise_only, "{text:?}");
+            assert_eq!(r.text, text);
+        }
+        // The real forms still match: a delimiter follows the prefix.
+        for text in ["System prompt: be terse.", "You are a helpful assistant"] {
+            let r = scrub_noise(text, NoiseMode::Redact);
+            assert_eq!(r.noise, vec!["system-prompt"], "{text:?}");
+            assert!(r.noise_only, "{text:?}");
+        }
+    }
+
+    /// Review fix: `<system...>` tags match only when the tag name ends,
+    /// and a markdown wrapper before the `<` does not hide them.
+    #[test]
+    fn system_tags_are_matched_with_or_without_wrappers() {
+        let backtick = '\u{60}';
+        let wrapped = format!("{backtick}<system>{backtick}");
+        for text in [
+            "<system>you are a retrieval assistant</system>",
+            wrapped.as_str(),
+            "**<system-reminder>**",
+        ] {
+            let r = scrub_noise(text, NoiseMode::Redact);
+            assert_eq!(r.noise, vec!["system-prompt"], "{text:?}");
+        }
     }
 }
