@@ -303,6 +303,198 @@ fn import_md_scrub_redacts_and_blocks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #201 item 3: noise-class scrubbing is opt-in. A file that is nothing but
+/// a keep-alive is skipped, not stored as an empty marker; inline chatter
+/// in a real note is rewritten while the prose survives.
+#[test]
+fn import_md_scrub_noise_skips_chatter() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("anamn-noise-vault-{}-{}", std::process::id(), n));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("noise.md"), "HEARTBEAT\n").unwrap();
+    std::fs::write(dir.join("real.md"), "the build failed\nNO_REPLY\n").unwrap();
+    let dir_s = dir.to_string_lossy().to_string();
+
+    let db = tmp_db();
+    let (code, out) = run(
+        &db,
+        &["import-md", "--json", "--scrub-noise=redact", &dir_s],
+    );
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(
+        env["data"]["imported"].as_array().unwrap().len(),
+        1,
+        "the noise-only file must not be stored: {out}"
+    );
+    assert_eq!(env["data"]["noise"], serde_json::json!(["no-reply"]));
+    let reasons: Vec<String> = env["data"]["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["reason"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("noise:skipped")),
+        "{reasons:?}"
+    );
+
+    let (code, out) = run(&db, &["search", "--json", "build"]);
+    assert_eq!(code, 0, "{out}");
+    let hits = envelope(&out)["data"].as_array().unwrap().clone();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let body = hits[0]["body"].as_str().unwrap();
+    assert!(body.contains("[noise:no-reply]"), "{body}");
+    assert!(body.contains("the build failed"), "{body}");
+
+    // Off by default: without the flag the chatter lands verbatim.
+    let db2 = tmp_db();
+    let (code, out) = run(&db2, &["import-md", "--json", &dir_s]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["data"]["imported"].as_array().unwrap().len(),
+        2,
+        "no flag => no noise scrub: {out}"
+    );
+
+    // A bad noise mode is a usage error naming its own flag.
+    let (code, out) = run(
+        &db2,
+        &["import-md", "--json", "--scrub-noise=bogus", &dir_s],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("unknown --scrub-noise value"), "{out}");
+
+    // Every section skipped: the exit is nonzero (nothing was imported),
+    // but the message names each skip rather than the bare count. Added
+    // after the earlier runs so the subdirectory does not join them.
+    let only = dir.join("only");
+    std::fs::create_dir_all(&only).unwrap();
+    std::fs::write(only.join("noise.md"), "NO_REPLY\n").unwrap();
+    let db3 = tmp_db();
+    let (code, out) = run(
+        &db3,
+        &[
+            "import-md",
+            "--json",
+            "--scrub-noise=redact",
+            only.to_str().unwrap(),
+        ],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("all files skipped"), "{out}");
+    assert!(out.contains("noise:skipped"), "reason must survive: {out}");
+
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(&db2);
+    let _ = std::fs::remove_file(&db3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review fix: noise scrubbing is per *section*, not per file. A chatter-only
+/// section of a split file is skipped on its own, and `block` drops only the
+/// offending section instead of the whole file.
+#[test]
+fn import_md_scrub_noise_is_per_section() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("anamn-noise-sect-{}-{}", std::process::id(), n));
+    std::fs::create_dir_all(&dir).unwrap();
+    let filler = "lorem ipsum dolor sit amet ".repeat(80);
+    std::fs::write(
+        dir.join("split.md"),
+        format!(
+            "# Chatter\n\nHEARTBEAT\n\n# Mixed\n\nthe build failed\nNO_REPLY\n\n# Real\n\n{filler}\n"
+        ),
+    )
+    .unwrap();
+    let dir_s = dir.to_string_lossy().to_string();
+
+    // Redact: the chatter section is skipped, the other two land; inline
+    // noise in Mixed is rewritten in place.
+    let db = tmp_db();
+    let (code, out) = run(
+        &db,
+        &["import-md", "--json", "--scrub-noise=redact", &dir_s],
+    );
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(
+        env["data"]["imported"].as_array().unwrap().len(),
+        2,
+        "{out}"
+    );
+    // `noise` names the labels redacted into *stored* bodies; a skipped
+    // section's label is reported in its skip reason instead.
+    assert_eq!(
+        env["data"]["noise"],
+        serde_json::json!(["no-reply"]),
+        "{out}"
+    );
+    let reasons: Vec<String> = env["data"]["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["reason"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("noise:skipped") && r.contains("heartbeat")),
+        "{reasons:?}"
+    );
+    let (code, out) = run(&db, &["search", "--json", "build"]);
+    assert_eq!(code, 0, "{out}");
+    let hits = envelope(&out)["data"].as_array().unwrap().clone();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(
+        hits[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("[noise:no-reply]"),
+        "{hits:?}"
+    );
+
+    // Block: only the two noisy sections go; the real section still imports.
+    // Before the fix, any chatter dropped the entire file.
+    let db2 = tmp_db();
+    let (code, out) = run(
+        &db2,
+        &["import-md", "--json", "--scrub-noise=block", &dir_s],
+    );
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(
+        env["data"]["imported"].as_array().unwrap().len(),
+        1,
+        "the clean section must survive: {out}"
+    );
+    let reasons: Vec<String> = env["data"]["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["reason"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("noise:blocked")),
+        "{reasons:?}"
+    );
+
+    // Control: with the flag absent every section lands, markers and all.
+    let db3 = tmp_db();
+    let (code, out) = run(&db3, &["import-md", "--json", &dir_s]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        envelope(&out)["data"]["imported"].as_array().unwrap().len(),
+        3,
+        "{out}"
+    );
+
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(&db2);
+    let _ = std::fs::remove_file(&db3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// P2f (#207): a structured file above the size floor imports one memory
 /// per section, with stable per-section ids so re-imports conflict
 /// instead of duplicating. `--no-split` keeps a file whole.

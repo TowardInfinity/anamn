@@ -215,3 +215,70 @@ fn import_scrub_redacts_and_blocks_on_request() {
         let _ = std::fs::remove_file(p);
     }
 }
+
+/// #201 item 3: `import --scrub-noise` drops the chatter class. A body that
+/// is only noise is skipped; inline noise is rewritten and real prose stays.
+#[test]
+fn import_scrub_noise_skips_chatter() {
+    let src = tmp("noisesrc", "db");
+    let plain = tmp("noiseplain", "json");
+    for (id, body) in [
+        ("hb", "HEARTBEAT"),
+        ("mixed", "the build failed\nNO_REPLY"),
+        ("real", "a real note"),
+    ] {
+        let r = run(&src, &["remember", "--json", "--id", id, "--text", body]);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+    }
+    let r = run(
+        &src,
+        &[
+            "export",
+            "--plaintext",
+            "--confirm",
+            "--out",
+            plain.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+
+    let db = tmp("noisedst", "db");
+    let path = plain.to_str().unwrap();
+    let r = run(&db, &["import", "--json", "--scrub-noise=redact", path]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let env: serde_json::Value = serde_json::from_slice(&r.stdout).expect("json");
+    assert_eq!(env["data"]["imported"], 2, "{env}");
+    assert_eq!(
+        env["data"]["skipped_noise"],
+        serde_json::json!(["hb"]),
+        "{env}"
+    );
+    assert_eq!(
+        env["data"]["noise"],
+        serde_json::json!(["no-reply"]),
+        "{env}"
+    );
+    let r = run(&db, &["get", "--json", "hb"]);
+    assert_ne!(r.code, 0, "the noise-only entry must not be written");
+    let r = run(&db, &["get", "--json", "mixed"]);
+    let body = serde_json::from_slice::<serde_json::Value>(&r.stdout).unwrap()["data"]["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(body, "the build failed\n[noise:no-reply]");
+    let r = run(&db, &["get", "--json", "real"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+
+    // A bad noise mode is refused, naming its own flag.
+    let r = run(&db, &["import", "--json", "--scrub-noise=bogus", path]);
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    assert!(
+        String::from_utf8_lossy(&r.stdout).contains("scrub-noise"),
+        "{}",
+        String::from_utf8_lossy(&r.stdout)
+    );
+
+    for p in [&src, &plain, &db] {
+        let _ = std::fs::remove_file(p);
+    }
+}

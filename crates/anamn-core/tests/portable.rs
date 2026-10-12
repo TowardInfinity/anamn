@@ -11,7 +11,7 @@ use anamn_core::portable::{
     decrypt_export, export_encrypted, export_passphrase_candidates, export_plaintext, import_bytes,
     import_bytes_with, import_json, import_json_scrubbed, EXPORT_PASSPHRASE_ENV,
 };
-use anamn_core::scrub::ScrubMode;
+use anamn_core::scrub::{NoiseMode, ScrubMode};
 use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -294,8 +294,8 @@ fn import_can_scrub_redact_and_block() {
     // Redact: both land, the secret is rewritten and the label recorded.
     let path = tmp_path("scrub-redact");
     let mut store = Store::open(&path, PASS).expect("open");
-    let report =
-        import_json_scrubbed(&mut store, &json, Some(ScrubMode::Redact)).expect("redact import");
+    let report = import_json_scrubbed(&mut store, &json, Some(ScrubMode::Redact), None)
+        .expect("redact import");
     assert_eq!(report.imported, 2);
     assert_eq!(report.scrubbed, vec!["github".to_string()]);
     let body = store.get("s1").expect("s1").body;
@@ -305,7 +305,8 @@ fn import_can_scrub_redact_and_block() {
     // Block: the offending entry is skipped and named; the clean one lands.
     let path_b = tmp_path("scrub-block");
     let mut b = Store::open(&path_b, PASS).expect("open");
-    let report = import_json_scrubbed(&mut b, &json, Some(ScrubMode::Block)).expect("block import");
+    let report =
+        import_json_scrubbed(&mut b, &json, Some(ScrubMode::Block), None).expect("block import");
     assert_eq!(report.imported, 1);
     assert_eq!(report.blocked, vec!["s1".to_string()]);
     assert!(b.get("s1").is_err(), "blocked entry must not be written");
@@ -314,13 +315,77 @@ fn import_can_scrub_redact_and_block() {
     // No mode: unchanged behavior, a secret lands as-is.
     let path_c = tmp_path("scrub-none");
     let mut c = Store::open(&path_c, PASS).expect("open");
-    let report = import_json_scrubbed(&mut c, &json, None).expect("plain import");
+    let report = import_json_scrubbed(&mut c, &json, None, None).expect("plain import");
     assert_eq!(report.imported, 2);
     assert!(report.scrubbed.is_empty());
     assert!(report.blocked.is_empty());
     assert!(c.get("s1").expect("s1").body.contains(&secret));
 
     for p in [&path, &path_b, &path_c] {
+        cleanup(p);
+    }
+}
+
+/// #201 item 3: a body of pure noise is skipped outright, inline noise is
+/// rewritten with its own marker, and real text survives.
+#[test]
+fn import_can_scrub_noise_class() {
+    let json = serde_json::json!([
+        {
+            "id": "n1",
+            "body": "HEARTBEAT",
+            "facets": [],
+            "tags": [],
+            "provenance": null,
+            "valid_from": null,
+            "valid_to": null
+        },
+        {
+            "id": "n2",
+            "body": "the build failed\nNO_REPLY",
+            "facets": [],
+            "tags": [],
+            "provenance": null,
+            "valid_from": null,
+            "valid_to": null
+        },
+        {
+            "id": "n3",
+            "body": "a real note",
+            "facets": [],
+            "tags": [],
+            "provenance": null,
+            "valid_from": null,
+            "valid_to": null
+        }
+    ])
+    .to_string();
+
+    // Redact: the chatter-only entry is dropped, the mixed one is rewritten.
+    let path = tmp_path("noise-redact");
+    let mut store = Store::open(&path, PASS).expect("open");
+    let report = import_json_scrubbed(&mut store, &json, None, Some(NoiseMode::Redact))
+        .expect("noise import");
+    assert_eq!(report.imported, 2, "the pure-noise entry is not stored");
+    assert_eq!(report.skipped_noise, vec!["n1".to_string()]);
+    assert_eq!(report.noise, vec!["no-reply".to_string()]);
+    assert!(store.get("n1").is_err());
+    assert_eq!(
+        store.get("n2").expect("n2").body,
+        "the build failed\n[noise:no-reply]"
+    );
+    assert_eq!(store.get("n3").expect("n3").body, "a real note");
+
+    // With no noise mode the chatter lands verbatim: opt-in only.
+    let path_b = tmp_path("noise-off");
+    let mut b = Store::open(&path_b, PASS).expect("open");
+    let report = import_json_scrubbed(&mut b, &json, None, None).expect("plain import");
+    assert_eq!(report.imported, 3);
+    assert!(report.skipped_noise.is_empty());
+    assert!(report.noise.is_empty());
+    assert_eq!(b.get("n1").expect("n1").body, "HEARTBEAT");
+
+    for p in [&path, &path_b] {
         cleanup(p);
     }
 }

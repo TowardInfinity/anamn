@@ -32,9 +32,9 @@ anamn resolve <conflict> (--promote|--keep) [--json]
 anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
-anamn import <path> [--scrub[=MODE]] [--json]
-anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--no-split] [--json]
-anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--json]
+anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
+anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--no-split] [--json]
+anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
 anamn hook recall [--budget N] [<question>...] (plain text only)
 anamn hook install --hermes [--json]
@@ -95,6 +95,20 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   found. The `--json` envelope reports the matched labels only — never the
   secret. Omit the flag to store verbatim. The shape list is best-effort,
   not a guarantee: a secret in a shape it does not know passes through.
+- `--scrub-noise[=redact|block]` is the same opt-in scan for conversational
+  *noise* rather than secrets (#201 item 3), and exists on the three import
+  commands (`import`, `import-md`, `import-hermes`). It matches whole lines
+  only, so a heartbeat word inside a sentence is prose and stays: keep-alive
+  markers (`heartbeat`, `keep-alive`), protocol no-ops (`NO_REPLY`, `no-op`,
+  `noreply`), and lines that *begin* with restated system-prompt boilerplate
+  (`You are a helpful assistant…`, `System prompt…`, `<system>…`). Wrappers
+  such as `[heartbeat]`, `<HEARTBEAT>` and `**no_reply**` are stripped before
+  matching. `redact` (the default when the flag is bare) rewrites each line
+  to `[noise:<label>]`; `block` skips the entry. A body that is *nothing but*
+  noise is skipped whichever mode is chosen, because storing an empty marker
+  would still be junk: `import` names those ids under `skipped_noise`, while
+  `import-md`/`import-hermes` skip with reason `noise:skipped (<labels>)`.
+  Off by default, so omitting the flag changes nothing.
 - `feedback <id> up|down|clear` records local retrieval feedback: a signed
   integer clamped to +/-3 that nudges `context` packing (weight 0.15 per
   point, so at most 0.45 — below the quarantined-tier penalty). It is
@@ -257,8 +271,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   than this anamn instead of misreading a future format (#201). `--scrub[=redact|block]` scans each body before
   it is written, using the same shapes as `remember`: `redact` rewrites the
   hits and reports the labels, `block` skips and names the entries that
-  carry one. The `sync snapshot`/`catch-up` path never scrubs, so a backup
-  round-trips exactly (#85).
+  carry one. `--scrub-noise[=redact|block]` adds the noise-class scan
+  described above; a body that is only noise is skipped and listed under
+  `skipped_noise` rather than stored as an empty marker. The
+  `sync snapshot`/`catch-up` path never scrubs, so a backup round-trips
+  exactly (#85).
 - `import-md` ingests `*.md` files (directories walk recursively) as memories
   with provenance `import:<basename>` and stable per-path ids, so re-imports
   record conflicts instead of duplicating. When `--vault DIR` is specified,
@@ -272,6 +289,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   imported. `--dry-run` writes nothing. `--scrub[=redact|block]` applies the same secret scan as
   `remember`; under `block` an offending file is skipped with reason
   `scrub:blocked (<labels>)` while the rest still import.
+  `--scrub-noise[=redact|block]` adds the noise-class scan; a section that
+  is only chatter is skipped with reason `noise:skipped (<labels>)`, and
+  inline chatter in a real section is rewritten in place.
   A file of 1200 bytes or more is split on ATX headings (`#`…`######`;
   headings inside fenced code blocks do not count) into one memory per
   section, with the heading chain in the id and provenance
@@ -295,6 +315,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   record uses `record_id` when it carries one). Symlinks are never followed,
   and a non-`MEMORY.md`/`USER.md` L1 input is refused. The human summary
   names each skipped record and reason (`--json` carries the same list).
+  `--scrub-noise[=redact|block]` adds the noise-class scan; a record that is
+  only chatter is skipped the same way.
 - `hook recall [--budget N] [<question>...]` is the **programmatic**
   pre-turn injector (#206): it packs the question (argv, else stdin) with
   the same offline ranker as `context` and prints the packed bodies as
@@ -545,7 +567,10 @@ to it (#135, #177).
 Documented top-level extras: `search --json` adds `total` and
 `truncated` (see `search` above); `remember --scrub --json` adds
 `scrubbed` (matched pattern labels, never secrets). Every other
-command's envelope is exactly the base keys.
+command's envelope is exactly the base keys. Extras that live *inside*
+`data` are named with their command: `get --linked` nests `linked`, and
+`import --json` carries `noise` and `skipped_noise` under `data` when
+`--scrub-noise` is given.
 Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
 Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
 `unsupported` is `sync on` on Windows. `keystore-error` is a

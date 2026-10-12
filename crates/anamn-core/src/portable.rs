@@ -17,7 +17,7 @@
 
 use std::io::{Read, Write};
 
-use crate::scrub::{scrub, ScrubMode};
+use crate::scrub::{scrub, scrub_noise, NoiseMode, ScrubMode};
 use crate::store::{Error, NewMemory, Store, WriteResult};
 
 /// age file header; also the plaintext-vs-encrypted detector.
@@ -45,10 +45,18 @@ pub struct ExportedMemory {
 pub struct ImportReport {
     pub imported: usize,
     pub conflicts: usize,
-    /// Pattern labels redacted across the imported bodies (`--scrub=redact`).
+    /// Secret pattern labels redacted across the imported bodies
+    /// (`--scrub=redact`).
     pub scrubbed: Vec<String>,
-    /// Entry ids refused by `--scrub=block`; they are not written.
+    /// Entry ids refused by `--scrub=block` or `--scrub-noise=block`; they
+    /// are not written.
     pub blocked: Vec<String>,
+    /// Noise pattern labels redacted across the imported bodies
+    /// (`--scrub-noise=redact`, #201 item 3).
+    pub noise: Vec<String>,
+    /// Entry ids skipped because the body was nothing but noise, so there
+    /// was no content worth storing.
+    pub skipped_noise: Vec<String>,
 }
 
 /// Dedicated export passphrase, separating backups from the store key
@@ -307,23 +315,24 @@ pub fn import_bytes_with(
 }
 
 /// Like [`import_bytes_with`], but applies `scrub_mode` to every imported
-/// body. The snapshot / `catch-up` path passes `None`, so a backup still
-/// round-trips exactly (#85).
+/// body, then `noise_mode` to what survives. The snapshot / `catch-up` path
+/// passes `None` for both, so a backup still round-trips exactly (#85).
 pub fn import_bytes_scrubbed(
     store: &mut Store,
     bytes: &[u8],
     passphrases: &[String],
     scrub_mode: Option<ScrubMode>,
+    noise_mode: Option<NoiseMode>,
 ) -> Result<ImportReport, Error> {
     if !bytes.starts_with(AGE_MAGIC) {
         let json = std::str::from_utf8(bytes)
             .map_err(|e| Error::Invalid(format!("export is not UTF-8 JSON: {e}")))?;
-        return import_json_scrubbed(store, json, scrub_mode);
+        return import_json_scrubbed(store, json, scrub_mode, noise_mode);
     }
     let mut last: Option<Error> = None;
     for passphrase in passphrases {
         match decrypt_export(bytes, passphrase) {
-            Ok(json) => return import_json_scrubbed(store, &json, scrub_mode),
+            Ok(json) => return import_json_scrubbed(store, &json, scrub_mode, noise_mode),
             Err(e) => last = Some(e),
         }
     }
@@ -361,16 +370,20 @@ fn parse_export(json: &str) -> Result<Vec<ExportedMemory>, Error> {
 
 /// Import a plaintext JSON export array.
 pub fn import_json(store: &mut Store, json: &str) -> Result<ImportReport, Error> {
-    import_json_scrubbed(store, json, None)
+    import_json_scrubbed(store, json, None, None)
 }
 
 /// Like [`import_json`], but scans each body with `scrub_mode` before it is
-/// written (#85). [`ScrubMode::Redact`] rewrites matched shapes and records
-/// the labels; [`ScrubMode::Block`] skips the entry and records its id.
+/// written (#85), then with `noise_mode` (#201 item 3).
+/// [`ScrubMode::Redact`]/[`NoiseMode::Redact`] rewrite matched shapes and
+/// record the labels; `Block` skips the entry and records its id; a body
+/// that is nothing but noise is skipped whichever mode is chosen, because
+/// storing `[noise:...]` would still be junk.
 pub fn import_json_scrubbed(
     store: &mut Store,
     json: &str,
     scrub_mode: Option<ScrubMode>,
+    noise_mode: Option<NoiseMode>,
 ) -> Result<ImportReport, Error> {
     let entries = parse_export(json)?;
     let mut report = ImportReport {
@@ -378,25 +391,54 @@ pub fn import_json_scrubbed(
         conflicts: 0,
         scrubbed: Vec::new(),
         blocked: Vec::new(),
+        noise: Vec::new(),
+        skipped_noise: Vec::new(),
     };
     let mut labels: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+    let mut noise_labels: std::collections::BTreeSet<&'static str> =
+        std::collections::BTreeSet::new();
     for e in entries {
-        let body = match scrub_mode {
-            None => e.body,
-            Some(ScrubMode::Redact) => {
-                let s = scrub(&e.body, ScrubMode::Redact);
-                labels.extend(s.labels.iter().copied());
-                s.text
-            }
-            Some(ScrubMode::Block) => {
-                let s = scrub(&e.body, ScrubMode::Block);
-                if s.hits() > 0 {
-                    report.blocked.push(e.id);
-                    continue;
+        let mut body = e.body;
+        // Secrets first, then noise: either class can redact or block the
+        // entry, and the order keeps `[redacted:..]` markers out of the
+        // noise scan's way.
+        if let Some(mode) = scrub_mode {
+            let s = scrub(&body, mode);
+            match mode {
+                ScrubMode::Redact => {
+                    labels.extend(s.labels.iter().copied());
+                    body = s.text;
                 }
-                e.body
+                ScrubMode::Block => {
+                    if s.secret_hits() > 0 {
+                        report.blocked.push(e.id);
+                        continue;
+                    }
+                }
             }
-        };
+        }
+        if let Some(mode) = noise_mode {
+            let s = scrub_noise(&body, mode);
+            if s.noise_only {
+                // A body that is nothing but keep-alive chatter is the
+                // junk class this exists to keep out of the store, so it
+                // is skipped rather than stored as a marker.
+                report.skipped_noise.push(e.id);
+                continue;
+            }
+            match mode {
+                NoiseMode::Redact => {
+                    noise_labels.extend(s.noise.iter().copied());
+                    body = s.text;
+                }
+                NoiseMode::Block => {
+                    if s.noise_hits() > 0 {
+                        report.blocked.push(e.id);
+                        continue;
+                    }
+                }
+            }
+        }
         match store.remember(NewMemory {
             id: Some(e.id),
             body,
@@ -411,5 +453,6 @@ pub fn import_json_scrubbed(
         }
     }
     report.scrubbed = labels.into_iter().map(str::to_string).collect();
+    report.noise = noise_labels.into_iter().map(str::to_string).collect();
     Ok(report)
 }

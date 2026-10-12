@@ -290,6 +290,69 @@ fn import_hermes_scrub_redacts() {
     cleanup(&db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+/// #201 item 3: `--scrub-noise` drops the chatter class. An L1 entry that
+/// is only a keep-alive is skipped, not stored as an empty marker.
+#[test]
+fn import_hermes_scrub_noise_skips_chatter() {
+    let db = tmp_db();
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("anamn-l1n-{}-{}", std::process::id(), n));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("MEMORY.md"),
+        "HEARTBEAT\n§\nthe build failed\nNO_REPLY\n",
+    )
+    .unwrap();
+    let (code, out) = run(
+        &db,
+        &[
+            "import-hermes",
+            "--json",
+            "--l1",
+            dir.to_str().unwrap(),
+            "--scrub-noise=redact",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let d = data(&out);
+    assert_eq!(d["entries"], 2, "{out}");
+    assert_eq!(d["imported"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(d["noise"], serde_json::json!(["no-reply"]), "{out}");
+    let reasons: Vec<String> = d["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["reason"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("noise:skipped")),
+        "{reasons:?}"
+    );
+
+    let (_code, out) = run(&db, &["search", "--json", "build"]);
+    let hits = data(&out).as_array().unwrap().clone();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let body = hits[0]["body"].as_str().unwrap();
+    assert!(body.contains("[noise:no-reply]"), "{body}");
+    assert!(body.contains("the build failed"), "{body}");
+
+    // A bad noise mode names its own flag.
+    let (code, out) = run(
+        &db,
+        &[
+            "import-hermes",
+            "--json",
+            "--l1",
+            dir.to_str().unwrap(),
+            "--scrub-noise=bogus",
+        ],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("unknown --scrub-noise value"), "{out}");
+
+    cleanup(&db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
 #[test]
 fn import_hermes_human_output_names_each_skipped_record() {
     // #194: the count alone hides which record was skipped and why.
