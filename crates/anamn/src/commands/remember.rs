@@ -17,6 +17,7 @@ pub struct Options {
     pub valid_from: Option<String>,
     pub valid_until: Option<String>,
     pub scrub: Option<String>,
+    pub dedup: bool,
 }
 
 /// Store one memory: scrub, compose provenance, remember, report.
@@ -31,6 +32,7 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
         valid_from,
         valid_until,
         scrub,
+        dedup,
     } = opts;
 
     // ADR-0003: no explicit facet means `project`.
@@ -74,6 +76,32 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
             (s.text, Some(s.labels))
         }
     };
+    // Opt-in capture-time dedup (#201 item 7): refuse to accumulate a
+    // near-duplicate. Nothing is written; the canonical id is returned, so
+    // the caller can reuse it.
+    if dedup {
+        if let Some((id, score)) = anamn_core::maintain::near_duplicate_of(
+            store,
+            &body,
+            anamn_core::maintain::DUP_JACCARD_THRESHOLD,
+        )
+        .map_err(Failure::new)?
+        {
+            let data = serde_json::json!({
+                "id": id,
+                "deduplicated": true,
+                "similarity": score,
+            });
+            emit(json, &data, |r| {
+                format!(
+                    "deduplicated: near-duplicate of {} (Jaccard {:.3}); nothing stored",
+                    r["id"].as_str().unwrap_or("?"),
+                    r["similarity"].as_f64().unwrap_or(0.0)
+                )
+            });
+            return Ok(());
+        }
+    }
     match store
         .remember(NewMemory {
             id,

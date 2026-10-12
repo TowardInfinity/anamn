@@ -73,6 +73,11 @@ enum Cmd {
         /// the body as-is. Only the matched pattern labels are reported.
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
+        /// Opt-in capture-time dedup (#201): when the body is a
+        /// near-duplicate (Jaccard >= 0.85) of a live memory, store nothing
+        /// and return that memory's id instead.
+        #[arg(long)]
+        dedup: bool,
     },
     /// Import markdown files as memories (symlinks never followed).
     ImportMd {
@@ -179,6 +184,11 @@ enum Cmd {
         /// Opt-in secret scrub (`redact` default, or `block`).
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
+        /// Opt-in capture-time dedup (#201): a turn that is a
+        /// near-duplicate of a live memory is not stored; its id is
+        /// reported instead.
+        #[arg(long)]
+        dedup: bool,
     },
     /// Fetch the current version of a memory.
     Get {
@@ -1000,6 +1010,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             valid_from,
             valid_until,
             scrub,
+            dedup,
         } => {
             commands::remember::run(
                 &mut store,
@@ -1013,6 +1024,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     valid_from,
                     valid_until,
                     scrub,
+                    dedup,
                 },
                 json,
             )?;
@@ -1231,6 +1243,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             session,
             agent_context,
             scrub,
+            dedup,
         } => {
             commands::capture::run(
                 &mut store,
@@ -1240,6 +1253,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     session,
                     agent_context,
                     scrub,
+                    dedup,
                 },
                 json,
             )?;

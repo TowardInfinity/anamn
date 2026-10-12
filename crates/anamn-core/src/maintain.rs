@@ -304,6 +304,41 @@ fn normalize_tokens(body: &str) -> HashSet<String> {
         .collect()
 }
 
+/// The live memory that `body` duplicates (normalized-token Jaccard at or
+/// above `threshold`), with the similarity, if any. Deterministic: the
+/// lowest matching id wins, so a re-run reports the same pair. Linear in
+/// the live set, so it is opt-in on the write path (#201 item 7).
+pub fn near_duplicate_of(
+    store: &Store,
+    body: &str,
+    threshold: f64,
+) -> Result<Option<(String, f64)>, crate::store::Error> {
+    let want = normalize_tokens(body);
+    if want.is_empty() {
+        return Ok(None);
+    }
+    let mut best: Option<(String, f64)> = None;
+    for m in store.list_live()? {
+        let have = normalize_tokens(&m.body);
+        if have.is_empty() {
+            continue;
+        }
+        let inter = want.intersection(&have).count() as f64;
+        let score = inter / want.union(&have).count() as f64;
+        if score >= threshold {
+            // Lowest id wins, so a re-run reports the same pair.
+            let better = match &best {
+                None => true,
+                Some((id, _)) => m.id < *id,
+            };
+            if better {
+                best = Some((m.id.clone(), score));
+            }
+        }
+    }
+    Ok(best)
+}
+
 /// True when two bodies count as near-duplicates (unit-testable core
 /// of the Duplicate proposal rule).
 pub fn is_near_duplicate(a: &str, b: &str) -> bool {
