@@ -11,7 +11,8 @@ not break.
    the acceptance criteria, the constraints, and the evidence a reviewer
    will check. Durable state lives in the issue and its pull request, never
    in a file added to the repo.
-2. **Branch before you edit.** `git checkout -b wave/<topic>-<n>`. Commits
+2. **Branch before you edit.** `git checkout -b wave/<topic>` (numbered
+   `wave/w<n>-<topic>` for a planned multi-packet wave). Commits
    that land on `main` locally are the one mistake this loop exists to
    prevent.
 3. **Write the test first.** A packet that changes behavior starts with a

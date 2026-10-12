@@ -1,5 +1,15 @@
 # anamn
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![rustc 1.89+](https://img.shields.io/badge/rustc-1.89%2B-blue.svg)](Cargo.toml)
+[![Edition 2024](https://img.shields.io/badge/edition-2024-blue.svg)](Cargo.toml)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%20(Git%20Bash)-blue.svg)](#install)
+
+<sub>No CI badge on purpose: this repository is private, and both shields.io and
+GitHub's own badge endpoints read a repository's workflow status over an API a
+private repo does not expose, so the badge would render broken rather than
+useful. The gate it would report is `sh scripts/validate.sh`.</sub>
+
 Local-first AI-memory CLI. One binary, fully useful **without LLM or
 embedding keys**. Memory lives in an encrypted local store (SQLCipher);
 optional sync goes through a user-self-hosted Cloudflare Free Worker + D1
@@ -8,6 +18,21 @@ opaque mailbox.
 Binaries: [mirror `anamn-v0.6.0-1`](https://github.com/TowardInfinity/dots-releases/releases/tag/anamn-v0.6.0-1)
 (linux-aarch64, darwin-aarch64, windows-x86_64), signed + checksummed.
 Windows `sync on` is refused.
+
+## Working on anamn with an agent
+
+`AGENTS.md` is the instruction file agents look for — Codex, Copilot, Cursor,
+opencode and Zed read it as-is (Aider and Gemini CLI need one line of config) —
+so there are no per-client copies to keep in sync. Project skills live in
+`.agents/skills/` and load on demand:
+
+| Skill | Use it for |
+| --- | --- |
+| `anamn-packet` | What agents get wrong in practice: the gate and its environmental failures, the independent-review recipe, the facts squash merges hide |
+| `anamn-cli` | Verifying behaviour by hand against a throwaway store: JSON envelope, exit codes, the end-to-end smoke |
+| `anamn-release` | Cutting a release on the signed mirror, and the installer-hash trust chain |
+
+`CONTRIBUTING.md` is the human version of the same loop, and owns the process.
 
 ## Where this fits
 
