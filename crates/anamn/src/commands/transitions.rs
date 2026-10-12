@@ -3,7 +3,7 @@
 
 use anamn_core::store::{Error, Store};
 
-use crate::{emit, parse_when, Failure};
+use crate::{Failure, emit, parse_when};
 
 /// The `supersede` flags.
 pub struct SupersedeOptions {
@@ -55,7 +55,7 @@ pub fn resolve(
         _ => {
             return Err(Failure::new(Error::Invalid(
                 "resolve: pass exactly one of --promote or --keep".to_string(),
-            )))
+            )));
         }
     };
     let mem = store.resolve(&conflict, preference).map_err(Failure::new)?;

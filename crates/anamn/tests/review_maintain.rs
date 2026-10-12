@@ -110,10 +110,12 @@ fn review_drop_tombstones_and_history_recovers() {
     assert_eq!(data(&r.stdout).as_array().expect("hits").len(), 0);
     let r = run(&db, &["history", "--json", &id]);
     assert_eq!(r.code, 0, "history: {}", r.stderr);
-    assert!(!data(&r.stdout)["versions"]
-        .as_array()
-        .expect("versions")
-        .is_empty());
+    assert!(
+        !data(&r.stdout)["versions"]
+            .as_array()
+            .expect("versions")
+            .is_empty()
+    );
     // Unknown ids fail loudly.
     let r = run(&db, &["review", "--drop", "no-such-id", "--json"]);
     assert_ne!(r.code, 0, "unknown drop must fail");

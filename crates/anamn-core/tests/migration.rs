@@ -5,7 +5,7 @@
 //! it once, under a version, and an unknown *newer* version must be
 //! refused instead of guessed at.
 
-use anamn_core::store::{Error, NewMemory, Store, WriteResult, DB_SCHEMA_VERSION};
+use anamn_core::store::{DB_SCHEMA_VERSION, Error, NewMemory, Store, WriteResult};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -130,11 +130,13 @@ fn legacy_v0_store_is_migrated_once_and_keeps_its_rows() {
         WriteResult::Created(_) => {}
         WriteResult::Conflict(_) => panic!("unexpected conflict"),
     }
-    assert!(store
-        .search("bramblewick")
-        .expect("search")
-        .iter()
-        .any(|m| m.body.contains("after migration")));
+    assert!(
+        store
+            .search("bramblewick")
+            .expect("search")
+            .iter()
+            .any(|m| m.body.contains("after migration"))
+    );
 
     drop(conn);
     drop(store);
@@ -165,11 +167,13 @@ fn reopening_a_migrated_store_is_a_no_op() {
         store.get("legacy-1").expect("legacy row").body,
         "legacy row survives"
     );
-    assert!(store
-        .search("kept across reopen")
-        .expect("search")
-        .iter()
-        .any(|m| m.body == "kept across reopen"));
+    assert!(
+        store
+            .search("kept across reopen")
+            .expect("search")
+            .iter()
+            .any(|m| m.body == "kept across reopen")
+    );
     drop(store);
     cleanup(&path);
 }

@@ -4,7 +4,7 @@
 use anamn_core::scrub::ScrubMode;
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 
-use crate::{compose_provenance, emit, parse_when, print_envelope, Failure};
+use crate::{Failure, compose_provenance, emit, parse_when, print_envelope};
 
 /// The `remember` flags, grouped so the moved body keeps its bindings.
 pub struct Options {
@@ -79,28 +79,27 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
     // Opt-in capture-time dedup (#201 item 7): refuse to accumulate a
     // near-duplicate. Nothing is written; the canonical id is returned, so
     // the caller can reuse it.
-    if dedup {
-        if let Some((id, score)) = anamn_core::maintain::near_duplicate_of(
+    if dedup
+        && let Some((id, score)) = anamn_core::maintain::near_duplicate_of(
             store,
             &body,
             anamn_core::maintain::DUP_JACCARD_THRESHOLD,
         )
         .map_err(Failure::new)?
-        {
-            let data = serde_json::json!({
-                "id": id,
-                "deduplicated": true,
-                "similarity": score,
-            });
-            emit(json, &data, |r| {
-                format!(
-                    "deduplicated: near-duplicate of {} (Jaccard {:.3}); nothing stored",
-                    r["id"].as_str().unwrap_or("?"),
-                    r["similarity"].as_f64().unwrap_or(0.0)
-                )
-            });
-            return Ok(());
-        }
+    {
+        let data = serde_json::json!({
+            "id": id,
+            "deduplicated": true,
+            "similarity": score,
+        });
+        emit(json, &data, |r| {
+            format!(
+                "deduplicated: near-duplicate of {} (Jaccard {:.3}); nothing stored",
+                r["id"].as_str().unwrap_or("?"),
+                r["similarity"].as_f64().unwrap_or(0.0)
+            )
+        });
+        return Ok(());
     }
     match store
         .remember(NewMemory {
@@ -127,10 +126,10 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
                 print_envelope(&env);
             } else {
                 let mut msg = format!("remembered {} (v{})", mem.id, mem.version);
-                if let Some(labels) = &scrub_labels {
-                    if !labels.is_empty() {
-                        msg.push_str(&format!(" (scrubbed: {})", labels.join(", ")));
-                    }
+                if let Some(labels) = &scrub_labels
+                    && !labels.is_empty()
+                {
+                    msg.push_str(&format!(" (scrubbed: {})", labels.join(", ")));
                 }
                 println!("{msg}");
             }

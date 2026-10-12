@@ -18,9 +18,9 @@ use anamn_core::store::{Error, Store, SyncEvent};
 
 pub mod http;
 pub use http::{
-    enroll_device, format_invite, http_pull_apply, http_sync_now, is_http_url, mailbox_membership,
-    mint_invite, mint_secrets, parse_invite, probe_mailbox, probe_mailbox_as, revoke_device,
-    tls_or_loopback, Invite, MailboxMembership,
+    Invite, MailboxMembership, enroll_device, format_invite, http_pull_apply, http_sync_now,
+    is_http_url, mailbox_membership, mint_invite, mint_secrets, parse_invite, probe_mailbox,
+    probe_mailbox_as, revoke_device, tls_or_loopback,
 };
 
 /// WP0 smoke helper (kept for compatibility).
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn mint_secrets_are_256bit_random() {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
         let (t1, k1) = mint_secrets();
         let (t2, k2) = mint_secrets();
         for s in [&t1, &k1, &t2, &k2] {

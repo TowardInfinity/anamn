@@ -95,14 +95,14 @@ pub fn split_sections(text: &str) -> Vec<Section> {
             body.push_str(line);
             continue;
         }
-        if open_fence.is_none() {
-            if let Some((level, title)) = atx_heading(trimmed) {
-                flush_section(&chain, &mut body, &mut out);
-                chain.truncate(level - 1);
-                chain.push(title.to_string());
-                body.push_str(line);
-                continue;
-            }
+        if open_fence.is_none()
+            && let Some((level, title)) = atx_heading(trimmed)
+        {
+            flush_section(&chain, &mut body, &mut out);
+            chain.truncate(level - 1);
+            chain.push(title.to_string());
+            body.push_str(line);
+            continue;
         }
         body.push_str(line);
     }
@@ -275,14 +275,14 @@ fn consider_file(root: &Path, path: &Path, files: &mut Vec<PathBuf>, skipped: &m
         });
         return;
     }
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        if name.starts_with('.') {
-            skipped.push(Skipped {
-                path: display,
-                reason: "dotfile".to_string(),
-            });
-            return;
-        }
+    if let Some(name) = path.file_name().and_then(|n| n.to_str())
+        && name.starts_with('.')
+    {
+        skipped.push(Skipped {
+            path: display,
+            reason: "dotfile".to_string(),
+        });
+        return;
     }
     let canon = match path.canonicalize() {
         Ok(c) => c,

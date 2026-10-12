@@ -6,7 +6,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::recommend::{context, context_entity, context_with_filter, CtxError};
+use anamn_core::recommend::{CtxError, context, context_entity, context_with_filter};
 use anamn_core::store::{Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -911,13 +911,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
             } else {
                 println!("{text}");
             }
-            if !*dry_run {
-                if let Ok(path) = setup_hooks_path() {
-                    eprintln!(
-                        "anamn: no harness flag: printed the snippets and wrote nothing; pass --claude/--codex/--opencode/--omp/--pi/--agy/--hermes to write {}",
-                        path.display()
-                    );
-                }
+            if !*dry_run && let Ok(path) = setup_hooks_path() {
+                eprintln!(
+                    "anamn: no harness flag: printed the snippets and wrote nothing; pass --claude/--codex/--opencode/--omp/--pi/--agy/--hermes to write {}",
+                    path.display()
+                );
             }
             return Ok(());
         }
@@ -1020,12 +1018,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
     }
 
     let path = Store::default_path().map_err(Failure::new)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(Error::from)
-                .map_err(Failure::new)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(Error::from)
+            .map_err(Failure::new)?;
     }
     let (mut store, key_source) = Store::open_with_resolved_key(&path).map_err(Failure::new)?;
     let json = cli.json;
@@ -1295,7 +1293,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: init must be handled before the store opens".to_string(),
-            })
+            });
         }
         Cmd::Extract {
             text,
@@ -1336,13 +1334,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: ConfigPath must be handled before the store opens".to_string(),
-            })
+            });
         }
         Cmd::Update { .. } => {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: update must be handled before the store opens".to_string(),
-            })
+            });
         }
         Cmd::Profile => {
             commands::profile::run(&store, json)?;
@@ -1385,20 +1383,20 @@ fn run(cli: Cli) -> Result<(), Failure> {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: setup must be handled before the store opens".to_string(),
-            })
+            });
         }
         Cmd::Mcp { .. } => {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: mcp must be handled before the store opens".to_string(),
-            })
+            });
         }
         Cmd::Notes { .. } => {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: notes operations must be handled before the store opens"
                     .to_string(),
-            })
+            });
         }
         Cmd::Sync { action } => {
             commands::sync::run(&mut store, action, json)?;
@@ -1628,11 +1626,7 @@ fn chunk_recovery(key: &str) -> String {
 fn compose_provenance(harness: Option<&str>, session: Option<&str>) -> Option<String> {
     fn clean(s: &str) -> Option<String> {
         let s = s.trim().to_lowercase();
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     }
     let harness = harness
         .map(str::to_string)
@@ -1677,12 +1671,12 @@ fn os_store_working() -> bool {
 /// behave exactly as before.
 fn init_flow(json: bool, sync: Option<String>) -> Result<(), Failure> {
     let path = Store::default_path().map_err(Failure::new)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(Error::from)
-                .map_err(Failure::new)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(Error::from)
+            .map_err(Failure::new)?;
     }
     let (store, key_source, export_line) = match Store::open_with_resolved_key(&path) {
         Ok((store, src)) => (store, src.name().to_string(), None),
@@ -1962,7 +1956,7 @@ fn parse_when(s: &str) -> Result<i64, Error> {
         _ => {
             return Err(Error::Invalid(format!(
                 "unknown time unit in `{s}` (want s|m|h|d|w)"
-            )))
+            )));
         }
     };
     Ok(store::now_secs().saturating_add(n.saturating_mul(scale)))

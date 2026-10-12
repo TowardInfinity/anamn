@@ -4,11 +4,17 @@ members = [
     "crates/anamn",
     "crates/anamn-sync",
 ]
-resolver = "2"
+# Resolver 3 is the MSRV-aware resolver that edition 2024 implies; it is set
+# explicitly because this is a virtual workspace, so Cargo reads the resolver
+# only from this table (Edition Guide, cargo-resolver). It implies
+# `resolver.incompatible-rust-versions = "fallback"`: a dependency that
+# raises its `rust-version` above the floor below is held back at the floor
+# instead of silently breaking it (#211).
+resolver = "3"
 
 [workspace.package]
 version = "0.6.0"
-edition = "2021"
+edition = "2024"
 license = "MIT"
 repository = "https://github.com/TowardInfinity/anamn"
 # The floor is measured from the dependency set, not chosen as policy:

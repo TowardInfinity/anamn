@@ -7,7 +7,7 @@ use anamn_core::portable;
 use anamn_core::scrub::{NoiseMode, ScrubMode};
 use anamn_core::store::{Error, NewMemory, Store, WriteResult};
 
-use crate::{emit, import_hermes, import_md, Failure};
+use crate::{Failure, emit, import_hermes, import_md};
 
 /// Parse a `--scrub`-style mode flag, naming the flag in the error so a
 /// typo points at the right one. A bad value is a usage error even when
@@ -310,12 +310,10 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
         }
         // A dry run previews the resulting memories, one per line
         // (a split file shows every section it would create).
-        if dry_run {
-            if let Some(items) = r["imported"].as_array() {
-                for item in items {
-                    out.push('\n');
-                    out.push_str(item.as_str().unwrap_or("?"));
-                }
+        if dry_run && let Some(items) = r["imported"].as_array() {
+            for item in items {
+                out.push('\n');
+                out.push_str(item.as_str().unwrap_or("?"));
             }
         }
         out

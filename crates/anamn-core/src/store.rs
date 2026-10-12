@@ -786,10 +786,10 @@ impl Store {
 
     /// Default database path: `$ANAMN_DB`, else XDG data `anamn/memory.db`.
     pub fn default_path() -> Result<std::path::PathBuf, Error> {
-        if let Ok(p) = std::env::var("ANAMN_DB") {
-            if !p.is_empty() {
-                return Ok(std::path::PathBuf::from(p));
-            }
+        if let Ok(p) = std::env::var("ANAMN_DB")
+            && !p.is_empty()
+        {
+            return Ok(std::path::PathBuf::from(p));
         }
         let base = std::env::var("XDG_DATA_HOME")
             .ok()
@@ -1788,15 +1788,15 @@ fn migrate_spike_schema(conn: &Connection) -> Result<(), Error> {
         Err(rusqlite::Error::QueryReturnedNoRows) => None,
         Err(e) => return Err(Error::Sqlite(e)),
     };
-    if let Some(sql) = sql {
-        if sql.contains("INTEGER PRIMARY KEY") {
-            conn.execute_batch(
-                "DROP TRIGGER IF EXISTS memories_ai;
+    if let Some(sql) = sql
+        && sql.contains("INTEGER PRIMARY KEY")
+    {
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS memories_ai;
                  DROP TRIGGER IF EXISTS memories_ad;
                  DROP TABLE IF EXISTS memories_fts;
                  DROP TABLE IF EXISTS memories;",
-            )?;
-        }
+        )?;
     }
     Ok(())
 }

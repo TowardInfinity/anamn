@@ -3,8 +3,8 @@
 //! now and query with a future `now`.
 
 use anamn_core::maintain::{
-    is_near_duplicate, maintain_proposals, near_duplicate_of, near_duplicate_of_where,
-    review_candidates, ProposalKind, ReviewReason, DEFAULT_STALE_SECS, DUP_JACCARD_THRESHOLD,
+    DEFAULT_STALE_SECS, DUP_JACCARD_THRESHOLD, ProposalKind, ReviewReason, is_near_duplicate,
+    maintain_proposals, near_duplicate_of, near_duplicate_of_where, review_candidates,
 };
 use anamn_core::store::{NewMemory, Store, WriteResult};
 
@@ -163,16 +163,20 @@ fn near_duplicate_lookup_picks_the_lowest_id() {
     assert_eq!(got, again, "deterministic");
 
     // Unrelated and token-less bodies find nothing.
-    assert!(near_duplicate_of(
-        &store,
-        "entirely different beets ledger",
-        DUP_JACCARD_THRESHOLD
-    )
-    .expect("lookup")
-    .is_none());
-    assert!(near_duplicate_of(&store, "a b", DUP_JACCARD_THRESHOLD)
+    assert!(
+        near_duplicate_of(
+            &store,
+            "entirely different beets ledger",
+            DUP_JACCARD_THRESHOLD
+        )
         .expect("lookup")
-        .is_none());
+        .is_none()
+    );
+    assert!(
+        near_duplicate_of(&store, "a b", DUP_JACCARD_THRESHOLD)
+            .expect("lookup")
+            .is_none()
+    );
 
     drop(store);
     cleanup(&path);

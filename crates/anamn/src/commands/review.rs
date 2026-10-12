@@ -3,7 +3,7 @@
 
 use anamn_core::store::{self, Error, Store};
 
-use crate::{emit, Failure};
+use crate::{Failure, emit};
 
 /// Add to, subtract from, or clear a memory's local feedback score.
 pub fn feedback(store: &mut Store, id: String, action: String, json: bool) -> Result<(), Failure> {
@@ -21,7 +21,7 @@ pub fn feedback(store: &mut Store, id: String, action: String, json: bool) -> Re
         other => {
             return Err(Failure::new(Error::Invalid(format!(
                 "unknown feedback action `{other}` (want up|down|clear)"
-            ))))
+            ))));
         }
     };
     let report = serde_json::json!({"id": id, "action": action, "feedback": score});

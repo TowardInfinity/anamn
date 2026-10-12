@@ -2,9 +2,9 @@
 //! verbatim from `main.rs` (#103).
 
 use anamn_core::recommend::{self, CtxError};
-use anamn_core::store::{now_secs, Error, Store};
+use anamn_core::store::{Error, Store, now_secs};
 
-use crate::{caller_harness, emit, semantic, Failure, ABSTAIN_CODE};
+use crate::{ABSTAIN_CODE, Failure, caller_harness, emit, semantic};
 
 /// The `context` flags.
 pub struct ContextOptions {

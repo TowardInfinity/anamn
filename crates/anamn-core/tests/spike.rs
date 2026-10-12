@@ -7,7 +7,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::store::{error_code, Error, NewMemory, Store, WriteResult};
+use anamn_core::store::{Error, NewMemory, Store, WriteResult, error_code};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -12,11 +12,11 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anamn_core::scrub::{scrub, scrub_noise, NoiseMode, ScrubMode};
+use anamn_core::scrub::{NoiseMode, ScrubMode, scrub, scrub_noise};
 use anamn_core::store::{Error, NewMemory, Store, WriteResult};
 
 use crate::import_md::{provenance_name, stable_id_str};
-use crate::{emit, Failure};
+use crate::{Failure, emit};
 
 use super::import::parse_mode;
 
@@ -276,12 +276,10 @@ pub fn run(store: &mut Store, opts: ImportGitOptions, json: bool) -> Result<(), 
                 ));
             }
         }
-        if dry_run {
-            if let Some(items) = r["imported"].as_array() {
-                for item in items {
-                    out.push('\n');
-                    out.push_str(item.as_str().unwrap_or("?"));
-                }
+        if dry_run && let Some(items) = r["imported"].as_array() {
+            for item in items {
+                out.push('\n');
+                out.push_str(item.as_str().unwrap_or("?"));
             }
         }
         out

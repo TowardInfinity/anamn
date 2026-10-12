@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use anamn_core::store::Store;
 
-use crate::{emit, Failure};
+use crate::{Failure, emit};
 
 /// Compute and print the profile.
 pub fn run(store: &Store, json: bool) -> Result<(), Failure> {
@@ -50,35 +50,35 @@ pub fn run(store: &Store, json: bool) -> Result<(), Failure> {
     });
     emit(json, &report, |r| {
         let mut out = format!("live memories: {}", r["live"]);
-        if let Some(tiers) = r["by_tier"].as_object() {
-            if !tiers.is_empty() {
-                let list = tiers
-                    .iter()
-                    .map(|(k, v)| format!("{k} {v}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                out.push_str(&format!("\nby tier: {list}"));
-            }
+        if let Some(tiers) = r["by_tier"].as_object()
+            && !tiers.is_empty()
+        {
+            let list = tiers
+                .iter()
+                .map(|(k, v)| format!("{k} {v}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("\nby tier: {list}"));
         }
-        if let Some(ents) = r["repeated_entities"].as_array() {
-            if !ents.is_empty() {
-                let list = ents
-                    .iter()
-                    .filter_map(|e| Some(format!("{} ({})", e["name"].as_str()?, e["count"])))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                out.push_str(&format!("\nrepeated entities: {list}"));
-            }
+        if let Some(ents) = r["repeated_entities"].as_array()
+            && !ents.is_empty()
+        {
+            let list = ents
+                .iter()
+                .filter_map(|e| Some(format!("{} ({})", e["name"].as_str()?, e["count"])))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("\nrepeated entities: {list}"));
         }
-        if let Some(rows) = r["facets"].as_array() {
-            if !rows.is_empty() {
-                let list = rows
-                    .iter()
-                    .filter_map(|e| Some(format!("{} ({})", e["facet"].as_str()?, e["count"])))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                out.push_str(&format!("\nfacets: {list}"));
-            }
+        if let Some(rows) = r["facets"].as_array()
+            && !rows.is_empty()
+        {
+            let list = rows
+                .iter()
+                .filter_map(|e| Some(format!("{} ({})", e["facet"].as_str()?, e["count"])))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("\nfacets: {list}"));
         }
         out
     });

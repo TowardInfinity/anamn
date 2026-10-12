@@ -99,9 +99,11 @@ fn duplicates_link_feeds_maintain_below_threshold() {
     let b = remember(&mut store, "harbor wisteria manifest");
     let before = anamn_core::maintain::maintain_proposals(&store, anamn_core::store::now_secs(), 0)
         .expect("props");
-    assert!(!before
-        .iter()
-        .any(|p| p.kind == anamn_core::maintain::ProposalKind::Duplicate));
+    assert!(
+        !before
+            .iter()
+            .any(|p| p.kind == anamn_core::maintain::ProposalKind::Duplicate)
+    );
     store.link(&a, &b, LinkRelation::Duplicates).expect("link");
     let after = anamn_core::maintain::maintain_proposals(&store, anamn_core::store::now_secs(), 0)
         .expect("props2");

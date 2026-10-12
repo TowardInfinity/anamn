@@ -17,8 +17,8 @@
 
 use std::io::{Read, Write};
 
-use crate::scrub::{scrub, scrub_noise, NoiseMode, ScrubMode};
-use crate::store::{body_hash, Error, NewMemory, Store, WriteResult};
+use crate::scrub::{NoiseMode, ScrubMode, scrub, scrub_noise};
+use crate::store::{Error, NewMemory, Store, WriteResult, body_hash};
 
 /// age file header; also the plaintext-vs-encrypted detector.
 const AGE_MAGIC: &[u8] = b"age-encryption.org";
@@ -98,10 +98,10 @@ pub fn export_passphrase_candidates() -> Vec<String> {
     {
         out.push(p);
     }
-    if let Some(k) = crate::store::key_from_env() {
-        if !out.contains(&k) {
-            out.push(k);
-        }
+    if let Some(k) = crate::store::key_from_env()
+        && !out.contains(&k)
+    {
+        out.push(k);
     }
     out
 }
@@ -422,11 +422,11 @@ pub fn import_json_scrubbed(
         let mut body = e.body;
         // Before any rewrite: the serve log records the packed body, not a
         // scrubbed variant.
-        if let Some(served) = &served {
-            if served.contains(&body_hash(&body)) {
-                report.skipped_served.push(e.id);
-                continue;
-            }
+        if let Some(served) = &served
+            && served.contains(&body_hash(&body))
+        {
+            report.skipped_served.push(e.id);
+            continue;
         }
         // Secrets first, then noise: either class can redact or block the
         // entry, and the order keeps `[redacted:..]` markers out of the

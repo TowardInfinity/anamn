@@ -1,7 +1,7 @@
 //! P3d (#178): opt-in recency half-life in search ranking. Default stays
 //! byte-identical BM25; the blend is deterministic and ties break by id.
 
-use anamn_core::store::{now_secs, NewMemory, RankingOptions, SearchPage, Store, WriteResult};
+use anamn_core::store::{NewMemory, RankingOptions, SearchPage, Store, WriteResult, now_secs};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -170,7 +170,7 @@ fn serve_poison_pull(pull_body: String) -> String {
 fn poison_row_is_skipped_and_watermark_advances() {
     use anamn_core::portable::encrypt_blob;
     use anamn_core::store::SyncEvent;
-    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use base64::{Engine, engine::general_purpose::STANDARD as B64};
 
     let path = tmp_db("poison");
     let mut store = Store::open(&path, "wp22-key").expect("open");
@@ -322,7 +322,7 @@ fn serve_devices(mode: &'static str) -> String {
 
 #[test]
 fn device_registry_membership_enroll_revoke_and_403() {
-    use anamn_sync::{enroll_device, mailbox_membership, revoke_device, MailboxMembership};
+    use anamn_sync::{MailboxMembership, enroll_device, mailbox_membership, revoke_device};
     // Legacy worker (404): shared-token mode, no registry.
     let legacy = serve_devices("legacy");
     assert_eq!(
@@ -364,8 +364,8 @@ fn device_registry_membership_enroll_revoke_and_403() {
 /// same 20-row page (the "server never advances the client" case).
 /// Returns `(url, get_hits)`.
 fn serve_fixed_full_page() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
     let hits = Arc::new(AtomicUsize::new(0));
     let counter = hits.clone();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -405,8 +405,8 @@ fn serve_fixed_full_page() -> (String, std::sync::Arc<std::sync::atomic::AtomicU
 /// with fresh, ever-increasing seq numbers — an endless legitimate-looking
 /// tail. Returns `(url, get_hits)`.
 fn serve_endless_full_pages() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
     let hits = Arc::new(AtomicUsize::new(0));
     let counter = hits.clone();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -496,8 +496,8 @@ fn pull_stops_after_page_cap() {
 /// one bad response does not fail the whole sync.
 #[test]
 fn transient_5xx_is_retried_and_push_succeeds() {
-    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     let seen = Arc::new(AtomicUsize::new(0));
@@ -575,7 +575,7 @@ fn serve_capture_push() -> (String, std::sync::Arc<std::sync::Mutex<Option<Strin
 /// a write to a device and a revoke can refuse it.
 #[test]
 fn push_is_signed_with_the_device_secret() {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
 

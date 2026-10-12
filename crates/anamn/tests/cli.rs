@@ -848,10 +848,12 @@ fn remember_scrub_redacts_blocks_and_is_off_by_default() {
     let id = env["data"]["id"].as_str().unwrap().to_string();
     let (code, out, _) = run(&db, &["get", "--json", &id]);
     assert_eq!(code, 0);
-    assert!(envelope(&out)["data"]["body"]
-        .as_str()
-        .unwrap()
-        .contains(secret.as_str()));
+    assert!(
+        envelope(&out)["data"]["body"]
+            .as_str()
+            .unwrap()
+            .contains(secret.as_str())
+    );
 
     // --scrub (default redact): marker stored, raw secret gone, label reported.
     let (code, out, _) = run(

@@ -4,10 +4,8 @@ use anamn_core::store::Error;
 
 use crate::config::{ExtractSettings, Protocol};
 
-const SYSTEM_DEFAULT: &str =
-    "Extract durable facts worth remembering as a short paragraph. No preamble, no markdown fences.";
-const SYSTEM_NOTE: &str =
-    "Extract the core architectural decisions, specifications, or key durable insights from this note as a concise paragraph (<=280 words) suitable for an AI long-term memory index card. Omit transient status and conversational preamble. No markdown fences.";
+const SYSTEM_DEFAULT: &str = "Extract durable facts worth remembering as a short paragraph. No preamble, no markdown fences.";
+const SYSTEM_NOTE: &str = "Extract the core architectural decisions, specifications, or key durable insights from this note as a concise paragraph (<=280 words) suitable for an AI long-term memory index card. Omit transient status and conversational preamble. No markdown fences.";
 
 pub fn distill(
     settings: &ExtractSettings,

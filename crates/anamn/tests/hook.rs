@@ -165,10 +165,12 @@ fn hook_install_prints_a_wrapper() {
     assert_eq!(r.code, 0, "{}", r.stderr);
     let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("envelope");
     assert_eq!(env["data"]["harness"], "hermes");
-    assert!(env["data"]["snippet"]
-        .as_str()
-        .unwrap()
-        .contains("hook recall"));
+    assert!(
+        env["data"]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("hook recall")
+    );
 
     let _ = std::fs::remove_file(&db);
 }

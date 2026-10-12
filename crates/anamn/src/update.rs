@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anamn_core::store::Error;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
 /// Pinned release trust root (vendored copy of the repo-root
@@ -108,13 +108,13 @@ pub fn run_update(opts: &UpdateOptions) -> Result<UpdateReport, Error> {
                 return Err(Error::Invalid(
                     "update: this anamn is managed by Homebrew; run `brew upgrade anamn` instead"
                         .to_string(),
-                ))
+                ));
             }
             InstallMethod::Cargo => {
                 return Err(Error::Invalid(
                     "update: this anamn was installed by cargo; run `cargo install anamn` instead"
                         .to_string(),
-                ))
+                ));
             }
             InstallMethod::Standalone => {}
         }
@@ -180,30 +180,26 @@ pub fn install_method(path: &Path) -> InstallMethod {
     {
         return InstallMethod::Brew;
     }
-    if let Some(parent) = path.parent() {
-        if parent.file_name().map(|n| n == "bin").unwrap_or(false) {
-            let home_cargo = parent
-                .parent()
-                .map(|g| g.ends_with(".cargo"))
-                .unwrap_or(false);
-            let cargo_home = std::env::var("CARGO_HOME")
-                .map(PathBuf::from)
-                .map(|h| h.join("bin") == parent)
-                .unwrap_or(false);
-            if home_cargo || cargo_home {
-                return InstallMethod::Cargo;
-            }
+    if let Some(parent) = path.parent()
+        && parent.file_name().map(|n| n == "bin").unwrap_or(false)
+    {
+        let home_cargo = parent
+            .parent()
+            .map(|g| g.ends_with(".cargo"))
+            .unwrap_or(false);
+        let cargo_home = std::env::var("CARGO_HOME")
+            .map(PathBuf::from)
+            .map(|h| h.join("bin") == parent)
+            .unwrap_or(false);
+        if home_cargo || cargo_home {
+            return InstallMethod::Cargo;
         }
     }
     InstallMethod::Standalone
 }
 
 fn bin_name() -> &'static str {
-    if cfg!(windows) {
-        "anamn.exe"
-    } else {
-        "anamn"
-    }
+    if cfg!(windows) { "anamn.exe" } else { "anamn" }
 }
 
 /// `(asset, member)` for this platform, matching install.sh publishing.
@@ -233,10 +229,10 @@ fn api_base(opts: &UpdateOptions) -> String {
         return base.clone();
     }
     // Mirror/test override (install.sh parity for repos; base for stubs).
-    if let Ok(base) = std::env::var("ANAMN_API_BASE") {
-        if !base.trim().is_empty() {
-            return base;
-        }
+    if let Ok(base) = std::env::var("ANAMN_API_BASE")
+        && !base.trim().is_empty()
+    {
+        return base;
     }
     GITHUB_API.to_string()
 }
@@ -665,10 +661,10 @@ fn install_binary(staged: &Path, target: &Path) -> Result<PathBuf, Error> {
         perms.set_mode(0o755);
         std::fs::set_permissions(staged, perms).map_err(Error::from)?;
     }
-    if let Some(parent) = target.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(Error::from)?;
-        }
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(Error::from)?;
     }
     let replacing_self = std::env::current_exe()
         .map(|cur| cur == *target)

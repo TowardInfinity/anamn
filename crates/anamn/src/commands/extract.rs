@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anamn_core::store::{Error, NewMemory, Store, WriteResult};
 
-use crate::{config, emit, extract, extract_dry_run, Failure};
+use crate::{Failure, config, emit, extract, extract_dry_run};
 
 /// The `extract` flags.
 pub struct ExtractOptions {

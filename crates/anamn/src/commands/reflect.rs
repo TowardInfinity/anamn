@@ -4,7 +4,7 @@
 use anamn_core::recommend::{self, CtxError};
 use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 
-use crate::{config, emit, extract, extract_dry_run, Failure};
+use crate::{Failure, config, emit, extract, extract_dry_run};
 
 /// The `reflect` flags.
 pub struct ReflectOptions {
@@ -187,46 +187,45 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
     // existing belief instead of minting an isolated observation each
     // call. The belief's body is never rewritten — only its evidence
     // grows — so repeated reflection cannot drift the text.
-    if consolidate {
-        if let Some((existing, _score)) = anamn_core::maintain::near_duplicate_of_where(
+    if consolidate
+        && let Some((existing, _score)) = anamn_core::maintain::near_duplicate_of_where(
             store,
             &observation,
             anamn_core::maintain::DUP_JACCARD_THRESHOLD,
             |m| m.facets.iter().any(|f| f == "observation"),
         )
         .map_err(Failure::new)?
-        {
-            for id in &source_ids {
-                // The belief can itself be in the source pack (a question
-                // reflect packs live observations too); a self-link is
-                // refused by the store, so skip it.
-                if id == &existing {
-                    continue;
-                }
-                store
-                    .link(&existing, id, anamn_core::store::LinkRelation::Relates)
-                    .map_err(Failure::new)?;
+    {
+        for id in &source_ids {
+            // The belief can itself be in the source pack (a question
+            // reflect packs live observations too); a self-link is
+            // refused by the store, so skip it.
+            if id == &existing {
+                continue;
             }
-            let proof = store.relates_count(&existing).map_err(Failure::new)?;
-            let mut report = serde_json::json!({
-                "wrote": false,
-                "consolidated": true,
-                "id": existing,
-                "ids": &source_ids,
-                "proof": proof,
-            });
-            if let Some(ev) = evidence_block(&sources) {
-                report["evidence"] = ev;
-            }
-            emit(json, &report, |r| {
-                format!(
-                    "reflected into {} (observation; proof {})",
-                    r["id"].as_str().unwrap_or("?"),
-                    r["proof"]
-                )
-            });
-            return Ok(());
+            store
+                .link(&existing, id, anamn_core::store::LinkRelation::Relates)
+                .map_err(Failure::new)?;
         }
+        let proof = store.relates_count(&existing).map_err(Failure::new)?;
+        let mut report = serde_json::json!({
+            "wrote": false,
+            "consolidated": true,
+            "id": existing,
+            "ids": &source_ids,
+            "proof": proof,
+        });
+        if let Some(ev) = evidence_block(&sources) {
+            report["evidence"] = ev;
+        }
+        emit(json, &report, |r| {
+            format!(
+                "reflected into {} (observation; proof {})",
+                r["id"].as_str().unwrap_or("?"),
+                r["proof"]
+            )
+        });
+        return Ok(());
     }
     let prov = format!("import:reflect:{}:{}", settings.provider, settings.model);
     let mem = match store
@@ -245,7 +244,7 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
         WriteResult::Conflict(_) => {
             return Err(Failure::new(Error::Invalid(
                 "reflect: unexpected conflict".to_string(),
-            )))
+            )));
         }
     };
     // Source ids ride as `relates` edges so a bad belief can be
