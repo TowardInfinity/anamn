@@ -13,7 +13,7 @@
 #   sums TAG               print canonical sums for TAG's assets
 #                          (linux, windows, darwin order; fails if any missing)
 #   publish TAG            un-draft TAG (refuses unless the full set is
-#                          attached: 3 archives + sums + sig + install.sh)
+#                          attached: 5 archives + sums + sig + install.sh)
 #   installer TAG          bump install.sh default + one-liners + README
 #                          binaries line in this checkout
 #   bump VER [--push]      bump Cargo.toml manifests, Cargo.lock, CHANGELOG.md,
@@ -26,12 +26,12 @@
 #   2. release.sh sums TAG > anamn-sha256sums.txt (any box)
 #   3. sign-release.sh [--yes] anamn-sha256sums.txt (key machine)
 #   4. release.sh upload TAG sums+.sig install.sh; release.sh publish TAG
-#      (publish refuses unless all six assets are attached)
+#      (publish refuses unless all eight assets are attached)
 #   5. release.sh formula ...; release.sh installer TAG (then PRs)
 set -eu
 
 REPO="TowardInfinity/dots-releases"
-CANON="anamn-linux-aarch64.tar.gz anamn-windows-x86_64.zip anamn-darwin-aarch64.tar.gz"
+CANON="anamn-linux-aarch64.tar.gz anamn-linux-x86_64.tar.gz anamn-windows-x86_64.zip anamn-darwin-aarch64.tar.gz anamn-darwin-x86_64.tar.gz"
 
 die() {
   echo "release.sh: $*" >&2
@@ -72,12 +72,15 @@ build)
 smoke)
   ASSET="${1:-}"
   if [ -z "$ASSET" ]; then
-    # Default to the host's own archive: with several platforms built into
-    # dist/, the newest may be a foreign one that cannot execute here (W6
-    # review).
-    case "$(uname -s)" in
-      Darwin) SMOKE_GLOB="dist/anamn-darwin-*.tar.gz" ;;
-      *) SMOKE_GLOB="dist/anamn-linux-*.tar.gz" ;;
+    # Default to the host's own archive, architecture included: with five
+    # archives built into dist/, the newest may be a foreign one that cannot
+    # execute here (W6 review; #92/#188 added the x86_64 ones).
+    case "$(uname -s)-$(uname -m)" in
+      Darwin-arm64) SMOKE_GLOB="dist/anamn-darwin-aarch64.tar.gz" ;;
+      Darwin-x86_64) SMOKE_GLOB="dist/anamn-darwin-x86_64.tar.gz" ;;
+      Linux-aarch64) SMOKE_GLOB="dist/anamn-linux-aarch64.tar.gz" ;;
+      Linux-x86_64) SMOKE_GLOB="dist/anamn-linux-x86_64.tar.gz" ;;
+      *) SMOKE_GLOB="dist/anamn-*.tar.gz" ;;
     esac
     ASSET="$(ls -t $SMOKE_GLOB 2>/dev/null | head -1)"
     [ -n "$ASSET" ] || ASSET="$(ls -t dist/anamn-*.tar.gz dist/anamn-*.zip 2>/dev/null | head -1)"
@@ -97,7 +100,10 @@ smoke)
   BIN="$(find "$STAGE" -type f -name 'anamn*' -perm -u+x 2>/dev/null | head -1)"
   [ -n "$BIN" ] || BIN="$(find "$STAGE" -type f -name 'anamn*' 2>/dev/null | head -1)"
   [ -n "$BIN" ] || die "smoke: no anamn binary inside $ASSET"
-  echo "smoke: $("$BIN" --version)"
+  if ! SMOKE_VERSION="$("$BIN" --version 2>/dev/null)"; then
+    die "smoke: cannot execute $ASSET on this host (foreign architecture? run it on the target host, or pass the host's own archive)"
+  fi
+  echo "smoke: $SMOKE_VERSION"
   if "$BIN" update --check >/dev/null 2>&1; then
     echo "smoke: update --check reached the release index"
   else
@@ -136,8 +142,9 @@ publish)
   need gh
   TAG="${1:?publish needs TAG}"
   HAVE="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
-  for want in anamn-sha256sums.txt anamn-sha256sums.txt.sig install.sh \
-    anamn-linux-aarch64.tar.gz anamn-windows-x86_64.zip anamn-darwin-aarch64.tar.gz; do
+  # Reuse CANON: one list, so a new archive cannot be added to sums but
+  # forgotten by publish.
+  for want in anamn-sha256sums.txt anamn-sha256sums.txt.sig install.sh $CANON; do
     echo "$HAVE" | grep -qxF "$want" || die "missing asset on $TAG: $want"
   done
   gh release edit "$TAG" --draft=false --latest=false --repo "$REPO"

@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Releases publish the x86_64 archives too: the canonical set is now the `anamn-linux-aarch64`/`anamn-linux-x86_64` tarballs, the `anamn-darwin-aarch64`/`anamn-darwin-x86_64` tarballs and `anamn-windows-x86_64.zip`. `release.sh publish` requires all five, and a test pins the updater's platform table against `release.sh`'s CANON, so Intel macOS and x86_64 Linux can self-update instead of failing with "no asset" (#92, #188). `release.sh smoke` now defaults to the host's own architecture and says so plainly when it is handed a foreign archive.
 - `get <id>` now marks a dropped/superseded row with `(tombstoned; see anamn history <id>)` in human output instead of printing it exactly like a live memory; `--json` already carried `tombstone`. `search` continues to omit it (#186).
 - `entity <name>` without `<id>` (and vice versa) is now a clap usage error (exit 2) instead of a runtime `invalid` error; only a bare `entity` lists all names (#154).
 - `import-md` and `import-hermes` now name every skipped file/record and the reason in their human output instead of printing only a count; the JSON already carried the list (#194).
