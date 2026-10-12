@@ -237,21 +237,39 @@ fn api_base(opts: &UpdateOptions) -> String {
     GITHUB_API.to_string()
 }
 
-/// Latest `anamn-v*` mirror tag. The mirror repo also hosts other
-/// products, so `/latest` (newest by date, any product) is wrong:
-/// scan recent releases for ours instead.
+/// GitHub's maximum page size. Asking for less wastes requests and hands a
+/// busy sibling product the ability to hide our releases behind its own.
+const RELEASES_PER_PAGE: usize = 100;
+/// Bound on the walk: either product would need 300 releases newer than ours
+/// to exhaust this, and an unbounded loop against a remote API is worse.
+const RELEASE_PAGES: usize = 3;
+
+/// Latest `anamn-v*` mirror tag. The mirror repo also hosts other products,
+/// so `/latest` (newest by date, any product) is wrong: scan releases for
+/// ours instead, following pages, because one product's releases can fill an
+/// entire page (#252).
 fn latest_tag(api_base: &str, repo: &str) -> Result<String, Error> {
-    let url = format!("{api_base}/repos/{repo}/releases?per_page=20");
-    let value = get_json(&url)?;
-    let releases = value
-        .as_array()
-        .ok_or_else(|| Error::Invalid("update: releases list is not an array".to_string()))?;
-    releases
-        .iter()
-        .filter_map(|r| r["tag_name"].as_str())
-        .find(|t| t.starts_with("anamn-v"))
-        .map(str::to_string)
-        .ok_or_else(|| Error::Invalid("update: no anamn-v release found".to_string()))
+    for page in 1..=RELEASE_PAGES {
+        let url =
+            format!("{api_base}/repos/{repo}/releases?per_page={RELEASES_PER_PAGE}&page={page}");
+        let value = get_json(&url)?;
+        let releases = value
+            .as_array()
+            .ok_or_else(|| Error::Invalid("update: releases list is not an array".to_string()))?;
+        if let Some(tag) = releases
+            .iter()
+            .filter_map(|r| r["tag_name"].as_str())
+            .find(|t| t.starts_with("anamn-v"))
+        {
+            return Ok(tag.to_string());
+        }
+        if releases.len() < RELEASES_PER_PAGE {
+            break; // a short page means there is nothing older to scan
+        }
+    }
+    Err(Error::Invalid(
+        "update: no anamn-v release found".to_string(),
+    ))
 }
 
 /// Download URLs for the release files: from the API asset list, or

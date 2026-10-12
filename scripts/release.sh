@@ -248,8 +248,7 @@ formula)
   DARWIN_SHA="$(awk '/anamn-darwin-aarch64.tar.gz$/{print $1}' "$SUMS")"
   [ -n "$LINUX_SHA" ] && [ -n "$DARWIN_SHA" ] || die "sums incomplete"
   sed -e "s/^  version \".*\"/  version \"$VER\"/" \
-    -e "s|releases/download/anamn-v[^/]*/anamn-darwin|releases/download/$TAG/anamn-darwin|" \
-    -e "s|releases/download/anamn-v[^/]*/anamn-linux|releases/download/$TAG/anamn-linux|" \
+    -e "s|https://github.com/[^/]*/[^/]*/releases/download/[^/]*/|https://github.com/$REPO/releases/download/$TAG/|g" \
     "$F" >"$F.new"
   python3 - "$F.new" "$DARWIN_SHA" "$LINUX_SHA" <<'EOF'
 import re, sys

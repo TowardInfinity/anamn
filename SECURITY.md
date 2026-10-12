@@ -107,6 +107,11 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
   openssl pkeyutl -verify -pubin -inkey keys/release.pub \
     -sigfile anamn-sha256sums.txt.sig -in anamn-sha256sums.txt -rawin
   ```
+
+  `keys/release.pub` there is *this repository's* copy of anamn's key. The
+  mirror publishes the same key as `keys/anamn.pub`; its own
+  `keys/release.pub` belongs to another product, so fetch the anamn name when
+  verifying from the mirror.
 - **Rotating the trust root.** The public key exists in **three** places and
   a rotation must update all of them in one reviewed change:
   `keys/release.pub` (the repo's copy), `crates/anamn/keys/release.pub`

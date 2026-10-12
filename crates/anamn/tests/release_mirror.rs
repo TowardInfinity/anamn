@@ -60,9 +60,11 @@ fn release_script_repo() -> String {
         .to_string()
 }
 
-/// Every `github.com/<owner>/<repo>/releases/...` URL in a document. Stops each
-/// segment at the first character that cannot be part of a repo name, so a URL
-/// followed by prose on the next line does not swallow it.
+/// Every `github.com/<owner>/<repo>/releases/...` URL in a document, as
+/// `owner/repo`. Only release URLs count — the same documents legitimately
+/// link other repositories elsewhere. Each segment stops at the first
+/// character that cannot be part of a repo name, so a URL followed by prose
+/// does not swallow it.
 fn release_url_repos(text: &str) -> BTreeSet<String> {
     fn segment(rest: &str) -> &str {
         let end = rest
@@ -77,7 +79,8 @@ fn release_url_repos(text: &str) -> BTreeSet<String> {
         let owner = segment(rest);
         rest = rest.get(owner.len() + 1..).unwrap_or("");
         let repo = segment(rest);
-        if !owner.is_empty() && !repo.is_empty() {
+        rest = rest.get(repo.len()..).unwrap_or("");
+        if !owner.is_empty() && !repo.is_empty() && rest.starts_with("/releases/") {
             out.insert(format!("{owner}/{repo}"));
         }
     }
@@ -111,12 +114,18 @@ fn no_user_copyable_url_points_at_the_archived_mirror() {
             !repos.is_empty(),
             "{name}: expected at least one release URL to check"
         );
-        assert!(
-            !repos.contains(ARCHIVED_MIRROR),
-            "{name}: a copy-pasteable URL still points at the archived mirror \
-             ({ARCHIVED_MIRROR}); found {repos:?}"
+        assert_eq!(
+            repos,
+            BTreeSet::from([LIVE_MIRROR.to_string()]),
+            "{name}: every release URL must be the live mirror"
         );
     }
+    // The release script is behaviour, not prose: it must not name the archive
+    // at all, in a constant or in a message.
+    assert!(
+        !RELEASE_SH.contains(ARCHIVED_MIRROR),
+        "scripts/release.sh still names the archived mirror"
+    );
     for (name, got) in [
         ("install.sh SRC_REPO", installer_repo()),
         ("release.sh REPO", release_script_repo()),

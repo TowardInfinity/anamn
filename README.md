@@ -79,13 +79,21 @@ way arm64 does.
 updater) and `anamn doctor` reports `install_method` (`brew`, `cargo`,
 `script`, `unknown`).
 
-Homebrew (macOS/Linux arm64; Intel uses the script or cargo). Taps do not
-migrate themselves — if you tapped the old mirror, untap it first:
+Homebrew (macOS/Linux arm64; Intel uses the script or cargo). The repo is not
+named `homebrew-release`, so the explicit URL is required:
 
 ```sh
-brew untap towardinfinity/dots-releases   # only if you tapped it before v0.7.0
 brew tap towardinfinity/release https://github.com/TowardInfinity/release
 brew install anamn
+```
+
+Already installed from the retired `dots-releases` tap? Taps do not migrate
+themselves, so switch the tap and upgrade:
+
+```sh
+brew untap towardinfinity/dots-releases
+brew tap towardinfinity/release https://github.com/TowardInfinity/release
+brew upgrade anamn
 ```
 
 One-liner script (macOS/Linux, no GitHub access needed). Signed
@@ -118,16 +126,16 @@ anamn.exe --version
 
 Releases up to `anamn-v0.6.0-1` stay in the retired `dots-releases` mirror,
 which remains online as an archive: nothing there breaks, and those URLs keep
-installing 0.6.0. Everything from `anamn-v0.7.0-1` is published to
+installing 0.6.0. Everything from `0.7.0` onward is published to
 `TowardInfinity/release`.
 
 A binary built before the move has the old mirror compiled in, so it will
-report no updates. Either reinstall with the one-liner above, or point the
-existing binary at the new mirror:
+report no updates. Either reinstall with the one-liner above, or point that
+binary at the new mirror for the run — `0.7.0` and later have the new mirror
+compiled in, so the override is only ever needed for the old one:
 
 ```sh
-export ANAMN_SOURCE_REPO=TowardInfinity/release   # add to your shell profile to keep it
-anamn update
+ANAMN_SOURCE_REPO=TowardInfinity/release anamn update --yes
 ```
 
 Neither path touches your data: the store, its key and any export are

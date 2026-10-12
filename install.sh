@@ -22,6 +22,9 @@ SUMS="${ANAMN_SUMS_FILE:-anamn-sha256sums.txt}"
 DEFAULT_BIN_DIR="${HOME}/.local/bin"
 BIN_DIR="${ANAMN_BIN_DIR:-$DEFAULT_BIN_DIR}"
 BUILD=false
+# Pinned so an install is reproducible. `release.sh installer` rewrites this
+# (and the README's one-liners + Binaries line) at release time; the value here
+# names the first release published to the current mirror.
 VERSION="anamn-v0.7.0-1"
 
 show_help() {
