@@ -109,7 +109,20 @@ fn recency_ties_break_by_id() {
     let mut store = Store::open(&path, key).expect("open");
     let a = remember(&mut store, "recency probe kelp");
     let b = remember(&mut store, "recency probe kelp");
-    // Same second, same body: the blend must order deterministically.
+    // Pin both rows to the same instant. Relying on the wall clock left
+    // the tie-break unreached whenever the two writes straddled a second:
+    // the later row was then fresher, its score decided the order, and
+    // the test failed about half the time on a slow runner.
+    {
+        let conn = raw(&path, key);
+        for id in [&a, &b] {
+            conn.execute(
+                "UPDATE memories SET updated_at = ?1 WHERE id = ?2",
+                rusqlite::params![now_secs() - 86_400, id],
+            )
+            .expect("pin");
+        }
+    }
     let got = ranked(&store, Some(30.0));
     let mut want = vec![a, b];
     want.sort();

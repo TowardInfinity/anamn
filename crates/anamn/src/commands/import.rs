@@ -60,6 +60,7 @@ pub fn run(
     path: PathBuf,
     scrub: Option<String>,
     noise: Option<String>,
+    skip_served: bool,
     json: bool,
 ) -> Result<(), Failure> {
     // Parse the modes once, before the read: a bad flag value is a usage
@@ -75,8 +76,11 @@ pub fn run(
         store,
         &bytes,
         &portable::export_passphrase_candidates(),
-        scrub_mode,
-        noise_mode,
+        portable::ImportScans {
+            secrets: scrub_mode,
+            noise: noise_mode,
+            skip_served,
+        },
     )
     .map_err(Failure::new)?;
     emit(json, &report, |r| {
@@ -92,6 +96,9 @@ pub fn run(
         }
         if !r.skipped_noise.is_empty() {
             out.push_str(&format!(" (skipped {} noise-only)", r.skipped_noise.len()));
+        }
+        if !r.skipped_served.is_empty() {
+            out.push_str(&format!(" (skipped {} served)", r.skipped_served.len()));
         }
         out
     });

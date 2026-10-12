@@ -108,6 +108,11 @@ fn legacy_v0_store_is_migrated_once_and_keeps_its_rows() {
             "missing outbox column {want}"
         );
     }
+    // v5 adds the local-only serve log (#201 item 2).
+    assert!(
+        columns(&conn, "serve_log").iter().any(|c| c == "body_hash"),
+        "serve_log missing after migration"
+    );
 
     // The legacy row survived and the added column defaulted to empty.
     let mem = store.get("legacy-1").expect("legacy row readable");

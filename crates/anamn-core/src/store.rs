@@ -57,7 +57,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// On-disk schema version, stored in SQLite's `PRAGMA user_version`.
 /// Bump this whenever `SCHEMA` changes and add the matching step in
 /// `bring_to_current`; version 0 means "created before versioning".
-pub const DB_SCHEMA_VERSION: u32 = 4;
+pub const DB_SCHEMA_VERSION: u32 = 5;
 
 /// Absolute cap on a memory's local feedback score. Small on purpose: the
 /// ranking weight is a nudge, never a second source of truth for trust.
@@ -370,6 +370,18 @@ impl TrustTier {
 /// this store's [`Store::device_id`]. Empty origins are legacy rows and
 /// read as local. Promotion overrides are applied by
 /// [`Store::trust_tier`], not here.
+/// Stable 64-bit FNV-1a hash of a body, lowercase hex. The serve log and
+/// the import skip must agree on it, so it lives beside the store rather
+/// than in a caller (#201 item 2).
+pub fn body_hash(body: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in body.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
 pub fn derive_trust(provenance: Option<&str>, origin: &str, own_device: &str) -> TrustTier {
     if !origin.is_empty() && origin != own_device {
         return TrustTier::Foreign;
@@ -1212,6 +1224,39 @@ impl Store {
         Ok(rows.collect::<SqliteResult<std::collections::HashMap<_, _>>>()?)
     }
 
+    /// Record the bodies a `context` pack served (#201 item 2), so a
+    /// later import can refuse to re-ingest them. One row per distinct
+    /// body: re-serving refreshes the id and timestamp instead of growing
+    /// the table without bound. Local-only, like feedback and promotions:
+    /// no outbox event, never synced.
+    pub fn record_served(&mut self, packed: &[(String, String)], at: i64) -> Result<usize, Error> {
+        let tx = self.conn.transaction()?;
+        let mut n = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO serve_log(body_hash, memory_id, packed_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(body_hash) DO UPDATE SET
+                     memory_id = excluded.memory_id,
+                     packed_at = excluded.packed_at",
+            )?;
+            for (id, body) in packed {
+                stmt.execute(rusqlite::params![body_hash(body), id, at])?;
+                n += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// The body hashes a previous `context` pack served.
+    pub fn served_hashes(&self) -> Result<std::collections::HashSet<String>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT body_hash FROM serve_log")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<SqliteResult<std::collections::HashSet<_>>>()?)
+    }
+
     /// True when `id` carries a local promotion.
     pub fn is_promoted(&self, id: &str) -> Result<bool, Error> {
         let n: i64 = self.conn.query_row(
@@ -1459,6 +1504,14 @@ CREATE TABLE IF NOT EXISTS entity_aliases(
     created_at INTEGER NOT NULL,
     PRIMARY KEY (entity, memory_id)
 );
+-- Local-only serve log (#201 item 2): the body hashes a context pack
+-- served, so a later import can refuse to re-ingest them. One row per
+-- distinct body; never synced.
+CREATE TABLE IF NOT EXISTS serve_log(
+    body_hash TEXT PRIMARY KEY,
+    memory_id TEXT NOT NULL,
+    packed_at INTEGER NOT NULL
+);
 ";
 
 /// Add `sync_outbox.op` to pre-WP6b databases.
@@ -1552,6 +1605,16 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
                  memory_id TEXT PRIMARY KEY,
                  score INTEGER NOT NULL,
                  updated_at INTEGER NOT NULL);",
+        )?;
+    }
+    if from < 5 {
+        // v5 adds the local-only serve log (#201 item 2). SCHEMA creates
+        // it for fresh files; an existing file needs the same statement.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS serve_log(
+                 body_hash TEXT PRIMARY KEY,
+                 memory_id TEXT NOT NULL,
+                 packed_at INTEGER NOT NULL);",
         )?;
     }
     if from != DB_SCHEMA_VERSION {
