@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn import-git` ingests a repository's commit history offline, one memory per commit, with provenance `git:<repo>@<short-hash>` and ids keyed on the full commit hash so re-imports conflict. Merge commits are skipped, the newest `--limit` (default 200) commits are read, `--after REV` narrows to `REV..HEAD` (a value starting with `-` is refused, so it cannot become a git option), each row's validity window starts at the commit time, and the opt-in `--scrub`/`--scrub-noise` scans apply (#201).
 - `anamn profile [--json]` prints a deterministic offline summary of the bank: live count, trust-tier mix, the entities seen on two or more live memories, and facet counts (#201).
 - Portable exports are versioned: `export`/`snapshot` write the `{"schema": 1, "memories": [...]}` envelope, `import` accepts both the envelope and the legacy bare array, and a `schema` newer than this anamn is refused with an upgrade message instead of being misread. `EXPORT_SCHEMA_VERSION` is the reader-side knob (#201).
 - `link --as` accepts two more typed relations: `extends` (a newer belief builds on the target) and `derives` (the source was derived from the target). They sync and render exactly like `follows`/`relates`; only `duplicates` feeds `maintain` proposals (#201).
