@@ -1,0 +1,64 @@
+name: Bug report
+description: Something is wrong in an anamn build.
+title: '[bug] '
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste memory bodies, keys, tokens, or a database path you want
+        private. anamn doctor --json is safe to share after you redact the path.
+  - type: input
+    id: version
+    attributes:
+      label: anamn --version
+      placeholder: anamn 0.6.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS arm64
+        - macOS x86_64
+        - Linux aarch64
+        - Linux x86_64
+        - Windows x86_64
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: anamn doctor --json
+      render: json
+    validations:
+      required: false
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest reproduction
+      description: The exact commands, in order, from a state you can describe.
+      render: shell
+    validations:
+      required: true
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed keys, tokens, and memory contents.
+          required: true
