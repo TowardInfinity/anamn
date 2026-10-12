@@ -252,7 +252,36 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     (t, k)
                 }
             };
-            let invite = anamn_sync::format_invite(&url, &token, &key);
+            // On an active allowlist an invite carries a one-time nonce
+            // minted by this (enrolled) device, so a revoked device cannot
+            // re-enroll itself. On an empty one the joiner self-enrolls,
+            // so a v1 invite is enough (#107).
+            let nonce = match anamn_sync::mailbox_membership(&url, &token) {
+                Ok(anamn_sync::MailboxMembership::Active { members }) => {
+                    let device = store.device_id().map_err(Failure::new)?;
+                    if !members.iter().any(|m| m == &device) {
+                        return Err(Failure::new(Error::SyncForbidden(
+                            "invite: this device is not enrolled on an active allowlist; ask a keeper for one"
+                                .to_string(),
+                        )));
+                    }
+                    let secret = store.device_secret().map_err(Failure::new)?;
+                    let (nonce, _expires) = anamn_sync::mint_invite(&url, &token, &device, &secret)
+                        .map_err(Failure::new)?;
+                    Some(nonce)
+                }
+                Ok(_) => None,
+                // Unreachable or pre-P7 mailbox: fall back to a v1 invite
+                // so an offline handoff still works, and warn — a joiner on
+                // an active allowlist will need a keeper invite instead.
+                Err(_) => {
+                    eprintln!(
+                        "anamn: warning: mailbox unreachable; printing a v1 invite (on an active allowlist the joiner will be refused; re-run when the mailbox answers)"
+                    );
+                    None
+                }
+            };
+            let invite = anamn_sync::format_invite(&url, &token, &key, nonce.as_deref());
             // Secret channel (#79, #97): the invite carries the
             // mailbox token + box key, so it goes to stderr (visible
             // in a terminal, never in a piped log). Stdout keeps a
@@ -285,8 +314,14 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     let device = store.device_id().map_err(Failure::new)?;
                     if !members.iter().any(|m| m == &device) {
                         let secret = store.device_secret().map_err(Failure::new)?;
-                        anamn_sync::enroll_device(&inv.url, &inv.token, &device, &secret)
-                            .map_err(Failure::new)?;
+                        anamn_sync::enroll_device(
+                            &inv.url,
+                            &inv.token,
+                            &device,
+                            &secret,
+                            inv.nonce.as_deref(),
+                        )
+                        .map_err(Failure::new)?;
                         enrolled_now = true;
                     }
                 }
@@ -326,8 +361,8 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
             let (url, token) = http_mailbox_creds(store)?;
             let device = store.device_id().map_err(Failure::new)?;
             let secret = store.device_secret().map_err(Failure::new)?;
-            let fresh =
-                anamn_sync::enroll_device(&url, &token, &device, &secret).map_err(Failure::new)?;
+            let fresh = anamn_sync::enroll_device(&url, &token, &device, &secret, None)
+                .map_err(Failure::new)?;
             let report = serde_json::json!({"device_id": device, "enrolled": fresh});
             emit(json, &report, |_| {
                 if fresh {
@@ -370,8 +405,10 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
         }
         SyncAction::Revoke { device_id } => {
             let (url, token) = http_mailbox_creds(store)?;
-            let removed =
-                anamn_sync::revoke_device(&url, &token, &device_id).map_err(Failure::new)?;
+            let caller = store.device_id().map_err(Failure::new)?;
+            let secret = store.device_secret().map_err(Failure::new)?;
+            let removed = anamn_sync::revoke_device(&url, &token, &caller, &secret, &device_id)
+                .map_err(Failure::new)?;
             let report = serde_json::json!({"device_id": device_id, "revoked": removed});
             emit(json, &report, |_| {
                 if removed {
@@ -452,7 +489,7 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     ) {
                         let device = store.device_id().map_err(Failure::new)?;
                         let secret = store.device_secret().map_err(Failure::new)?;
-                        anamn_sync::enroll_device(&url, &token, &device, &secret)
+                        anamn_sync::enroll_device(&url, &token, &device, &secret, None)
                             .map_err(Failure::new)?;
                     }
                 } else {

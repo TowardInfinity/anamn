@@ -337,8 +337,8 @@ fn device_registry_membership_enroll_revoke_and_403() {
     );
     // 32 zero bytes, base64url: the Worker only checks the shape.
     let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    assert!(enroll_device(&open, "tok", "dev-keeper", secret).expect("enroll"));
-    assert!(revoke_device(&open, "tok", "dev-keeper").expect("revoke"));
+    assert!(enroll_device(&open, "tok", "dev-keeper", secret, None).expect("enroll"));
+    assert!(revoke_device(&open, "tok", "dev-keeper", secret, "dev-keeper").expect("revoke"));
     // Active allowlist: members listed.
     let active = serve_devices("active");
     match mailbox_membership(&active, "tok").expect("active") {
