@@ -3,8 +3,8 @@
 //! now and query with a future `now`.
 
 use anamn_core::maintain::{
-    is_near_duplicate, maintain_proposals, review_candidates, ProposalKind, ReviewReason,
-    DEFAULT_STALE_SECS,
+    is_near_duplicate, maintain_proposals, near_duplicate_of, review_candidates, ProposalKind,
+    ReviewReason, DEFAULT_STALE_SECS, DUP_JACCARD_THRESHOLD,
 };
 use anamn_core::store::{NewMemory, Store, WriteResult};
 
@@ -134,6 +134,48 @@ fn near_duplicate_rule() {
     ));
     assert!(!is_near_duplicate("", "something"));
     assert!(!is_near_duplicate("a b", "c d"));
+}
+
+#[test]
+fn near_duplicate_lookup_picks_the_lowest_id() {
+    let path = tmp_path("nearof");
+    let mut store = Store::open(&path, "maintain-key-nearof").expect("open");
+    let a = remember(&mut store, "the quick brown fox jumps over");
+    let b = remember(&mut store, "the quick brown fox jumps over the");
+    // Both match; the lowest id wins, so a re-run reports the same pair.
+    let want = if a < b { a.clone() } else { b.clone() };
+    let got = near_duplicate_of(
+        &store,
+        "the quick brown fox jumps over",
+        DUP_JACCARD_THRESHOLD,
+    )
+    .expect("lookup")
+    .expect("a match");
+    assert_eq!(got.0, want);
+    assert!(got.1 >= DUP_JACCARD_THRESHOLD, "{}", got.1);
+    let again = near_duplicate_of(
+        &store,
+        "the quick brown fox jumps over",
+        DUP_JACCARD_THRESHOLD,
+    )
+    .expect("lookup")
+    .expect("a match");
+    assert_eq!(got, again, "deterministic");
+
+    // Unrelated and token-less bodies find nothing.
+    assert!(near_duplicate_of(
+        &store,
+        "entirely different beets ledger",
+        DUP_JACCARD_THRESHOLD
+    )
+    .expect("lookup")
+    .is_none());
+    assert!(near_duplicate_of(&store, "a b", DUP_JACCARD_THRESHOLD)
+        .expect("lookup")
+        .is_none());
+
+    drop(store);
+    cleanup(&path);
 }
 
 #[test]

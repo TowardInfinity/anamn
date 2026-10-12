@@ -13,6 +13,7 @@ pub struct CaptureTurnOptions {
     pub session: Option<String>,
     pub agent_context: String,
     pub scrub: Option<String>,
+    pub dedup: bool,
 }
 
 /// Store one captured turn.
@@ -23,6 +24,7 @@ pub fn run(store: &mut Store, opts: CaptureTurnOptions, json: bool) -> Result<()
         session,
         agent_context,
         scrub,
+        dedup,
     } = opts;
 
     // #62: opt-in capture. Skip anything that is not a primary turn
@@ -68,6 +70,31 @@ pub fn run(store: &mut Store, opts: CaptureTurnOptions, json: bool) -> Result<()
                 (s.text, Some(s.labels))
             }
         };
+        // Opt-in capture-time dedup (#201 item 7): a turn that is a
+        // near-duplicate of a live memory is not stored.
+        if dedup {
+            if let Some((id, score)) = anamn_core::maintain::near_duplicate_of(
+                store,
+                &body,
+                anamn_core::maintain::DUP_JACCARD_THRESHOLD,
+            )
+            .map_err(Failure::new)?
+            {
+                let report = serde_json::json!({
+                    "stored": false,
+                    "deduplicated": true,
+                    "id": id,
+                    "similarity": score,
+                });
+                emit(json, &report, |r| {
+                    format!(
+                        "capture: deduplicated (near-duplicate of {})",
+                        r["id"].as_str().unwrap_or("?")
+                    )
+                });
+                return Ok(());
+            }
+        }
         let prov = match session.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(s) => format!("import:capture:{s}"),
             None => "import:capture".to_string(),

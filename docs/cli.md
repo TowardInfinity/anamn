@@ -21,7 +21,7 @@ anamn --json <command>   # versioned envelope instead of human output
 
 ## Commands (WP1)
 
-anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--scrub[=MODE]] [--json]
+anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--scrub[=MODE]] [--dedup] [--json]
 anamn link <from> <to> [--as follows|relates|duplicates|extends|derives] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
@@ -36,7 +36,7 @@ anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--skip-served] [--j
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--no-split] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
-anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--json]
+anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
 anamn hook recall [--budget N] [<question>...] (plain text only)
 anamn hook install --hermes [--json]
 anamn entity [<name> <id>] [--drop] [--json]
@@ -96,6 +96,13 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   found. The `--json` envelope reports the matched labels only — never the
   secret. Omit the flag to store verbatim. The shape list is best-effort,
   not a guarantee: a secret in a shape it does not know passes through.
+  `--dedup` is opt-in capture-time dedup (#201 item 7): when the body is
+  a near-duplicate (normalized-token Jaccard >= 0.85) of a live memory,
+  nothing is written and that memory's id comes back with
+  `deduplicated: true` and `similarity`. Below the threshold, or without
+  the flag, the write is unchanged. The lookup scans the live set, so it
+  costs more than a plain write: it is for callers that would otherwise
+  re-add the same note.
 - `--scrub-noise[=redact|block]` is the same opt-in scan for conversational
   *noise* rather than secrets (#201 item 3), and exists on the four import
   commands (`import`, `import-md`, `import-hermes`, `import-git`). It
@@ -368,6 +375,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   are stored, as quarantined `experience` rows (`import:capture`
   provenance; `promote` to use). A body over 8000 chars is refused
   (`oversize`). Nothing is captured unless the hook calls it.
+  `--dedup` (#201 item 7) skips a turn that is a near-duplicate of a live
+  memory and reports `stored: false, deduplicated: true` with its id.
 - `entity` lists canonical entity names with counts, derived from
   `entity:<name>` tags plus explicit aliases. `entity <name> <id>` records
   an explicit alias for an existing memory (`--drop` removes it); merges
