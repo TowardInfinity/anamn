@@ -46,10 +46,13 @@ state serialize themselves.
 
 ## What the gate leaves out
 
-- The `licenses` line is report only. It fails until the license list is
-  reviewed; do not silence it.
 - The dependency drift line is opt in (`ANAMN_DRIFT=1`). A weekly `drift`
   workflow reports compatible updates instead of every pull request.
+
+The `licenses` line used to be report only: it failed until the licence list was
+reviewed. That review happened (#250), `deny.toml`'s allow list now matches the
+tree, and the check is a blocking gate — a dependency whose licence is not
+listed fails the gate until someone approves it deliberately.
 
 ## Owner decisions
 

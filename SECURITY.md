@@ -122,6 +122,26 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
   `--version`, then an offline-tolerant `update --check`). Signing itself still
   happens only on the key machine, in a separate step.
 
+## Dependency licences (what is actually in force)
+
+`cargo deny check licenses` is a blocking gate over every crate in `Cargo.lock`,
+for every platform in the lock rather than only the ones we ship. The allow list
+in `deny.toml` was reviewed against the tree on 2026-10-12 (#250) and carries no
+entry that nothing uses:
+
+| Licence | What it covers | Shipper |
+| --- | --- | --- |
+| MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC | the bulk of the tree | mixed |
+| Zlib | `foldhash`, inside `rusqlite`'s hashlink | in the binary |
+| Unicode-3.0 | `unicode-ident` (which moved off `Unicode-DFS-2016`) and `tinystr`, via `age`'s build-time helper | build time only |
+| CDLA-Permissive-2.0 | `webpki-roots`: the Mozilla/CCADB certificate store `ureq` verifies TLS against. A *data* licence from the Linux Foundation, so not an OSI software licence | in the binary, as data |
+
+All of them are permissive and notice-only. None is copyleft, and none places a
+condition on anamn's own MIT licence. The obligation they do carry is that the
+copyright notice travels with the distribution: this repository ships no
+third-party notices file yet, so that obligation is not discharged the
+conventional way — #249 tracks attaching a generated one to each release.
+
 ## Local agent interfaces (MCP)
 
 `anamn mcp` is a Model Context Protocol server on stdin/stdout. It adds no

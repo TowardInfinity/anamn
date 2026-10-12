@@ -4,12 +4,13 @@
 #
 # Gates (all blocking):
 #   fmt check, clippy with -D warnings, cargo test (parallel: the few
-#   env-touching tests serialize themselves), 
-#   deny bans (local-first rule), static analysis of shell scripts,
-#   and a live --version run. (The proc-macro-error2 future-compat
-#   note is a rustc advisory, not a clippy lint.)
-# Report-only (never block: pre-existing upstream findings):
-#   cargo deny check advisories (blocking; only licenses stays report-only)
+#   env-touching tests serialize themselves),
+#   deny bans (local-first rule), deny licenses (the reviewed allow list),
+#   static analysis of shell scripts, and a live --version run. (The
+#   proc-macro-error2 future-compat note is a rustc advisory, not a clippy
+#   lint.)
+# Advisories are gated below and skip (never fail) when the advisory database
+# is unreachable; the freshness drift check is opt-in (ANAMN_DRIFT=1).
 #
 # Usage: scripts/validate.sh  (or `make validate`)
 set -eu
@@ -39,6 +40,10 @@ gate "cargo fmt --check" cargo fmt --check
 gate "cargo clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
 gate "cargo test" cargo test
 gate "cargo deny bans" cargo deny check bans
+# The allow list was reviewed against the tree (#250): every entry is used and
+# every used licence is listed, so this blocks a dependency whose licence
+# nobody has approved.
+gate "cargo deny licenses" cargo deny check licenses
 # -S warning: errors + warnings only. Info-level (e.g. SC2012 ls-vs-find
 # on our constrained dist globs) is noise; changing those lines risks
 # behavior for zero safety gain.
@@ -66,8 +71,6 @@ elif printf '%s' "$adv" | grep -q 'error\[advisory\]\|advisories FAILED'; then
 else
   say "ok: cargo deny advisories"
 fi
-say "--- report-only (informational) ---"
-cargo deny check licenses 2>&1 | tail -2 || true
 # Freshness (#211): compatible drift, opt-in because `cargo update
 # --dry-run` pays a cold sparse-index fetch (minutes) and the PR gate has a
 # 12-minute cap. The weekly `drift` workflow reports it instead, so nothing

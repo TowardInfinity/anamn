@@ -43,7 +43,35 @@ deny = [
 ]
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-DFS-2016", "CC0-1.0", "MPL-2.0"]
+# Reviewed against the tree on 2026-10-12 (#250): every entry below is used, and
+# every licence in the graph is listed here. `scripts/validate.sh` runs this
+# as a blocking gate, so a new dependency outside the list fails CI until it
+# is approved deliberately.
+#
+# Added by that review — all permissive and notice-only, none copyleft:
+#   Zlib                foldhash, via rusqlite -> hashlink -> hashbrown
+#                       (runs inside the shipped binary)
+#   Unicode-3.0         tinystr (ICU4X, via age's build-time helper) and
+#                       unicode-ident, which moved off Unicode-DFS-2016 when
+#                       #211 modernized it (both build-time only, not shipped)
+#   CDLA-Permissive-2.0 webpki-roots — the Mozilla/CCADB certificate store
+#                       ureq verifies TLS against. A *data* licence from the
+#                       Linux Foundation, which is why it is not OSI-approved
+#                       as a software licence; the terms are permissive and
+#                       notice-only.
+# Removed in the same review because nothing in the graph declared them:
+# Unicode-DFS-2016 (superseded by Unicode-3.0), CC0-1.0, MPL-2.0. Adding any
+# of them back is a deliberate change, which is the point of pruning.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
 confidence-threshold = 0.8
 
 [sources]
