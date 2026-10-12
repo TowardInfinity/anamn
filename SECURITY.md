@@ -56,7 +56,9 @@ encryption fails the gate loudly instead of shipping silently.
 
 ## Release integrity (and its limits)
 
-The mirror is `TowardInfinity/dots-releases`, tagged `anamn-vX.Y.Z-N`.
+The mirror is `TowardInfinity/release`, tagged `anamn-vX.Y.Z-N`. Releases up to
+`anamn-v0.6.0-1` stay in the retired `dots-releases` mirror, which remains
+online as the archive; every URL below uses the current mirror.
 A release carries five archives (linux-aarch64, linux-x86_64, darwin-aarch64,
 darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
 `install.sh`.
@@ -86,7 +88,7 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
   repeats the value as `install.sh sha256: <hash>`. Compare before running it:
 
   ```sh
-  curl -fsSLO https://github.com/TowardInfinity/dots-releases/releases/download/anamn-vX.Y.Z-N/install.sh
+  curl -fsSLO https://github.com/TowardInfinity/release/releases/download/anamn-vX.Y.Z-N/install.sh
   sha256sum install.sh      # Linux; macOS: shasum -a 256 install.sh
   ```
 
@@ -100,11 +102,16 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
   itself against the public key in this repository:
 
   ```sh
-  curl -fsSLO https://github.com/TowardInfinity/dots-releases/releases/download/anamn-vX.Y.Z-N/anamn-sha256sums.txt
-  curl -fsSLO https://github.com/TowardInfinity/dots-releases/releases/download/anamn-vX.Y.Z-N/anamn-sha256sums.txt.sig
+  curl -fsSLO https://github.com/TowardInfinity/release/releases/download/anamn-vX.Y.Z-N/anamn-sha256sums.txt
+  curl -fsSLO https://github.com/TowardInfinity/release/releases/download/anamn-vX.Y.Z-N/anamn-sha256sums.txt.sig
   openssl pkeyutl -verify -pubin -inkey keys/release.pub \
     -sigfile anamn-sha256sums.txt.sig -in anamn-sha256sums.txt -rawin
   ```
+
+  `keys/release.pub` there is *this repository's* copy of anamn's key. The
+  mirror publishes the same key as `keys/anamn.pub`; its own
+  `keys/release.pub` belongs to another product, so fetch the anamn name when
+  verifying from the mirror.
 - **Rotating the trust root.** The public key exists in **three** places and
   a rotation must update all of them in one reviewed change:
   `keys/release.pub` (the repo's copy), `crates/anamn/keys/release.pub`

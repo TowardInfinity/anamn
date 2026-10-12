@@ -374,3 +374,87 @@ fn publish_un_drafts_and_names_the_hash_once() {
         r.body()
     );
 }
+
+/// The live mirror, as the formula must point at it.
+const LIVE_MIRROR: &str = "TowardInfinity/release";
+/// The tag a release cut in the new home would use.
+const NEW_TAG: &str = "anamn-v0.7.0-1";
+
+/// Seed a tap-style formula that still points at the archived mirror and an
+/// old tag — what a tap looks like when it is carried over from the archive.
+/// The shape (4-space `url`/`sha256` under `on_macos`/`on_linux`, the revision
+/// note, the "ships arm64" line) mirrors the real formula, because the
+/// rewriting step's patterns anchor on it.
+fn write_formula(r: &Release, repo: &str, tag: &str) -> PathBuf {
+    let body = format!(
+        r#"class Anamn < Formula
+  desc "Local-first AI-memory CLI"
+  homepage "https://github.com/TowardInfinity/anamn"
+  version "0.6.0"
+  license "MIT"
+  depends_on arch: :arm64
+  # Mirror-tag revision note: URLs embed the tag that carries the assets
+  # ({tag}). Any re-roll = new tag suffix + url+sha bump in the same PR.
+  # URLs are per-OS (not per-arch): v0.6.0 ships arm64 only, and
+  # `depends_on arch: :arm64` above is the install-time guard for Intel.
+  on_macos do
+    url "https://github.com/{repo}/releases/download/{tag}/anamn-darwin-aarch64.tar.gz"
+    sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  end
+  on_linux do
+    url "https://github.com/{repo}/releases/download/{tag}/anamn-linux-aarch64.tar.gz"
+    sha256 "1111111111111111111111111111111111111111111111111111111111111111"
+  end
+
+  def install
+    bin.install "anamn"
+  end
+end
+"#
+    );
+    fs::create_dir_all(r.dir.join("Formula")).unwrap();
+    let path = r.dir.join("Formula/anamn.rb");
+    fs::write(&path, &body).unwrap();
+    path
+}
+
+/// The tap formula is the one artifact a release *rewrites* rather than
+/// publishes, and it embeds full download URLs. Rewriting only the tag (which
+/// is what the step used to do) would leave a formula served from the new tap
+/// downloading from the archive, so this pins repo *and* tag.
+#[test]
+fn the_tap_formula_is_rewritten_to_the_live_mirror_and_tag() {
+    let r = Release::setup("formula");
+    let path = write_formula(&r, "TowardInfinity/dots-releases", "anamn-v0.6.0-1");
+    let tap = r.dir.to_string_lossy().to_string();
+
+    let (code, out, err) = r.run(&["formula", "--tap", &tap, "--tag", NEW_TAG]);
+    assert_eq!(code, 0, "the formula step failed: {err}\n{out}");
+
+    let f = fs::read_to_string(&path).unwrap();
+    for asset in ["anamn-darwin-aarch64.tar.gz", "anamn-linux-aarch64.tar.gz"] {
+        let want = format!("https://github.com/{LIVE_MIRROR}/releases/download/{NEW_TAG}/{asset}");
+        assert!(f.contains(&want), "formula must point at {want}:\n{f}");
+    }
+    assert!(
+        !f.contains("dots-releases"),
+        "the rewritten formula still points at the archived mirror:\n{f}"
+    );
+    assert!(
+        f.contains("  version \"0.7.0\""),
+        "version not bumped:\n{f}"
+    );
+    assert!(
+        f.contains(&format!("({NEW_TAG}).")),
+        "the revision note did not follow the tag:\n{f}"
+    );
+    assert!(
+        f.contains("v0.7.0 ships arm64 only"),
+        "the prose version did not follow:\n{f}"
+    );
+    // The hashes it writes come from the release assets, not from the old file.
+    for asset in ["anamn-darwin-aarch64.tar.gz", "anamn-linux-aarch64.tar.gz"] {
+        let want = sha256_of(&r.files().join(asset));
+        assert!(f.contains(&want), "sha256 for {asset} not rewritten:\n{f}");
+    }
+}

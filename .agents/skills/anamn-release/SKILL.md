@@ -3,14 +3,15 @@ name: anamn-release
 description: Use when cutting, fixing, or verifying an anamn release — the signed mirror flow in scripts/release.sh, the installer-hash trust chain, the publish guards, and the ordering mistakes that break a release.
 metadata:
   repo: TowardInfinity/anamn
-  mirror: TowardInfinity/dots-releases
+  mirror: TowardInfinity/release
   owner-file: SECURITY.md
 ---
 
 # Cutting an anamn release
 
 Releases do **not** live in this repository. They are published to the mirror
-`TowardInfinity/dots-releases`, tagged `anamn-vX.Y.Z-N`, and `scripts/release.sh`
+`TowardInfinity/release`, tagged `anamn-vX.Y.Z-N` (releases up to
+`anamn-v0.6.0-1` stay in the retired `dots-releases` archive), and `scripts/release.sh`
 is the orchestrator. `SECURITY.md` ("Release integrity") owns the threat model;
 this skill is the operational order and the traps.
 
@@ -62,7 +63,7 @@ expected: the manifest is immutable once signed.
   swapped *archive* still fails `install.sh`'s own checksum against the verified
   manifest.
 - **The Homebrew formula lives in the mirror repo** and `cut` commits + pushes
-  it with `PRE_PUSH_ALLOW=1`; a missing `../dots-releases` checkout warns instead
+  it with `PRE_PUSH_ALLOW=1`; a missing `../release` checkout warns instead
   of failing.
 - **`crates.io` is a separate, owner-only call** (publishing credentials);
   `cargo install anamn` still resolves an old version there.
