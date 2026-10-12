@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn reflect --consolidate` refines an existing belief instead of minting an isolated observation: when the verdict is a near-duplicate of a live `observation`, the new sources join that memory's `relates` evidence and the report carries `consolidated: true` and the `proof` count. The body is never rewritten, so repeated reflection cannot drift it (#201).
 - `anamn remember --dedup` / `anamn capture-turn --dedup` refuse a body that is a near-duplicate (normalized-token Jaccard >= 0.85) of a live memory: nothing is written and the canonical id comes back with `deduplicated: true` and `similarity`, so a caller cannot re-add the same note by accident (#201).
 - `anamn context --record` writes the bodies a pack handed out to a device-local serve log (one row per distinct body, never synced), and `anamn import --skip-served` / `anamn reflect --skip-served` refuse that content afterwards, so a re-ingestion loop cannot re-add what a context pack already served (#201).
 - `anamn import-git` ingests a repository's commit history offline, one memory per commit, with provenance `git:<repo>@<short-hash>` and ids keyed on the full commit hash so re-imports conflict. Merge commits are skipped, the newest `--limit` (default 200) commits are read, `--after REV` narrows to `REV..HEAD` (a value starting with `-` is refused, so it cannot become a git option), each row's validity window starts at the commit time, and the opt-in `--scrub`/`--scrub-noise` scans apply (#201).

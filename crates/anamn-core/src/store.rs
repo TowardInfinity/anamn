@@ -1364,6 +1364,17 @@ impl Store {
         Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
     }
 
+    /// Number of `relates` edges from `id` — a belief's proof count, the
+    /// supporting sources it was derived from (#201 item 1). One query.
+    pub fn relates_count(&self, id: &str) -> Result<usize, Error> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM links WHERE from_id = ?1 AND relation = 'relates'",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
     /// Every id carrying any link edge (either direction). One query;
     /// feeds the ranking boost.
     pub fn linked_id_set(&self) -> Result<std::collections::HashSet<String>, Error> {
