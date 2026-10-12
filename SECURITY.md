@@ -79,6 +79,20 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
   swapped by a repository compromise; the key itself is public and lives in
   `keys/release.pub`. Treat any release whose hash you cannot confirm out of
   band as unverified.
+- **Checking the installer itself.** `install.sh` carries the pinned release
+  key, so whoever serves that file controls the trust anchor, and HTTPS is
+  otherwise the only protection. It is listed in the same signed manifest —
+  the `install.sh` line of `anamn-sha256sums.txt` — and the release entry
+  repeats the value as `install.sh sha256: <hash>`. Compare before running it:
+
+  ```sh
+  curl -fsSLO https://github.com/TowardInfinity/dots-releases/releases/download/anamn-vX.Y.Z-N/install.sh
+  sha256sum install.sh      # Linux; macOS: shasum -a 256 install.sh
+  ```
+
+  `scripts/release.sh publish` refuses to un-draft a release whose attached
+  installer does not match that signed line, so a checkout that moved on
+  after `sums` cannot sign one installer and ship another (#181).
 - **Rotating the trust root.** The public key exists in **three** places and
   a rotation must update all of them in one reviewed change:
   `keys/release.pub` (the repo's copy), `crates/anamn/keys/release.pub`
@@ -89,7 +103,8 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
   depends on it — old signatures stay verifiable with it.
 - **What the release scripts do not do.** `scripts/release.sh` refuses to
   publish until the full asset set is attached (archives + sums + sig +
-  installer), and `smoke` exercises a built archive (binary `--version`, then
+  installer) and the attached installer matches its signed sum, and `smoke`
+  exercises a built archive (binary `--version`, then
   an offline-tolerant `update --check`). Neither signs for you: signing is a
   separate, key-machine-only step on purpose.
 

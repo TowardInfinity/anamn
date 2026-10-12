@@ -10,10 +10,12 @@
 #                          this is the per-arch self-update smoke (P6a, #188)
 #   draft TAG [NOTES]      create a draft release in dots-releases
 #   upload TAG FILE...     attach files to the (draft) release
-#   sums TAG               print canonical sums for TAG's assets
-#                          (linux, windows, darwin order; fails if any missing)
+#   sums TAG               print canonical sums for TAG's assets plus the
+#                          installer (linux, windows, darwin order, then
+#                          install.sh; fails if any archive is missing)
 #   publish TAG            un-draft TAG (refuses unless the full set is
-#                          attached: 5 archives + sums + sig + install.sh)
+#                          attached AND the attached install.sh matches its
+#                          signed sum; names that hash in the release entry)
 #   installer TAG          bump install.sh default + one-liners + README
 #                          binaries line in this checkout
 #   bump VER [--push]      bump Cargo.toml manifests, Cargo.lock, CHANGELOG.md,
@@ -23,10 +25,12 @@
 #
 # Canonical flow (machines in parentheses):
 #   1. each OS: release.sh build -> upload asset to draft (os boxes)
-#   2. release.sh sums TAG > anamn-sha256sums.txt (any box)
+#   2. release.sh sums TAG > anamn-sha256sums.txt (in the checkout: the
+#      installer is hashed from install.sh, the same file step 4 uploads)
 #   3. sign-release.sh [--yes] anamn-sha256sums.txt (key machine)
 #   4. release.sh upload TAG sums+.sig install.sh; release.sh publish TAG
-#      (publish refuses unless all eight assets are attached)
+#      (publish refuses unless all eight assets are attached and the shipped
+#      install.sh matches its signed sum, #181)
 #   5. release.sh formula ...; release.sh installer TAG (then PRs)
 set -eu
 
@@ -129,6 +133,7 @@ upload)
 sums)
   need gh
   TAG="${1:?sums needs TAG}"
+  ROOT="$(cd "$(dirname "$0")/.." && pwd)"
   STAGE="$(mktemp -d)"
   trap 'rm -rf "$STAGE"' EXIT
   for asset in $CANON; do
@@ -136,6 +141,13 @@ sums)
       >/dev/null 2>&1 || die "asset missing from $TAG: $asset"
     printf '%s  %s\n' "$(sha_of "$STAGE/$asset")" "$asset"
   done
+  # install.sh carries the pinned release key, so it is part of the signed
+  # manifest: whoever serves the installer otherwise controls the trust anchor
+  # and can swap the key before "verifying" an attacker-built release (#181).
+  # Hash this checkout's copy — the same file step 4 uploads — so the signature
+  # attests both halves, and `publish` can check the shipped file against it.
+  [ -f "$ROOT/install.sh" ] || die "no installer to hash at $ROOT/install.sh"
+  printf '%s  %s\n' "$(sha_of "$ROOT/install.sh")" "install.sh"
   ;;
 
 publish)
@@ -147,6 +159,34 @@ publish)
   for want in anamn-sha256sums.txt anamn-sha256sums.txt.sig install.sh $CANON; do
     echo "$HAVE" | grep -qxF "$want" || die "missing asset on $TAG: $want"
   done
+  # The signature covers the sums file, and the sums file now covers the
+  # installer through it. Check the attached pair agrees before anything goes
+  # live, so a stale checkout cannot sign one installer and ship another
+  # (#181).
+  STAGE="$(mktemp -d)"
+  trap 'rm -rf "$STAGE"' EXIT
+  for asset in anamn-sha256sums.txt install.sh; do
+    gh release download "$TAG" --repo "$REPO" --pattern "$asset" --dir "$STAGE" --clobber \
+      >/dev/null 2>&1 || die "cannot download $asset from $TAG"
+  done
+  SIGNED_SHA="$(awk '$2 == "install.sh" { print $1 }' "$STAGE/anamn-sha256sums.txt")"
+  [ -n "$SIGNED_SHA" ] \
+    || die "the signed manifest on $TAG names no install.sh: re-run sums in the checkout that ships the installer (#181)"
+  SHIPPED_SHA="$(sha_of "$STAGE/install.sh")"
+  [ "$SIGNED_SHA" = "$SHIPPED_SHA" ] \
+    || die "install.sh on $TAG does not match its signed sum (shipped $SHIPPED_SHA, signed $SIGNED_SHA); refusing to publish (#181)"
+  # A reader should be able to compare the installer without opening the
+  # manifest, so the release entry names the hash too. Idempotent: a re-run
+  # after a failed step must not stack the line.
+  BODY="$(gh release view "$TAG" --repo "$REPO" --json body --jq '.body')"
+  case "$BODY" in
+  *"install.sh sha256: $SIGNED_SHA"*) ;;
+  *)
+    gh release edit "$TAG" --notes "$BODY
+
+install.sh sha256: $SIGNED_SHA" --repo "$REPO" >/dev/null
+    ;;
+  esac
   gh release edit "$TAG" --draft=false --latest=false --repo "$REPO"
   ;;
 
@@ -332,8 +372,9 @@ cut | ship)
   echo "===> 4/8 Rewriting installer and README default tag..."
   "$0" installer "$TAG"
 
-  echo "===> 5/8 Generating canonical checksums..."
+  echo "===> 5/8 Generating canonical checksums (archives + install.sh)..."
   "$0" sums "$TAG" >"$ROOT/anamn-sha256sums.txt"
+  echo "===> install.sh sha256: $(sha_of "$ROOT/install.sh")"
 
   echo "===> 6/8 Signing checksums with release key..."
   "$ROOT/scripts/sign-release.sh" --yes "$ROOT/anamn-sha256sums.txt"
