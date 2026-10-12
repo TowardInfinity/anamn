@@ -472,6 +472,8 @@ enum Cmd {
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         token: Option<String>,
     },
+    /// Summarize the bank: trust-tier mix, repeated entities, facet counts.
+    Profile,
     /// Check the local store and report status (never prints the key).
     Doctor {
         /// Also run read-only vault-side note checks under DIR.
@@ -1203,6 +1205,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 code: "internal".to_string(),
                 message: "internal: update must be handled before the store opens".to_string(),
             })
+        }
+        Cmd::Profile => {
+            commands::profile::run(&store, json)?;
         }
         Cmd::Doctor { vault, rebuild_fts } => {
             commands::doctor::run(&store, &path, key_source, vault, rebuild_fts, json)?;

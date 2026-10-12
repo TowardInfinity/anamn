@@ -1602,6 +1602,69 @@ fn link_accepts_typed_temporal_relations() {
     let _ = std::fs::remove_file(&db);
 }
 #[test]
+fn profile_reports_tiers_entities_and_facets() {
+    // #201 item 4: a deterministic offline profile object.
+    let db = tmp_db();
+    for text in ["profile wisteria one", "profile wisteria two"] {
+        let (code, out, _) = run(
+            &db,
+            &[
+                "remember",
+                "--json",
+                "--text",
+                text,
+                "--facet",
+                "project",
+                "--tag",
+                "entity:alice",
+            ],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
+    let (code, out, _) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "--text",
+            "profile cedar three",
+            "--facet",
+            "idea",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out, _) = run(&db, &["profile", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["live"], 3, "{out}");
+    assert_eq!(env["data"]["by_tier"]["user"], 3, "{out}");
+    let ents = env["data"]["repeated_entities"].as_array().unwrap();
+    assert!(
+        ents.iter().any(|e| e["name"] == "alice" && e["count"] == 2),
+        "{out}"
+    );
+    let facets = env["data"]["facets"].as_array().unwrap();
+    assert!(
+        facets
+            .iter()
+            .any(|f| f["facet"] == "project" && f["count"] == 2),
+        "{out}"
+    );
+    assert!(
+        facets
+            .iter()
+            .any(|f| f["facet"] == "idea" && f["count"] == 1),
+        "{out}"
+    );
+
+    let (code, human, _) = run(&db, &["profile"]);
+    assert_eq!(code, 0, "{human}");
+    assert!(human.contains("live memories: 3"), "{human}");
+    assert!(human.contains("repeated entities: alice (2)"), "{human}");
+    let _ = std::fs::remove_file(&db);
+}
+#[test]
 fn sync_status_reports_convergence_counts() {
     // #176: status must answer "is this device converged", not just
     // "is sync on". Every field is local, so it works offline.

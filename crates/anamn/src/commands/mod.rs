@@ -14,6 +14,7 @@ pub mod key;
 pub mod links;
 pub mod maintain;
 pub mod notes;
+pub mod profile;
 pub mod query;
 pub mod reflect;
 pub mod remember;

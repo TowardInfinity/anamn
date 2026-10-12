@@ -45,6 +45,7 @@ anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--mode
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
 anamn completions <bash|zsh|fish>
+anamn profile [--json]
 anamn doctor [--vault DIR] [--rebuild-fts] [--json]
 anamn notes init <DIR> [--project <NAME>] [--json]
 anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
@@ -319,6 +320,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   an explicit alias for an existing memory (`--drop` removes it); merges
   are always explicit — nothing is auto-merged on a fuzzy match. Aliases
   are local to this device (not synced).
+
+- `profile` summarizes the bank deterministically and offline: live count,
+  `by_tier` (user/agent/imported/foreign), the top repeated entities (seen
+  on two or more live memories), and facet counts. Order is stable, so the
+  object can prefix a context pack by hand (#201).
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
   install method (`brew`, `cargo`, `script`, `unknown`), the store file size
