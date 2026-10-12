@@ -7,6 +7,13 @@
 //!
 //! This is not a retroactive scanner: existing rows are untouched. It runs
 //! on the text a caller is about to store.
+//!
+//! A second, independent class covers conversational *noise* (#201 item 3):
+//! keep-alive heartbeats, protocol no-ops such as `NO_REPLY`, and restated
+//! system prompts — mem0's largest measured junk category. It is off unless
+//! `--scrub-noise` asks for it, line-scoped, and conservative: a line only
+//! matches when its trimmed content *is* a known marker, or *begins* with a
+//! known system-prompt boilerplate, so ordinary prose is never touched.
 
 /// What to do when a secret shape is found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,20 +35,55 @@ impl ScrubMode {
     }
 }
 
-/// Scrub result. `labels` names the matched pattern kinds, never the
+/// What to do when a noise-class line is found (#201 item 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoiseMode {
+    /// Replace each match with `[noise:<label>]`.
+    Redact,
+    /// Leave the text alone; the caller must refuse the write.
+    Block,
+}
+
+impl NoiseMode {
+    /// Parse `redact` or `block`. Unknown values return `None`.
+    pub fn parse(s: &str) -> Option<NoiseMode> {
+        match s {
+            "redact" => Some(NoiseMode::Redact),
+            "block" => Some(NoiseMode::Block),
+            _ => None,
+        }
+    }
+}
+
+/// Scrub result. `labels`/`noise` name the matched pattern kinds, never the
 /// matched text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scrubbed {
     /// Rewritten text (Redact) or the input unchanged (Block / no hit).
     pub text: String,
-    /// Pattern labels that matched, in left-to-right order.
+    /// Secret pattern labels that matched, in left-to-right order.
     pub labels: Vec<&'static str>,
+    /// Noise pattern labels that matched, in left-to-right order.
+    pub noise: Vec<&'static str>,
+    /// True when everything that is not whitespace is a noise match, i.e.
+    /// the body carries no real content and should not be stored at all.
+    pub noise_only: bool,
 }
 
 impl Scrubbed {
-    /// Number of matches.
+    /// Number of matches of either class.
     pub fn hits(&self) -> usize {
+        self.labels.len() + self.noise.len()
+    }
+
+    /// Number of secret-shape matches.
+    pub fn secret_hits(&self) -> usize {
         self.labels.len()
+    }
+
+    /// Number of noise-class matches.
+    pub fn noise_hits(&self) -> usize {
+        self.noise.len()
     }
 }
 
@@ -55,19 +97,74 @@ pub fn scrub(input: &str, mode: ScrubMode) -> Scrubbed {
         return Scrubbed {
             text: input.to_string(),
             labels,
+            noise: Vec::new(),
+            noise_only: false,
         };
     }
+    Scrubbed {
+        text: rewrite(input, &spans, "redacted"),
+        labels,
+        noise: Vec::new(),
+        noise_only: false,
+    }
+}
+
+/// Scan `input` for noise-class lines and, in [`NoiseMode::Redact`], rewrite
+/// each to `[noise:<label>]`. In [`NoiseMode::Block`] the text is returned
+/// unchanged so the caller can refuse the write. Either way
+/// [`Scrubbed::noise_only`] tells the caller the body is pure noise and has
+/// nothing worth storing (#201 item 3).
+pub fn scrub_noise(input: &str, mode: NoiseMode) -> Scrubbed {
+    let spans = find_noise_spans(input);
+    let noise: Vec<&'static str> = spans.iter().map(|s| s.2).collect();
+    let noise_only = gaps_are_blank(input, &spans);
+    if spans.is_empty() || mode == NoiseMode::Block {
+        return Scrubbed {
+            text: input.to_string(),
+            labels: Vec::new(),
+            noise,
+            noise_only,
+        };
+    }
+    Scrubbed {
+        text: rewrite(input, &spans, "noise"),
+        labels: Vec::new(),
+        noise,
+        noise_only,
+    }
+}
+
+/// Splice `[<marker>:<label>]` over every span, keeping everything between.
+fn rewrite(input: &str, spans: &[(usize, usize, &'static str)], marker: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
-    for (start, end, label) in &spans {
+    for (start, end, label) in spans {
         out.push_str(&input[last..*start]);
-        out.push_str("[redacted:");
+        out.push('[');
+        out.push_str(marker);
+        out.push(':');
         out.push_str(label);
         out.push(']');
         last = *end;
     }
     out.push_str(&input[last..]);
-    Scrubbed { text: out, labels }
+    out
+}
+
+/// True when the spans leave nothing but whitespace outside them. An empty
+/// span list is *not* noise-only: nothing matched, so nothing was removed.
+fn gaps_are_blank(input: &str, spans: &[(usize, usize, &'static str)]) -> bool {
+    if spans.is_empty() {
+        return false;
+    }
+    let mut last = 0usize;
+    for (start, end, _) in spans {
+        if !input[last..*start].trim().is_empty() {
+            return false;
+        }
+        last = *end;
+    }
+    input[last..].trim().is_empty()
 }
 
 fn is_token_body(c: char) -> bool {
@@ -336,6 +433,97 @@ fn find_pem_private_key(input: &str) -> Vec<(usize, usize, &'static str)> {
     out
 }
 
+/// Wrapper characters stripped before a line is checked against the exact
+/// marker set, so `[heartbeat]`, `<HEARTBEAT>`, `**no_reply**` and
+/// `NO_REPLY.` all classify as the same marker.
+fn is_noise_wrapper(c: char) -> bool {
+    matches!(
+        c,
+        '[' | ']'
+            | '<'
+            | '>'
+            | '('
+            | ')'
+            | '{'
+            | '}'
+            | '"'
+            | '\''
+            | '`'
+            | '*'
+            | '_'
+            | '!'
+            | '.'
+            | ','
+            | ':'
+    )
+}
+
+/// Whole-line markers that carry no content (#201 item 3).
+const HEARTBEAT_MARKERS: &[&str] = &[
+    "heartbeat",
+    "heart beat",
+    "heartbeat-ok",
+    "heartbeat_ok",
+    "keepalive",
+    "keep-alive",
+    "keep alive",
+];
+
+/// Whole-line no-ops: the agent was asked for nothing and said so.
+const NO_REPLY_MARKERS: &[&str] = &[
+    "no_reply", "no-reply", "no reply", "noreply", "no_op", "no-op", "no op", "noop",
+];
+
+/// Leading boilerplate of a restated system prompt. A prefix, not an
+/// equality: the restatement continues past the opening words.
+const SYSTEM_PROMPT_PREFIXES: &[&str] = &[
+    "you are a helpful assistant",
+    "you are an ai assistant",
+    "you are a large language model",
+    "you are chatgpt",
+    "system prompt",
+    "system message",
+];
+
+/// Classify one trimmed line as noise, if it is.
+fn classify_noise(trimmed: &str) -> Option<&'static str> {
+    let lower = trimmed.to_ascii_lowercase();
+    let core = lower.trim_matches(is_noise_wrapper).trim();
+    if HEARTBEAT_MARKERS.contains(&core) {
+        return Some("heartbeat");
+    }
+    if NO_REPLY_MARKERS.contains(&core) {
+        return Some("no-reply");
+    }
+    // A restated `<system>...</system>` block, however it is wrapped.
+    if lower.starts_with("<system") || lower.starts_with("</system") {
+        return Some("system-prompt");
+    }
+    if SYSTEM_PROMPT_PREFIXES.iter().any(|p| core.starts_with(p)) {
+        return Some("system-prompt");
+    }
+    None
+}
+
+/// Noise-class spans, one per matching line (#201 item 3). Line-scoped by
+/// design: a heartbeat word inside a sentence is prose, not a keep-alive,
+/// and the scan never looks at a line's interior.
+fn find_noise_spans(input: &str) -> Vec<(usize, usize, &'static str)> {
+    let mut out = Vec::new();
+    let mut line_start = 0usize;
+    for line in input.split_inclusive('\n') {
+        let raw = line.strip_suffix('\n').unwrap_or(line);
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if let Some(label) = classify_noise(trimmed) {
+                let start = line_start + (raw.len() - raw.trim_start().len());
+                out.push((start, start + trimmed.len(), label));
+            }
+        }
+        line_start += line.len();
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,5 +712,78 @@ mod tests {
             assert_eq!(r.hits(), 0, "{text}: {:?}", r.labels);
             assert_eq!(r.text, text);
         }
+    }
+
+    #[test]
+    fn noise_markers_are_classified_and_redacted() {
+        let src = "[heartbeat]\nNO_REPLY\nYou are a helpful assistant.\nok\n";
+        let r = scrub_noise(src, NoiseMode::Redact);
+        assert_eq!(r.noise, vec!["heartbeat", "no-reply", "system-prompt"]);
+        assert_eq!(r.noise_hits(), 3);
+        assert!(r.text.contains("[noise:heartbeat]"));
+        assert!(r.text.contains("[noise:no-reply]"));
+        assert!(r.text.contains("[noise:system-prompt]"));
+        assert!(!r.text.contains("NO_REPLY"));
+        assert!(r.text.contains("ok"));
+        assert!(!r.noise_only, "a real line survives: {}", r.text);
+    }
+
+    #[test]
+    fn a_body_of_pure_noise_is_flagged() {
+        let r = scrub_noise("HEARTBEAT\n", NoiseMode::Redact);
+        assert!(r.noise_only);
+        assert_eq!(r.text.trim(), "[noise:heartbeat]");
+
+        let r = scrub_noise("  [heartbeat]\n\n<no-reply>\n", NoiseMode::Redact);
+        assert!(r.noise_only, "{:?}", r.noise);
+        assert_eq!(r.noise, vec!["heartbeat", "no-reply"]);
+
+        // A clean body is never noise-only.
+        let r = scrub_noise("just a normal sentence", NoiseMode::Redact);
+        assert_eq!(r.noise_hits(), 0);
+        assert!(!r.noise_only);
+    }
+
+    #[test]
+    fn noise_block_leaves_text_untouched() {
+        let src = "HEARTBEAT\n";
+        let r = scrub_noise(src, NoiseMode::Block);
+        assert_eq!(r.text, src);
+        assert_eq!(r.noise, vec!["heartbeat"]);
+        assert!(r.noise_only);
+    }
+
+    #[test]
+    fn prose_containing_noise_words_is_not_touched() {
+        for text in [
+            "my heartbeat raced during the deploy",
+            "the standard-bearer kept the NO_REPLY rule in mind",
+            "we discussed system prompts at length",
+            "ping",
+        ] {
+            let r = scrub_noise(text, NoiseMode::Redact);
+            assert_eq!(r.noise_hits(), 0, "{text}: {:?}", r.noise);
+            assert_eq!(r.text, text);
+            assert!(!r.noise_only);
+        }
+    }
+
+    #[test]
+    fn noise_redaction_keeps_surrounding_lines_intact() {
+        let src = "before\nHEARTBEAT\nafter\n";
+        let r = scrub_noise(src, NoiseMode::Redact);
+        assert_eq!(r.text, "before\n[noise:heartbeat]\nafter\n");
+        assert!(!r.noise_only);
+    }
+
+    #[test]
+    fn noise_matching_is_case_and_wrapper_insensitive() {
+        for marker in ["heartbeat", "HEARTBEAT", "  Heartbeat  ", "**heartbeat**"] {
+            let r = scrub_noise(marker, NoiseMode::Redact);
+            assert!(r.noise_only, "{marker:?}");
+        }
+        assert!(NoiseMode::parse("redact").is_some());
+        assert!(NoiseMode::parse("block").is_some());
+        assert!(NoiseMode::parse("bogus").is_none());
     }
 }

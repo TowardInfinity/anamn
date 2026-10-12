@@ -95,6 +95,11 @@ enum Cmd {
         /// files are skipped and reported; omit to store bodies as-is.
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
+        /// Opt-in noise scrub (`redact` default, or `block`): heartbeat
+        /// keep-alives, `NO_REPLY` no-ops, and restated system prompts.
+        /// A section that is nothing but noise is skipped, not stored.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
+        scrub_noise: Option<String>,
         /// Import each file as one memory even when it has headings.
         /// Default splits structured files on ATX headings above 1200
         /// bytes, one memory per section with stable per-section ids.
@@ -120,6 +125,10 @@ enum Cmd {
         /// Opt-in secret scrub (`redact` default, or `block`).
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
+        /// Opt-in noise scrub (`redact` default, or `block`): heartbeat
+        /// keep-alives, `NO_REPLY` no-ops, and restated system prompts.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
+        scrub_noise: Option<String>,
     },
     /// Opt-in Hermes turn capture: drops cron/subagent/flush turns and stores
     /// `primary` turns as quarantined experience rows (`promote` to use).
@@ -427,6 +436,11 @@ enum Cmd {
         /// `block` skips an entry that carries a secret (#85).
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub: Option<String>,
+        /// Opt-in noise scrub (`redact`, the default, or `block`): heartbeat
+        /// keep-alives, `NO_REPLY` no-ops, and restated system prompts. A
+        /// body that is nothing but noise is skipped, not stored (#201).
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
+        scrub_noise: Option<String>,
     },
     /// Create the local store. Bootstraps the DB key on first run (generates + stores + confirms recovery). Optional --sync URL or invite; omit = local only.
     Init {
@@ -1089,8 +1103,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Cmd::ExportMd { out, scrub } => {
             commands::export::markdown(&mut store, out, scrub, json)?;
         }
-        Cmd::Import { path, scrub } => {
-            commands::import::run(&mut store, path, scrub, json)?;
+        Cmd::Import {
+            path,
+            scrub,
+            scrub_noise,
+        } => {
+            commands::import::run(&mut store, path, scrub, scrub_noise, json)?;
         }
         Cmd::ImportMd {
             paths,
@@ -1100,6 +1118,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             dry_run,
             no_split,
             scrub,
+            scrub_noise,
         } => {
             commands::import::run_md(
                 &mut store,
@@ -1110,6 +1129,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     vault,
                     dry_run,
                     scrub,
+                    noise: scrub_noise,
                     no_split,
                 },
                 json,
@@ -1121,6 +1141,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             dry_run,
             include_volatile,
             scrub,
+            scrub_noise,
         } => {
             commands::import::run_hermes(
                 &mut store,
@@ -1130,6 +1151,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     dry_run,
                     include_volatile,
                     scrub,
+                    noise: scrub_noise,
                 },
                 json,
             )?;

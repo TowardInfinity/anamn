@@ -4,28 +4,41 @@
 use std::path::PathBuf;
 
 use anamn_core::portable;
-use anamn_core::scrub::ScrubMode;
+use anamn_core::scrub::{NoiseMode, ScrubMode};
 use anamn_core::store::{Error, NewMemory, Store, WriteResult};
 
 use crate::{emit, import_hermes, import_md, Failure};
+
+/// Parse a `--scrub`-style mode flag, naming the flag in the error so a
+/// typo points at the right one. A bad value is a usage error even when
+/// there would be nothing to scrub.
+fn parse_mode<T>(
+    flag: &str,
+    value: Option<&str>,
+    parse: fn(&str) -> Option<T>,
+) -> Result<Option<T>, Failure> {
+    match value {
+        None => Ok(None),
+        Some(v) => parse(v).map(Some).ok_or_else(|| {
+            Failure::new(Error::Invalid(format!(
+                "unknown {flag} value `{v}` (want redact|block)"
+            )))
+        }),
+    }
+}
 
 /// `anamn import <path>`: replay an age archive or plaintext JSON.
 pub fn run(
     store: &mut Store,
     path: PathBuf,
     scrub: Option<String>,
+    noise: Option<String>,
     json: bool,
 ) -> Result<(), Failure> {
-    // Parse the mode once, before the read: a bad `--scrub` value is a
-    // usage error even when the import would fail anyway.
-    let scrub_mode = match scrub.as_deref() {
-        None => None,
-        Some(mode) => Some(ScrubMode::parse(mode).ok_or_else(|| {
-            Failure::new(Error::Invalid(format!(
-                "unknown --scrub value {mode:?} (want redact|block)"
-            )))
-        })?),
-    };
+    // Parse the modes once, before the read: a bad flag value is a usage
+    // error even when the import would fail anyway.
+    let scrub_mode = parse_mode("--scrub", scrub.as_deref(), ScrubMode::parse)?;
+    let noise_mode = parse_mode("--scrub-noise", noise.as_deref(), NoiseMode::parse)?;
     let bytes = std::fs::read(&path)
         .map_err(Error::from)
         .map_err(Failure::new)?;
@@ -36,6 +49,7 @@ pub fn run(
         &bytes,
         &portable::export_passphrase_candidates(),
         scrub_mode,
+        noise_mode,
     )
     .map_err(Failure::new)?;
     emit(json, &report, |r| {
@@ -43,8 +57,14 @@ pub fn run(
         if !r.scrubbed.is_empty() {
             out.push_str(&format!(" (scrubbed: {})", r.scrubbed.join(", ")));
         }
+        if !r.noise.is_empty() {
+            out.push_str(&format!(" (noise: {})", r.noise.join(", ")));
+        }
         if !r.blocked.is_empty() {
             out.push_str(&format!(" (blocked: {})", r.blocked.join(", ")));
+        }
+        if !r.skipped_noise.is_empty() {
+            out.push_str(&format!(" (skipped {} noise-only)", r.skipped_noise.len()));
         }
         out
     });
@@ -59,6 +79,7 @@ pub struct ImportMdOptions {
     pub vault: Option<PathBuf>,
     pub dry_run: bool,
     pub scrub: Option<String>,
+    pub noise: Option<String>,
     pub no_split: bool,
 }
 
@@ -71,6 +92,7 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
         vault,
         dry_run,
         scrub,
+        noise,
         no_split,
     } = opts;
 
@@ -82,16 +104,11 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
     let mut conflict_ids: Vec<String> = Vec::new();
     let mut bytes = 0u64;
     let mut scrubbed: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
-    // Parse the mode once, before the loop: a bad `--scrub` value is a
-    // usage error even when there is no file to import.
-    let scrub_mode = match scrub.as_deref() {
-        None => None,
-        Some(mode_str) => Some(ScrubMode::parse(mode_str).ok_or_else(|| {
-            Failure::new(Error::Invalid(format!(
-                "unknown --scrub value `{mode_str}` (want redact|block)"
-            )))
-        })?),
-    };
+    let mut noised: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+    // Parse the modes once, before the loop: a bad flag value is a usage
+    // error even when there is no file to import.
+    let scrub_mode = parse_mode("--scrub", scrub.as_deref(), ScrubMode::parse)?;
+    let noise_mode = parse_mode("--scrub-noise", noise.as_deref(), NoiseMode::parse)?;
     for path in &files {
         let cand = match import_md::read_candidate(path, &mut budget) {
             Ok(c) => c,
@@ -109,7 +126,7 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
             None => body,
             Some(mode) => {
                 let s = anamn_core::scrub::scrub(&body, mode);
-                if mode == ScrubMode::Block && s.hits() > 0 {
+                if mode == ScrubMode::Block && s.secret_hits() > 0 {
                     skipped.push(import_md::Skipped {
                         path: cand.display.clone(),
                         reason: format!("scrub:blocked ({})", s.labels.join(", ")),
@@ -118,6 +135,32 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
                 }
                 for label in s.labels {
                     scrubbed.insert(label);
+                }
+                s.text
+            }
+        };
+        // Opt-in noise scrub (#201 item 3). A section that is nothing but
+        // chatter is skipped, never stored as an empty `[noise:..]` marker.
+        let body = match noise_mode {
+            None => body,
+            Some(mode) => {
+                let s = anamn_core::scrub::scrub_noise(&body, mode);
+                let reason = if s.noise_only {
+                    Some("noise:skipped")
+                } else if mode == NoiseMode::Block && s.noise_hits() > 0 {
+                    Some("noise:blocked")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    skipped.push(import_md::Skipped {
+                        path: cand.display.clone(),
+                        reason: format!("{reason} ({})", s.noise.join(", ")),
+                    });
+                    continue;
+                }
+                for label in s.noise {
+                    noised.insert(label);
                 }
                 s.text
             }
@@ -196,6 +239,7 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
         "skipped": skipped,
         "bytes": bytes,
         "scrubbed": scrubbed.iter().copied().collect::<Vec<_>>(),
+        "noise": noised.iter().copied().collect::<Vec<_>>(),
         "dry_run": dry_run,
     });
     emit(json, &report, |r| {
@@ -206,6 +250,12 @@ pub fn run_md(store: &mut Store, opts: ImportMdOptions, json: bool) -> Result<()
             r["skipped"].as_array().map(|a| a.len()).unwrap_or(0),
             r["bytes"]
         );
+        if let Some(arr) = r["noise"].as_array() {
+            let labels: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+            if !labels.is_empty() {
+                out.push_str(&format!(" (noise: {})", labels.join(", ")));
+            }
+        }
         // #194: a bare count hides which file and why; the reasons are
         // already in the JSON, so name each one in the human form.
         if let Some(arr) = r["skipped"].as_array() {
@@ -240,6 +290,7 @@ pub struct ImportHermesOptions {
     pub dry_run: bool,
     pub include_volatile: bool,
     pub scrub: Option<String>,
+    pub noise: Option<String>,
 }
 
 /// `anamn import-hermes`: ingest Hermes L1 and OMH memory files.
@@ -250,6 +301,7 @@ pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> R
         dry_run,
         include_volatile,
         scrub,
+        noise,
     } = opts;
 
     if l1.is_none() && omh.is_none() {
@@ -257,14 +309,8 @@ pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> R
             "import-hermes: pass --l1 and/or --omh".to_string(),
         )));
     }
-    let scrub_mode = match scrub.as_deref() {
-        None => None,
-        Some(m) => Some(ScrubMode::parse(m).ok_or_else(|| {
-            Failure::new(Error::Invalid(format!(
-                "unknown --scrub value `{m}` (want redact|block)"
-            )))
-        })?),
-    };
+    let scrub_mode = parse_mode("--scrub", scrub.as_deref(), ScrubMode::parse)?;
+    let noise_mode = parse_mode("--scrub-noise", noise.as_deref(), NoiseMode::parse)?;
     let mut pending = Vec::new();
     let mut skipped = Vec::new();
     if let Some(p) = l1.as_deref() {
@@ -283,6 +329,7 @@ pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> R
     let mut facets: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let entries = pending.len();
     let mut scrubbed: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+    let mut noised: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
     let mut to_store = Vec::new();
     for mut row in pending {
         for f in &row.facets {
@@ -290,7 +337,7 @@ pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> R
         }
         if let Some(mode) = scrub_mode {
             let s = anamn_core::scrub::scrub(&row.body, mode);
-            if mode == ScrubMode::Block && s.hits() > 0 {
+            if mode == ScrubMode::Block && s.secret_hits() > 0 {
                 skipped.push(import_md::Skipped {
                     path: row.source.clone(),
                     reason: format!("scrub:blocked ({})", s.labels.join(", ")),
@@ -299,6 +346,29 @@ pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> R
             }
             for label in s.labels {
                 scrubbed.insert(label);
+            }
+            row.body = s.text;
+        }
+        // Opt-in noise scrub (#201 item 3): a record that is only chatter
+        // is skipped rather than stored as an empty marker.
+        if let Some(mode) = noise_mode {
+            let s = anamn_core::scrub::scrub_noise(&row.body, mode);
+            let reason = if s.noise_only {
+                Some("noise:skipped")
+            } else if mode == NoiseMode::Block && s.noise_hits() > 0 {
+                Some("noise:blocked")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                skipped.push(import_md::Skipped {
+                    path: row.source.clone(),
+                    reason: format!("{reason} ({})", s.noise.join(", ")),
+                });
+                continue;
+            }
+            for label in s.noise {
+                noised.insert(label);
             }
             row.body = s.text;
         }
@@ -338,6 +408,7 @@ pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> R
         "conflict_ids": conflict_ids,
         "skipped": skipped_json,
         "scrubbed": scrubbed.iter().copied().collect::<Vec<_>>(),
+        "noise": noised.iter().copied().collect::<Vec<_>>(),
     });
     emit(json, &report, |r| {
         let mut out = format!(
@@ -357,6 +428,12 @@ pub fn run_hermes(store: &mut Store, opts: ImportHermesOptions, json: bool) -> R
                 ""
             }
         );
+        if let Some(arr) = r["noise"].as_array() {
+            let labels: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+            if !labels.is_empty() {
+                out.push_str(&format!(" (noise: {})", labels.join(", ")));
+            }
+        }
         // #194: name each skipped record and why.
         if let Some(arr) = r["skipped"].as_array() {
             for s in arr {
