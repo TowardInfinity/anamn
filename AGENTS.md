@@ -16,7 +16,8 @@ Instructions for coding agents working in this repo.
 - No plans, ADRs, transcripts, tokens, or `.dev.vars` in this repo.
   Allowed docs: `README.md`, `LICENSE`, `SECURITY.md`, `CHANGELOG.md`,
   `CONTRIBUTING.md`, `docs/cli.md`, `docs/sync-selfhost.md`, `AGENTS.md`,
-  and the issue and pull request templates in `.github/`.
+  `.agents/skills/**` (project skills), and the issue and pull request
+  templates in `.github/`.
 - Cloudflare: Workers Free tier only. Never Workers Paid, never R2/KV/DO/AI.
 - Verify with `make validate` (fmt, clippy `-D warnings`, serial tests, deny bans, shellcheck, `--version`); `make ci` is the same gate for Actions. Research before assuming: reproduce with evidence, never ship on "works here".
 
@@ -30,3 +31,18 @@ Instructions for coding agents working in this repo.
 - Owner decisions are `question` issues. Do not implement a policy, credential,
   repo setting, Cloudflare tier, or provider-ladder change without an answer.
 - A packet is done only when the gate step in `CONTRIBUTING.md` is green.
+
+## Agent assets
+
+- This file is the single instruction file: Codex, Copilot, Cursor, Gemini CLI,
+  opencode and Zed all read `AGENTS.md`, so do not add per-client instruction
+  copies that will drift.
+- `.agents/skills/<name>/SKILL.md` holds project skills that agents load on
+  demand (the cross-client location). Each one is operational detail the repo
+  would otherwise make an agent rediscover: `anamn-packet` (the change loop and
+  the local gate's macOS-only failures), `anamn-cli` (throwaway-store
+  verification, the JSON envelope, exit codes), `anamn-release` (the signed
+  mirror flow and the installer-hash trust chain). Keep `name` equal to the
+  directory name, the body short, and long reference material in `references/`.
+- A skill must not restate a rule that `CONTRIBUTING.md` or this file owns; link
+  to it instead.
