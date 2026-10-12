@@ -35,7 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: install cargo-deny (prebuilt, validate.sh gates on bans)
+      - name: install cargo-deny (prebuilt, validate.sh gates on bans and licences)
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny

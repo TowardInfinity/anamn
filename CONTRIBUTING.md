@@ -39,29 +39,30 @@ sh scripts/validate.sh
 
 `~/.config/anamn/dev.env` can hold the same values for a shell you source
 first. The gate is the merge bar, not a suggestion: formatting, clippy with
-`-D warnings`, the test suite, `cargo deny` bans and advisories, shellcheck,
-`anamn --version`, and the sync Worker tests when `sync-worker/node_modules`
-is installed. The suite runs in parallel; the tests that touch process-wide
-state serialize themselves.
+`-D warnings`, the test suite, `cargo deny` bans, licences and advisories,
+shellcheck, `anamn --version`, and the sync Worker tests when
+`sync-worker/node_modules` is installed. The suite runs in parallel; the tests
+that touch process-wide state serialize themselves.
 
 ## What the gate leaves out
 
 - The dependency drift line is opt in (`ANAMN_DRIFT=1`). A weekly `drift`
   workflow reports compatible updates instead of every pull request.
 
-The `licenses` line used to be report only: it failed until the licence list was
-reviewed. That review happened (#250), `deny.toml`'s allow list now matches the
-tree, and the check is a blocking gate — a dependency whose licence is not
-listed fails the gate until someone approves it deliberately.
+That is now the whole list: `licenses` was the other report-only line, its
+review happened (#250), and `deny.toml`'s allow list is enforced — a dependency
+whose licence is not listed fails the gate until the owner approves it (see
+below).
 
 ## Owner decisions
 
 Some changes are not a contributor call. Open a `question` issue from the
 owner decision template and wait: policy (the MSRV floor, edition,
-retention), credentials and publishing (crates.io, the release key), repo
-settings (visibility, Discussions, branch protection), the Cloudflare tier,
-and the LLM provider ladder. A packet does not start on these until the
-owner answers.
+retention, and accepting a dependency licence — the licences gate blocks an
+unlisted one until it is approved), credentials and publishing (crates.io,
+the release key), repo settings (visibility, Discussions, branch protection),
+the Cloudflare tier, and the LLM provider ladder. A packet does not start on
+these until the owner answers.
 
 ## What this repo does not accept
 

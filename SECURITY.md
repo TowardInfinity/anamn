@@ -126,21 +126,24 @@ darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
 
 `cargo deny check licenses` is a blocking gate over every crate in `Cargo.lock`,
 for every platform in the lock rather than only the ones we ship. The allow list
-in `deny.toml` was reviewed against the tree on 2026-10-12 (#250) and carries no
-entry that nothing uses:
+in `deny.toml` was reviewed against the tree on 2026-10-12 (#250): every licence
+any crate declares is listed, and every entry is declared by at least one crate
+(being an OR-alternative counts, which is why `BSD-2-Clause` is there).
 
-| Licence | What it covers | Shipper |
+| Licence | What it covers | Where it ends up |
 | --- | --- | --- |
 | MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC | the bulk of the tree | mixed |
-| Zlib | `foldhash`, inside `rusqlite`'s hashlink | in the binary |
-| Unicode-3.0 | `unicode-ident` (which moved off `Unicode-DFS-2016`) and `tinystr`, via `age`'s build-time helper | build time only |
+| Zlib | `foldhash` (inside `rusqlite`'s hashlink) and `dispatch2` (via `ctrlc`) | in the binary |
+| Unicode-3.0 | `tinystr`, via `age` → `i18n-embed` → `unic-langid`, and `unicode-ident`, a proc-macro dependency of `clap_derive`. 19 crates in the lock declare this licence; the rest are ICU4X crates outside the host runtime graph | `tinystr` is in the binary; `unicode-ident` is build time only |
 | CDLA-Permissive-2.0 | `webpki-roots`: the Mozilla/CCADB certificate store `ureq` verifies TLS against. A *data* licence from the Linux Foundation, so not an OSI software licence | in the binary, as data |
 
-All of them are permissive and notice-only. None is copyleft, and none places a
-condition on anamn's own MIT licence. The obligation they do carry is that the
-copyright notice travels with the distribution: this repository ships no
-third-party notices file yet, so that obligation is not discharged the
-conventional way — #249 tracks attaching a generated one to each release.
+All of them are permissive and none is copyleft, so none places a condition on
+anamn's own MIT licence. The obligations are notice-shaped: every one of them
+except Zlib asks that its copyright notice travel with both source and binary
+distributions, while Zlib asks it only for source distributions and merely
+"appreciates" a mention in documentation. This repository ships no third-party
+notices file, so that obligation is not discharged the conventional way — #249
+tracks attaching a generated one to each release.
 
 ## Local agent interfaces (MCP)
 

@@ -48,20 +48,30 @@ deny = [
 # as a blocking gate, so a new dependency outside the list fails CI until it
 # is approved deliberately.
 #
-# Added by that review — all permissive and notice-only, none copyleft:
-#   Zlib                foldhash, via rusqlite -> hashlink -> hashbrown
-#                       (runs inside the shipped binary)
-#   Unicode-3.0         tinystr (ICU4X, via age's build-time helper) and
-#                       unicode-ident, which moved off Unicode-DFS-2016 when
-#                       #211 modernized it (both build-time only, not shipped)
-#   CDLA-Permissive-2.0 webpki-roots — the Mozilla/CCADB certificate store
-#                       ureq verifies TLS against. A *data* licence from the
-#                       Linux Foundation, which is why it is not OSI-approved
-#                       as a software licence; the terms are permissive and
-#                       notice-only.
-# Removed in the same review because nothing in the graph declared them:
-# Unicode-DFS-2016 (superseded by Unicode-3.0), CC0-1.0, MPL-2.0. Adding any
-# of them back is a deliberate change, which is the point of pruning.
+# Added by that review — all permissive, none copyleft:
+#   Zlib                foldhash (inside rusqlite -> hashlink -> hashbrown) and
+#                       dispatch2 (via ctrlc) — both linked into the binary
+#   Unicode-3.0         tinystr (via age -> i18n-embed -> unic-langid, linked
+#                       into the binary) and unicode-ident (a proc-macro
+#                       dependency of clap_derive: build time only). 19 crates
+#                       in the lock declare this licence; the rest are ICU4X
+#                       crates outside the host runtime graph.
+#   CDLA-Permissive-2.0 webpki-roots — the Mozilla/CCADB certificate store ureq
+#                       verifies TLS against. A *data* licence from the Linux
+#                       Foundation, which is why it is not OSI-approved as a
+#                       software licence.
+#
+# Obligations are notice-shaped and permissive. MIT, Apache-2.0, BSD, ISC,
+# Unicode-3.0 and CDLA-Permissive-2.0 ask that the notice travel with source and
+# binary distributions; Zlib asks it only for source distributions (an
+# acknowledgement in documentation is appreciated, not required). #249 tracks
+# the notices file none of that is discharged by yet.
+#
+# An entry stays while a crate in the graph declares it — BSD-2-Clause is here
+# because zerocopy declares it among its OR-alternatives — and is pruned once
+# nothing declares it, which is why Unicode-DFS-2016 (superseded by
+# Unicode-3.0), CC0-1.0 and MPL-2.0 are gone. Adding any of them back is a
+# deliberate change, which is the point of pruning.
 allow = [
     "MIT",
     "Apache-2.0",
