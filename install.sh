@@ -8,19 +8,21 @@
 #   ./install.sh --dir DIR   install to DIR instead of ~/.local/bin
 #
 # Remote one-liner (tagged installer, public mirror, no auth needed):
-#   curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.6.0-1/install.sh | sh
+#   curl -fsSL https://github.com/TowardInfinity/release/releases/download/anamn-v0.7.0-1/install.sh | sh
 #
 set -eu
 
-# Public mirror (default source): TowardInfinity/dots-releases tags anamn-vX.Y.Z.
+# Public mirror (default source): TowardInfinity/release tags anamn-vX.Y.Z-N.
+# Releases up to anamn-v0.6.0-1 stay in the retired dots-releases mirror, which
+# remains online as the archive.
 # Private direct installs: ANAMN_SOURCE_REPO=TowardInfinity/anamn
 #   ANAMN_SUMS_FILE=sha256sums.txt ./install.sh --version v0.1.0
-SRC_REPO="${ANAMN_SOURCE_REPO:-TowardInfinity/dots-releases}"
+SRC_REPO="${ANAMN_SOURCE_REPO:-TowardInfinity/release}"
 SUMS="${ANAMN_SUMS_FILE:-anamn-sha256sums.txt}"
 DEFAULT_BIN_DIR="${HOME}/.local/bin"
 BIN_DIR="${ANAMN_BIN_DIR:-$DEFAULT_BIN_DIR}"
 BUILD=false
-VERSION="anamn-v0.6.0-1"
+VERSION="anamn-v0.7.0-1"
 
 show_help() {
   cat <<EOF
@@ -32,7 +34,7 @@ Usage:
 Options:
   --build         Force build from source via cargo
   --dir DIR       Install directory (default: ~/.local/bin)
-  --version TAG   Download specific release tag (default: anamn-v0.6.0-1)
+  --version TAG   Download specific release tag (default: anamn-v0.7.0-1)
   --help          Show this help
 EOF
   exit 0
@@ -57,7 +59,7 @@ while [ $# -gt 0 ]; do
   --version)
     case "${2:-}" in
     "" | --*)
-      echo "--version needs a tag argument (e.g. anamn-v0.6.0-1)" >&2
+      echo "--version needs a tag argument (e.g. anamn-v0.7.0-1)" >&2
       exit 1
       ;;
     esac

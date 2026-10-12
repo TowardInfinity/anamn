@@ -15,9 +15,9 @@ embedding keys**. Memory lives in an encrypted local store (SQLCipher);
 optional sync goes through a user-self-hosted Cloudflare Free Worker + D1
 opaque mailbox.
 
-Binaries: [mirror `anamn-v0.6.0-1`](https://github.com/TowardInfinity/dots-releases/releases/tag/anamn-v0.6.0-1)
-(linux-aarch64, darwin-aarch64, windows-x86_64), signed + checksummed.
-Windows `sync on` is refused.
+Binaries: [mirror `anamn-v0.7.0-1`](https://github.com/TowardInfinity/release/releases/tag/anamn-v0.7.0-1)
+(linux-aarch64, linux-x86_64, darwin-aarch64, darwin-x86_64, windows-x86_64),
+signed + checksummed. Windows `sync on` is refused.
 
 ## Working on anamn with an agent
 
@@ -79,10 +79,12 @@ way arm64 does.
 updater) and `anamn doctor` reports `install_method` (`brew`, `cargo`,
 `script`, `unknown`).
 
-Homebrew (macOS/Linux arm64; Intel uses the script or cargo):
+Homebrew (macOS/Linux arm64; Intel uses the script or cargo). Taps do not
+migrate themselves — if you tapped the old mirror, untap it first:
 
 ```sh
-brew tap towardinfinity/dots-releases https://github.com/TowardInfinity/dots-releases
+brew untap towardinfinity/dots-releases   # only if you tapped it before v0.7.0
+brew tap towardinfinity/release https://github.com/TowardInfinity/release
 brew install anamn
 ```
 
@@ -90,7 +92,7 @@ One-liner script (macOS/Linux, no GitHub access needed). Signed
 (Ed25519) and checksum-verified, installs to `~/.local/bin`:
 
 ```sh
-curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.6.0-1/install.sh | sh
+curl -fsSL https://github.com/TowardInfinity/release/releases/download/anamn-v0.7.0-1/install.sh | sh
 anamn --version
 ```
 
@@ -100,7 +102,7 @@ That installer carries the pinned release key, so it is hashed into the signed
 "Release integrity"):
 
 ```sh
-curl -fsSLO https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.6.0-1/install.sh
+curl -fsSLO https://github.com/TowardInfinity/release/releases/download/anamn-v0.7.0-1/install.sh
 sha256sum install.sh    # macOS: shasum -a 256 install.sh
 ```
 
@@ -108,9 +110,28 @@ Windows (Git Bash — ships curl, unzip, openssl): same one-liner installs
 `anamn.exe`; `sync on` stays refused there:
 
 ```sh
-curl -fsSL https://github.com/TowardInfinity/dots-releases/releases/download/anamn-v0.6.0-1/install.sh | sh
+curl -fsSL https://github.com/TowardInfinity/release/releases/download/anamn-v0.7.0-1/install.sh | sh
 anamn.exe --version
 ```
+
+### Moving from the old mirror (≤ 0.6.x)
+
+Releases up to `anamn-v0.6.0-1` stay in the retired `dots-releases` mirror,
+which remains online as an archive: nothing there breaks, and those URLs keep
+installing 0.6.0. Everything from `anamn-v0.7.0-1` is published to
+`TowardInfinity/release`.
+
+A binary built before the move has the old mirror compiled in, so it will
+report no updates. Either reinstall with the one-liner above, or point the
+existing binary at the new mirror:
+
+```sh
+export ANAMN_SOURCE_REPO=TowardInfinity/release   # add to your shell profile to keep it
+anamn update
+```
+
+Neither path touches your data: the store, its key and any export are
+unaffected — this replaces a binary and changes URLs.
 
 Cargo (any OS with a Rust toolchain; builds SQLCipher from source, so
 first install takes minutes and needs a C compiler):

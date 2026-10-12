@@ -21,7 +21,7 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 const RELEASE_PUB_PEM: &str = include_str!("../keys/release.pub");
 
 /// Public mirror (no auth needed), same default as install.sh.
-const DEFAULT_REPO: &str = "TowardInfinity/dots-releases";
+const DEFAULT_REPO: &str = "TowardInfinity/release";
 const GITHUB_API: &str = "https://api.github.com";
 const SUMS_NAME: &str = "anamn-sha256sums.txt";
 

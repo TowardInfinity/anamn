@@ -8,7 +8,7 @@
 #   smoke [ASSET]          unpack a built asset, run its --version, and try
 #                          `update --check` (offline-tolerant); per build host
 #                          this is the per-arch self-update smoke (P6a, #188)
-#   draft TAG [NOTES]      create a draft release in dots-releases
+#   draft TAG [NOTES]      create a draft release in the mirror repo
 #   upload TAG FILE...     attach files to the (draft) release
 #   sums TAG               print canonical sums for TAG's assets plus the
 #                          installer (linux, windows, darwin order, then
@@ -40,7 +40,7 @@
 # against (default: <checkout>/keys/release.pub), for a rotation run elsewhere.
 set -eu
 
-REPO="TowardInfinity/dots-releases"
+REPO="TowardInfinity/release"
 CANON="anamn-linux-aarch64.tar.gz anamn-linux-x86_64.tar.gz anamn-windows-x86_64.zip anamn-darwin-aarch64.tar.gz anamn-darwin-x86_64.tar.gz"
 
 die() {
@@ -218,23 +218,23 @@ install.sh sha256: $SIGNED_SHA" --repo "$REPO" >/dev/null
   ;;
 
 formula)
-  DOTS=""
+  TAP=""
   TAG=""
   while [ $# -gt 0 ]; do
     case "$1" in
-    --dots)
-      DOTS="${2:?--dots needs a dir}"
+    --tap)
+      TAP="${2:?--tap needs a dir}"
       shift 2
       ;;
     --tag)
       TAG="${2:?--tag needs TAG}"
       shift 2
       ;;
-    *) die "formula wants --dots DIR --tag TAG" ;;
+    *) die "formula wants --tap DIR --tag TAG" ;;
     esac
   done
-  [ -n "$DOTS" ] && [ -n "$TAG" ] || die "formula wants --dots DIR --tag TAG"
-  F="$DOTS/Formula/anamn.rb"
+  [ -n "$TAP" ] && [ -n "$TAG" ] || die "formula wants --tap DIR --tag TAG"
+  F="$TAP/Formula/anamn.rb"
   [ -f "$F" ] || die "no formula at $F"
   VER="$(printf '%s' "$TAG" | sed -e 's/^anamn-v//' -e 's/-[0-9][0-9]*$//')"
   case "$VER" in
@@ -280,7 +280,7 @@ installer)
   grep -rl "$OLD" "$ROOT/install.sh" "$ROOT/README.md" | while read -r f; do
     sed -i.bak "s/$OLD_RE/$TAG/g" "$f" && rm -f "$f.bak"
   done
-  BINLINE="Binaries: [mirror \`$TAG\`](https://github.com/TowardInfinity/dots-releases/releases/tag/$TAG)"
+  BINLINE="Binaries: [mirror \`$TAG\`](https://github.com/TowardInfinity/release/releases/tag/$TAG)"
   python3 - "$ROOT/README.md" "$BINLINE" <<'EOF'
 import sys
 path, binline = sys.argv[1], sys.argv[2]
@@ -413,17 +413,17 @@ cut | ship)
   echo "===> 8/8 Publishing release $TAG..."
   "$0" publish "$TAG"
 
-  DOTS_DIR="${ROOT}/../dots-releases"
-  if [ -d "$DOTS_DIR/Formula" ]; then
-    echo "===> Updating Homebrew formula in $DOTS_DIR..."
-    if [ -d "$DOTS_DIR/.git" ]; then
-      echo "===> Committing and pushing Homebrew formula in $DOTS_DIR..."
+  TAP_DIR="${ROOT}/../release"
+  if [ -d "$TAP_DIR/Formula" ]; then
+    echo "===> Updating Homebrew formula in $TAP_DIR..."
+    if [ -d "$TAP_DIR/.git" ]; then
+      echo "===> Committing and pushing Homebrew formula in $TAP_DIR..."
       (
-        cd "$DOTS_DIR"
+        cd "$TAP_DIR"
         # Check before rewriting the formula so checkout cannot hide user edits.
         STATUS="$(git status --porcelain --untracked-files=all)"
         [ -z "$STATUS" ] || {
-          echo "release.sh cut: $DOTS_DIR has uncommitted changes; commit or stash them first" >&2
+          echo "release.sh cut: $TAP_DIR has uncommitted changes; commit or stash them first" >&2
           exit 1
         }
         git fetch origin main
@@ -434,7 +434,7 @@ cut | ship)
         }
         git pull --ff-only origin main
         # Rewrite the formula only after the branch is clean and current.
-        "$ROOT/scripts/release.sh" formula --dots "$DOTS_DIR" --tag "$TAG" >/dev/null
+        "$ROOT/scripts/release.sh" formula --tap "$TAP_DIR" --tag "$TAG" >/dev/null
         if git diff --quiet Formula/anamn.rb; then
           echo "Formula/anamn.rb already at $TAG; nothing to push."
         else
@@ -451,15 +451,15 @@ cut | ship)
             echo "release.sh cut: origin/main formula missing $TAG after push" >&2
             exit 1
           }
-          echo "===> Pushed updated formula to TowardInfinity/dots-releases main!"
+          echo "===> Pushed updated formula to TowardInfinity/release main!"
         fi
       )
     else
-      "$0" formula --dots "$DOTS_DIR" --tag "$TAG"
+      "$0" formula --tap "$TAP_DIR" --tag "$TAG"
     fi
   else
-    echo "release.sh cut: WARNING: no dots-releases checkout at $DOTS_DIR -- Homebrew formula NOT updated (brew will keep serving the old version)" >&2
-    echo "release.sh cut: WARNING: clone it and run: $0 formula --dots <DIR> --tag $TAG" >&2
+    echo "release.sh cut: WARNING: no release mirror checkout at $TAP_DIR -- Homebrew formula NOT updated (brew will keep serving the old version)" >&2
+    echo "release.sh cut: WARNING: clone it and run: $0 formula --tap <DIR> --tag $TAG" >&2
   fi
 
   echo ""
