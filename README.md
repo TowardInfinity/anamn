@@ -84,16 +84,21 @@ named `homebrew-release`, so the explicit URL is required:
 
 ```sh
 brew tap towardinfinity/release https://github.com/TowardInfinity/release
+brew trust towardinfinity/release   # Homebrew 5.x asks you to trust a new tap
 brew install anamn
 ```
 
-Already installed from the retired `dots-releases` tap? Taps do not migrate
-themselves, so switch the tap and upgrade:
+Already installed from the retired `dots-releases` tap? Brew will not untap a
+tap that still holds an installed formula, so uninstall it first — your data is
+unaffected — and if brew gives you any trouble, the script one-liner above
+installs the same release:
 
 ```sh
+brew uninstall anamn
 brew untap towardinfinity/dots-releases
 brew tap towardinfinity/release https://github.com/TowardInfinity/release
-brew upgrade anamn
+brew trust towardinfinity/release   # Homebrew 5.x
+brew install anamn
 ```
 
 One-liner script (macOS/Linux, no GitHub access needed). Signed
