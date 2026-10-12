@@ -68,6 +68,33 @@ else
 fi
 say "--- report-only (informational) ---"
 cargo deny check licenses 2>&1 | tail -2 || true
+# Freshness (#211): compatible drift, opt-in because `cargo update
+# --dry-run` pays a cold sparse-index fetch (minutes) and the PR gate has a
+# 12-minute cap. The weekly `drift` workflow reports it instead, so nothing
+# rots silently; set ANAMN_DRIFT=1 to run it here.
+if [ "${ANAMN_DRIFT:-0}" = "1" ]; then
+drift="$(cargo update --dry-run 2>&1 || true)"
+# "Locking N package(s) ...": singular for one, absent when there is no
+# drift. Never matches the "Updating crates.io index" line.
+locked="$(printf '%s' "$drift" | sed -n 's/^ *Locking \([0-9][0-9]*\) package.*/\1/p' | head -1)"
+case "$drift" in
+  *"failed to fetch"* | *"network"* | *"offline"* | *"timed out"* | *"could not resolve"* | *"Connection refused"* | *"failed to get 200"*)
+    say "skip: drift check (crates.io index unreachable)"
+    ;;
+  *error:*)
+    say "skip: drift check (cargo update failed)"
+    ;;
+  *)
+    if [ -n "$locked" ] && [ "$locked" -gt 0 ]; then
+      say "drift: $locked compatible update(s) available (run cargo update)"
+    else
+      say "drift: none (compatible deps current)"
+    fi
+    ;;
+esac
+else
+  say "skip: drift check (set ANAMN_DRIFT=1; the weekly drift workflow runs it)"
+fi
 
 if [ "$FAIL" -ne 0 ]; then
   say "validate: FAILED"
