@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: CLI and JSON reference
+    url: https://github.com/TowardInfinity/anamn/blob/main/docs/cli.md
+    about: Command synopsis, JSON envelope, and exit codes.
+  - name: Self-hosted sync runbook
+    url: https://github.com/TowardInfinity/anamn/blob/main/docs/sync-selfhost.md
+    about: Mailbox setup, device enrollment, revocation, and rotation.

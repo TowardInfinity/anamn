@@ -1,0 +1,61 @@
+name: Work packet
+description: A scoped change with acceptance criteria, for one branch and one pull request.
+title: '[packet] '
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One packet is one branch and one pull request, small enough to review
+        in one sitting. The process lives in CONTRIBUTING.md.
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective
+      description: What is true when this lands? Two sentences at most.
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case
+      description: Why is this needed? The workflow or user problem behind it.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Checkable statements, including the test that fails today.
+      placeholder: |
+        - [ ] anamn ... does X
+        - [ ] a test pins Y
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence a reviewer will check
+      description: Commands and the output they expect, or the files to read.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints
+      description: Repo rules that apply (local-first, no provider crates, Free tier only, the docs allowlist).
+    validations:
+      required: false
+  - type: textarea
+    id: out_of_scope
+    attributes:
+      label: Out of scope
+      description: What this packet deliberately leaves alone.
+    validations:
+      required: false
+  - type: checkboxes
+    id: owner
+    attributes:
+      label: Owner decision
+      options:
+        - label: This needs an owner answer before implementation (policy, credentials, or repo settings).

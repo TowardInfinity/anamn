@@ -205,6 +205,13 @@ make windows     # mingw zip (optional)
 GitHub Actions (private Free): one `ubuntu-latest` job, 12 min cap, no
 Windows/macOS runners, no artifacts.
 
+## Contributing
+
+The repository is private. Issues are the channel: file work packets and bugs
+from the templates, and read [CONTRIBUTING.md](CONTRIBUTING.md) for the packet
+loop, the gate, and what counts as an owner decision. Discussions is not
+enabled.
+
 ## Layout
 
 ```text
