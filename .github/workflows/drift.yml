@@ -1,0 +1,41 @@
+# Weekly dependency-freshness report (#211). Deliberately NOT part of the
+# PR gate: `cargo update --dry-run` needs a cold sparse-index fetch, which
+# added minutes to every run of the 12-minute test job. One ubuntu job, no
+# artifacts, no matrix. Fails when a compatible update is available so it
+# is visible; a network failure skips instead of alarming.
+name: drift
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: report compatible drift
+        run: |
+          set -eu
+          out="$(cargo update --dry-run 2>&1 || true)"
+          printf '%s\n' "$out"
+          case "$out" in
+            *"failed to fetch"* | *"could not resolve"* | *"Connection refused"* | *"failed to get 200"* | *"network"*)
+              echo "skip: crates.io index unreachable"
+              exit 0
+              ;;
+          esac
+          locked="$(printf '%s' "$out" | sed -n 's/^ *Locking \([0-9][0-9]*\) package.*/\1/p' | head -1)"
+          if [ -n "$locked" ] && [ "$locked" -gt 0 ]; then
+            echo "::error::$locked compatible update(s) available: run cargo update"
+            exit 1
+          fi
+          echo "no compatible drift"
