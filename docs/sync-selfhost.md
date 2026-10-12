@@ -54,10 +54,12 @@ local-only and are never synced. A replica that still holds the id keeps it live
 until it drops the memory itself. Deletion is not convergent across devices today;
 removing a memory everywhere means dropping it on every keeper and rotating.
 
-**Other local-only state:** explicit entity aliases (`anamn entity <name> <id>`)
-and trust promotions (`anamn promote <id>`) are also stored on the device that made
-them and never sync. A second device does not see the alias or the promotion
-until it repeats the command locally. `sync status` reports `diverged_risk: true`
+**Other local-only state:** explicit entity aliases (`anamn entity <name> <id>`),
+trust promotions (`anamn promote <id>`), retrieval feedback (`anamn feedback`)
+and the serve log (`anamn context --record`, the bodies this device already
+handed out) are also stored on the device that made them and never sync. A second
+device does not see the alias, the promotion or the serve log until it repeats the
+command locally. `sync status` reports `diverged_risk: true`
 while any of this local-only state — tombstone, alias, or promotion — exists, so
 a keeper can tell it may differ from its peers without a network round-trip (#155).
 

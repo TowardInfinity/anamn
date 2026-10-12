@@ -18,7 +18,7 @@
 use std::io::{Read, Write};
 
 use crate::scrub::{scrub, scrub_noise, NoiseMode, ScrubMode};
-use crate::store::{Error, NewMemory, Store, WriteResult};
+use crate::store::{body_hash, Error, NewMemory, Store, WriteResult};
 
 /// age file header; also the plaintext-vs-encrypted detector.
 const AGE_MAGIC: &[u8] = b"age-encryption.org";
@@ -57,6 +57,22 @@ pub struct ImportReport {
     /// Entry ids skipped because the body was nothing but noise, so there
     /// was no content worth storing.
     pub skipped_noise: Vec<String>,
+    /// Entry ids skipped because a previous `context` pack had already
+    /// served that body (#201 item 2).
+    pub skipped_served: Vec<String>,
+}
+
+/// Opt-in scans an import applies to each body.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportScans {
+    /// Secret shapes: redact them, or block the entry (#85).
+    pub secrets: Option<ScrubMode>,
+    /// Conversational noise: redact it, or block the entry (#201 item 3).
+    pub noise: Option<NoiseMode>,
+    /// Refuse an entry whose body a previous `context` pack served
+    /// (#201 item 2). Checked on the raw body, before any scrub rewrites
+    /// it: the serve log holds what was packed, not a scrubbed variant.
+    pub skip_served: bool,
 }
 
 /// Dedicated export passphrase, separating backups from the store key
@@ -314,25 +330,24 @@ pub fn import_bytes_with(
     Err(last.unwrap_or_else(|| Error::MissingKey))
 }
 
-/// Like [`import_bytes_with`], but applies `scrub_mode` to every imported
-/// body, then `noise_mode` to what survives. The snapshot / `catch-up` path
-/// passes `None` for both, so a backup still round-trips exactly (#85).
+/// Like [`import_bytes_with`], but applies `scans` to every imported body.
+/// The snapshot / `catch-up` path passes the default (nothing on), so a
+/// backup still round-trips exactly (#85).
 pub fn import_bytes_scrubbed(
     store: &mut Store,
     bytes: &[u8],
     passphrases: &[String],
-    scrub_mode: Option<ScrubMode>,
-    noise_mode: Option<NoiseMode>,
+    scans: ImportScans,
 ) -> Result<ImportReport, Error> {
     if !bytes.starts_with(AGE_MAGIC) {
         let json = std::str::from_utf8(bytes)
             .map_err(|e| Error::Invalid(format!("export is not UTF-8 JSON: {e}")))?;
-        return import_json_scrubbed(store, json, scrub_mode, noise_mode);
+        return import_json_scrubbed(store, json, scans);
     }
     let mut last: Option<Error> = None;
     for passphrase in passphrases {
         match decrypt_export(bytes, passphrase) {
-            Ok(json) => return import_json_scrubbed(store, &json, scrub_mode, noise_mode),
+            Ok(json) => return import_json_scrubbed(store, &json, scans),
             Err(e) => last = Some(e),
         }
     }
@@ -368,22 +383,21 @@ fn parse_export(json: &str) -> Result<Vec<ExportedMemory>, Error> {
         .map_err(|e| Error::Invalid(format!("cannot parse export JSON: {e}")))
 }
 
-/// Import a plaintext JSON export array.
+/// Import a plaintext JSON export array, with no scans on.
 pub fn import_json(store: &mut Store, json: &str) -> Result<ImportReport, Error> {
-    import_json_scrubbed(store, json, None, None)
+    import_json_scrubbed(store, json, ImportScans::default())
 }
 
-/// Like [`import_json`], but scans each body with `scrub_mode` before it is
-/// written (#85), then with `noise_mode` (#201 item 3).
-/// [`ScrubMode::Redact`]/[`NoiseMode::Redact`] rewrite matched shapes and
-/// record the labels; `Block` skips the entry and records its id; a body
-/// that is nothing but noise is skipped whichever mode is chosen, because
-/// storing `[noise:...]` would still be junk.
+/// Like [`import_json`], but applies `scans` to each body before it is
+/// written: secrets (#85), then noise (#201 item 3), and a served-content
+/// refusal (#201 item 2). `Redact` rewrites matched shapes and records the
+/// labels; `Block` skips the entry and records its id; a body that is
+/// nothing but noise is skipped whichever mode is chosen, because storing
+/// `[noise:...]` would still be junk.
 pub fn import_json_scrubbed(
     store: &mut Store,
     json: &str,
-    scrub_mode: Option<ScrubMode>,
-    noise_mode: Option<NoiseMode>,
+    scans: ImportScans,
 ) -> Result<ImportReport, Error> {
     let entries = parse_export(json)?;
     let mut report = ImportReport {
@@ -393,16 +407,31 @@ pub fn import_json_scrubbed(
         blocked: Vec::new(),
         noise: Vec::new(),
         skipped_noise: Vec::new(),
+        skipped_served: Vec::new(),
+    };
+    // One query for the whole import, not one per entry.
+    let served = if scans.skip_served {
+        Some(store.served_hashes()?)
+    } else {
+        None
     };
     let mut labels: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
     let mut noise_labels: std::collections::BTreeSet<&'static str> =
         std::collections::BTreeSet::new();
     for e in entries {
         let mut body = e.body;
+        // Before any rewrite: the serve log records the packed body, not a
+        // scrubbed variant.
+        if let Some(served) = &served {
+            if served.contains(&body_hash(&body)) {
+                report.skipped_served.push(e.id);
+                continue;
+            }
+        }
         // Secrets first, then noise: either class can redact or block the
         // entry, and the order keeps `[redacted:..]` markers out of the
         // noise scan's way.
-        if let Some(mode) = scrub_mode {
+        if let Some(mode) = scans.secrets {
             let s = scrub(&body, mode);
             match mode {
                 ScrubMode::Redact => {
@@ -417,7 +446,7 @@ pub fn import_json_scrubbed(
                 }
             }
         }
-        if let Some(mode) = noise_mode {
+        if let Some(mode) = scans.noise {
             let s = scrub_noise(&body, mode);
             if s.noise_only {
                 // A body that is nothing but keep-alive chatter is the

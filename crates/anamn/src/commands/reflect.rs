@@ -17,6 +17,7 @@ pub struct ReflectOptions {
     pub protocol: Option<String>,
     pub dry_run: bool,
     pub evidence: bool,
+    pub skip_served: bool,
 }
 
 /// Reflect over the bank and store the observation.
@@ -31,6 +32,7 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
         protocol,
         dry_run,
         evidence,
+        skip_served,
     } = opts;
 
     // Never on the hot path and never a default cloud call: a model is
@@ -57,7 +59,7 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
             })
         })
     };
-    let sources: Vec<store::Memory> = if !ids.is_empty() {
+    let mut sources: Vec<store::Memory> = if !ids.is_empty() {
         let mut v = Vec::new();
         for id in &ids {
             v.push(store.get(id).map_err(Failure::new)?);
@@ -88,6 +90,29 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
             Err(CtxError::Store(e)) => return Err(Failure::new(e)),
         }
     };
+    // Opt-in (#201 item 2): drop sources a previous `context --record`
+    // pack already served, so re-deriving from them cannot re-add packed
+    // content. Off by default.
+    if skip_served {
+        let served = store.served_hashes().map_err(Failure::new)?;
+        sources.retain(|m| !served.contains(&store::body_hash(&m.body)));
+    }
+    if skip_served && sources.is_empty() {
+        let mut report = serde_json::json!({
+            "wrote": false,
+            "reason": "all sources already served",
+        });
+        if let Some(ev) = evidence_block(&[]) {
+            report["evidence"] = ev;
+        }
+        emit(json, &report, |r| {
+            format!(
+                "reflect: nothing to reflect on ({})",
+                r["reason"].as_str().unwrap_or("")
+            )
+        });
+        return Ok(());
+    }
     let source_ids: Vec<String> = sources.iter().map(|m| m.id.clone()).collect();
     let pack_text = sources
         .iter()

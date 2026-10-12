@@ -387,6 +387,11 @@ enum Cmd {
             conflicts_with_all = ["as_of", "semantic", "entity"]
         )]
         tag: Vec<String>,
+        /// Record the packed bodies in the local serve log, so a later
+        /// `import --skip-served` can refuse to re-ingest them. Local
+        /// only (never synced) and off by default (#201).
+        #[arg(long)]
+        record: bool,
     },
     /// List canonical entity names, or map a memory to one:
     /// `entity <name> <id>` adds an explicit alias (`--drop` removes it).
@@ -432,6 +437,10 @@ enum Cmd {
         /// default output is unchanged.
         #[arg(long)]
         evidence: bool,
+        /// Drop sources whose bodies a previous `context --record` pack
+        /// already served (#201). Off by default.
+        #[arg(long)]
+        skip_served: bool,
     },
     /// Export live memories as an age-encrypted archive (stdout or --out).
     Export {
@@ -471,6 +480,10 @@ enum Cmd {
         /// body that is nothing but noise is skipped, not stored (#201).
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "redact")]
         scrub_noise: Option<String>,
+        /// Refuse an entry whose body a previous `context --record` pack
+        /// already served, so a re-ingestion loop cannot re-add it (#201).
+        #[arg(long)]
+        skip_served: bool,
     },
     /// Create the local store. Bootstraps the DB key on first run (generates + stores + confirms recovery). Optional --sync URL or invite; omit = local only.
     Init {
@@ -1137,8 +1150,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
             path,
             scrub,
             scrub_noise,
+            skip_served,
         } => {
-            commands::import::run(&mut store, path, scrub, scrub_noise, json)?;
+            commands::import::run(&mut store, path, scrub, scrub_noise, skip_served, json)?;
         }
         Cmd::ImportMd {
             paths,
@@ -1335,9 +1349,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
             semantic_candidates,
             facet,
             tag,
+            record,
         } => {
             commands::context::run(
-                &store,
+                &mut store,
                 commands::context::ContextOptions {
                     budget,
                     question,
@@ -1349,6 +1364,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     semantic_candidates,
                     facet,
                     tag,
+                    record,
                 },
                 json,
             )?;
@@ -1366,6 +1382,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             protocol,
             dry_run,
             evidence,
+            skip_served,
         } => {
             commands::reflect::run(
                 &mut store,
@@ -1379,6 +1396,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     protocol,
                     dry_run,
                     evidence,
+                    skip_served,
                 },
                 json,
             )?;

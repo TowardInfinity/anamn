@@ -29,10 +29,10 @@ anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] 
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
-anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
+anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--skip-served] [--json]
 anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--no-split] [--json]
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
@@ -42,7 +42,7 @@ anamn hook install --hermes [--json]
 anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--json]
-anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--evidence] [--json]
+anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--evidence] [--skip-served] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
 anamn completions <bash|zsh|fish>
@@ -210,6 +210,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   The JSON gains `semantic: "ran"`; if the endpoint is unreachable it
   silently falls back to BM25 with `semantic: "fallback"`. Off by default —
   plain `context` output is byte-identical.
+  `--record` writes the packed bodies to the device-local serve log
+  (one row per distinct body; never synced, like feedback and promotions),
+  and the JSON gains `recorded` with the count. It is how a later
+  `import --skip-served` knows what this device already handed out
+  (#201 item 2).
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even
@@ -276,7 +281,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   hits and reports the labels, `block` skips and names the entries that
   carry one. `--scrub-noise[=redact|block]` adds the noise-class scan
   described above; a body that is only noise is skipped and listed under
-  `skipped_noise` rather than stored as an empty marker. The
+  `skipped_noise` rather than stored as an empty marker.
+  `--skip-served` refuses an entry whose body a previous
+  `context --record` pack already served, naming its id under
+  `skipped_served`; the check is on the raw body, before any scrub
+  rewrite, and is off by default (#201 item 2). The
   `sync snapshot`/`catch-up` path never scrubs, so a backup round-trips
   exactly (#85).
 - `import-md` ingests `*.md` files (directories walk recursively) as memories
@@ -484,7 +493,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `context` never call it. `--evidence` adds an opt-in `evidence` block to
   `--json`: `count`, `budget`, and one `{id, version, chars, quote}` per
   source, so a verdict can be audited against what produced it. Default
-  off, so the default envelope is unchanged (#122).
+  off, so the default envelope is unchanged (#122). `--skip-served`
+  drops sources whose bodies a previous `context --record` pack already
+  served; if nothing is left it reports `wrote: false` with reason
+  `all sources already served` and exits 0 (#201 item 2).
 - `config-path` prints the resolved config.toml path (no secrets).
 - `completions <bash|zsh|fish>` prints a completion script for the whole
   command tree to stdout (generated from the clap definition, so it never
@@ -591,8 +603,9 @@ Documented top-level extras: `search --json` adds `total` and
 `scrubbed` (matched pattern labels, never secrets). Every other
 command's envelope is exactly the base keys. Extras that live *inside*
 `data` are named with their command: `get --linked` nests `linked`, and
-`import --json` carries `noise` and `skipped_noise` under `data` when
-`--scrub-noise` is given.
+`import --json` carries `noise`, `skipped_noise` and `skipped_served`
+under `data` when the matching flag is given, and `context --json
+--record` adds `recorded` there too.
 Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
 Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
 `unsupported` is `sync on` on Windows. `keystore-error` is a

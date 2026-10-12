@@ -9,7 +9,7 @@
 
 use anamn_core::portable::{
     decrypt_export, export_encrypted, export_passphrase_candidates, export_plaintext, import_bytes,
-    import_bytes_with, import_json, import_json_scrubbed, EXPORT_PASSPHRASE_ENV,
+    import_bytes_with, import_json, import_json_scrubbed, ImportScans, EXPORT_PASSPHRASE_ENV,
 };
 use anamn_core::scrub::{NoiseMode, ScrubMode};
 use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
@@ -294,8 +294,15 @@ fn import_can_scrub_redact_and_block() {
     // Redact: both land, the secret is rewritten and the label recorded.
     let path = tmp_path("scrub-redact");
     let mut store = Store::open(&path, PASS).expect("open");
-    let report = import_json_scrubbed(&mut store, &json, Some(ScrubMode::Redact), None)
-        .expect("redact import");
+    let report = import_json_scrubbed(
+        &mut store,
+        &json,
+        ImportScans {
+            secrets: Some(ScrubMode::Redact),
+            ..Default::default()
+        },
+    )
+    .expect("redact import");
     assert_eq!(report.imported, 2);
     assert_eq!(report.scrubbed, vec!["github".to_string()]);
     let body = store.get("s1").expect("s1").body;
@@ -305,8 +312,15 @@ fn import_can_scrub_redact_and_block() {
     // Block: the offending entry is skipped and named; the clean one lands.
     let path_b = tmp_path("scrub-block");
     let mut b = Store::open(&path_b, PASS).expect("open");
-    let report =
-        import_json_scrubbed(&mut b, &json, Some(ScrubMode::Block), None).expect("block import");
+    let report = import_json_scrubbed(
+        &mut b,
+        &json,
+        ImportScans {
+            secrets: Some(ScrubMode::Block),
+            ..Default::default()
+        },
+    )
+    .expect("block import");
     assert_eq!(report.imported, 1);
     assert_eq!(report.blocked, vec!["s1".to_string()]);
     assert!(b.get("s1").is_err(), "blocked entry must not be written");
@@ -315,7 +329,7 @@ fn import_can_scrub_redact_and_block() {
     // No mode: unchanged behavior, a secret lands as-is.
     let path_c = tmp_path("scrub-none");
     let mut c = Store::open(&path_c, PASS).expect("open");
-    let report = import_json_scrubbed(&mut c, &json, None, None).expect("plain import");
+    let report = import_json_scrubbed(&mut c, &json, ImportScans::default()).expect("plain import");
     assert_eq!(report.imported, 2);
     assert!(report.scrubbed.is_empty());
     assert!(report.blocked.is_empty());
@@ -364,8 +378,15 @@ fn import_can_scrub_noise_class() {
     // Redact: the chatter-only entry is dropped, the mixed one is rewritten.
     let path = tmp_path("noise-redact");
     let mut store = Store::open(&path, PASS).expect("open");
-    let report = import_json_scrubbed(&mut store, &json, None, Some(NoiseMode::Redact))
-        .expect("noise import");
+    let report = import_json_scrubbed(
+        &mut store,
+        &json,
+        ImportScans {
+            noise: Some(NoiseMode::Redact),
+            ..Default::default()
+        },
+    )
+    .expect("noise import");
     assert_eq!(report.imported, 2, "the pure-noise entry is not stored");
     assert_eq!(report.skipped_noise, vec!["n1".to_string()]);
     assert_eq!(report.noise, vec!["no-reply".to_string()]);
@@ -379,11 +400,76 @@ fn import_can_scrub_noise_class() {
     // With no noise mode the chatter lands verbatim: opt-in only.
     let path_b = tmp_path("noise-off");
     let mut b = Store::open(&path_b, PASS).expect("open");
-    let report = import_json_scrubbed(&mut b, &json, None, None).expect("plain import");
+    let report = import_json_scrubbed(&mut b, &json, ImportScans::default()).expect("plain import");
     assert_eq!(report.imported, 3);
     assert!(report.skipped_noise.is_empty());
     assert!(report.noise.is_empty());
     assert_eq!(b.get("n1").expect("n1").body, "HEARTBEAT");
+
+    for p in [&path, &path_b] {
+        cleanup(p);
+    }
+}
+
+/// #201 item 2: a body a previous `context` pack served is refused by an
+/// opt-in import, and the recorded id/hash round-trips.
+#[test]
+fn import_can_skip_bodies_a_pack_served() {
+    let json = serde_json::json!([
+        {
+            "id": "srv",
+            "body": "the packed decision",
+            "facets": [],
+            "tags": [],
+            "provenance": null,
+            "valid_from": null,
+            "valid_to": null
+        },
+        {
+            "id": "new",
+            "body": "a fresh note",
+            "facets": [],
+            "tags": [],
+            "provenance": null,
+            "valid_from": null,
+            "valid_to": null
+        }
+    ])
+    .to_string();
+
+    let path = tmp_path("served-skip");
+    let mut store = Store::open(&path, PASS).expect("open");
+    let served = [("mem-1".to_string(), "the packed decision".to_string())];
+    assert_eq!(store.record_served(&served, 7).expect("record"), 1);
+    assert!(store
+        .served_hashes()
+        .expect("hashes")
+        .contains(&anamn_core::store::body_hash("the packed decision")));
+
+    let report = import_json_scrubbed(
+        &mut store,
+        &json,
+        ImportScans {
+            skip_served: true,
+            ..Default::default()
+        },
+    )
+    .expect("import");
+    assert_eq!(report.imported, 1);
+    assert_eq!(report.skipped_served, vec!["srv".to_string()]);
+    assert!(store.get("srv").is_err(), "the served body must not land");
+    assert_eq!(store.get("new").expect("new").body, "a fresh note");
+
+    // Re-serving refreshes the row instead of growing the table.
+    assert_eq!(store.record_served(&served, 9).expect("re-record"), 1);
+    assert_eq!(store.served_hashes().expect("hashes").len(), 1);
+
+    // Off by default: the same import lands both.
+    let path_b = tmp_path("served-off");
+    let mut b = Store::open(&path_b, PASS).expect("open");
+    let report = import_json_scrubbed(&mut b, &json, ImportScans::default()).expect("import");
+    assert_eq!(report.imported, 2);
+    assert!(report.skipped_served.is_empty());
 
     for p in [&path, &path_b] {
         cleanup(p);

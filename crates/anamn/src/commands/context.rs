@@ -2,7 +2,7 @@
 //! verbatim from `main.rs` (#103).
 
 use anamn_core::recommend::{self, CtxError};
-use anamn_core::store::{Error, Store};
+use anamn_core::store::{now_secs, Error, Store};
 
 use crate::{caller_harness, emit, semantic, Failure, ABSTAIN_CODE};
 
@@ -18,10 +18,21 @@ pub struct ContextOptions {
     pub semantic_candidates: usize,
     pub facet: Vec<String>,
     pub tag: Vec<String>,
+    pub record: bool,
+}
+
+/// `context` output: the pack, plus the serve-log count when `--record`
+/// asked for it. Flattened, so a plain `context` is byte-identical.
+#[derive(serde::Serialize)]
+struct ContextReport<'a> {
+    #[serde(flatten)]
+    pack: &'a recommend::Pack,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded: Option<usize>,
 }
 
 /// Pack the best-fitting memories within the character budget.
-pub fn run(store: &Store, opts: ContextOptions, json: bool) -> Result<(), Failure> {
+pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Failure> {
     let ContextOptions {
         budget,
         question,
@@ -33,6 +44,7 @@ pub fn run(store: &Store, opts: ContextOptions, json: bool) -> Result<(), Failur
         semantic_candidates,
         facet,
         tag,
+        record,
     } = opts;
 
     if budget == 0 {
@@ -98,18 +110,51 @@ pub fn run(store: &Store, opts: ContextOptions, json: bool) -> Result<(), Failur
         )
     };
     match packed {
-        Ok(pack) => emit(json, &pack, |p| {
-            if p.items.is_empty() {
-                return format!("no memories fit within {budget} chars");
-            }
-            let mut out: Vec<String> = p.items.iter().map(|i| i.memory.body.clone()).collect();
-            let note = match p.semantic {
-                Some(s) => format!(" ({s})"),
-                None => String::new(),
+        Ok(pack) => {
+            // Opt-in local serve log (#201 item 2): remember which bodies
+            // this pack handed out, so a later `import --skip-served` can
+            // refuse to re-ingest them. Never synced.
+            let recorded = if record {
+                let bodies: Vec<(String, String)> = pack
+                    .items
+                    .iter()
+                    .map(|i| (i.memory.id.clone(), i.memory.body.clone()))
+                    .collect();
+                Some(
+                    store
+                        .record_served(&bodies, now_secs())
+                        .map_err(Failure::new)?,
+                )
+            } else {
+                None
             };
-            out.push(format!("---\n{}/{} chars{note}", p.used_chars, p.budget));
-            out.join("\n")
-        }),
+            let report = ContextReport {
+                pack: &pack,
+                recorded,
+            };
+            emit(json, &report, |r| {
+                if r.pack.items.is_empty() {
+                    return format!("no memories fit within {budget} chars");
+                }
+                let mut out: Vec<String> =
+                    r.pack.items.iter().map(|i| i.memory.body.clone()).collect();
+                let note = match r.pack.semantic {
+                    Some(s) => format!(" ({s})"),
+                    None => String::new(),
+                };
+                out.push(format!(
+                    "---\n{}/{} chars{note}",
+                    r.pack.used_chars, r.pack.budget
+                ));
+                if let Some(n) = r.recorded {
+                    out.push(format!(
+                        "recorded {n} served bod{}",
+                        if n == 1 { "y" } else { "ies" }
+                    ));
+                }
+                out.join("\n")
+            });
+        }
         Err(CtxError::Abstain(reason)) => {
             // Bare reason: the human line already prints
             // `anamn: error [abstained]: ...`, so prefixing the
