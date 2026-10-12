@@ -1,6 +1,6 @@
 ---
 name: anamn-cli
-description: Use when verifying anamn's behaviour by hand — driving the CLI against a throwaway store, reading its JSON envelope and exit codes, and running the end-to-end smoke that proves a change without touching the owner's live store.
+description: Use when verifying or smoke-testing anamn CLI behaviour — init, remember, search, context, export, import, doctor — against a throwaway store: the JSON envelope, exit codes, and an end-to-end round-trip that proves a change without touching the owner's live store.
 metadata:
   repo: TowardInfinity/anamn
   contract: docs/cli.md
@@ -28,7 +28,7 @@ is a data-loss incident, not a failed test.
 
 | Need | Command |
 | --- | --- |
-| Create the store + key | `anamn init` (prints the recovery value **once**) |
+| Create the store + key | `anamn init` (prints a recovery value only when it generates the key) |
 | Write | `anamn remember --text "…" [--tag t] [--facet f]` |
 | Read | `anamn search "query" --json`, `anamn get <id> --json` |
 | Pack for an agent | `anamn context "<topic>" [--budget N] --json` |
@@ -42,9 +42,18 @@ Build the binary once with `cargo build -p anamn` and call
 
 ## Contracts to assert on
 
-- Success envelope: `{ok: true, schema: N, data: …, total: N, truncated: bool}`.
-  For `search --json`, **`data` is the hit array itself** (not `data.hits`).
-- Failure envelope: `{ok: false, schema: N, error: {code, message}}` — match on
+`docs/cli.md` ("JSON envelope (v1)") owns the contract. The parts agents get
+wrong:
+
+- **The base envelope is `{ok, schema, data}`** — no `total`, no `truncated`.
+  Only two commands add a top-level extra: `search --json` adds `total` and
+  `truncated`, and `remember --scrub --json` adds `scrubbed`. Everything else a
+  command reports lives *inside* `data` (`get --linked`, `import`, `context
+  --record`, `reflect --proof`).
+- `search --json`: `data` is the hit array itself (not `data.hits`), with
+  `total`/`truncated` beside it. A real no-hit response is exactly
+  `{"data":[],"ok":true,"schema":1,"total":0,"truncated":false}`.
+- Failure envelope: `{ok: false, schema, error: {code, message}}` — match on
   `error.code` (e.g. `abstained`, `crypto-error`, `not-found`), never on prose.
 - Exit codes: `0` ok · `1` failure · `2` usage · `3` abstained.
 
@@ -60,21 +69,29 @@ $B search "smoke" --json | grep -q "the thing the change touches"   # write→re
 $B export --out "$D/backup.age"                                     # encrypted
 ANAMN_DB="$D/b.db" $B import "$D/backup.age"                        # restore
 ANAMN_DB="$D/b.db" $B search "the thing" --json | grep -q "smoke:"  # round-trip
-ANAMN_DB="$D/c.db" $B search "the thing" --json | grep -qv "smoke:" # isolation
+ANAMN_DB="$D/c.db" $B search "the thing" --json | grep -q '"total":0'  # isolation
 rm -rf "$D"
 ```
 
 The isolation line is the one people skip: without it, a passing round-trip can
-be a false positive from a shared default store.
+be a false positive from a shared default store. Assert on `"total":0` rather
+than a negative grep — `grep -v` also passes on an error envelope or empty
+output.
 
 ## Gotchas
 
 - `export` is age-encrypted by default; the raw JSON array needs
   `--plaintext --confirm` (and is refused without the acknowledgement).
 - `import` takes the file as a positional argument, not `--in`.
-- `anamn init` prints the recovery value once and stores nothing: a smoke test
-  that ignores it cannot recover the store it just made.
-- An empty or whitespace-only key is refused rather than treated as no key.
+- `init` prints a recovery value **only when it generates the key itself**. With
+  `ANAMN_KEY` already exported (which is what the smoke above does) it uses
+  yours and prints nothing; with no key and no OS keystore it prints
+  `export ANAMN_KEY="…"` once. With a usable keystore it also stores the key
+  there — an `ANAMN_TEST_KEYSTORE=off` or headless run does not.
+- An **empty** `ANAMN_KEY=""` counts as *unset* (`crates/anamn-core/src/store.rs`,
+  `key_from_env`), so it silently falls through to the legacy `ANAMN_TEST_KEY`
+  and then the keystore. It is not refused; whitespace is accepted as a
+  passphrase.
 - `sync` on Windows (Git Bash) is refused by design: use `export`/`import`.
 - Local ops never need an LLM or embedding key; if a change appears to require
   one on the keyless path, the change is wrong (see `AGENTS.md`).

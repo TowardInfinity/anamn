@@ -21,13 +21,14 @@ Windows `sync on` is refused.
 
 ## Working on anamn with an agent
 
-`AGENTS.md` is the single instruction file — Codex, Copilot, Cursor, Gemini CLI,
-opencode and Zed all read it, so there are no per-client copies to keep in sync.
-Project skills live in `.agents/skills/` and load on demand:
+`AGENTS.md` is the instruction file agents look for — Codex, Copilot, Cursor,
+opencode and Zed read it as-is (Aider and Gemini CLI need one line of config) —
+so there are no per-client copies to keep in sync. Project skills live in
+`.agents/skills/` and load on demand:
 
 | Skill | Use it for |
 | --- | --- |
-| `anamn-packet` | The change loop: branch first, test first, the gate and its macOS-only failures, independent review, squash merge |
+| `anamn-packet` | What agents get wrong in practice: the gate and its environmental failures, the independent-review recipe, the facts squash merges hide |
 | `anamn-cli` | Verifying behaviour by hand against a throwaway store: JSON envelope, exit codes, the end-to-end smoke |
 | `anamn-release` | Cutting a release on the signed mirror, and the installer-hash trust chain |
 

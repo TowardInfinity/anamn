@@ -20,10 +20,8 @@ An Ed25519 key signs `anamn-sha256sums.txt`. That manifest lists the five
 archives **and `install.sh`** (which carries the pinned public key, so whoever
 serves it controls the anchor). `publish` verifies the manifest's signature
 against `keys/release.pub` and refuses unless the attached `install.sh` matches
-the sum the manifest names. The public key exists in **three** places and a
-rotation must update all of them at once: `keys/release.pub`,
-`crates/anamn/keys/release.pub` (compiled into `anamn update`), and the PEM
-block embedded in `install.sh`.
+the sum the manifest names. `SECURITY.md` ("Release integrity") owns the threat
+model and the key-rotation checklist — follow it there, not from this file.
 
 ## Order (the part that breaks releases)
 
