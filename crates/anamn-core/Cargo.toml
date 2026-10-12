@@ -2,6 +2,7 @@
 name = "anamn-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Encrypted memory store for anamn (SQLCipher, FTS5, versions, sync outbox)"

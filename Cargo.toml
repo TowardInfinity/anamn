@@ -11,7 +11,14 @@ version = "0.6.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/TowardInfinity/anamn"
-rust-version = "1.85"
+# The floor is measured from the dependency set, not chosen as policy:
+# `keyring` 4.x needs 1.88, while `uuid` 1.28 and `aes` 0.9.3 need 1.89, so
+# 1.89 is the lowest floor at which the resolver keeps every dependency at
+# its newest release instead of holding those two back (proven by `cargo
+# update --dry-run --verbose` under `resolver = "3"`). Members opt in with
+# `rust-version.workspace = true`; a floor declared only here is inert,
+# because a virtual workspace has no root package (#211).
+rust-version = "1.89"
 
 [profile.dev]
 debug = 1
