@@ -3,7 +3,7 @@
 
 use super::*;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
 impl Store {
     /// This device's per-device write secret: 32 CSPRNG bytes, base64url

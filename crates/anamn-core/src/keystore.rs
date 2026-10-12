@@ -10,7 +10,7 @@
 //! SQLCipher plumbing is untouched — this only decides where the key
 //! string comes from. Transport-level store failures degrade to
 //! `Unavailable` (warn + absent-like); locked/denied stores are loud.
-use super::store::{key_from_env, Error};
+use super::store::{Error, key_from_env};
 
 /// Keychain service name for all anamn entries.
 pub const SERVICE: &str = "anamn";

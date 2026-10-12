@@ -6,7 +6,7 @@
 
 use anamn_core::store::Store;
 
-use crate::{caller_harness, emit, recommend, Failure, HookAction};
+use crate::{Failure, HookAction, caller_harness, emit, recommend};
 
 /// Run a hook action. Injection failures are swallowed by design; the only
 /// errors are JSON-emission ones the caller reports.
@@ -33,19 +33,15 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 // Any failure — no key, unreadable store, abstention —
                 // injects nothing. Success prints the bare bodies the
                 // caller can paste into the prompt.
-                if let Ok(path) = Store::default_path() {
-                    if let Ok((store, _)) = Store::open_with_resolved_key(&path) {
-                        let prefer = caller_harness(None);
-                        if let Ok(pack) = recommend::context_with(
-                            &store,
-                            &prompt,
-                            *budget,
-                            None,
-                            prefer.as_deref(),
-                        ) {
-                            for item in pack.items {
-                                println!("{}", item.memory.body);
-                            }
+                if let Ok(path) = Store::default_path()
+                    && let Ok((store, _)) = Store::open_with_resolved_key(&path)
+                {
+                    let prefer = caller_harness(None);
+                    if let Ok(pack) =
+                        recommend::context_with(&store, &prompt, *budget, None, prefer.as_deref())
+                    {
+                        for item in pack.items {
+                            println!("{}", item.memory.body);
                         }
                     }
                 }

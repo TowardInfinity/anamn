@@ -52,20 +52,20 @@ pub fn check_vault(root: &Path, store: &Store) -> Result<VaultReport, Error> {
                 continue;
             }
             if path.is_dir() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if !name.starts_with('.') {
-                        stack.push(path);
-                    }
+                if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                    && !name.starts_with('.')
+                {
+                    stack.push(path);
                 }
                 continue;
             }
             if path.extension().and_then(|e| e.to_str()) != Some("md") {
                 continue;
             }
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if name.starts_with('.') {
-                    continue;
-                }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && name.starts_with('.')
+            {
+                continue;
             }
             check_file(root, &path, store, &mut rep, &mut seen_lower)?;
         }
@@ -223,16 +223,16 @@ type NotePointers = (Option<Vec<String>>, Option<(String, Vec<String>)>);
 fn parse_note_pointers(text: &str) -> NotePointers {
     let mut front_ids: Option<Vec<String>> = None;
     let mut rest = text;
-    if let Some(body) = text.strip_prefix("---") {
-        if let Some(end) = body.find("\n---") {
-            let front = &body[..end];
-            rest = &body[end + 4..];
-            for line in front.lines() {
-                let line = line.trim();
-                if let Some(val) = line.strip_prefix("anamn_ids:") {
-                    front_ids = Some(parse_id_list(val.trim()));
-                    break;
-                }
+    if let Some(body) = text.strip_prefix("---")
+        && let Some(end) = body.find("\n---")
+    {
+        let front = &body[..end];
+        rest = &body[end + 4..];
+        for line in front.lines() {
+            let line = line.trim();
+            if let Some(val) = line.strip_prefix("anamn_ids:") {
+                front_ids = Some(parse_id_list(val.trim()));
+                break;
             }
         }
     }
@@ -436,13 +436,15 @@ pub fn new_note(
     let vault_rel = format!("{rel_subfolder}/{filename}");
 
     let mut facets = if custom_facets.is_empty() {
-        vec![match note_type {
-            NoteType::Decision => "project",
-            NoteType::Flow => "project",
-            NoteType::Ref => "tech",
-            NoteType::Note => "idea",
-        }
-        .to_string()]
+        vec![
+            match note_type {
+                NoteType::Decision => "project",
+                NoteType::Flow => "project",
+                NoteType::Ref => "tech",
+                NoteType::Note => "idea",
+            }
+            .to_string(),
+        ]
     } else {
         custom_facets.to_vec()
     };

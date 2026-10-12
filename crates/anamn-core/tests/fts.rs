@@ -4,7 +4,7 @@
 //! a tag value is findable without appearing in the body; a drifted or
 //! wiped index can be rebuilt from the rows.
 
-use anamn_core::store::{NewMemory, Store, WriteResult, DB_SCHEMA_VERSION};
+use anamn_core::store::{DB_SCHEMA_VERSION, NewMemory, Store, WriteResult};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,11 +68,13 @@ fn tag_and_facet_values_are_searchable() {
         );
     }
     // The body itself still matches, unchanged.
-    assert!(store
-        .search("unusual")
-        .expect("search")
-        .iter()
-        .any(|m| m.id == id));
+    assert!(
+        store
+            .search("unusual")
+            .expect("search")
+            .iter()
+            .any(|m| m.id == id)
+    );
 
     drop(store);
     cleanup(&path);
@@ -103,16 +105,20 @@ fn rebuild_fts_restores_a_wiped_index() {
 
     let indexed = store.rebuild_fts().expect("rebuild");
     assert!(indexed >= 1, "rows were reindexed, got {indexed}");
-    assert!(store
-        .search("wiped")
-        .expect("search")
-        .iter()
-        .any(|m| m.id == id));
-    assert!(store
-        .search("driftwood")
-        .expect("search")
-        .iter()
-        .any(|m| m.id == id));
+    assert!(
+        store
+            .search("wiped")
+            .expect("search")
+            .iter()
+            .any(|m| m.id == id)
+    );
+    assert!(
+        store
+            .search("driftwood")
+            .expect("search")
+            .iter()
+            .any(|m| m.id == id)
+    );
 
     drop(store);
     cleanup(&path);

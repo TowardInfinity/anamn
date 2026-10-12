@@ -4,7 +4,7 @@
 use anamn_core::portable;
 use anamn_core::store::{Error, Store};
 
-use crate::{emit, http_mailbox_creds, Failure, SyncAction};
+use crate::{Failure, SyncAction, emit, http_mailbox_creds};
 
 /// Mailbox key for a `file://` mailbox: the stored key, else
 /// `ANAMN_MAILBOX_KEY` so a runtime-only key encrypts too (#115).
@@ -35,11 +35,7 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
             let creds = if url.as_deref().is_some_and(|u| u.starts_with("file://")) {
                 // file:// needs no creds to work; a stored mailbox key just
                 // encrypts the events it writes (#115).
-                if has_key {
-                    "stored"
-                } else {
-                    "not-required"
-                }
+                if has_key { "stored" } else { "not-required" }
             } else {
                 match (has_token, has_key) {
                     (true, true) => "stored",
@@ -89,7 +85,11 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     } else {
                         r["last_sync_at"].to_string()
                     },
-                    if r["diverged_risk"] == true { "yes" } else { "no" }
+                    if r["diverged_risk"] == true {
+                        "yes"
+                    } else {
+                        "no"
+                    }
                 )
             });
         }
@@ -569,13 +569,13 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
             });
             emit(json, &report, |_| {
                 format!(
-                "catch-up: imported {} conflicts {} pulled {} applied {} skipped_over_budget {}",
-                import.imported,
-                import.conflicts,
-                pull.seen,
-                pull.applied,
-                pull.skipped_over_budget
-            )
+                    "catch-up: imported {} conflicts {} pulled {} applied {} skipped_over_budget {}",
+                    import.imported,
+                    import.conflicts,
+                    pull.seen,
+                    pull.applied,
+                    pull.skipped_over_budget
+                )
             });
         }
     }

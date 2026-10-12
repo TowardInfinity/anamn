@@ -179,10 +179,12 @@ fn quarantine_orders_below_local_until_promoted() {
         hits[0]["provenance"]
     );
     let imported_id = hits[1]["id"].as_str().expect("id").to_string();
-    assert!(hits[1]["provenance"]
-        .as_str()
-        .expect("prov")
-        .contains("import:"));
+    assert!(
+        hits[1]["provenance"]
+            .as_str()
+            .expect("prov")
+            .contains("import:")
+    );
     // Promote: same tier now, BM25 decides (import wins).
     let r = run(&db, &["promote", &imported_id, "--json"], &[]);
     assert_eq!(r.code, 0, "promote: {}", r.stderr);

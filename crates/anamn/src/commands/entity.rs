@@ -3,7 +3,7 @@
 
 use anamn_core::store::{Error, Store};
 
-use crate::{emit, Failure};
+use crate::{Failure, emit};
 
 /// List entity names, add an alias, or drop one.
 pub fn run(

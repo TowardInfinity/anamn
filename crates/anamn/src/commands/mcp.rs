@@ -12,7 +12,7 @@
 use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use anamn_core::store::Error;
 
@@ -60,7 +60,7 @@ fn handle_line(line: &str, opts: &Options) -> Option<Value> {
                 Value::Null,
                 -32700,
                 &format!("parse error: {e}"),
-            ))
+            ));
         }
     };
     // A batch or a bare scalar is valid JSON but not a request; JSON-RPC

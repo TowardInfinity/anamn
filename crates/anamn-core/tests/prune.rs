@@ -1,7 +1,7 @@
 //! Retention/compaction (P2e, #195): pruning is opt-in, dry-runnable, and
 //! never touches live rows, the current version, or an open conflict.
 
-use anamn_core::store::{now_secs, NewMemory, PruneOptions, ResolvePreference, Store, WriteResult};
+use anamn_core::store::{NewMemory, PruneOptions, ResolvePreference, Store, WriteResult, now_secs};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -96,11 +96,13 @@ fn prune_is_dry_runnable_and_never_drops_the_current_version() {
         "the current version is never pruned"
     );
     // The surviving version is still searchable; the pruned bodies are not.
-    assert!(store
-        .search("versioned")
-        .expect("search")
-        .iter()
-        .any(|m| m.id == id));
+    assert!(
+        store
+            .search("versioned")
+            .expect("search")
+            .iter()
+            .any(|m| m.id == id)
+    );
     let conn = raw(&path, key);
     let fts_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM memories_fts", [], |r| r.get(0))

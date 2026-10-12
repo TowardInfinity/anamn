@@ -9,7 +9,10 @@ mod unix {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    extern "C" {
+    // SAFETY: `umask` is a libc call with no preconditions; the block is
+    // `unsafe extern` because a declaration that does not match the C
+    // symbol is UB, and Rust 2024 requires the marker (#211).
+    unsafe extern "C" {
         fn umask(mask: u32) -> u32;
     }
 

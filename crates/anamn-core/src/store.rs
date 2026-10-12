@@ -786,10 +786,10 @@ impl Store {
 
     /// Default database path: `$ANAMN_DB`, else XDG data `anamn/memory.db`.
     pub fn default_path() -> Result<std::path::PathBuf, Error> {
-        if let Ok(p) = std::env::var("ANAMN_DB") {
-            if !p.is_empty() {
-                return Ok(std::path::PathBuf::from(p));
-            }
+        if let Ok(p) = std::env::var("ANAMN_DB")
+            && !p.is_empty()
+        {
+            return Ok(std::path::PathBuf::from(p));
         }
         let base = std::env::var("XDG_DATA_HOME")
             .ok()
@@ -1788,15 +1788,15 @@ fn migrate_spike_schema(conn: &Connection) -> Result<(), Error> {
         Err(rusqlite::Error::QueryReturnedNoRows) => None,
         Err(e) => return Err(Error::Sqlite(e)),
     };
-    if let Some(sql) = sql {
-        if sql.contains("INTEGER PRIMARY KEY") {
-            conn.execute_batch(
-                "DROP TRIGGER IF EXISTS memories_ai;
+    if let Some(sql) = sql
+        && sql.contains("INTEGER PRIMARY KEY")
+    {
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS memories_ai;
                  DROP TRIGGER IF EXISTS memories_ad;
                  DROP TABLE IF EXISTS memories_fts;
                  DROP TABLE IF EXISTS memories;",
-            )?;
-        }
+        )?;
     }
     Ok(())
 }
@@ -2116,12 +2116,14 @@ pub fn now_secs() -> i64 {
 /// owns a store writes only store-owned files (P5c, #142).
 #[cfg(unix)]
 fn set_owner_only_umask() {
-    extern "C" {
-        fn umask(mask: u32) -> u32;
-    }
     // SAFETY: `umask` is a libc call with no preconditions; the previous
     // mask it returns is deliberately discarded (the store owns the
-    // process).
+    // process). The block is `unsafe extern` because a declaration that
+    // does not match the C symbol is UB, and Rust 2024 requires the marker
+    // (#211).
+    unsafe extern "C" {
+        fn umask(mask: u32) -> u32;
+    }
     unsafe {
         umask(0o077);
     }

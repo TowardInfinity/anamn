@@ -73,10 +73,10 @@ impl Protocol {
 }
 
 pub fn config_path() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("anamn").join("config.toml");
-        }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("anamn").join("config.toml");
     }
     #[cfg(windows)]
     {
@@ -273,7 +273,7 @@ fn preset(provider: &str) -> Result<Preset, Error> {
         other => {
             return Err(Error::Invalid(format!(
                 "extract: unknown provider {other} (opencode-zen|openrouter|ollama|openai-compatible; apple-fm is judge-only: maintain --with-llm --provider apple-fm)"
-            )))
+            )));
         }
     })
 }

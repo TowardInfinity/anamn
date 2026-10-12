@@ -95,18 +95,18 @@ pub fn review_candidates(
 ) -> Result<Vec<ReviewCandidate>, crate::store::Error> {
     let mut out = Vec::new();
     for m in store.list_live()? {
-        if let Some(to) = m.valid_to {
-            if to < now {
-                out.push(ReviewCandidate {
-                    id: m.id.clone(),
-                    memory_id: m.id.clone(),
-                    reason: ReviewReason::Expired,
-                    detail: format!("valid_to {} is past", to),
-                    updated_at: m.updated_at,
-                    version: m.version,
-                });
-                continue;
-            }
+        if let Some(to) = m.valid_to
+            && to < now
+        {
+            out.push(ReviewCandidate {
+                id: m.id.clone(),
+                memory_id: m.id.clone(),
+                reason: ReviewReason::Expired,
+                detail: format!("valid_to {} is past", to),
+                updated_at: m.updated_at,
+                version: m.version,
+            });
+            continue;
         }
         if now.saturating_sub(m.updated_at) >= older_than_secs {
             out.push(ReviewCandidate {
@@ -165,16 +165,16 @@ pub fn maintain_proposals_with(
     let live = store.list_live()?;
     let mut seen_expired = HashSet::new();
     for m in &live {
-        if let Some(to) = m.valid_to {
-            if to < now {
-                seen_expired.insert(m.id.clone());
-                out.push(Proposal {
-                    kind: ProposalKind::Expired,
-                    ids: vec![m.id.clone()],
-                    drop_id: Some(m.id.clone()),
-                    detail: format!("valid_to {} is past", to),
-                });
-            }
+        if let Some(to) = m.valid_to
+            && to < now
+        {
+            seen_expired.insert(m.id.clone());
+            out.push(Proposal {
+                kind: ProposalKind::Expired,
+                ids: vec![m.id.clone()],
+                drop_id: Some(m.id.clone()),
+                detail: format!("valid_to {} is past", to),
+            });
         }
     }
     // Pairwise normalized similarity, skipping expired ids (already

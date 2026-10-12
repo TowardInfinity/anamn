@@ -8,8 +8,9 @@
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
 use anamn_core::portable::{
-    decrypt_export, export_encrypted, export_passphrase_candidates, export_plaintext, import_bytes,
-    import_bytes_with, import_json, import_json_scrubbed, ImportScans, EXPORT_PASSPHRASE_ENV,
+    EXPORT_PASSPHRASE_ENV, ImportScans, decrypt_export, export_encrypted,
+    export_passphrase_candidates, export_plaintext, import_bytes, import_bytes_with, import_json,
+    import_json_scrubbed,
 };
 use anamn_core::scrub::{NoiseMode, ScrubMode};
 use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
@@ -218,7 +219,7 @@ fn import_tries_each_candidate_and_reports_the_last_failure() {
 /// single-secret case is one attempt (P5d, #203).
 #[test]
 fn export_passphrase_prefers_the_dedicated_variable() {
-    use anamn_core::store::{key_from_env, KEY_ENV, TEST_KEY_ENV};
+    use anamn_core::store::{KEY_ENV, TEST_KEY_ENV, key_from_env};
 
     let saved_export = std::env::var(EXPORT_PASSPHRASE_ENV).ok();
     let saved_new = std::env::var(KEY_ENV).ok();
@@ -441,10 +442,12 @@ fn import_can_skip_bodies_a_pack_served() {
     let mut store = Store::open(&path, PASS).expect("open");
     let served = [("mem-1".to_string(), "the packed decision".to_string())];
     assert_eq!(store.record_served(&served, 7).expect("record"), 1);
-    assert!(store
-        .served_hashes()
-        .expect("hashes")
-        .contains(&anamn_core::store::body_hash("the packed decision")));
+    assert!(
+        store
+            .served_hashes()
+            .expect("hashes")
+            .contains(&anamn_core::store::body_hash("the packed decision"))
+    );
 
     let report = import_json_scrubbed(
         &mut store,

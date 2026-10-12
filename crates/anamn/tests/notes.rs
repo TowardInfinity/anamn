@@ -404,14 +404,18 @@ fn notes_new_creates_valid_notes_checked_by_doctor() {
         serde_json::from_str(&String::from_utf8_lossy(&out_dec.stdout)).expect("json");
     assert_eq!(env_dec["ok"], true);
     assert_eq!(env_dec["data"]["note_type"], "decision");
-    assert!(env_dec["data"]["vault_rel"]
-        .as_str()
-        .unwrap()
-        .starts_with("acme/decisions/"));
-    assert!(env_dec["data"]["vault_rel"]
-        .as_str()
-        .unwrap()
-        .ends_with("-cutover-to-new-cluster.md"));
+    assert!(
+        env_dec["data"]["vault_rel"]
+            .as_str()
+            .unwrap()
+            .starts_with("acme/decisions/")
+    );
+    assert!(
+        env_dec["data"]["vault_rel"]
+            .as_str()
+            .unwrap()
+            .ends_with("-cutover-to-new-cluster.md")
+    );
 
     // Attempting to create the exact same note again fails (file already exists)
     let out_dec_dup = Command::new(bin())

@@ -13,7 +13,7 @@ pub fn print(shell: &str) -> Result<(), Failure> {
         other => {
             return Err(Failure::new(Error::Invalid(format!(
                 "completions: unknown shell `{other}` (want bash|zsh|fish)"
-            ))))
+            ))));
         }
     };
     let mut cmd = Cli::command();

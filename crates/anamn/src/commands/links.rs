@@ -3,7 +3,7 @@
 
 use anamn_core::store::Store;
 
-use crate::{emit, Failure};
+use crate::{Failure, emit};
 
 /// Add a typed edge between two memories.
 pub fn link(

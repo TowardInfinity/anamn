@@ -5,7 +5,7 @@
 use anamn_core::keystore::{KeySource, SecretStore as _};
 use anamn_core::store::{self, Store};
 
-use crate::{chunk_recovery, emit, keystore_fault, prompt_key, verify_join_candidate, Failure};
+use crate::{Failure, chunk_recovery, emit, keystore_fault, prompt_key, verify_join_candidate};
 
 /// `anamn key set`: prompt for the key twice and store it in the OS
 /// keystore, refusing while an environment key would shadow it.

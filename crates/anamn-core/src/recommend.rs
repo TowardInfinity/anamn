@@ -266,10 +266,11 @@ pub fn context_with_filter(
             if present.contains(id) {
                 continue;
             }
-            if let Ok(mem) = store.get(id) {
-                if !mem.tombstone && mem.created_at <= now {
-                    ranked.push((mem, 0.0));
-                }
+            if let Ok(mem) = store.get(id)
+                && !mem.tombstone
+                && mem.created_at <= now
+            {
+                ranked.push((mem, 0.0));
             }
         }
     }

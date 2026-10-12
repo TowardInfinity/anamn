@@ -44,9 +44,13 @@ pub fn serve(
             })
         );
     } else if token.is_some() {
-        println!("anamn dash {url}\n  token required (header `Authorization: Bearer <token>` or ?token=); Ctrl-C to stop");
+        println!(
+            "anamn dash {url}\n  token required (header `Authorization: Bearer <token>` or ?token=); Ctrl-C to stop"
+        );
     } else {
-        println!("anamn dash {base} (loopback only, no token: every local user can read it; pass --token to require one; Ctrl-C to stop)");
+        println!(
+            "anamn dash {base} (loopback only, no token: every local user can read it; pass --token to require one; Ctrl-C to stop)"
+        );
     }
     let _ = std::io::stdout().flush();
     let _ = ctrlc::set_handler(move || {
@@ -1041,20 +1045,20 @@ fn read_req(stream: &mut TcpStream) -> Req {
     let mut header_end: Option<usize> = None;
     let mut want = 0usize;
     loop {
-        if header_end.is_none() {
-            if let Some(p) = find_subslice(&buf, b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&buf[..p]);
-                want = header_content_length(&head);
-                if want > MAX_BODY {
-                    return Req::TooLarge;
-                }
-                header_end = Some(p + 4);
+        if header_end.is_none()
+            && let Some(p) = find_subslice(&buf, b"\r\n\r\n")
+        {
+            let head = String::from_utf8_lossy(&buf[..p]);
+            want = header_content_length(&head);
+            if want > MAX_BODY {
+                return Req::TooLarge;
             }
+            header_end = Some(p + 4);
         }
-        if let Some(end) = header_end {
-            if buf.len() >= end + want {
-                break;
-            }
+        if let Some(end) = header_end
+            && buf.len() >= end + want
+        {
+            break;
         }
         if buf.len() > MAX_BODY + 8192 {
             return Req::TooLarge;
@@ -1141,14 +1145,14 @@ fn url_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) =
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(v) =
                 u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
-            {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;

@@ -21,7 +21,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test -p anamn-core --test eval_retrieval`
 
-use anamn_core::recommend::{context, context_entity, CtxError};
+use anamn_core::recommend::{CtxError, context, context_entity};
 use anamn_core::store::{LinkRelation, NewMemory, Store, WriteResult};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -77,54 +77,294 @@ fn remember_row(store: &mut Store, row: &Row) {
 // (atlas, deploy, sync, ...) are shared on purpose so ranking is exercised.
 
 const ENTITY_ROWS: &[Row] = &[
-    Row { id: "e001", body: "Marisol Vega approved the atlas deploy checklist after the halcyon drumlin review.", facets: &["project"], tags: &["entity:marisol-vega", "project:atlas"] },
-    Row { id: "e002", body: "Marisol Vega flagged the beacon mailbox latency during the bramblewick lantern drill.", facets: &["tech"], tags: &["entity:marisol-vega", "project:beacon"] },
-    Row { id: "e003", body: "Marisol Vega prefers morning sync windows before the cartography atlas export.", facets: &["preference"], tags: &["entity:marisol-vega"] },
-    Row { id: "e004", body: "Marisol Vega documented the rollback runbook beside the obsidian lodestar notes.", facets: &["project"], tags: &["entity:marisol-vega", "project:atlas"] },
-    Row { id: "e005", body: "Marisol Vega triaged the harbor import queue under the palimpsest meridian lights.", facets: &["tech"], tags: &["entity:marisol-vega", "project:harbor"] },
-    Row { id: "e006", body: "Marisol Vega sketched the dashboard graph mockup near the vervain quarrel sketches.", facets: &["idea"], tags: &["entity:marisol-vega"] },
-    Row { id: "e007", body: "Tobias Ryn measured sync batching throughput with the caliper sondheim gauges.", facets: &["tech"], tags: &["entity:tobias-ryn"] },
-    Row { id: "e008", body: "Tobias Ryn paged the on-call rotation after the fuligin nocturne alert.", facets: &["project"], tags: &["entity:tobias-ryn", "project:atlas"] },
-    Row { id: "e009", body: "Tobias Ryn keeps a global allowlist of trusted devices in the argosy tannin vault.", facets: &["global"], tags: &["entity:tobias-ryn"] },
-    Row { id: "e010", body: "Tobias Ryn timed the watermark prune job against the kestrel zither clock.", facets: &["tech"], tags: &["entity:tobias-ryn"] },
-    Row { id: "e011", body: "Tobias Ryn prefers terse commit messages in the juniper umlaut style.", facets: &["preference"], tags: &["entity:tobias-ryn"] },
-    Row { id: "e012", body: "Tobias Ryn drafted the migration plan on the pagoda wimple stationery.", facets: &["project"], tags: &["entity:tobias-ryn"] },
-    Row { id: "e013", body: "Priya Natarajan audited the export redaction rules with the garnet fulmar lens.", facets: &["global"], tags: &["entity:priya-natarajan"] },
-    Row { id: "e014", body: "Priya Natarajan paired on the mailbox pagination fix during the harbor linstock session.", facets: &["tech"], tags: &["entity:priya-natarajan", "project:harbor"] },
-    Row { id: "e015", body: "Priya Natarajan runs the atlas onboarding checklist every neutron molasses Monday.", facets: &["project"], tags: &["entity:priya-natarajan", "project:atlas"] },
-    Row { id: "e016", body: "Priya Natarajan quarantined the volatile import batch behind the opal ransom screen.", facets: &["project"], tags: &["entity:priya-natarajan"] },
-    Row { id: "e017", body: "Priya Natarajan prefers async written updates over the quokka sarsen standup.", facets: &["preference"], tags: &["entity:priya-natarajan"] },
-    Row { id: "e018", body: "Priya Natarajan prototyped the dashboard filter chips with tessel violin strings.", facets: &["idea"], tags: &["entity:priya-natarajan"] },
-    Row { id: "e019", body: "Elias Frost chased the foreign-origin sync skew through the umbral wyvern logs.", facets: &["tech"], tags: &["entity:elias-frost"] },
-    Row { id: "e020", body: "Elias Frost signed the mirror artifacts with the xanthic yarrow key.", facets: &["global"], tags: &["entity:elias-frost"] },
-    Row { id: "e021", body: "Elias Frost keeps deploy notes for beacon in a zephyr alcove binder.", facets: &["project"], tags: &["entity:elias-frost", "project:beacon"] },
-    Row { id: "e022", body: "Elias Frost debugged the retry storm using the bravura clavier traces.", facets: &["tech"], tags: &["entity:elias-frost"] },
-    Row { id: "e023", body: "Elias Frost prefers plain-text runbooks like the cinder dormer manual.", facets: &["preference"], tags: &["entity:elias-frost"] },
-    Row { id: "e024", body: "Elias Frost imagined a relation graph explorer dubbed the echinus forum viewer.", facets: &["idea"], tags: &["entity:elias-frost"] },
-    Row { id: "e025", body: "Yuki Tanaka tuned the FTS ranking weights on the gimbal halide bench.", facets: &["tech"], tags: &["entity:yuki-tanaka"] },
-    Row { id: "e026", body: "Yuki Tanaka shipped the harbor export template after the indigo jackal review.", facets: &["project"], tags: &["entity:yuki-tanaka", "project:harbor"] },
-    Row { id: "e027", body: "Yuki Tanaka files incident timelines under the kirtle limpet archive.", facets: &["project"], tags: &["entity:yuki-tanaka"] },
-    Row { id: "e028", body: "Yuki Tanaka prefers quiet focus blocks marked by the lotus mantel chime.", facets: &["preference"], tags: &["entity:yuki-tanaka"] },
-    Row { id: "e029", body: "Yuki Tanaka charted the sync topology as a nimbus osier diagram.", facets: &["idea"], tags: &["entity:yuki-tanaka"] },
-    Row { id: "e030", body: "Yuki Tanaka verified the checksum manifest with the platinum rook seal.", facets: &["global"], tags: &["entity:yuki-tanaka"] },
-    Row { id: "e031", body: "Omar Haddad hardened the mailbox endpoint against the quarrel sloop probes.", facets: &["tech"], tags: &["entity:omar-haddad"] },
-    Row { id: "e032", body: "Omar Haddad rotated the sync credentials following the rubric tango policy.", facets: &["global"], tags: &["entity:omar-haddad"] },
-    Row { id: "e033", body: "Omar Haddad owns the atlas release checklist and the sable undine calendar.", facets: &["project"], tags: &["entity:omar-haddad", "project:atlas"] },
-    Row { id: "e034", body: "Omar Haddad prefers short-lived tokens over the tawny vapid vaults.", facets: &["preference"], tags: &["entity:omar-haddad"] },
-    Row { id: "e035", body: "Omar Haddad sketched the link graph overlay with umber widgeon pencils.", facets: &["idea"], tags: &["entity:omar-haddad"] },
-    Row { id: "e036", body: "Omar Haddad load-tested the pull pagination under vellum xenon lamps.", facets: &["tech"], tags: &["entity:omar-haddad"] },
-    Row { id: "e037", body: "Ingrid Solberg proofread the sync runbook beneath the willow yodel pines.", facets: &["project"], tags: &["entity:ingrid-solberg"] },
-    Row { id: "e038", body: "Ingrid Solberg encrypted the vault backups with the zircon albatross cipher.", facets: &["global"], tags: &["entity:ingrid-solberg"] },
-    Row { id: "e039", body: "Ingrid Solberg tracks harbor milestones on the brass cygnet board.", facets: &["project"], tags: &["entity:ingrid-solberg", "project:harbor"] },
-    Row { id: "e040", body: "Ingrid Solberg prefers checklists that fit the dapper egret format.", facets: &["preference"], tags: &["entity:ingrid-solberg"] },
-    Row { id: "e041", body: "Ingrid Solberg debugged the timeout cascade with a fennec grotto map.", facets: &["tech"], tags: &["entity:ingrid-solberg"] },
-    Row { id: "e042", body: "Ingrid Solberg mocked the empty-state art as a heron instability sketch.", facets: &["idea"], tags: &["entity:ingrid-solberg"] },
-    Row { id: "e043", body: "Diego Fuentes automated the formula bump script past the igloo julep gate.", facets: &["project"], tags: &["entity:diego-fuentes"] },
-    Row { id: "e044", body: "Diego Fuentes sampled the latency histogram on the kipper loblolly rig.", facets: &["tech"], tags: &["entity:diego-fuentes"] },
-    Row { id: "e045", body: "Diego Fuentes keeps the beacon changelog terse like the mongrel nectar log.", facets: &["project"], tags: &["entity:diego-fuentes", "project:beacon"] },
-    Row { id: "e046", body: "Diego Fuentes prefers pairing sessions scored by the oriole paschal metronome.", facets: &["preference"], tags: &["entity:diego-fuentes"] },
-    Row { id: "e047", body: "Diego Fuentes graphed the outbox backlog as a quern raft diagram.", facets: &["idea"], tags: &["entity:diego-fuentes"] },
-    Row { id: "e048", body: "Diego Fuentes pinned the toolchain versions with the sphinx thole manifest.", facets: &["global"], tags: &["entity:diego-fuentes"] },
+    Row {
+        id: "e001",
+        body: "Marisol Vega approved the atlas deploy checklist after the halcyon drumlin review.",
+        facets: &["project"],
+        tags: &["entity:marisol-vega", "project:atlas"],
+    },
+    Row {
+        id: "e002",
+        body: "Marisol Vega flagged the beacon mailbox latency during the bramblewick lantern drill.",
+        facets: &["tech"],
+        tags: &["entity:marisol-vega", "project:beacon"],
+    },
+    Row {
+        id: "e003",
+        body: "Marisol Vega prefers morning sync windows before the cartography atlas export.",
+        facets: &["preference"],
+        tags: &["entity:marisol-vega"],
+    },
+    Row {
+        id: "e004",
+        body: "Marisol Vega documented the rollback runbook beside the obsidian lodestar notes.",
+        facets: &["project"],
+        tags: &["entity:marisol-vega", "project:atlas"],
+    },
+    Row {
+        id: "e005",
+        body: "Marisol Vega triaged the harbor import queue under the palimpsest meridian lights.",
+        facets: &["tech"],
+        tags: &["entity:marisol-vega", "project:harbor"],
+    },
+    Row {
+        id: "e006",
+        body: "Marisol Vega sketched the dashboard graph mockup near the vervain quarrel sketches.",
+        facets: &["idea"],
+        tags: &["entity:marisol-vega"],
+    },
+    Row {
+        id: "e007",
+        body: "Tobias Ryn measured sync batching throughput with the caliper sondheim gauges.",
+        facets: &["tech"],
+        tags: &["entity:tobias-ryn"],
+    },
+    Row {
+        id: "e008",
+        body: "Tobias Ryn paged the on-call rotation after the fuligin nocturne alert.",
+        facets: &["project"],
+        tags: &["entity:tobias-ryn", "project:atlas"],
+    },
+    Row {
+        id: "e009",
+        body: "Tobias Ryn keeps a global allowlist of trusted devices in the argosy tannin vault.",
+        facets: &["global"],
+        tags: &["entity:tobias-ryn"],
+    },
+    Row {
+        id: "e010",
+        body: "Tobias Ryn timed the watermark prune job against the kestrel zither clock.",
+        facets: &["tech"],
+        tags: &["entity:tobias-ryn"],
+    },
+    Row {
+        id: "e011",
+        body: "Tobias Ryn prefers terse commit messages in the juniper umlaut style.",
+        facets: &["preference"],
+        tags: &["entity:tobias-ryn"],
+    },
+    Row {
+        id: "e012",
+        body: "Tobias Ryn drafted the migration plan on the pagoda wimple stationery.",
+        facets: &["project"],
+        tags: &["entity:tobias-ryn"],
+    },
+    Row {
+        id: "e013",
+        body: "Priya Natarajan audited the export redaction rules with the garnet fulmar lens.",
+        facets: &["global"],
+        tags: &["entity:priya-natarajan"],
+    },
+    Row {
+        id: "e014",
+        body: "Priya Natarajan paired on the mailbox pagination fix during the harbor linstock session.",
+        facets: &["tech"],
+        tags: &["entity:priya-natarajan", "project:harbor"],
+    },
+    Row {
+        id: "e015",
+        body: "Priya Natarajan runs the atlas onboarding checklist every neutron molasses Monday.",
+        facets: &["project"],
+        tags: &["entity:priya-natarajan", "project:atlas"],
+    },
+    Row {
+        id: "e016",
+        body: "Priya Natarajan quarantined the volatile import batch behind the opal ransom screen.",
+        facets: &["project"],
+        tags: &["entity:priya-natarajan"],
+    },
+    Row {
+        id: "e017",
+        body: "Priya Natarajan prefers async written updates over the quokka sarsen standup.",
+        facets: &["preference"],
+        tags: &["entity:priya-natarajan"],
+    },
+    Row {
+        id: "e018",
+        body: "Priya Natarajan prototyped the dashboard filter chips with tessel violin strings.",
+        facets: &["idea"],
+        tags: &["entity:priya-natarajan"],
+    },
+    Row {
+        id: "e019",
+        body: "Elias Frost chased the foreign-origin sync skew through the umbral wyvern logs.",
+        facets: &["tech"],
+        tags: &["entity:elias-frost"],
+    },
+    Row {
+        id: "e020",
+        body: "Elias Frost signed the mirror artifacts with the xanthic yarrow key.",
+        facets: &["global"],
+        tags: &["entity:elias-frost"],
+    },
+    Row {
+        id: "e021",
+        body: "Elias Frost keeps deploy notes for beacon in a zephyr alcove binder.",
+        facets: &["project"],
+        tags: &["entity:elias-frost", "project:beacon"],
+    },
+    Row {
+        id: "e022",
+        body: "Elias Frost debugged the retry storm using the bravura clavier traces.",
+        facets: &["tech"],
+        tags: &["entity:elias-frost"],
+    },
+    Row {
+        id: "e023",
+        body: "Elias Frost prefers plain-text runbooks like the cinder dormer manual.",
+        facets: &["preference"],
+        tags: &["entity:elias-frost"],
+    },
+    Row {
+        id: "e024",
+        body: "Elias Frost imagined a relation graph explorer dubbed the echinus forum viewer.",
+        facets: &["idea"],
+        tags: &["entity:elias-frost"],
+    },
+    Row {
+        id: "e025",
+        body: "Yuki Tanaka tuned the FTS ranking weights on the gimbal halide bench.",
+        facets: &["tech"],
+        tags: &["entity:yuki-tanaka"],
+    },
+    Row {
+        id: "e026",
+        body: "Yuki Tanaka shipped the harbor export template after the indigo jackal review.",
+        facets: &["project"],
+        tags: &["entity:yuki-tanaka", "project:harbor"],
+    },
+    Row {
+        id: "e027",
+        body: "Yuki Tanaka files incident timelines under the kirtle limpet archive.",
+        facets: &["project"],
+        tags: &["entity:yuki-tanaka"],
+    },
+    Row {
+        id: "e028",
+        body: "Yuki Tanaka prefers quiet focus blocks marked by the lotus mantel chime.",
+        facets: &["preference"],
+        tags: &["entity:yuki-tanaka"],
+    },
+    Row {
+        id: "e029",
+        body: "Yuki Tanaka charted the sync topology as a nimbus osier diagram.",
+        facets: &["idea"],
+        tags: &["entity:yuki-tanaka"],
+    },
+    Row {
+        id: "e030",
+        body: "Yuki Tanaka verified the checksum manifest with the platinum rook seal.",
+        facets: &["global"],
+        tags: &["entity:yuki-tanaka"],
+    },
+    Row {
+        id: "e031",
+        body: "Omar Haddad hardened the mailbox endpoint against the quarrel sloop probes.",
+        facets: &["tech"],
+        tags: &["entity:omar-haddad"],
+    },
+    Row {
+        id: "e032",
+        body: "Omar Haddad rotated the sync credentials following the rubric tango policy.",
+        facets: &["global"],
+        tags: &["entity:omar-haddad"],
+    },
+    Row {
+        id: "e033",
+        body: "Omar Haddad owns the atlas release checklist and the sable undine calendar.",
+        facets: &["project"],
+        tags: &["entity:omar-haddad", "project:atlas"],
+    },
+    Row {
+        id: "e034",
+        body: "Omar Haddad prefers short-lived tokens over the tawny vapid vaults.",
+        facets: &["preference"],
+        tags: &["entity:omar-haddad"],
+    },
+    Row {
+        id: "e035",
+        body: "Omar Haddad sketched the link graph overlay with umber widgeon pencils.",
+        facets: &["idea"],
+        tags: &["entity:omar-haddad"],
+    },
+    Row {
+        id: "e036",
+        body: "Omar Haddad load-tested the pull pagination under vellum xenon lamps.",
+        facets: &["tech"],
+        tags: &["entity:omar-haddad"],
+    },
+    Row {
+        id: "e037",
+        body: "Ingrid Solberg proofread the sync runbook beneath the willow yodel pines.",
+        facets: &["project"],
+        tags: &["entity:ingrid-solberg"],
+    },
+    Row {
+        id: "e038",
+        body: "Ingrid Solberg encrypted the vault backups with the zircon albatross cipher.",
+        facets: &["global"],
+        tags: &["entity:ingrid-solberg"],
+    },
+    Row {
+        id: "e039",
+        body: "Ingrid Solberg tracks harbor milestones on the brass cygnet board.",
+        facets: &["project"],
+        tags: &["entity:ingrid-solberg", "project:harbor"],
+    },
+    Row {
+        id: "e040",
+        body: "Ingrid Solberg prefers checklists that fit the dapper egret format.",
+        facets: &["preference"],
+        tags: &["entity:ingrid-solberg"],
+    },
+    Row {
+        id: "e041",
+        body: "Ingrid Solberg debugged the timeout cascade with a fennec grotto map.",
+        facets: &["tech"],
+        tags: &["entity:ingrid-solberg"],
+    },
+    Row {
+        id: "e042",
+        body: "Ingrid Solberg mocked the empty-state art as a heron instability sketch.",
+        facets: &["idea"],
+        tags: &["entity:ingrid-solberg"],
+    },
+    Row {
+        id: "e043",
+        body: "Diego Fuentes automated the formula bump script past the igloo julep gate.",
+        facets: &["project"],
+        tags: &["entity:diego-fuentes"],
+    },
+    Row {
+        id: "e044",
+        body: "Diego Fuentes sampled the latency histogram on the kipper loblolly rig.",
+        facets: &["tech"],
+        tags: &["entity:diego-fuentes"],
+    },
+    Row {
+        id: "e045",
+        body: "Diego Fuentes keeps the beacon changelog terse like the mongrel nectar log.",
+        facets: &["project"],
+        tags: &["entity:diego-fuentes", "project:beacon"],
+    },
+    Row {
+        id: "e046",
+        body: "Diego Fuentes prefers pairing sessions scored by the oriole paschal metronome.",
+        facets: &["preference"],
+        tags: &["entity:diego-fuentes"],
+    },
+    Row {
+        id: "e047",
+        body: "Diego Fuentes graphed the outbox backlog as a quern raft diagram.",
+        facets: &["idea"],
+        tags: &["entity:diego-fuentes"],
+    },
+    Row {
+        id: "e048",
+        body: "Diego Fuentes pinned the toolchain versions with the sphinx thole manifest.",
+        facets: &["global"],
+        tags: &["entity:diego-fuentes"],
+    },
 ];
 
 // --- fixture: project facts (atlas/beacon/harbor) ----------------------------
@@ -635,10 +875,22 @@ const SUPERSEDED_OLD: &[Row] = &[
 ];
 
 const SUPERSEDED_NEW: &[(&str, &str)] = &[
-    ("s01", "The atlas token scheme now uses short-lived keystore tokens minted at the catenary davit post."),
-    ("s02", "Beacon push now sends twenty-event batches from the gangway hawse log."),
-    ("s03", "Harbor notes now require flat frontmatter checked at the keel lanyard gate."),
-    ("s04", "The dashboard now renders cached packs beside the nunatak observatory rail."),
+    (
+        "s01",
+        "The atlas token scheme now uses short-lived keystore tokens minted at the catenary davit post.",
+    ),
+    (
+        "s02",
+        "Beacon push now sends twenty-event batches from the gangway hawse log.",
+    ),
+    (
+        "s03",
+        "Harbor notes now require flat frontmatter checked at the keel lanyard gate.",
+    ),
+    (
+        "s04",
+        "The dashboard now renders cached packs beside the nunatak observatory rail.",
+    ),
 ];
 
 const DROPPED_ROWS: &[Row] = &[

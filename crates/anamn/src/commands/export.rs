@@ -7,7 +7,7 @@ use anamn_core::portable;
 use anamn_core::scrub::ScrubMode;
 use anamn_core::store::{Error, Store};
 
-use crate::{emit, Failure};
+use crate::{Failure, emit};
 
 /// The `export` flags.
 pub struct Options {
@@ -160,10 +160,10 @@ pub fn markdown(
                     message: "invalid: --json needs --out for MEMORY.md export".to_string(),
                 });
             }
-            if let Some(labels) = &scrub_labels {
-                if !labels.is_empty() {
-                    eprintln!("scrubbed: {}", labels.join(", "));
-                }
+            if let Some(labels) = &scrub_labels
+                && !labels.is_empty()
+            {
+                eprintln!("scrubbed: {}", labels.join(", "));
             }
             print!("{md}");
         }

@@ -1,5 +1,6 @@
 # GitHub Free private: 2000 min/month. Linux minutes 1x; Windows 2x; macOS 10x.
-# One ubuntu job only. No artifacts. No matrix. No wrangler.
+# Two ubuntu jobs: `test` (the gate) and `msrv` (the pinned floor, check only).
+# No artifacts. No matrix. No wrangler.
 #
 # test-macos-arm64 runs on the self-hosted macOS/arm64 runner (mac-1) and is
 # deliberately NOT part of the required gate: a single self-hosted box can be
@@ -49,6 +50,26 @@ jobs:
         run: make ci
       - name: env-only build (no OS keystore)
         run: cargo check -p anamn-core --no-default-features
+
+  msrv:
+    # `rust-version` is a claim until something compiles at it, and this is
+    # the only job that runs on the floor: a pinned 1.89.0 with `--locked`,
+    # so the committed lockfile has to resolve there too. Check only (no
+    # tests): the suite belongs to the stable job. The number is the
+    # measured dependency floor, documented next to `rust-version`.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: cargo check at the floor
+        run: cargo check --workspace --all-targets --locked
 
   test-macos-arm64:
     runs-on: [self-hosted, macOS, ARM64]

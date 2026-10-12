@@ -1,10 +1,10 @@
 //! HTTPS mailbox client (WP6b). Worker sees Bearer token + ciphertext only.
 
 use anamn_core::portable::{decrypt_blob, encrypt_blob};
-use anamn_core::store::{now_secs, Error, Store, SyncEvent};
+use anamn_core::store::{Error, Store, SyncEvent, now_secs};
 use base64::{
-    engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64URL},
     Engine,
+    engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64URL},
 };
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -563,10 +563,10 @@ pub fn http_pull_apply(
         let mut max_seq = since;
         for ev in &remote {
             total_pulled += 1;
-            if let Some(seq) = ev["seq"].as_i64() {
-                if seq > max_seq {
-                    max_seq = seq;
-                }
+            if let Some(seq) = ev["seq"].as_i64()
+                && seq > max_seq
+            {
+                max_seq = seq;
             }
             let decoded = ev["payload"]
                 .as_str()

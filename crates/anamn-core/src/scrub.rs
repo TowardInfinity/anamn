@@ -370,10 +370,11 @@ fn find_url_creds(input: &str) -> Vec<(usize, usize, &'static str)> {
         let limit = rest
             .find(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace())
             .unwrap_or(rest.len());
-        if let Some(at) = rest[..limit].find('@') {
-            if at > 0 && rest[..at].contains(':') {
-                out.push((start, start + at, "url-credentials"));
-            }
+        if let Some(at) = rest[..limit].find('@')
+            && at > 0
+            && rest[..at].contains(':')
+        {
+            out.push((start, start + at, "url-credentials"));
         }
         // Advance past the stop character. `limit == 0` means it is the
         // first char of `rest`, which may be multi-byte whitespace: step by
@@ -560,11 +561,11 @@ fn find_noise_spans(input: &str) -> Vec<(usize, usize, &'static str)> {
     for line in input.split_inclusive('\n') {
         let raw = line.strip_suffix('\n').unwrap_or(line);
         let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            if let Some(label) = classify_noise(trimmed) {
-                let start = line_start + (raw.len() - raw.trim_start().len());
-                out.push((start, start + trimmed.len(), label));
-            }
+        if !trimmed.is_empty()
+            && let Some(label) = classify_noise(trimmed)
+        {
+            let start = line_start + (raw.len() - raw.trim_start().len());
+            out.push((start, start + trimmed.len(), label));
         }
         line_start += line.len();
     }

@@ -4,14 +4,29 @@ members = [
     "crates/anamn",
     "crates/anamn-sync",
 ]
-resolver = "2"
+# Resolver 3 is the MSRV-aware resolver that edition 2024 implies; it is set
+# explicitly because this is a virtual workspace, so Cargo reads the resolver
+# only from this table (Edition Guide, cargo-resolver). It implies
+# `resolver.incompatible-rust-versions = "fallback"`: a dependency that
+# raises its `rust-version` above the floor below is held back at the floor
+# instead of silently breaking it (#211).
+resolver = "3"
 
 [workspace.package]
 version = "0.6.0"
-edition = "2021"
+edition = "2024"
 license = "MIT"
 repository = "https://github.com/TowardInfinity/anamn"
-rust-version = "1.85"
+# The floor is the highest requirement in play, not a policy guess: the
+# dependency set needs 1.88 (`keyring` 4.x) and 1.89 (`uuid` 1.28, `aes`
+# 0.9.3), and the code needs 1.88 for the let-chains that edition 2024 makes
+# available. 1.89 is the highest of those, and it is also the lowest value at
+# which the resolver keeps every dependency at its newest release instead of
+# holding two of them back (proven by `cargo update --dry-run --verbose`
+# under `resolver = "3"`). Members opt in with `rust-version.workspace =
+# true`; a floor declared only here is inert, because a virtual workspace has
+# no root package (#211).
+rust-version = "1.89"
 
 [profile.dev]
 debug = 1

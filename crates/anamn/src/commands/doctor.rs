@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anamn_core::keystore::KeySource;
 use anamn_core::store::Store;
 
-use crate::{doctor_report, emit, Failure};
+use crate::{Failure, doctor_report, emit};
 
 /// Report store health, optionally with vault-side note checks.
 pub fn run(

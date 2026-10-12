@@ -3,7 +3,7 @@
 
 use anamn_core::store::{self, Store};
 
-use crate::{emit, judge, Failure};
+use crate::{Failure, emit, judge};
 
 /// The `maintain` flags, grouped so the moved body keeps its bindings.
 pub struct Options {
@@ -92,7 +92,7 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
                         return Err(Failure {
                             code: "internal".to_string(),
                             message: "internal: duplicate proposal left pair shape".to_string(),
-                        })
+                        });
                     }
                 };
                 let v = judge::judge_pair(&settings, a, b).map_err(Failure::new)?;

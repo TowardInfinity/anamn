@@ -126,10 +126,12 @@ fn second_write_same_id_records_conflict_not_overwrite() {
         .expect("resolve incoming");
     assert_eq!(won.body, "rival claim beta");
     assert_eq!(won.version, 2);
-    assert!(store
-        .open_conflicts("mem-conflict-1")
-        .expect("conflicts")
-        .is_empty());
+    assert!(
+        store
+            .open_conflicts("mem-conflict-1")
+            .expect("conflicts")
+            .is_empty()
+    );
     drop(store);
     cleanup(&path);
 }
@@ -226,9 +228,11 @@ fn validity_windows_survive_promotion_and_supersede() {
     );
 
     // An inverted window is refused and writes nothing.
-    assert!(store
-        .supersede("mem-window-1", "inverted", Some(9_000), Some(8_000))
-        .is_err());
+    assert!(
+        store
+            .supersede("mem-window-1", "inverted", Some(9_000), Some(8_000))
+            .is_err()
+    );
     assert_eq!(
         store.get("mem-window-1").expect("get").version,
         carried.version

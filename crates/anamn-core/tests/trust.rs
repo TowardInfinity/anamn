@@ -1,7 +1,7 @@
 //! Trust tiers (T1) + provenance capture (P1): derivation, promotions,
 //! search partition, context penalty. No network, no TTY, no OS store.
 
-use anamn_core::store::{derive_trust, NewMemory, Store, TrustTier, WriteResult};
+use anamn_core::store::{NewMemory, Store, TrustTier, WriteResult, derive_trust};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

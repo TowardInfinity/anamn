@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::import_md::{stable_id_str, Skipped};
+use crate::import_md::{Skipped, stable_id_str};
 
 /// Hermes joins L1 entries on this exact delimiter (Hermes'
 /// `ENTRY_DELIMITER`), so a bare `§` inside an entry survives.
@@ -48,10 +48,10 @@ fn l1_files(input: &Path) -> Result<Vec<(PathBuf, &'static str)>, String> {
         let mut out = Vec::new();
         for fname in ["MEMORY.md", "USER.md"] {
             let f = input.join(fname);
-            if f.exists() {
-                if let Some(facet) = l1_facet(fname) {
-                    out.push((f, facet));
-                }
+            if f.exists()
+                && let Some(facet) = l1_facet(fname)
+            {
+                out.push((f, facet));
             }
         }
         if out.is_empty() {
@@ -164,23 +164,23 @@ pub fn collect_omh(
             continue;
         };
         // Approval gate: only approved records are eligible.
-        if let Some(rs) = v.get("review_status").and_then(|x| x.as_str()) {
-            if rs != "approved" {
-                skipped.push(Skipped {
-                    path: name,
-                    reason: format!("review_status={rs}"),
-                });
-                continue;
-            }
+        if let Some(rs) = v.get("review_status").and_then(|x| x.as_str())
+            && rs != "approved"
+        {
+            skipped.push(Skipped {
+                path: name,
+                reason: format!("review_status={rs}"),
+            });
+            continue;
         }
-        if let Some(adm) = v.get("admission").and_then(|x| x.as_str()) {
-            if !adm.starts_with("approved") {
-                skipped.push(Skipped {
-                    path: name,
-                    reason: format!("admission={adm}"),
-                });
-                continue;
-            }
+        if let Some(adm) = v.get("admission").and_then(|x| x.as_str())
+            && !adm.starts_with("approved")
+        {
+            skipped.push(Skipped {
+                path: name,
+                reason: format!("admission={adm}"),
+            });
+            continue;
         }
         let retention = v
             .get("retention")

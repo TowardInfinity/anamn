@@ -3,7 +3,7 @@
 
 use anamn_core::store::{self, Store};
 
-use crate::{caller_harness, emit, print_search_json, Failure};
+use crate::{Failure, caller_harness, emit, print_search_json};
 
 /// Appended to `get` output for a dropped/superseded row so it cannot be
 /// mistaken for a live memory (#186).
@@ -238,10 +238,10 @@ pub fn history(
     let mut journey = store.journey(&id).map_err(Failure::new)?;
     if let Some(ts) = as_of {
         journey.retain(|s| s.at <= ts);
-        if let Some(last) = journey.iter_mut().rev().find(|s| s.version.is_some()) {
-            if last.reason == "superseded" {
-                last.reason = "current";
-            }
+        if let Some(last) = journey.iter_mut().rev().find(|s| s.version.is_some())
+            && last.reason == "superseded"
+        {
+            last.reason = "current";
         }
     }
     let data = serde_json::json!({
