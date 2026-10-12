@@ -57,8 +57,9 @@ encryption fails the gate loudly instead of shipping silently.
 ## Release integrity (and its limits)
 
 The mirror is `TowardInfinity/dots-releases`, tagged `anamn-vX.Y.Z-N`.
-A release carries three archives (linux-aarch64, darwin-aarch64,
-windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and `install.sh`.
+A release carries five archives (linux-aarch64, linux-x86_64, darwin-aarch64,
+darwin-x86_64, windows-x86_64), `anamn-sha256sums.txt`, its `.sig`, and
+`install.sh`.
 
 - **Trust root.** An Ed25519 release key. The private half lives only on the
   key machine (`~/.config/anamn/release-key.pem`, never printed, never in the

@@ -207,7 +207,8 @@ fn bin_name() -> &'static str {
 }
 
 /// `(asset, member)` for this platform, matching install.sh publishing.
-/// Only x86_64 Windows is published.
+/// Every platform listed here has a canonical asset; a test pins this table
+/// against `release.sh`'s CANON so the two cannot drift (#92, #188).
 fn platform_asset() -> Result<(&'static str, &'static str), Error> {
     asset_names(std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -720,6 +721,46 @@ mod tests {
         assert!(!is_canonical_gh_host("https://evil.com/github.com/x"));
         assert!(!is_canonical_gh_host("https://user@github.com/x"));
         assert!(!is_canonical_gh_host("file:///tmp/x"));
+    }
+
+    /// #92/#188: every platform the updater knows about must be in
+    /// `release.sh`'s canonical set, and every canonical asset must map
+    /// back to a platform. Before this, `publish` required only three
+    /// archives while `update` mapped five, so Intel users got "no asset".
+    #[test]
+    fn platform_table_matches_the_canonical_release_set() {
+        let script = include_str!("../../../scripts/release.sh");
+        let canon = script
+            .lines()
+            .find(|l| l.starts_with("CANON="))
+            .expect("release.sh declares CANON");
+        let listed: Vec<&str> = canon
+            .trim_start_matches("CANON=")
+            .trim()
+            .trim_matches('"')
+            .split_whitespace()
+            .collect();
+        for (os, arch) in [
+            ("linux", "aarch64"),
+            ("linux", "x86_64"),
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+            ("windows", "x86_64"),
+        ] {
+            let (asset, _) = asset_names(os, arch).expect("published platform");
+            assert!(
+                listed.contains(&asset),
+                "CANON is missing {asset} ({os}-{arch})"
+            );
+        }
+        for token in listed {
+            let mapped = ["linux", "macos", "windows"].iter().any(|os| {
+                ["aarch64", "x86_64"]
+                    .iter()
+                    .any(|arch| asset_names(os, arch).ok().map(|(a, _)| a) == Some(token))
+            });
+            assert!(mapped, "CANON has an asset no platform maps to: {token}");
+        }
     }
 
     #[test]

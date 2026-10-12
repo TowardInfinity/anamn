@@ -104,7 +104,8 @@ detect_arch() {
 OS="$(detect_os)"
 ARCH="$(detect_arch)"
 
-# Asset/member/binary per platform. Only x86_64 Windows is published.
+# Asset/member/binary per platform; every platform here has a canonical
+# archive (#92/#188).
 if [ "$OS" = "windows" ]; then
   if [ "$ARCH" != "x86_64" ]; then
     echo "unsupported: no Windows build for ${ARCH} (only x86_64)" >&2

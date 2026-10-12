@@ -43,11 +43,18 @@ which one that is.
 | Script | `~/.local/bin` | `anamn.exe` via Git Bash | `anamn update --yes` |
 | Cargo | `~/.cargo/bin` | `%USERPROFILE%\.cargo\bin` | `cargo install anamn` |
 
+Prebuilt archives (mirror release): `anamn-linux-aarch64` and
+`anamn-linux-x86_64` tarballs, `anamn-darwin-aarch64` and
+`anamn-darwin-x86_64` tarballs, and `anamn-windows-x86_64.zip`. The
+script installer and `anamn update` pick the one for your OS **and**
+architecture, so Intel macOS and x86_64 Linux update themselves the same
+way arm64 does.
+
 `anamn update` refuses on brew/cargo installs (it would fight their
 updater) and `anamn doctor` reports `install_method` (`brew`, `cargo`,
 `script`, `unknown`).
 
-Homebrew (macOS/Linux):
+Homebrew (macOS/Linux arm64; Intel uses the script or cargo):
 
 ```sh
 brew tap towardinfinity/dots-releases https://github.com/TowardInfinity/dots-releases
