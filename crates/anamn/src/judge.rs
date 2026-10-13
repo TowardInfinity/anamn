@@ -131,13 +131,16 @@ enum AppleProbe {
     UpButEmpty,
 }
 
+/// The verdict prompt. Shared with the bench (#262) so the measurement uses
+/// the prompt the product sends.
+pub(crate) const JUDGE_SYSTEM: &str = "You judge whether two memories are true duplicates (same fact, same meaning — not merely related). Reply ONLY with JSON: {\"duplicate\": true|false, \"reason\": \"<10 words\"}. No other text.";
+
 /// Ask for a verdict on one duplicate pair. Pure HTTP; no store access.
 /// Runs over whichever protocol the settings carry (chat or responses).
 pub fn judge_pair(settings: &ExtractSettings, a: &str, b: &str) -> Result<Verdict, Error> {
-    const SYSTEM: &str = "You judge whether two memories are true duplicates (same fact, same meaning — not merely related). Reply ONLY with JSON: {\"duplicate\": true|false, \"reason\": \"<10 words\"}. No other text.";
     let content = crate::extract::complete(
         settings,
-        SYSTEM,
+        JUDGE_SYSTEM,
         &format!("A:\n{a}\n\nB:\n{b}"),
         "judge",
         "judge",

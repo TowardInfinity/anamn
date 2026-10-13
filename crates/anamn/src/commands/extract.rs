@@ -69,16 +69,23 @@ pub fn run(store: &mut Store, opts: ExtractOptions, json: bool) -> Result<(), Fa
                 message: e.to_string(),
             }
         })?;
-    // P4f (#173): show what a call would do, send nothing.
+    // P4f (#173): show what a call would do, send nothing. #262: the
+    // preview runs the transport guard too, and reports the class it would
+    // use, so it can never promise a call the real path refuses.
     if dry_run {
-        let report = extract_dry_run(&settings, input_text.chars().count());
+        let report = extract_dry_run(&settings, input_text.chars().count(), "extract-error")
+            .map_err(|e| Failure {
+                code: "extract-error".to_string(),
+                message: e.to_string(),
+            })?;
         emit(json, &report, |r| {
             format!(
-                "dry run: POST {} ({}) model {} (key {})\ninput: {} chars; nothing sent",
+                "dry run: POST {} ({}) model {} (key {}) transport={}\ninput: {} chars; nothing sent",
                 r["endpoint"].as_str().unwrap_or(""),
                 r["protocol"].as_str().unwrap_or(""),
                 r["model"].as_str().unwrap_or(""),
                 r["api_key"].as_str().unwrap_or(""),
+                r["transport"].as_str().unwrap_or(""),
                 r["input_chars"]
             )
         });

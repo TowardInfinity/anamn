@@ -6,6 +6,10 @@ use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 
 use crate::{Failure, config, emit, extract, extract_dry_run};
 
+/// The observation prompt. Shared with the bench (#262) so the measurement
+/// uses the prompt the product sends.
+pub(crate) const REFLECT_SYSTEM: &str = "You are given several stored memories. Write one short, durable observation (a belief) that synthesizes them. No preamble, no markdown fences.";
+
 /// The `reflect` flags.
 pub struct ReflectOptions {
     pub question: Vec<String>,
@@ -39,7 +43,6 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
 
     // Never on the hot path and never a default cloud call: a model is
     // reached only when a provider is explicitly configured.
-    const REFLECT_SYSTEM: &str = "You are given several stored memories. Write one short, durable observation (a belief) that synthesizes them. No preamble, no markdown fences.";
     // P2d (#122): what the verdict was based on, opt-in so the
     // default envelope stays byte-identical.
     let evidence_block = |sources: &[store::Memory]| -> Option<serde_json::Value> {
@@ -158,14 +161,19 @@ pub fn run(store: &mut Store, opts: ReflectOptions, json: bool) -> Result<(), Fa
             }
         })?;
     if dry_run {
-        let report = extract_dry_run(&settings, pack_text.chars().count());
+        let report = extract_dry_run(&settings, pack_text.chars().count(), "reflect-error")
+            .map_err(|e| Failure {
+                code: "reflect-error".to_string(),
+                message: e.to_string(),
+            })?;
         emit(json, &report, |r| {
             format!(
-                "dry run: POST {} ({}) model {} (key {})\npack: {} chars; nothing sent",
+                "dry run: POST {} ({}) model {} (key {}) transport={}\npack: {} chars; nothing sent",
                 r["endpoint"].as_str().unwrap_or(""),
                 r["protocol"].as_str().unwrap_or(""),
                 r["model"].as_str().unwrap_or(""),
                 r["api_key"].as_str().unwrap_or(""),
+                r["transport"].as_str().unwrap_or(""),
                 r["input_chars"]
             )
         });

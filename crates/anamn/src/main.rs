@@ -12,6 +12,7 @@ use anamn_core::recommend;
 use anamn_core::store::{self, Error, Store};
 use clap::{Parser, Subcommand};
 
+mod bench;
 mod commands;
 mod config;
 mod dash;
@@ -552,6 +553,38 @@ enum Cmd {
     },
     /// Show resolved config path (never prints secrets).
     ConfigPath,
+    /// Measure one provider+model over the LLM bench fixture (opt-in, local;
+    /// numbers stay internal). Reports per task: quality, cold and warm
+    /// latency, and a closed set of failure classes.
+    Bench {
+        /// Base URL of the OpenAI-compatible endpoint. The shared transport
+        /// guard applies: `https://` or a loopback `http://`. Required for
+        /// every provider except `apple-fm`, which resolves its own base.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Model to measure.
+        #[arg(long)]
+        model: String,
+        /// Provider preset for the key env and default protocol (`ollama`,
+        /// `openai-compatible`, `openrouter`, `opencode-zen`), or `apple-fm`
+        /// for the local Apple rung (resolved through the maintain probe).
+        #[arg(long)]
+        provider: Option<String>,
+        /// Wire protocol: `chat` (default) or `responses`. Never inferred.
+        #[arg(long)]
+        protocol: Option<String>,
+        /// Task kind to measure (repeatable): extraction, dedup, reflection,
+        /// rerank. Omit for all of them.
+        #[arg(long = "task")]
+        tasks: Vec<String>,
+        /// Attempts per fixture case: the first is the cold sample, the rest
+        /// are warm (default 2).
+        #[arg(long, default_value_t = 2)]
+        attempts: usize,
+        /// Per-request timeout in seconds (default 30, the product's own).
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
+    },
     /// Local dashboard on 127.0.0.1 only (same key as the CLI).
     Dash {
         /// Bind address. Only loopback: 127.0.0.1, localhost, or ::1.
@@ -792,19 +825,30 @@ fn mint_dash_token() -> Result<String, Error> {
 }
 
 /// P4f (#173): the `--dry-run` envelope for an LLM path. Shows the
-/// resolved endpoint and protocol and whether a key is present — never
-/// the key, never a request.
-fn extract_dry_run(settings: &config::ExtractSettings, input_chars: usize) -> serde_json::Value {
-    serde_json::json!({
+/// resolved endpoint and protocol, the transport class the call would use,
+/// and whether a key is present — never the key, never a request.
+///
+/// #262: the preview runs the *same* transport guard as the real call, with
+/// the caller's own namespace, so a preview can never promise a POST the
+/// call then refuses. The refusal carries the transport class.
+fn extract_dry_run(
+    settings: &config::ExtractSettings,
+    input_chars: usize,
+    ns_transport: &str,
+) -> Result<serde_json::Value, Error> {
+    let transport =
+        extract::guard_base_url(ns_transport, &settings.base_url).map_err(|f| f.error)?;
+    Ok(serde_json::json!({
         "dry_run": true,
         "provider": settings.provider,
         "model": settings.model,
         "base_url": settings.base_url,
         "protocol": settings.protocol.name(),
         "endpoint": extract::endpoint(settings),
+        "transport": transport.as_str(),
         "api_key": if settings.api_key.is_some() { "set" } else { "unset" },
         "input_chars": input_chars,
-    })
+    }))
 }
 
 /// Key material actions (`anamn key ...`).
@@ -985,6 +1029,31 @@ fn run(cli: Cli) -> Result<(), Failure> {
             r["path"].as_str().unwrap_or("?").to_string()
         });
         return Ok(());
+    }
+    // The bench measures a provider, not the bank: it opens no store, so a
+    // missing key or store cannot mask a model result.
+    if let Cmd::Bench {
+        base_url,
+        model,
+        provider,
+        protocol,
+        tasks,
+        attempts,
+        timeout_secs,
+    } = &cli.cmd
+    {
+        return bench::run(
+            bench::BenchOptions {
+                provider: provider.clone(),
+                model: model.clone(),
+                base_url: base_url.clone(),
+                protocol: protocol.clone(),
+                tasks: tasks.clone(),
+                attempts: *attempts,
+                timeout_secs: *timeout_secs,
+            },
+            cli.json,
+        );
     }
     if let Cmd::Key { action } = &cli.cmd {
         match action {
@@ -1309,6 +1378,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
             return Err(Failure {
                 code: "internal".to_string(),
                 message: "internal: init must be handled before the store opens".to_string(),
+            });
+        }
+        Cmd::Bench { .. } => {
+            return Err(Failure {
+                code: "internal".to_string(),
+                message: "internal: bench must be handled before the store opens".to_string(),
             });
         }
         Cmd::Extract {
