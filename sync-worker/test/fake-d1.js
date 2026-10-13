@@ -34,11 +34,16 @@ export function createFakeDb(options = {}) {
     if (sql.startsWith("SELECT device_id, approved_at FROM devices")) {
       return [...state.devices];
     }
-    if (sql.startsWith("SELECT nonce FROM invites")) {
-      const [nonce, now] = args;
+    if (sql.startsWith("SELECT nonce, device_id FROM invites")) {
+      const [nonce] = args;
       const row = state.invites.get(nonce);
-      if (!row || row.used_at !== null || row.expires_at <= now) return null;
-      return { nonce };
+      if (!row) return null;
+      return {
+        nonce: row.nonce,
+        device_id: row.device_id ?? null,
+        used_at: row.used_at ?? null,
+        expires_at: row.expires_at,
+      };
     }
     if (sql.startsWith("SELECT COUNT(*) AS n")) {
       const maxSeq = state.events.length
@@ -73,18 +78,45 @@ export function createFakeDb(options = {}) {
       return { success: true, meta: { changes: 1 } };
     }
     if (sql.startsWith("INSERT INTO invites")) {
-      const [nonce, created_at, expires_at] = args;
-      state.invites.set(nonce, { nonce, created_at, expires_at, used_at: null });
+      const [nonce, created_at, expires_at, minted_by, device_id] = args;
+      state.invites.set(nonce, {
+        nonce,
+        created_at,
+        expires_at,
+        used_at: null,
+        minted_by,
+        device_id,
+      });
       return { success: true, meta: { changes: 1 } };
     }
     if (sql.startsWith("UPDATE invites SET used_at")) {
-      const [used_at, nonce, now] = args;
+      const [used_at, nonce, now, device_id] = args;
       const row = state.invites.get(nonce);
-      if (!row || row.used_at !== null || row.expires_at <= now) {
+      if (!row || (row.used_at ?? null) !== null || row.expires_at <= now) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      // `device_id IS NULL` marks the open binding: an unbound nonce, or one
+      // minted for this very id. Otherwise the nonce must be bound to it.
+      const open = sql.includes("device_id IS NULL");
+      const bound = row.device_id ?? null;
+      if (open ? !(bound === null || bound === device_id) : bound !== device_id) {
         return { success: true, meta: { changes: 0 } };
       }
       row.used_at = used_at;
       return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.startsWith("DELETE FROM invites WHERE")) {
+      // Revoke drops the device's own unused invites and any invite minted
+      // for it, so a pre-revoke nonce cannot bring it back (#272).
+      const [minted_by, device_id] = args;
+      const before = state.invites.size;
+      for (const [nonce, row] of [...state.invites]) {
+        if (row.used_at !== null) continue;
+        const byMinter = minted_by !== "" && (row.minted_by ?? null) === minted_by;
+        const byTarget = (row.device_id ?? null) === device_id;
+        if (byMinter || byTarget) state.invites.delete(nonce);
+      }
+      return { success: true, meta: { changes: before - state.invites.size } };
     }
     if (sql.startsWith("INSERT INTO device_keys")) {
       const [device_id, secret] = args;
@@ -98,6 +130,11 @@ export function createFakeDb(options = {}) {
     }
     if (sql.startsWith("DELETE FROM devices WHERE device_id =")) {
       const [device_id] = args;
+      // The Worker's guarded form refuses to empty the allowlist in one
+      // statement (#272), so two concurrent revokes cannot both pass.
+      if (sql.includes("(SELECT COUNT(*) FROM devices) > 1") && state.devices.length <= 1) {
+        return { success: true, meta: { changes: 0 } };
+      }
       const before = state.devices.length;
       state.devices = state.devices.filter((d) => d.device_id !== device_id);
       return { success: true, meta: { changes: before - state.devices.length } };

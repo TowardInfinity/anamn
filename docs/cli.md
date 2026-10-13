@@ -575,18 +575,37 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   enroll, devices, and revoke are HTTPS-only. Refused on Windows
   (`unsupported`); `sync off` disables while keeping the stored URL for
   `status`, and `sync now` pushes origin events then pulls/applies.
-- `sync invite` prints the `anamn-sync:1|…` string to stderr, never
-  stdout; `--json` reports `url` with `invite: "redacted: see stderr"`.
+- `sync invite [--for <device-id>]` prints the invite string to stderr,
+  never stdout; `--json` reports `url` with `invite: "redacted: see stderr"`.
+  The string is `anamn-sync:3|<url>|<key>|<nonce>`: it carries no credential
+  at all, only the one-time nonce that admits one device. `--for` binds the
+  nonce to that id — required to give an enrolled device that has no write
+  key its first one, and the enroll must present that id. With the mailbox
+  unreachable it refuses (a string minted blind would have to carry this
+  device's credential), and on an empty allowlist or where this device holds
+  no usable key it mints on the owner path (`SYNC_TOKEN`).
 - `sync snapshot --out PATH` writes an age-encrypted snapshot of the live
   set (same ciphertext as `export --out`). Over 128 KiB it chunks into raw
   `<out>.000`, `<out>.001`, ... files that concatenate back exactly.
 - `sync enroll` enrolls this device in the mailbox allowlist (HTTPS
-  only; `file://` has no registry). The first enroll activates
-  enforcement: enroll every keeper in one pass — a removed device then
-  gets 403 on push/pull. Idempotent. `sync devices` lists members
-  (empty = shared-token mode); `sync revoke <device-id>` removes one
-  (idempotent). `sync accept` auto-enrolls on active allowlists and
-  reports `enrolled`.
+  only; `file://` has no registry) and registers its write key. The first
+  enroll on an empty mailbox activates enforcement: enroll every keeper in
+  one pass — a removed device then gets 403 on push, pull, roster, `gc`
+  and revoke. Idempotent (a keyed device signs its own refresh, and only its
+  own key may replace its key). Once the allowlist is active a new id needs
+  a one-time invite, and an id whose key is missing needs one minted for it:
+  `sync invite --for <id>`, then `sync accept`. `sync devices` lists
+  members, and itself needs a signed enrolled device (the roster is not
+  readable with a Bearer alone); `sync revoke <device-id>` removes one
+  (idempotent) and also invalidates that device's unused invites — revoking
+  the last member is refused (409 `last-device`: that reopens the mailbox to
+  any Bearer) unless `--reopen-bootstrap` says so explicitly, and the reply
+  then states that the mailbox is back to bootstrap mode. `sync accept`
+  enrolls when needed, reports `enrolled`, and leaves the device holding no
+  mailbox Bearer: it signs with its own write key from then on (a credential
+  an older invite embedded is used for that accept and dropped, while a
+  credential this store already held — the owner's — is kept). `sync now` /
+  `sync devices` / `sync revoke` work without a stored Bearer.
 - `sync catch-up --from PATH [--mailbox URL]` imports a snapshot into
   (typically) an empty store, drops the borrowed outbox rows so the new
   device never re-uploads them, then pulls/applies the mailbox tail
@@ -605,7 +624,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   stores it only after it opens the store (`joined-os-keystore`);
   headless keeps erroring loudly (join with its key, never silent
   re-key). Omit `--sync` for local-only. `--sync` takes a Worker URL
-  or an `anamn-sync:1|…` invite.
+  or an `anamn-sync:1|…` (bootstrap) / `anamn-sync:2|…` /
+  `anamn-sync:3|…` (active allowlist) invite.
 - `extract` calls an LLM then `remember`s the distilled paragraph.
   `remember`/`search`/`context` never call it. Config:
   `$XDG_CONFIG_HOME/anamn/config.toml`. Keys are env vars only.

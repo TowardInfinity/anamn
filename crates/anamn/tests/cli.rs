@@ -50,19 +50,28 @@ fn envelope(stdout: &str) -> serde_json::Value {
     serde_json::from_str(stdout).expect("stdout must be the JSON envelope")
 }
 
-/// Stub mailbox answering pull with an empty event page. Accepts two
-/// connections (accept probe, then sync now).
+/// Stub mailbox answering pull with an empty event page, the device roster
+/// with an empty allowlist, and an invite mint with a nonce. Accepts several
+/// connections: `accept` probes the roster, enrolls and then probes again,
+/// and `sync invite` mints (#272).
 fn serve_empty_pull() -> String {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     std::thread::spawn(move || {
-        for incoming in listener.incoming().take(4) {
+        let mut minted = 0u32;
+        for incoming in listener.incoming().take(8) {
             let Ok(mut s) = incoming else { continue };
             let mut buf = [0u8; 2048];
             let _ = s.read(&mut buf);
-            let body = r#"{"events":[]}"#;
+            let req = String::from_utf8_lossy(&buf).into_owned();
+            let body = if req.starts_with("POST /v1/invites") {
+                minted += 1;
+                format!(r#"{{"ok":true,"nonce":"stub-nonce-{minted}","expires_at":1}}"#)
+            } else {
+                r#"{"events":[]}"#.to_string()
+            };
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -611,10 +620,12 @@ fn sync_invite_json_stdout_has_no_invite_string() {
     // (mailbox token + box key) off stdout. Stdout carries a redacted
     // pointer; the live string goes to stderr.
     let db = tmp_db();
-    let url = "https://anamn-mailbox.example.workers.dev";
+    // The mailbox must answer its roster (#272): the invite's shape
+    // depends on what it says.
+    let url = serve_empty_pull();
     let (code, _, _) = run(&db, &["init", "--json"]);
     assert_eq!(code, 0);
-    let (code, _, _) = run(&db, &["sync", "on", url, "--json"]);
+    let (code, _, _) = run(&db, &["sync", "on", url.as_str(), "--json"]);
     assert_eq!(code, 0);
     let (code, out, err) = run(&db, &["sync", "invite", "--json"]);
     assert_eq!(code, 0, "{out}{err}");
@@ -623,15 +634,21 @@ fn sync_invite_json_stdout_has_no_invite_string() {
     assert_eq!(env["data"]["invite"], "redacted: see stderr");
     assert_eq!(env["data"]["url"], url);
     assert!(
-        !out.contains("anamn-sync:1|"),
+        !out.contains("anamn-sync:"),
         "stdout must never carry the invite: {out}"
     );
     let invite = err
         .lines()
-        .find(|l| l.contains("anamn-sync:1|"))
+        .find(|l| l.contains("anamn-sync:3|"))
         .expect("stderr invite")
         .to_string();
-    assert!(invite.contains(url), "{invite}");
+    assert!(invite.contains(&url), "{invite}");
+    // v3 is `url|key|nonce`: no credential travels in the string (#272).
+    assert_eq!(
+        invite.split('|').count(),
+        4,
+        "a v3 invite is anamn-sync:3|<url>|<key>|<nonce>: {invite}"
+    );
     assert!(
         !out.contains(&invite),
         "stdout must never carry the stderr invite"
@@ -644,15 +661,15 @@ fn sync_invite_human_stdout_has_no_invite_string() {
     // P0e extra path: the human `sync invite` rendering printed the
     // bare invite to stdout via emit. Same channel rule: stderr only.
     let db = tmp_db();
-    let url = "https://anamn-mailbox.example.workers.dev";
+    let url = serve_empty_pull();
     let (code, _, _) = run(&db, &["init", "--json"]);
     assert_eq!(code, 0);
-    let (code, _, _) = run(&db, &["sync", "on", url, "--json"]);
+    let (code, _, _) = run(&db, &["sync", "on", url.as_str(), "--json"]);
     assert_eq!(code, 0);
     let (code, out, err) = run(&db, &["sync", "invite"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
-        !out.contains("anamn-sync:1|"),
+        !out.contains("anamn-sync:"),
         "stdout must never carry the invite: {out}"
     );
     assert!(
@@ -660,8 +677,162 @@ fn sync_invite_human_stdout_has_no_invite_string() {
         "stdout should point at stderr: {out}"
     );
     assert!(
-        err.lines().any(|l| l.contains("anamn-sync:1|")),
-        "stderr must carry the invite: {err}"
+        err.lines().any(|l| l.contains("anamn-sync:3|")),
+        "stderr must carry the v3 invite: {err}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #272 finding 3a + 6: a device that joins by a v3 invite never holds — or
+/// sends — a mailbox bearer. The stub refuses any request carrying one, so
+/// both `sync accept` and `sync now` succeeding is the proof.
+#[test]
+fn sync_accept_stores_no_bearer_for_a_v3_invite() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for incoming in listener.incoming().take(12) {
+            let Ok(mut s) = incoming else { continue };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let req = String::from_utf8_lossy(&buf).into_owned();
+            let line = req.lines().next().unwrap_or("").to_string();
+            let carries_bearer = req
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("authorization:"));
+            let (status, body) = if carries_bearer {
+                (
+                    403,
+                    r#"{"ok":false,"error":{"code":"bad-signature","message":"a device holds no bearer"}}"#
+                        .to_string(),
+                )
+            } else if line.starts_with("GET /v1/devices") {
+                // The joiner is not on the allowlist yet.
+                (
+                    403,
+                    r#"{"ok":false,"error":{"code":"unknown-device"}}"#.to_string(),
+                )
+            } else if line.starts_with("POST /v1/devices") {
+                (
+                    200,
+                    r#"{"ok":true,"enrolled":true,"device_id":"x"}"#.to_string(),
+                )
+            } else {
+                (200, r#"{"ok":true,"events":[]}"#.to_string())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let db = tmp_db();
+    let url = format!("http://{addr}");
+    let invite = format!("anamn-sync:3|{url}|payloadkey|stub-nonce-1");
+    let (code, out, err) = run(&db, &["sync", "accept", &invite, "--json"]);
+    assert_eq!(code, 0, "accept: {out}{err}");
+    assert_eq!(envelope(&out)["data"]["enrolled"], true);
+    // A later sync sends the per-device signature and no bearer at all.
+    let (code, out, err) = run(&db, &["sync", "now", "--json"]);
+    assert_eq!(code, 0, "sync now: {out}{err}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["pushed"], 0);
+    assert_eq!(env["data"]["pulled"], 0);
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #272 finding 3b: a credential an invite carries is used to enroll and is
+/// not kept. The stub refuses a bearer on push, so a `sync now` that succeeds
+/// after accepting a v1 invite proves the embedded credential was dropped.
+#[test]
+fn sync_accept_does_not_keep_a_v1_invites_credential() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for incoming in listener.incoming().take(12) {
+            let Ok(mut s) = incoming else { continue };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let req = String::from_utf8_lossy(&buf).into_owned();
+            let line = req.lines().next().unwrap_or("").to_string();
+            let carries_bearer = req
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("authorization:"));
+            // Enrollment legitimately carries the bootstrap credential; a
+            // push must not, because the device holds its own write key.
+            let (status, body) = if carries_bearer && line.starts_with("POST /v1/push") {
+                (
+                    403,
+                    r#"{"ok":false,"error":{"code":"bad-signature","message":"a device sends no bearer"}}"#
+                        .to_string(),
+                )
+            } else if line.starts_with("POST /v1/devices") {
+                (
+                    200,
+                    r#"{"ok":true,"enrolled":true,"device_id":"x"}"#.to_string(),
+                )
+            } else {
+                (200, r#"{"ok":true,"events":[]}"#.to_string())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let db = tmp_db();
+    let url = format!("http://{addr}");
+    // The pre-#272 bootstrap form: it embeds the credential it was minted with.
+    let invite = format!("anamn-sync:1|{url}|bootstrap-credential|payloadkey");
+    let (code, out, err) = run(&db, &["sync", "accept", &invite, "--json"]);
+    assert_eq!(code, 0, "accept: {out}{err}");
+    let (code, out, _) = run(&db, &["remember", "--json", "--text", "credential kelp"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out, err) = run(&db, &["sync", "now", "--json"]);
+    assert_eq!(
+        code, 0,
+        "the accepted credential must not be kept and sent as a bearer: {out}{err}"
+    );
+    assert_eq!(envelope(&out)["data"]["pushed"], 1);
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn sync_invite_refuses_when_the_mailbox_does_not_answer() {
+    // #272: the invite's shape depends on the mailbox, and the only form
+    // that can be minted blind (v1) hands out this device's credential. So
+    // `sync invite` refuses instead of leaking it — on both streams.
+    let db = tmp_db();
+    let (code, _, _) = run(&db, &["init", "--json"]);
+    assert_eq!(code, 0);
+    let (code, _, _) = run(
+        &db,
+        &[
+            "sync",
+            "on",
+            "https://anamn-mailbox.example.workers.dev",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0);
+    let (code, out, err) = run(&db, &["sync", "invite", "--json"]);
+    assert_ne!(code, 0, "an unreachable mailbox must not mint an invite");
+    assert!(!out.contains("anamn-sync:"), "no invite on stdout: {out}");
+    assert!(!err.contains("anamn-sync:"), "no invite on stderr: {err}");
+    let env = envelope(&out);
+    assert_eq!(env["ok"], false);
+    assert!(
+        env["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("roster"),
+        "the refusal must say what did not answer: {out}"
     );
     let _ = std::fs::remove_file(&db);
 }

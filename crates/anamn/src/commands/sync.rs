@@ -37,10 +37,12 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 // encrypts the events it writes (#115).
                 if has_key { "stored" } else { "not-required" }
             } else {
+                // The payload key is what a device needs; the mailbox
+                // bearer is the owner's credential and is optional (#272).
                 match (has_token, has_key) {
-                    (true, true) => "stored",
+                    (_, true) => "stored",
+                    (true, false) => "partial",
                     (false, false) => "missing",
-                    _ => "partial",
                 }
             };
             // Convergence, not just enablement (#176): every field is
@@ -165,22 +167,17 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 return Err(Failure::new(Error::SyncOff("sync is off".to_string())));
             }
             if anamn_sync::is_http_url(&url) {
-                let token = store
-                    .mailbox_token()
-                    .map_err(Failure::new)?
-                    .ok_or_else(|| {
-                        Failure::new(Error::SyncCredentials(
-                            "missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)"
-                                .to_string(),
-                        ))
-                    })?;
+                // A device's own write key signs every request; the bearer
+                // is optional and only the owner's (#272).
+                let token = store.mailbox_token().map_err(Failure::new)?;
                 let key = store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
                     Failure::new(Error::SyncCredentials(
                         "missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
                     ))
                 })?;
                 let (pushed, pulled, applied, skipped) =
-                    anamn_sync::http_sync_now(store, &url, &token, &key).map_err(Failure::new)?;
+                    anamn_sync::http_sync_now(store, &url, token.as_deref(), &key)
+                        .map_err(Failure::new)?;
                 let report = serde_json::json!({
                     "pushed": pushed,
                     "pulled": pulled,
@@ -230,7 +227,7 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 });
             }
         }
-        SyncAction::Invite => {
+        SyncAction::Invite { for_device } => {
             let url = store.sync_url().map_err(Failure::new)?.ok_or_else(|| {
                 Failure::new(Error::SyncNotOn(
                     "set a Worker URL first (anamn sync on https://…)".to_string(),
@@ -252,40 +249,60 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     (t, k)
                 }
             };
-            // On an active allowlist an invite carries a one-time nonce
-            // minted by this (enrolled) device, so a revoked device cannot
-            // re-enroll itself. On an empty one the joiner self-enrolls,
-            // so a v1 invite is enough (#107).
-            let nonce = match anamn_sync::mailbox_membership(&url, &token) {
-                Ok(anamn_sync::MailboxMembership::Active { members }) => {
-                    let device = store.device_id().map_err(Failure::new)?;
-                    if !members.iter().any(|m| m == &device) {
-                        return Err(Failure::new(Error::SyncForbidden(
-                            "invite: this device is not enrolled on an active allowlist; ask a keeper for one"
-                                .to_string(),
-                        )));
-                    }
-                    let secret = store.device_secret().map_err(Failure::new)?;
-                    let (nonce, _expires) = anamn_sync::mint_invite(&url, &token, &device, &secret)
-                        .map_err(Failure::new)?;
-                    Some(nonce)
+            let device = store.device_id().map_err(Failure::new)?;
+            let secret = store.device_secret().map_err(Failure::new)?;
+            // The invite is always the v3 form: url, mailbox key and a
+            // one-time nonce, and **no credential** (#272). A v1/v2 string
+            // would hand this device's bearer — the owner credential on an
+            // empty allowlist — to whoever receives it.
+            let target = for_device.as_deref().filter(|t| !t.is_empty());
+            let nonce = match anamn_sync::mailbox_membership(&url, Some(&token), &device, &secret) {
+                // This device is a keeper: it mints on its own signature, so
+                // a revoked device cannot invite itself back in.
+                Ok(anamn_sync::MailboxMembership::Active { members })
+                    if members.iter().any(|m| m == &device) =>
+                {
+                    anamn_sync::mint_invite(&url, &device, &secret, target)
+                        .map_err(Failure::new)?
+                        .0
                 }
-                Ok(_) => None,
-                // Unreachable or pre-P7 mailbox: fall back to a v1 invite
-                // so an offline handoff still works, and warn — a joiner on
-                // an active allowlist will need a keeper invite instead.
-                Err(_) => {
-                    eprintln!(
-                        "anamn: warning: mailbox unreachable; printing a v1 invite (on an active allowlist the joiner will be refused; re-run when the mailbox answers)"
-                    );
-                    None
+                // A pre-P7 Worker has no invites route at all: nothing can be
+                // minted, and handing out a credential instead is not an
+                // option (#272 finding 3a).
+                Ok(anamn_sync::MailboxMembership::Legacy) => {
+                    return Err(Failure {
+                        code: "sync-forbidden".to_string(),
+                        message: "invite: this mailbox is a pre-P7 Worker with no invite route; deploy the current `sync-worker/`, then re-run".to_string(),
+                    });
+                }
+                // An active allowlist this device is not on (or a member
+                // with no key it can sign with), or an empty allowlist: mint
+                // with the owner credential. On an empty mailbox that is the
+                // only credential there is, and it is what makes the first
+                // invite possible without putting a credential in the string.
+                Ok(_) | Err(Error::SyncForbidden(_)) => {
+                    anamn_sync::mint_invite_admin(&url, &token, target)
+                        .map_err(Failure::new)?
+                        .0
+                }
+                // Unreachable, or a refusal that is not about this device:
+                // no invite can be minted, and a credential must not be
+                // printed blind.
+                Err(e) => {
+                    return Err(Failure {
+                        code: anamn_core::store::error_code(&e).to_string(),
+                        message: format!(
+                            "invite: the mailbox did not answer its device roster ({e}); re-run once it answers"
+                        ),
+                    });
                 }
             };
-            let invite = anamn_sync::format_invite(&url, &token, &key, nonce.as_deref());
-            // Secret channel (#79, #97): the invite carries the
-            // mailbox token + box key, so it goes to stderr (visible
-            // in a terminal, never in a piped log). Stdout keeps a
-            // redacted pointer under the existing `invite` key.
+            let invite = anamn_sync::format_invite_nonce(&url, &key, &nonce);
+            // Secret channel (#79, #97): the invite carries the mailbox
+            // key (the payload key — never a credential since #272), so it
+            // goes to stderr (visible in a terminal, never in a piped log).
+            // Stdout keeps a redacted pointer under the existing `invite`
+            // key.
             eprintln!("{invite}");
             let report = serde_json::json!({"invite": "redacted: see stderr", "url": url});
             emit(json, &report, |r| {
@@ -303,48 +320,74 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 });
             }
             let inv = anamn_sync::parse_invite(&invite).map_err(Failure::new)?;
-            // Membership first (404-tolerant for pre-P7 workers): on an
-            // active allowlist the probe pull would 403, so enroll this
-            // device (token in hand = owner trust) before probing.
-            // Enrolling touches no local state: a bad invite still
-            // destroys nothing.
+            let own = store.device_id().map_err(Failure::new)?;
+            let secret = store.device_secret().map_err(Failure::new)?;
+            // A v3 invite carries no credential (that is the point of #272):
+            // the nonce is what admits this device, and it then signs with
+            // the write key it generates itself. A legacy v1/v2 string still
+            // embeds the credential it was minted with, and that is what
+            // enrolls on an empty allowlist.
+            let bearer = inv.token.as_deref();
+            // Enroll first, then probe. On an active allowlist the roster and
+            // the probe both need this device's signature, which it cannot
+            // give until it is enrolled — so a pre-flight membership check
+            // would just 403. Enrolling touches no local state, so a bad
+            // invite still destroys nothing (a 404 here means a pre-P7
+            // Worker: shared-token mode, nothing to enroll).
             let mut enrolled_now = false;
-            match anamn_sync::mailbox_membership(&inv.url, &inv.token) {
-                Ok(anamn_sync::MailboxMembership::Active { members }) => {
-                    let device = store.device_id().map_err(Failure::new)?;
-                    if !members.iter().any(|m| m == &device) {
-                        let secret = store.device_secret().map_err(Failure::new)?;
-                        anamn_sync::enroll_device(
-                            &inv.url,
-                            &inv.token,
-                            &device,
-                            &secret,
-                            inv.nonce.as_deref(),
-                        )
-                        .map_err(Failure::new)?;
-                        enrolled_now = true;
-                    }
+            match anamn_sync::mailbox_membership(&inv.url, bearer, &own, &secret) {
+                // Pre-P7 worker: no registry route at all.
+                Ok(anamn_sync::MailboxMembership::Legacy) => {}
+                Ok(_) => {
+                    enrolled_now = anamn_sync::enroll_device(
+                        &inv.url,
+                        bearer,
+                        &own,
+                        &secret,
+                        inv.nonce.as_deref(),
+                    )
+                    .map_err(Failure::new)?;
                 }
-                Ok(_) => {}
-                // Preserve the structured sync code (401/403/429/
-                // network map to sync-* via error_code()).
+                // An active allowlist refuses the roster to a device it does
+                // not know (403): that is exactly the joiner's case, and the
+                // enroll below is what fixes it.
+                Err(Error::SyncForbidden(_)) => {
+                    enrolled_now = anamn_sync::enroll_device(
+                        &inv.url,
+                        bearer,
+                        &own,
+                        &secret,
+                        inv.nonce.as_deref(),
+                    )
+                    .map_err(Failure::new)?;
+                }
+                // Preserve the structured sync code (401/429/network map to
+                // sync-* via error_code()).
                 Err(e) => {
                     return Err(Failure::new(e));
                 }
             }
             // Probe first: a bad invite must not destroy working creds.
-            // Identify as this device: anonymous pulls 403 on active
-            // allowlists (we enrolled above when needed).
-            let own = store.device_id().map_err(Failure::new)?;
-            anamn_sync::probe_mailbox_as(&inv.url, &inv.token, &own).map_err(Failure::new)?;
+            // Identify and sign as this device: an active allowlist refuses
+            // an unsigned pull.
+            anamn_sync::probe_mailbox_as(&inv.url, bearer, &own, &secret).map_err(Failure::new)?;
             // silently skip the new mailbox's early rows.
             let epoch_changed = store.sync_url().map_err(Failure::new)?.as_deref()
                 != Some(inv.url.as_str())
                 || store.mailbox_key().map_err(Failure::new)?.as_deref() != Some(inv.key.as_str());
             store.set_sync_url(&inv.url).map_err(Failure::new)?;
-            store
-                .set_mailbox_creds(&inv.token, &inv.key)
-                .map_err(Failure::new)?;
+            match store.mailbox_token().map_err(Failure::new)? {
+                // A credential this store already held is the owner's (its own
+                // box, or `sync on` with ANAMN_MAILBOX_TOKEN): keep it.
+                Some(t) => store
+                    .set_mailbox_creds(&t, &inv.key)
+                    .map_err(Failure::new)?,
+                // Otherwise store the mailbox key only. A credential an invite
+                // carried was used to enroll above and is **not** kept: from
+                // here this device's credential is its own write key, which is
+                // never stored as — or sent as — a bearer (#272 findings 3b/6).
+                None => store.set_mailbox_key(&inv.key).map_err(Failure::new)?,
+            }
             if epoch_changed {
                 store.set_pull_seq(0).map_err(Failure::new)?;
             }
@@ -361,7 +404,11 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
             let (url, token) = http_mailbox_creds(store)?;
             let device = store.device_id().map_err(Failure::new)?;
             let secret = store.device_secret().map_err(Failure::new)?;
-            let fresh = anamn_sync::enroll_device(&url, &token, &device, &secret, None)
+            // On an empty allowlist the Bearer bootstraps this device; once
+            // the allowlist is active the Worker wants this device's own
+            // signature, and a keyless device is told to get an invite
+            // (#272).
+            let fresh = anamn_sync::enroll_device(&url, token.as_deref(), &device, &secret, None)
                 .map_err(Failure::new)?;
             let report = serde_json::json!({"device_id": device, "enrolled": fresh});
             emit(json, &report, |_| {
@@ -374,7 +421,11 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
         }
         SyncAction::Devices => {
             let (url, token) = http_mailbox_creds(store)?;
-            match anamn_sync::mailbox_membership(&url, &token).map_err(Failure::new)? {
+            let device = store.device_id().map_err(Failure::new)?;
+            let secret = store.device_secret().map_err(Failure::new)?;
+            match anamn_sync::mailbox_membership(&url, token.as_deref(), &device, &secret)
+                .map_err(Failure::new)?
+            {
                 anamn_sync::MailboxMembership::Legacy => {
                     let report = serde_json::json!({"mode": "shared-token", "devices": []});
                     emit(json, &report, |_| {
@@ -403,19 +454,42 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                 }
             }
         }
-        SyncAction::Revoke { device_id } => {
+        SyncAction::Revoke {
+            device_id,
+            reopen_bootstrap,
+        } => {
             let (url, token) = http_mailbox_creds(store)?;
             let caller = store.device_id().map_err(Failure::new)?;
             let secret = store.device_secret().map_err(Failure::new)?;
-            let removed = anamn_sync::revoke_device(&url, &token, &caller, &secret, &device_id)
-                .map_err(Failure::new)?;
-            let report = serde_json::json!({"device_id": device_id, "revoked": removed});
+            let done = anamn_sync::revoke_device(
+                &url,
+                token.as_deref(),
+                &caller,
+                &secret,
+                &device_id,
+                reopen_bootstrap,
+            )
+            .map_err(Failure::new)?;
+            let report = serde_json::json!({
+                "device_id": device_id,
+                "revoked": done.revoked,
+                "mailbox_mode": done.mailbox_mode,
+            });
             emit(json, &report, |_| {
-                if removed {
+                let mut line = if done.revoked {
                     format!("revoked {device_id}")
                 } else {
                     format!("{device_id} was not enrolled")
+                };
+                // Retiring the last device reopens the mailbox for any
+                // Bearer; say so in the Worker's own words (#272).
+                if let Some(note) = &done.note {
+                    line.push('\n');
+                    line.push_str(note);
+                } else if done.mailbox_mode.as_deref() == Some("bootstrap") {
+                    line.push_str("\nthe allowlist is empty: the mailbox is back to legacy bearer-only mode (any Bearer can read and prune); enroll a device to activate enforcement again");
                 }
+                line
             });
         }
         SyncAction::Snapshot { out } => {
@@ -483,13 +557,14 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                                     .to_string(),
                             ))
                         })?;
+                    let device = store.device_id().map_err(Failure::new)?;
+                    let secret = store.device_secret().map_err(Failure::new)?;
                     if matches!(
-                        anamn_sync::mailbox_membership(&url, &token).map_err(Failure::new)?,
+                        anamn_sync::mailbox_membership(&url, Some(&token), &device, &secret)
+                            .map_err(Failure::new)?,
                         anamn_sync::MailboxMembership::Active { .. }
                     ) {
-                        let device = store.device_id().map_err(Failure::new)?;
-                        let secret = store.device_secret().map_err(Failure::new)?;
-                        anamn_sync::enroll_device(&url, &token, &device, &secret, None)
+                        anamn_sync::enroll_device(&url, Some(&token), &device, &secret, None)
                             .map_err(Failure::new)?;
                     }
                 } else {
@@ -525,7 +600,7 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                         ))
                     })?;
                     let (pulled, applied, skipped) =
-                        anamn_sync::http_pull_apply(store, &url, &token, &key)
+                        anamn_sync::http_pull_apply(store, &url, Some(&token), &key)
                             .map_err(Failure::new)?;
                     anamn_sync::PullReport {
                         seen: pulled,
