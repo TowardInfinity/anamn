@@ -749,7 +749,7 @@ reaches tick: `context`'s item `score`, and under `context --explain` that
 item's `total` and its `recency` term, and under
 `search --explain --recency-half-life` the `recency` term with the `total`
 that sums it. They differ by about `1e-7` a second, because the term reads the
-clock; the ranking does not move, because it is monotone in the stored
+clock; the ranking does not move, because the term is monotone in the stored
 `updated_at`. No hash order reaches a result. For `search`, the
 trust partition and a `--prefer-harness` preference reorder rows after the
 fusion has sorted them, and with no half-life a positive `bm25` weight keeps
