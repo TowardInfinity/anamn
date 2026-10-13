@@ -6,7 +6,8 @@
 #   fmt check, clippy with -D warnings, cargo test (parallel: the few
 #   env-touching tests serialize themselves),
 #   deny bans (local-first rule), deny licenses (the reviewed allow list),
-#   static analysis of shell scripts, and a live --version run. (The
+#   the committed third-party notices file (generated from that same graph,
+#   #249), static analysis of shell scripts, and a live --version run. (The
 #   proc-macro-error2 future-compat note is a rustc advisory, not a clippy
 #   lint.)
 # Advisories are gated below and skip (never fail) when the advisory database
@@ -44,6 +45,14 @@ gate "cargo deny bans" cargo deny check bans
 # every used licence is listed, so this blocks a dependency whose licence
 # nobody has approved.
 gate "cargo deny licenses" cargo deny check licenses
+# The notices file is generated from the same locked graph and committed, so a
+# dependency change that lands without regenerating it fails here (#249). It
+# needs only cargo and python3 — both already required by the other steps, and
+# python3 by scripts/release.sh too — plus the same registry access the deny
+# gate above already needs to report a licence for every crate in the lock:
+# `cargo metadata` reads those manifests, including the crates only another
+# platform uses.
+gate "third-party notices current" scripts/gen-notices.sh --check
 # -S warning: errors + warnings only. Info-level (e.g. SC2012 ls-vs-find
 # on our constrained dist globs) is noise; changing those lines risks
 # behavior for zero safety gain.

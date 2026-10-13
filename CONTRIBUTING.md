@@ -39,10 +39,14 @@ sh scripts/validate.sh
 
 `~/.config/anamn/dev.env` can hold the same values for a shell you source
 first. The gate is the merge bar, not a suggestion: formatting, clippy with
-`-D warnings`, the test suite, `cargo deny` bans, licences and advisories,
-shellcheck, `anamn --version`, and the sync Worker tests when
-`sync-worker/node_modules` is installed. The suite runs in parallel; the tests
-that touch process-wide state serialize themselves.
+`-D warnings`, the test suite, `cargo deny` bans, licences and advisories, the
+committed third-party notices file, shellcheck, `anamn --version`, and the sync
+Worker tests when `sync-worker/node_modules` is installed. The suite runs in
+parallel; the tests that touch process-wide state serialize themselves.
+
+Changing the dependency graph therefore means regenerating
+`THIRD-PARTY-NOTICES.md` in the same commit — `sh scripts/gen-notices.sh` —
+because the gate compares the committed file against the locked graph (#249).
 
 ## What the gate leaves out
 

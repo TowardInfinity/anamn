@@ -1,13 +1,19 @@
-//! Release-manifest integrity (#181): the signed `anamn-sha256sums.txt` must
-//! cover `install.sh` — the file that carries the pinned release key — and a
-//! release must not go live unless the attached manifest verifies against the
-//! trust root and the attached installer is the one that manifest attests.
+//! Release-manifest integrity (#181, #249): the signed `anamn-sha256sums.txt`
+//! must cover `install.sh` — the file that carries the pinned release key — and
+//! `THIRD-PARTY-NOTICES.md`, the generated notice the permissive licences ride
+//! on; a release must not go live unless the attached manifest verifies against
+//! the trust root and the attached installer *and* notices file are the ones
+//! that manifest attests; and `sums` must refuse to hash a notices file that no
+//! longer matches the locked graph, before anything can be signed or uploaded.
 //!
 //! `scripts/release.sh` runs unchanged here: a stubbed `gh` earlier on `PATH`
 //! serves the asset list and the downloads, so the real script logic is under
 //! test rather than a copy of it. Signing uses a throwaway Ed25519 key, the
 //! same trick `crates/anamn/tests/update.rs` uses, reached through the
-//! `ANAMN_RELEASE_PUBKEY` knob the script documents.
+//! `ANAMN_RELEASE_PUBKEY` knob the script documents. The cases that need a
+//! *deliberately* broken checkout run against a throwaway copy of the tree
+//! (`stage_checkout`), because the repository's own notices file is hashed by
+//! the other tests and they run in parallel.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -39,6 +45,10 @@ const CANON: [&str; 5] = [
     "anamn-darwin-x86_64.tar.gz",
 ];
 
+/// The generated third-party notices, which joins the manifest as a release
+/// document next to `install.sh` (#249).
+const NOTICES: &str = "THIRD-PARTY-NOTICES.md";
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -55,6 +65,43 @@ fn hex(bytes: &[u8]) -> String {
 fn sha256_of(path: &Path) -> String {
     let bytes = fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     hex(&Sha256::digest(&bytes))
+}
+
+/// A throwaway copy of the release checkout: the workspace manifests, the lock,
+/// both release documents, and the two scripts that read them. `sums` and
+/// `gen-notices.sh` resolve everything from the directory they live in, so this
+/// is enough to drive them — and it lets a test break the tree on purpose
+/// without touching the repository's own notices file, which the other tests in
+/// this binary hash while they run in parallel.
+fn stage_checkout(tag: &str) -> PathBuf {
+    let root = repo_root();
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "anamn-release-stage-{}-{}-{tag}.d",
+        std::process::id(),
+        n
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    for member in ["anamn", "anamn-core", "anamn-sync"] {
+        let to = dir.join("crates").join(member);
+        fs::create_dir_all(&to).unwrap();
+        fs::copy(
+            root.join("crates").join(member).join("Cargo.toml"),
+            to.join("Cargo.toml"),
+        )
+        .unwrap();
+    }
+    for file in ["Cargo.toml", "Cargo.lock", "install.sh", NOTICES] {
+        fs::copy(root.join(file), dir.join(file)).unwrap();
+    }
+    for script in ["gen-notices.sh", "release.sh"] {
+        let to = dir.join("scripts").join(script);
+        fs::copy(root.join("scripts").join(script), &to).unwrap();
+        // `release.sh` executes `gen-notices.sh` directly.
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    dir
 }
 
 /// A stubbed `gh`: it serves the release's asset names and its body, copies
@@ -118,6 +165,13 @@ impl Release {
         for asset in CANON {
             fs::write(dir.join("files").join(asset), format!("fixture {asset}\n")).unwrap();
         }
+        // The release ships the checkout's own notices file, exactly as it
+        // ships the checkout's installer.
+        fs::write(
+            dir.join("files").join(NOTICES),
+            fs::read(repo_root().join(NOTICES)).unwrap(),
+        )
+        .unwrap();
         let stub = bin.join("gh");
         fs::write(&stub, STUB_GH).unwrap();
         fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
@@ -125,7 +179,7 @@ impl Release {
         fs::write(
             &assets,
             format!(
-                "anamn-sha256sums.txt\nanamn-sha256sums.txt.sig\ninstall.sh\n{}\n",
+                "anamn-sha256sums.txt\nanamn-sha256sums.txt.sig\ninstall.sh\n{NOTICES}\n{}\n",
                 CANON.join("\n")
             ),
         )
@@ -170,15 +224,26 @@ impl Release {
     }
 
     fn run(&self, args: &[&str]) -> (i32, String, String) {
+        self.run_script(&repo_root(), "scripts/release.sh", args)
+    }
+
+    /// The same, in a checkout of the test's choosing — `sums` and
+    /// `gen-notices.sh` resolve everything from the directory they live in, so
+    /// `stage_checkout` can drive them against a tree the test may break.
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> (i32, String, String) {
+        self.run_script(cwd, "scripts/release.sh", args)
+    }
+
+    fn run_script(&self, cwd: &Path, script: &str, args: &[&str]) -> (i32, String, String) {
         let path = format!(
             "{}:{}",
             self.bin.display(),
             std::env::var("PATH").unwrap_or_default()
         );
         let out = Command::new("sh")
-            .arg("scripts/release.sh")
+            .arg(script)
             .args(args)
-            .current_dir(repo_root())
+            .current_dir(cwd)
             .env("PATH", path)
             .env("STUB_FILES", self.files())
             .env("STUB_ASSETS", &self.assets)
@@ -199,9 +264,43 @@ impl Release {
         fs::write(self.files().join("install.sh"), content).unwrap();
     }
 
-    /// Write and sign the manifest. `installer_hash` is `None` for the pre-#181
-    /// shape (archives only).
-    fn write_manifest(&self, installer_hash: Option<&str>) {
+    /// Write the notices file the release will ship.
+    fn write_notices(&self, content: &[u8]) {
+        fs::write(self.files().join(NOTICES), content).unwrap();
+    }
+
+    /// Drop one asset from the release's asset list, leaving the rest attached.
+    fn detach(&self, asset: &str) {
+        let text = fs::read_to_string(&self.assets).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.is_empty() && *l != asset)
+            .collect();
+        fs::write(&self.assets, format!("{}\n", kept.join("\n"))).unwrap();
+    }
+
+    /// The sums `sums` would print for the checkout's own release documents:
+    /// `(install.sh, notices)`.
+    fn checkout_sums(&self) -> (String, String) {
+        (
+            sha256_of(&repo_root().join("install.sh")),
+            sha256_of(&repo_root().join(NOTICES)),
+        )
+    }
+
+    /// Ship the checkout's own release documents, byte for byte, as the release
+    /// that ran `sums` does. `setup` copies the notices file but not the
+    /// installer, because most tests choose the installer themselves.
+    fn ship_checkout_documents(&self) {
+        self.write_installer(&fs::read(repo_root().join("install.sh")).unwrap());
+        self.write_notices(&fs::read(repo_root().join(NOTICES)).unwrap());
+    }
+
+    /// Write and sign the manifest. Each `Option` is the sum of a checkout
+    /// document the manifest should attest; `None` leaves that entry out, which
+    /// is how the pre-#181 (no installer) and pre-#249 (no notices) shapes are
+    /// built.
+    fn write_manifest(&self, installer_hash: Option<&str>, notices_hash: Option<&str>) {
         let mut body = String::new();
         for asset in CANON {
             let h = sha256_of(&self.files().join(asset));
@@ -209,6 +308,9 @@ impl Release {
         }
         if let Some(h) = installer_hash {
             body.push_str(&format!("{h}  install.sh\n"));
+        }
+        if let Some(h) = notices_hash {
+            body.push_str(&format!("{h}  {NOTICES}\n"));
         }
         let sig = self.signing.sign(body.as_bytes()).to_bytes();
         fs::write(self.manifest(), &body).unwrap();
@@ -257,15 +359,16 @@ impl Release {
 
 /// The manifest the release publishes has to cover the installer: whoever
 /// serves `install.sh` otherwise controls the pinned key, so a user has no
-/// out-of-band value to compare against.
+/// out-of-band value to compare against. Since #249 it covers the notices file
+/// the release also attaches, for the same reason.
 #[test]
-fn sums_covers_the_installer_the_release_ships() {
+fn sums_covers_the_installer_and_the_notices_the_release_ships() {
     let r = Release::setup("sums");
     let (code, out, err) = r.run(&["sums", TAG]);
     assert_eq!(code, 0, "sums failed: {err}");
 
     let lines: Vec<&str> = out.lines().filter(|l| !l.is_empty()).collect();
-    assert_eq!(lines.len(), 6, "five archives + the installer:\n{out}");
+    assert_eq!(lines.len(), 7, "five archives + both documents:\n{out}");
     for asset in CANON {
         let h = sha256_of(&r.files().join(asset));
         assert!(
@@ -273,10 +376,14 @@ fn sums_covers_the_installer_the_release_ships() {
             "manifest lost {asset}:\n{out}"
         );
     }
-    let want = sha256_of(&repo_root().join("install.sh"));
+    let (installer, notices) = r.checkout_sums();
     assert!(
-        lines.contains(&format!("{want}  install.sh").as_str()),
+        lines.contains(&format!("{installer}  install.sh").as_str()),
         "the manifest must hash the checkout's installer:\n{out}"
+    );
+    assert!(
+        lines.contains(&format!("{notices}  {NOTICES}").as_str()),
+        "the manifest must hash the checkout's notices file:\n{out}"
     );
 }
 
@@ -285,14 +392,16 @@ fn sums_covers_the_installer_the_release_ships() {
 #[test]
 fn publish_refuses_a_rewritten_manifest_even_when_the_pair_agrees() {
     let r = Release::setup("rewritten");
-    // Signed while attesting the legitimate installer...
-    let legit = sha256_of(&repo_root().join("install.sh"));
-    r.write_manifest(Some(&legit));
-    // ...then both published files are swapped, so the pair agrees but the
+    // Signed while attesting the legitimate installer and notices file...
+    r.ship_checkout_documents();
+    let (legit, notices) = r.checkout_sums();
+    r.write_manifest(Some(&legit), Some(&notices));
+    // ...then the published files are swapped, so each pair agrees but the
     // signature no longer covers the manifest.
     r.write_installer(b"#!/bin/sh\n# backdoored installer\n");
     let backdoor = sha256_of(&r.files().join("install.sh"));
     r.rewrite_installer_line(&backdoor);
+    r.write_notices(b"# Third-party notices\n\nbackdoored\n");
 
     let (code, _out, err) = r.run(&["publish", TAG]);
     assert_ne!(code, 0, "publish must refuse an unverified manifest");
@@ -307,8 +416,9 @@ fn publish_refuses_a_rewritten_manifest_even_when_the_pair_agrees() {
 #[test]
 fn publish_refuses_an_installer_that_does_not_match_its_signed_sum() {
     let r = Release::setup("mismatch");
-    let attested = sha256_of(&repo_root().join("install.sh"));
-    r.write_manifest(Some(&attested));
+    r.ship_checkout_documents();
+    let (attested, notices) = r.checkout_sums();
+    r.write_manifest(Some(&attested), Some(&notices));
     r.write_installer(b"#!/bin/sh\n# not the attested installer\n");
 
     let (code, _out, err) = r.run(&["publish", TAG]);
@@ -324,8 +434,9 @@ fn publish_refuses_an_installer_that_does_not_match_its_signed_sum() {
 #[test]
 fn publish_refuses_a_manifest_without_the_installer_entry() {
     let r = Release::setup("noentry");
-    r.write_manifest(None);
-    r.write_installer(b"#!/bin/sh\necho installer\n");
+    r.ship_checkout_documents();
+    let (_installer, notices) = r.checkout_sums();
+    r.write_manifest(None, Some(&notices));
 
     let (code, _out, err) = r.run(&["publish", TAG]);
     assert_ne!(code, 0, "publish must refuse an uncovered installer");
@@ -336,16 +447,74 @@ fn publish_refuses_a_manifest_without_the_installer_entry() {
     r.assert_never_went_live("uncovered installer");
 }
 
+/// The same hole, one asset later (#249): a manifest that says nothing about
+/// the notices file must not go live either — the installer check would pass,
+/// so this is what keeps the notices entry load-bearing.
+#[test]
+fn publish_refuses_a_manifest_without_the_notices_entry() {
+    let r = Release::setup("nonoticesentry");
+    r.ship_checkout_documents();
+    let (installer, _notices) = r.checkout_sums();
+    r.write_manifest(Some(&installer), None);
+
+    let (code, _out, err) = r.run(&["publish", TAG]);
+    assert_ne!(code, 0, "publish must refuse an unattested notices file");
+    assert!(
+        err.contains(&format!("names no {NOTICES}")),
+        "the refusal must name the missing entry: {err}"
+    );
+    r.assert_never_went_live("unattested notices");
+}
+
+/// And the shipped notices file must be the one the signed manifest names: a
+/// checkout that regenerated it after signing (or an attacker's copy) would
+/// otherwise publish a notice nobody verified.
+#[test]
+fn publish_refuses_a_notices_file_that_does_not_match_its_signed_sum() {
+    let r = Release::setup("noticesmismatch");
+    r.ship_checkout_documents();
+    let (installer, notices) = r.checkout_sums();
+    r.write_manifest(Some(&installer), Some(&notices));
+    // Same shape, different bytes — what one more dependency would look like.
+    r.write_notices(format!("# Third-party notices\n\n{notices}\n").as_bytes());
+
+    let (code, _out, err) = r.run(&["publish", TAG]);
+    assert_ne!(code, 0, "publish must refuse a mismatched notices file");
+    assert!(
+        err.contains(&format!("{NOTICES} on {TAG} does not match its signed sum")),
+        "the refusal must name the mismatch: {err}"
+    );
+    r.assert_never_went_live("mismatched notices");
+}
+
+/// The notices file is a required asset now, so a release that attached the
+/// pre-#249 set (six of seven) must not un-draft.
+#[test]
+fn publish_refuses_a_release_without_the_notices_asset() {
+    let r = Release::setup("noticesasset");
+    r.ship_checkout_documents();
+    let (installer, notices) = r.checkout_sums();
+    r.write_manifest(Some(&installer), Some(&notices));
+    r.detach(NOTICES);
+
+    let (code, _out, err) = r.run(&["publish", TAG]);
+    assert_ne!(code, 0, "publish must refuse a release without the notices");
+    assert!(
+        err.contains(&format!("missing asset on {TAG}: {NOTICES}")),
+        "the refusal must name the missing asset: {err}"
+    );
+    r.assert_never_went_live("notices asset missing");
+}
+
 /// When the pair agrees and the manifest verifies, the release goes live and
 /// the entry names the hash — exactly once, however often publish is re-run.
 #[test]
 fn publish_un_drafts_and_names_the_hash_once() {
     let r = Release::setup("agree");
-    // The checkout that ran `sums` is the one that shipped this installer.
-    let installer = fs::read(repo_root().join("install.sh")).unwrap();
-    r.write_installer(&installer);
-    let shipped = sha256_of(&r.files().join("install.sh"));
-    r.write_manifest(Some(&shipped));
+    // The checkout that ran `sums` is the one that shipped these files.
+    r.ship_checkout_documents();
+    let (shipped, notices) = r.checkout_sums();
+    r.write_manifest(Some(&shipped), Some(&notices));
 
     let (code, _out, err) = r.run(&["publish", TAG]);
     assert_eq!(code, 0, "publish failed: {err}");
@@ -373,6 +542,82 @@ fn publish_un_drafts_and_names_the_hash_once() {
         "re-running must not pile up blank lines: {:?}",
         r.body()
     );
+}
+
+/// #249: nothing may be signed from a checkout whose notices file no longer
+/// matches the locked graph. `sums` runs the regeneration check first, so a
+/// stale file fails before a single sum is printed — which is what keeps it out
+/// of `anamn-sha256sums.txt`, and out of the signature over that file.
+///
+/// The breakage happens in a staged copy of the tree, and the check is shown
+/// green on that copy first, so the failure below is caused by the touched
+/// version and not by the copy being wrong.
+#[test]
+fn sums_refuses_a_stale_notices_file_before_it_prints_a_manifest() {
+    let r = Release::setup("stale");
+    let staged = stage_checkout("stale");
+    let staged_notices = staged.join(NOTICES);
+    let repo_before = sha256_of(&repo_root().join(NOTICES));
+
+    let (code, _out, err) = r.run_script(&staged, "scripts/gen-notices.sh", &["--check"]);
+    assert_eq!(code, 0, "the staged copy must start out current: {err}");
+
+    // One version bumped in the file, which is what a dependency change that
+    // landed without regenerating it leaves behind.
+    let text = fs::read_to_string(&staged_notices).unwrap();
+    let touched = text.replacen("| `aead` | 0.5.2 |", "| `aead` | 0.5.1 |", 1);
+    assert_ne!(touched, text, "fixture: the aead row moved");
+    fs::write(&staged_notices, &touched).unwrap();
+
+    let (code, _out, err) = r.run_script(&staged, "scripts/gen-notices.sh", &["--check"]);
+    assert_eq!(code, 1, "a stale notices file must fail the check: {err}");
+    assert!(err.contains("is stale"), "the check must say why: {err}");
+    assert!(
+        err.contains("aead"),
+        "the check must show the row that moved: {err}"
+    );
+
+    let (code, out, err) = r.run_in(&staged, &["sums", TAG]);
+    assert_ne!(code, 0, "sums must refuse a stale notices file");
+    assert!(
+        out.is_empty(),
+        "nothing may be printed for signing or uploading, got:\n{out}"
+    );
+    assert!(err.contains("is stale"), "sums must say why: {err}");
+    assert_eq!(
+        r.log(),
+        "start\n",
+        "a refused sums must not call gh at all: {}",
+        r.log()
+    );
+
+    // The repository's own copy — hashed by the other tests in this binary —
+    // was never touched, so there is nothing to restore and the bytes are the
+    // ones the checkout started with.
+    assert_eq!(
+        sha256_of(&repo_root().join(NOTICES)),
+        repo_before,
+        "the shared checkout's notices file must be left alone"
+    );
+    assert_eq!(repo_before, r.checkout_sums().1);
+}
+
+/// #249: the same guard catches a checkout that lost the file entirely, so a
+/// release cannot publish "no notices" either.
+#[test]
+fn sums_refuses_a_missing_notices_file() {
+    let r = Release::setup("missingnotices");
+    let staged = stage_checkout("missing");
+    fs::remove_file(staged.join(NOTICES)).unwrap();
+
+    let (code, out, err) = r.run_in(&staged, &["sums", TAG]);
+    assert_ne!(code, 0, "sums must refuse a missing notices file");
+    assert!(out.is_empty(), "nothing may be printed:\n{out}");
+    assert!(
+        err.contains("is missing"),
+        "the refusal must name the missing file: {err}"
+    );
+    assert_eq!(r.log(), "start\n", "no gh call for a refused sums");
 }
 
 /// The live mirror, as the formula must point at it.

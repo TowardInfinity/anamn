@@ -67,6 +67,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already were on `chat`; callers that pass none still send no key, so their
   request bodies are byte-identical (#267, #269).
 
+### Security
+
+- Third-party licence notices now ship with every release (#249). `THIRD-PARTY-NOTICES.md` is generated from the locked graph by `scripts/gen-notices.sh` — `cargo metadata --locked`, so it needs nothing beyond the toolchain the repo already requires and nothing is hand-maintained — and names each of the 357 third-party crates in `Cargo.lock` (every package except this workspace's own three) with the licence it declares and a link to its source, plus the canonical text link for every identifier that appears. It carries pointers rather than reproducing the texts (those are the crates' own files, and it says so). That discharges the notice obligation the reviewed allow list left open (#250): the file is committed, so the notice travels with the source tree, and it is attached to each release next to `install.sh` *and listed in the signed manifest* — `sums` hashes it into `anamn-sha256sums.txt` after refusing to sign a stale one, and `publish` refuses to un-draft a release whose attached copy does not match the sum the manifest names, which extends the #181 guard to a second asset. `scripts/validate.sh` runs `gen-notices.sh --check` as a blocking gate, so a dependency change that lands without regenerating the file fails CI with the row-level diff instead of drifting silently; `SECURITY.md`'s licence section points at the file instead of saying none ships, and the docs allowlist in `AGENTS.md` names it.
+
 ## [0.7.0] — 2026-10-13
 
 ### Security
