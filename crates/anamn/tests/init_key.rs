@@ -36,6 +36,7 @@ fn run(db: &std::path::Path, args: &[&str], key: Option<&str>) -> Child {
     let mut cmd = Command::new(bin());
     cmd.args(args)
         .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEYSTORE", "off")
         .env_remove("ANAMN_TEST_KEY")
         // The preferred production name would otherwise shadow the key this
@@ -195,6 +196,7 @@ fn key_set_json_stdout_has_no_key_material() {
     let mut child = Command::new(bin())
         .args(["key", "set", "--json"])
         .env("ANAMN_DB", &db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEYSTORE", "off")
         .env_remove("ANAMN_TEST_KEY")
         .stdin(Stdio::piped())

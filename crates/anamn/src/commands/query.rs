@@ -138,7 +138,12 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
     // `--sketch`/`--as-of` rank by a single arm. The flags get the same
     // refusal from clap; this catches a mode that came from the file, which
     // the user cannot see in the invocation.
-    if fusion.is_some() {
+    //
+    // A fusion the *file* set only counts as an instruction when it names a
+    // **mode**: weights are policy (`[search.weights]`), and policy a run has
+    // no ranking to apply it to is simply not applied — it must never fail
+    // the invocation. Compare the config's own fields, not `fusion.is_some()`.
+    if fusion.is_some() && (fusion_from_flags || file.search.fusion.is_some()) {
         let mut unranked: Vec<&str> = Vec::new();
         if query.trim() == "*" {
             unranked.push("`*` returns the whole live set unranked");

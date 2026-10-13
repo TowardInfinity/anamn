@@ -337,6 +337,12 @@ impl Store {
                 usize::MAX,
                 0,
                 want_detail,
+                // `*` is the unranked whole-set request, so no fusion applies
+                // on this path and none is reported. A caller that passes
+                // `RankingOptions.fusion` anyway (the CLI refuses a *flag* that
+                // asks for one, and a *mode* the file configured) gets today's
+                // behaviour — id order, no fusion block — rather than a silent
+                // partial ranking.
                 DetailContext {
                     notes,
                     fusion: None,
@@ -606,6 +612,8 @@ impl Store {
                 );
             }
         }
+        // `--sketch` ranks by Hamming distance alone, a single arm, so the
+        // named fusion does not apply — see the whole-set branch above.
         let window = self.finish_page(
             hits,
             prefer_harness,
@@ -739,7 +747,8 @@ impl Store {
             }
         }
         // Same order as the live path: score -> tier partition -> harness
-        // prefer -> window (issue #185).
+        // prefer -> window (issue #185). Ranking here is term overlap, one
+        // arm, so the named fusion does not apply either.
         let notes: Vec<&'static str> = Vec::new();
         let window = self.finish_page(
             hits,

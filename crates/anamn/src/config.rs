@@ -77,6 +77,10 @@ pub fn resolve_fusion(
     }
     for raw in weight_flags {
         let (name, value) = parse_weight_flag(raw)?;
+        // Name and value first: an unknown name must be refused for being
+        // unknown, never as an unarmed arm with advice about the flag that
+        // would arm one.
+        apply_weight(&mut choice.weights, name, value, allowed, "--weight")?;
         // Zero is honest for an arm this run does not have — it is what the
         // arm contributes anyway — so it is how a caller turns off a weight
         // the file set. Anything else would be reported as in force while
@@ -91,7 +95,6 @@ pub fn resolve_fusion(
                 }
             )));
         }
-        apply_weight(&mut choice.weights, name, value, allowed, "--weight")?;
         set = true;
     }
     Ok(set.then_some(choice))

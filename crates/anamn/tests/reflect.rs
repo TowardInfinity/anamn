@@ -71,6 +71,7 @@ fn run(home: &std::path::Path, db: &std::path::Path, args: &[&str]) -> (i32, Str
     let out = Command::new(bin())
         .args(args)
         .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-refl-key")
         .env_remove("ANAMN_KEY")
         .env("ANAMN_LLM_API_KEY", "stub-key")

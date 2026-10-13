@@ -71,10 +71,16 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
         &recommend::WEIGHT_ORDER,
     )
     .map_err(Failure::new)?;
-    // The two unranked paths take no fusion (their flags are clap conflicts);
-    // a mode the *file* configured is refused rather than dropped, so a
-    // configured fusion is never silently not applied (issue #261 review).
-    if fusion.is_some() && (semantic.is_some() || entity.is_some()) {
+    // The two unranked paths take no fusion. clap refuses `--fusion` and
+    // `--weight` together with `--semantic`/`--entity`, so in practice the
+    // flag arm below is unreachable and only a *mode* the file configured
+    // reaches it — which is exactly the case worth refusing, because dropping
+    // configured policy silently is the bug this exists to prevent. Weights
+    // alone are policy a run has no ranking to apply, so they never refuse.
+    if fusion.is_some()
+        && (fusion_from_flags || file.context.fusion.is_some())
+        && (semantic.is_some() || entity.is_some())
+    {
         let path = if semantic.is_some() {
             "--semantic scores the embedder arm"
         } else {

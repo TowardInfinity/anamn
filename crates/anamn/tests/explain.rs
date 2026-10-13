@@ -47,6 +47,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(bin())
         .args(args)
         .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-explain-key")
         .env("ANAMN_TEST_KEYSTORE", "off")
         .env_remove("ANAMN_KEY")
@@ -230,18 +231,24 @@ fn check_human_line(line: &str, want_notes: &[String], want_arms: &[(String, f64
         .strip_prefix("  explain: ")
         .unwrap_or_else(|| panic!("line must start with `  explain: `: {line:?}"));
     let mut fields = rest.split(' ');
-    let two_decimals = |raw: &str, what: &str| -> f64 {
+    // The human line prints two decimals, and four for a magnitude below
+    // `0.1` when a named fusion is in play (RRF's contributions are ~1/60):
+    // accepting both here keeps a future fusion case from silently failing.
+    let printed = |raw: &str, what: &str| -> f64 {
         let value: f64 = raw
             .parse()
             .unwrap_or_else(|_| panic!("{what} value: {raw:?}"));
-        assert_eq!(raw, format!("{value:.2}"), "{what} must print 2 decimals");
+        assert!(
+            raw == format!("{value:.2}") || raw == format!("{value:.4}"),
+            "{what} must print 2 or 4 decimals: {raw:?}"
+        );
         value
     };
     let total_raw = fields
         .next()
         .and_then(|f| f.strip_prefix("total="))
         .unwrap_or_else(|| panic!("missing total= in {line:?}"));
-    two_decimals(total_raw, "total");
+    printed(total_raw, "total");
 
     let pairs = |field: Option<&str>, prefix: &str| -> Vec<(String, f64)> {
         let raw = field
@@ -255,7 +262,7 @@ fn check_human_line(line: &str, want_notes: &[String], want_arms: &[(String, f64
                 let (name, value) = pair
                     .split_once(':')
                     .unwrap_or_else(|| panic!("{pair:?} is not name:value"));
-                (name.to_string(), two_decimals(value, name))
+                (name.to_string(), printed(value, name))
             })
             .collect()
     };
@@ -282,7 +289,7 @@ fn check_human_line(line: &str, want_notes: &[String], want_arms: &[(String, f64
         sum += value;
     }
     assert!(
-        (two_decimals(total_raw, "total") - sum).abs() < 0.011,
+        (printed(total_raw, "total") - sum).abs() < 0.011,
         "human total must round to the sum of the printed terms: {line:?}"
     );
     let mut last = -1i64;

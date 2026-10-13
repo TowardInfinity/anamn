@@ -733,23 +733,25 @@ modes, the signals and the defaults; the `search` and `context` bullets
 above only point here.
 
 **Modes.** `weighted` (the default) sums `weight × the signal's documented
-base amount` — the expression these commands always ranked by. `rrf`
-(reciprocal rank fusion) ranks the candidates once per signal (value
-descending; the penalty signals rank by the penalty, so a row that paid none
-sorts first) and sums `weight / (60 + rank)` — but only over the signals that
-can actually discriminate. A signal that takes one value across the candidate
-set ranks nothing, so it contributes nothing rather than imposing the
-candidate order as a hidden tie-break; if no signal can discriminate, every
-fused score is equal and the order falls back to id order. Both modes are
-deterministic: the same invocation repeated against an unchanged store repeats
-exactly, and no hash order reaches a result — the only orders in play are the
-score, the id tie-break, and (for `search` with no half-life and a positive
-`bm25` weight) the incoming BM25 order. One payload number does tick:
-`context`'s ordering `score` has a recency term taken from the current time, so
-two `context` runs a second apart differ there by about `1e-7` (the ranking does
-not move: the term is monotone in the stored `updated_at`). `search` reports such
-a number only under `--recency-half-life` — a fusion alone reads no clock, and a
-zero recency term is omitted.
+base amount` — the expression these commands always ranked by — over every
+signal, constant or not: a signal that takes one value on every candidate
+shifts every score by the same amount and still appears in that row's `terms`
+(unless its contribution is zero). `rrf` (reciprocal rank fusion) ranks the
+candidates once per signal (value descending; the penalty signals rank by the
+penalty, so a row that paid none sorts first) and sums `weight / (60 + rank)`,
+but only over the signals that can discriminate: on this mode a signal that
+takes one value across the candidate set ranks nothing, so it contributes
+nothing rather than imposing the candidate order as a hidden tie-break. If no
+signal can discriminate, every fused score is equal and the order falls back to
+id order. Both modes are deterministic: the same invocation repeated against an
+unchanged store repeats exactly, except that two payload numbers tick —
+`context`'s ordering `score`, and `search --explain`'s recency term when
+`--recency-half-life` is set — which differ by about `1e-7` a second, because
+the term reads the clock; the ranking does not move, because it is monotone in
+the stored `updated_at`. No hash order reaches a result. For `search`, the
+trust partition and a `--prefer-harness` preference reorder rows after the
+fusion has sorted them, and with no half-life a positive `bm25` weight keeps
+the incoming BM25 order, ties included.
 
 Ties break by id in `context` (both modes) and in `search` when the recency
 term participated; `search` with no half-life and a positive `bm25` weight
@@ -775,10 +777,11 @@ binary (`ea895db`) and the new one over one seeded store across the flag
 battery (see the pull request); both claims are asserted by tests.
 
 **Signals.** `search` fuses `bm25` (the negated FTS rank) and `recency`
-(the decay arm, which only exists when `--recency-half-life` arms it), so the
-weights that can move a `search` order are the half-life plus a `recency`
-weight — a scalar on `bm25` alone cannot reorder anything. `context` fuses
-those two plus `facet`, `link`, `entity`, `harness`, `feedback`,
+(the decay arm, which only exists when `--recency-half-life` arms it):
+without a
+half-life a positive `bm25` weight cannot reorder anything, and with one it
+scales the lexical term against the decayed recency term and can. `context`
+fuses those two plus `facet`, `link`, `entity`, `harness`, `feedback`,
 `penalty-imported`, `penalty-foreign` and `validity` — one per signal the
 pack's score is built from.
 
@@ -804,7 +807,10 @@ decimals it always had). With no fusion in play the field is absent and the
 line is exactly what it was before (issue #261). Under `rrf`, each entry's
 `terms` are the fused per-signal contributions — one per signal that could
 discriminate, the values `total` summed — and the lexical arm is reported as
-the term `relevance`, the name the weighted mode uses for it.
+the term `relevance`, the name the weighted mode uses for it. Under `weighted`
+an entry lists every signal's contribution, zero values omitted, so a constant
+signal with a non-zero value (a `facet` boost every row shares) is listed there
+even though it cannot reorder anything.
 
 **Where a fusion cannot apply it is refused, not dropped.** `search`'s `*`
 returns the whole live set unranked, and `--as-of`/`--sketch` rank by a single

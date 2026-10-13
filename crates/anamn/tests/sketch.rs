@@ -29,6 +29,7 @@ fn run(db: &Path, args: &[&str]) -> Child {
     let out = Command::new(bin())
         .args(args)
         .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-sketch-key")
         .env_remove("ANAMN_KEY")
         .output()

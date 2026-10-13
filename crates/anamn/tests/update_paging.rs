@@ -117,6 +117,7 @@ fn update_looks_past_a_page_of_another_products_releases() {
         .env("ANAMN_API_BASE", &base)
         .env("ANAMN_SOURCE_REPO", "test/repo")
         .env("ANAMN_DB", tmp_base("db").join("a.db"))
+        .env("XDG_CONFIG_HOME", tmp_base("cfg"))
         .env("ANAMN_KEY", "paging-test-key")
         .output()
         .expect("run anamn update --check");
