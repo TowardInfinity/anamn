@@ -225,7 +225,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   (#201 item 2).
   `--explain` reports, per packed item, the arms and terms behind its
   score, and why every scored row that missed the budget was dropped
-  (#258). Ranking is unchanged. The human output gains one indented
+  (#258). Ranking is unchanged. The scored rows are the candidate set the
+  pack saw: the top 50 of the ranked, tier-partitioned, harness-preferred
+  matches — tier order decides which rows are *offered*, while the score
+  decides where each offered row lands (which is why `trust-partition` is
+  not a `context` note). The human output gains one indented
   `explain:` line after each packed body (`  explain: total=4.28
   arms=bm25:2.76 terms=relevance:2.76,recency:1.00,facet:0.50
   notes=` — zero terms omitted, fixed order, two decimals); `--json` adds
@@ -236,14 +240,22 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   (`relevance`, `recency`, `facet`, `link`, `entity`, `harness`,
   `feedback`, `penalty-imported`, `penalty-foreign`, `validity`, zero
   values omitted) and `notes` reports `facet-filter`, `tag-filter`,
-  `harness-preference` and `semantic-arm` when they applied. A row that was
-  scored but not packed is only `{"id", "packed": false, "reason":
-  "over-budget"}` — it has no ordering score of its own. A neighbor that
-  filled leftover budget was never scored, so its entry carries no arms,
-  terms or notes and `total` 0.0. `--entity` packs a curated set, so its
-  entries report `packed: true` with `total` 0.0 and no arms or terms. The
+  `harness-preference` (only when the preference actually took hold on a
+  row here; the additive `harness` term is the provenance match the
+  preference boosts) and `semantic-arm` when they applied.
+  **Packed entries always lead the array**, one per item in `data.items`
+  order; the rows that did not fit follow. A row that was scored but not
+  packed is only `{"id", "packed": false, "reason": "over-budget"}` — it
+  has no ordering score of its own. A neighbor that filled leftover budget
+  was never scored, so its entry carries no arms, terms or notes and
+  `total` 0.0. `--entity` packs a curated set: packed entries report
+  `packed: true` with `total` 0.0 and no arms or terms, and curated rows
+  that did not fit the budget are reported after them as
+  `{"packed": false, "reason": "over-budget"}`. A row pulled in only by an
+  `entity:` alias lists no lexical arm — the index never matched it. The
   semantic arm reports two arms (`bm25`, `semantic`) whose sum is the
-  `relevance` term; on `semantic: "fallback"` the arm did not run and no
+  `relevance` term (the `bm25` arm is absent for a row the lexical query
+  never matched); on `semantic: "fallback"` the arm did not run and no
   `semantic-arm` note is reported. The abstain path is unchanged (exit 3).
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
@@ -310,13 +322,24 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   score the hit was ordered by — the sum of `terms`), and `notes` (the
   non-additive effects that applied to the result set:
   `trust-partition`, `harness-preference`, `facet-filter`, `tag-filter`,
-  `sketch-arm`). Zero-contribution arms and terms are omitted, and both
-  lists print in a fixed order (`bm25`, `sketch`, `semantic`;
-  `relevance`, `recency`, `facet`, `link`, `entity`, `harness`, `feedback`,
-  `penalty-imported`, `penalty-foreign`, `validity`). `search "*"` reports
-  an empty breakdown against every hit: no arm retrieved those rows, the
-  explicit request did. Deterministic: repeated identical invocations
-  produce byte-identical output.
+  `sketch-arm`). `terms` omit zero contributions; an `arm` is reported even
+  at a zero contribution when it is the arm that retrieved the row (a
+  `--sketch` query typed verbatim, whose Hamming distance is 0), because
+  that is still why the row is here. Both lists print in a fixed order
+  (`bm25`, `sketch`, `semantic`; `relevance`, `recency`, `facet`, `link`,
+  `entity`, `harness`, `feedback`, `penalty-imported`, `penalty-foreign`,
+  `validity`), and a name outside those sets is never emitted.
+  `trust-partition` and `harness-preference` mean a reorder actually
+  happened — a result set that is one tier, or whose same-harness rows
+  already lead, reports no note. Under `--recency-half-life`, `total` is
+  the blend's own ordering key (`bm25` normalized to the best match, minus
+  `0.25 * 0.5^(age_days / half_life)`) multiplied by a positive constant,
+  so the page order and `total` agree by construction; the `recency` term
+  is therefore reported in units of `0.25 × max|bm25|`, the same
+  normalization the blend uses. `search "*"` reports an empty breakdown
+  against every hit: no arm retrieved those rows, the explicit request did.
+  Deterministic: repeated identical invocations produce byte-identical
+  output.
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_EXPORT_PASSPHRASE` when set, else the DB-key environment

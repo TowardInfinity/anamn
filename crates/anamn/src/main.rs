@@ -2027,10 +2027,13 @@ fn print_json_explained<T: serde::Serialize>(data: &T, explain: &[recommend::Exp
 /// notes=trust-partition`. Fixed order (the canonical arm/term/note lists),
 /// comma-separated `name:value`, values at two decimals.
 pub(crate) fn explain_line(explain: &recommend::Explain) -> String {
+    // A hair below zero must not print as `-0.00`: the JSON keeps the exact
+    // value, the human line reports the two-decimal score.
+    let two_decimals = |value: f64| -> f64 { if value.abs() < 0.005 { 0.0 } else { value } };
     let pairs = |values: &[(String, f64)]| -> String {
         values
             .iter()
-            .map(|(name, value)| format!("{name}:{value:.2}"))
+            .map(|(name, value)| format!("{name}:{:.2}", two_decimals(*value)))
             .collect::<Vec<_>>()
             .join(",")
     };
@@ -2051,7 +2054,7 @@ pub(crate) fn explain_line(explain: &recommend::Explain) -> String {
     let notes = explain.notes.as_deref().unwrap_or_default().join(",");
     format!(
         "  explain: total={:.2} arms={} terms={} notes={notes}",
-        explain.total.unwrap_or(0.0),
+        two_decimals(explain.total.unwrap_or(0.0)),
         pairs(&arms),
         pairs(&terms),
     )

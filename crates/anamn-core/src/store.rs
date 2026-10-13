@@ -616,9 +616,10 @@ const RECENCY_WEIGHT: f64 = 0.25;
 
 /// Reorder BM25 rows by decayed score for [`RankingOptions`]. Normalizing
 /// by the best (most negative) BM25 keeps the blend independent of corpus
-/// scale, which varies wildly between stores.
-fn blend_recency(hits: Vec<(Memory, f64)>, half_life_days: f64) -> Vec<(Memory, f64)> {
-    let now = now_secs();
+/// scale, which varies wildly between stores. `now` is passed in so the
+/// caller can report the same decayed term under `--explain` (issue #258)
+/// instead of a second reading of the clock.
+fn blend_recency(hits: Vec<(Memory, f64)>, half_life_days: f64, now: i64) -> Vec<(Memory, f64)> {
     let scale = hits
         .iter()
         .map(|(_, s)| s.abs())

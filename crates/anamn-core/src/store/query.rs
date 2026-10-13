@@ -366,14 +366,17 @@ impl Store {
                 .fold(0.0f64, f64::max)
                 .max(f64::EPSILON)
         });
+        // One clock reading, shared by the blend and the reported recency
+        // term: `total` has to be exactly the key the page was ordered by,
+        // not a second look at a clock that may have ticked on.
+        let now = now_secs();
         let all = match half_life {
-            Some(half_life) => blend_recency(all, half_life),
+            Some(half_life) => blend_recency(all, half_life, now),
             None => all,
         };
         let mut terms: std::collections::HashMap<String, HitTerms> =
             std::collections::HashMap::new();
         if want_detail {
-            let now = now_secs();
             for (memory, rank) in &all {
                 // The exact ordering value, negated so larger is better: the
                 // page is ordered by `bm25()` ascending, which is `-rank`
@@ -709,7 +712,7 @@ impl Store {
     /// any row (the `--explain` note).
     fn apply_harness_prefer(
         &self,
-        mut hits: Vec<(Memory, f64)>,
+        hits: Vec<(Memory, f64)>,
         prefer_harness: Option<&str>,
     ) -> Result<(Vec<(Memory, f64)>, bool), Error> {
         let Some(want) = prefer_harness.filter(|h| !h.trim().is_empty()) else {
@@ -733,7 +736,6 @@ impl Store {
                 derive_trust(m.provenance.as_deref(), &m.origin, &own)
             }
         };
-        let mut moved = false;
         let mut out: Vec<(Memory, f64)> = Vec::with_capacity(hits.len());
         let mut idx = 0;
         while idx < hits.len() {
@@ -746,14 +748,18 @@ impl Store {
                 .iter()
                 .cloned()
                 .partition(|(m, _)| provenance_harness(m.provenance.as_deref()) == Some(want));
-            // Rows moved unless the tier's matches already led it.
-            moved = moved || (!matching.is_empty() && matching.len() < j - idx);
             out.extend(matching);
             out.extend(rest);
             idx = j;
         }
-        hits = out;
-        Ok((hits, moved))
+        // A row moved only if it ended up somewhere else: a tier whose
+        // matches already led is untouched, and the note must not appear for
+        // a page identical to one without the preference.
+        let moved = out
+            .iter()
+            .zip(&hits)
+            .any(|(after, before)| after.0.id != before.0.id);
+        Ok((out, moved))
     }
 
     /// Stable partition of BM25-ordered hits by effective trust tier

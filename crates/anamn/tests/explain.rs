@@ -103,10 +103,53 @@ const KESTREL_HITS: usize = 4;
 
 fn seed(db: &std::path::Path) {
     for body in MATCHED.iter().chain(FILLERS.iter()) {
-        let (code, out, err) = run(db, &["remember", "--json", "--text", body]);
-        assert_eq!(code, 0, "remember {body:?} failed: {err}");
-        assert_eq!(envelope(&out)["ok"], true);
+        remember(db, &[], body);
     }
+}
+
+/// Rows no query matches, to keep the IDF sane in single-term corpora.
+fn seed_fillers(db: &std::path::Path) {
+    for body in FILLERS {
+        remember(db, &[], body);
+    }
+}
+
+/// `remember --text`, returning the new id. `extra` carries flags such as
+/// `--harness H` / `--tag T`.
+fn remember(db: &std::path::Path, extra: &[&str], text: &str) -> String {
+    let mut args = vec!["remember", "--json", "--text", text];
+    args.extend_from_slice(extra);
+    let env = envelope(&ok(db, &args));
+    env["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("remember must return an id: {env}"))
+        .to_string()
+}
+
+/// The ids of a `search --json` page, in order.
+fn hit_ids(env: &serde_json::Value) -> Vec<String> {
+    env["data"]
+        .as_array()
+        .expect("data array")
+        .iter()
+        .map(|m| m["id"].as_str().expect("id").to_string())
+        .collect()
+}
+
+/// The `notes` of every `explain` entry, flattened.
+fn all_notes(env: &serde_json::Value) -> Vec<String> {
+    env["explain"]
+        .as_array()
+        .expect("explain array")
+        .iter()
+        .flat_map(|e| {
+            e["notes"]
+                .as_array()
+                .expect("notes array")
+                .iter()
+                .map(|n| n.as_str().expect("note").to_string())
+        })
+        .collect()
 }
 
 /// Creation stamp of the seeded rows, so `--as-of` packs a frozen view:
@@ -143,8 +186,9 @@ fn check_entry(entry: &serde_json::Value) -> f64 {
         let idx = canonical_index(&ARMS, name, "arm");
         assert!(idx > last, "arms out of canonical order: {arms:?}");
         last = idx;
-        let value = arm["value"].as_f64().expect("arm value");
-        assert!(value != 0.0, "zero-contribution arm must be omitted: {arm}");
+        // An arm is reported even at a zero contribution when it is the arm
+        // that retrieved the row (an exact sketch match); see the docs.
+        arm["value"].as_f64().expect("arm value");
     }
     let terms = entry["terms"].as_array().expect("terms array");
     let mut sum = 0.0;
@@ -291,6 +335,260 @@ fn search_explain_has_one_entry_per_hit() {
         assert!(entry.get("packed").is_none(), "search omits packed");
         assert!(entry.get("reason").is_none(), "search omits reason");
     }
+}
+
+#[test]
+fn context_explain_entity_entries_line_up_with_items() {
+    let db = tmp_db();
+    // A curated set in id order: a row too long for the budget first, then
+    // one that fits. The skipped row must be reported *after* the packed
+    // prefix, never in the slot belonging to a packed row.
+    let long = "entity probe ".repeat(12);
+    let long_id = remember(&db, &[], &long);
+    let short = "entity probe short";
+    let short_id = remember(&db, &[], short);
+    for id in [&long_id, &short_id] {
+        let (code, out, err) = run(&db, &["entity", "proj", id]);
+        assert_eq!(code, 0, "entity {id} failed: {out}{err}");
+    }
+
+    let env = envelope(&ok(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--explain",
+            "--budget",
+            "100",
+            "--entity",
+            "proj",
+        ],
+    ));
+    let items = env["data"]["items"].as_array().expect("pack items");
+    assert_eq!(items.len(), 1, "only the short row fits 100 chars");
+    let explain = env["explain"].as_array().expect("explain array");
+    assert_eq!(
+        explain.len(),
+        items.len() + 1,
+        "the long row is reported as over-budget: {explain:?}"
+    );
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(
+            explain[i]["id"], item["id"],
+            "explain[i] must describe items[i]: {explain:?}"
+        );
+        assert_eq!(explain[i]["packed"], true);
+    }
+    for entry in &explain[items.len()..] {
+        assert_eq!(entry["packed"], false, "packed entries lead: {entry}");
+        assert_eq!(entry["reason"], "over-budget");
+    }
+    assert_eq!(explain[items.len()]["id"], serde_json::json!(long_id));
+}
+
+#[test]
+fn context_explain_does_not_credit_the_lexical_arm_for_an_alias_only_row() {
+    let db = tmp_db();
+    seed(&db);
+    // A row the query never matched lexically, wired to the query only by
+    // an explicit alias: the lexical arm did not produce it, so it must not
+    // be credited for it.
+    let id = remember(&db, &[], "basalt filler seven");
+    let (code, out, err) = run(&db, &["entity", "widget", &id]);
+    assert_eq!(code, 0, "entity failed: {out}{err}");
+    let env = envelope(&ok(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--explain",
+            "--budget",
+            "4000",
+            "widget",
+        ],
+    ));
+    let entries = env["explain"].as_array().expect("explain array");
+    assert_eq!(entries.len(), 1, "the aliased row is the only candidate");
+    let entry = &entries[0];
+    assert_eq!(entry["id"], serde_json::json!(id));
+    assert!(
+        entry["arms"].as_array().expect("arms array").is_empty(),
+        "no arm retrieved an alias-only row: {entry}"
+    );
+    let names: Vec<&str> = entry["terms"]
+        .as_array()
+        .expect("terms array")
+        .iter()
+        .map(|t| t["name"].as_str().expect("term name"))
+        .collect();
+    assert!(
+        !names.contains(&"relevance"),
+        "an alias match has no lexical relevance: {entry}"
+    );
+    assert!(
+        names.contains(&"entity"),
+        "the entity boost is why it was packed: {entry}"
+    );
+    check_entry(entry);
+}
+
+#[test]
+fn search_explain_prefer_harness_reports_only_a_real_reorder() {
+    // The wanted harness already leads on BM25: the prefer moves nothing,
+    // so nothing is reported — the page must be the one a plain search
+    // returns.
+    let db = tmp_db();
+    seed_fillers(&db);
+    remember(&db, &["--harness", "omp"], "kestrel omp alpha");
+    remember(&db, &["--harness", "omp"], "kestrel omp beta");
+    remember(
+        &db,
+        &["--harness", "codex"],
+        "kestrel codex filler filler filler filler filler filler",
+    );
+    let plain = envelope(&ok(&db, &["search", "--json", "kestrel"]));
+    let env = envelope(&ok(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--explain",
+            "--prefer-harness",
+            "omp",
+            "kestrel",
+        ],
+    ));
+    assert_eq!(
+        hit_ids(&env),
+        hit_ids(&plain),
+        "the preference did not reorder this page"
+    );
+    assert!(
+        !all_notes(&env).contains(&"harness-preference".to_string()),
+        "a preference that moved nothing must not be reported: {env}"
+    );
+
+    // The wanted harness ranks last on BM25: the prefer promotes it, and
+    // that is reported.
+    let db = tmp_db();
+    seed_fillers(&db);
+    remember(
+        &db,
+        &["--harness", "omp"],
+        "kestrel omp filler filler filler filler filler filler filler filler",
+    );
+    remember(&db, &["--harness", "codex"], "kestrel codex");
+    let plain = envelope(&ok(&db, &["search", "--json", "kestrel"]));
+    let env = envelope(&ok(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--explain",
+            "--prefer-harness",
+            "omp",
+            "kestrel",
+        ],
+    ));
+    assert_ne!(
+        hit_ids(&env),
+        hit_ids(&plain),
+        "fixture must make the preference move a row: {env}"
+    );
+    assert!(
+        all_notes(&env).contains(&"harness-preference".to_string()),
+        "a preference that moved a row must be reported: {env}"
+    );
+}
+
+#[test]
+fn search_explain_reports_the_filters_it_applied() {
+    let db = tmp_db();
+    seed(&db);
+    remember(&db, &["--tag", "tagprobe"], "kestrel tagged row");
+
+    let env = envelope(&ok(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--explain",
+            "--facet",
+            "project",
+            "kestrel",
+        ],
+    ));
+    assert!(!env["explain"].as_array().expect("explain").is_empty());
+    assert!(
+        all_notes(&env).contains(&"facet-filter".to_string()),
+        "{env}"
+    );
+
+    let env = envelope(&ok(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--explain",
+            "--tag",
+            "tagprobe",
+            "kestrel",
+        ],
+    ));
+    assert_eq!(env["data"].as_array().expect("hits").len(), 1);
+    assert!(all_notes(&env).contains(&"tag-filter".to_string()), "{env}");
+}
+
+#[test]
+fn search_explain_as_of_reports_the_lexical_arm() {
+    let db = tmp_db();
+    seed(&db);
+    let ts = (created_at(&db) + 10).to_string();
+    let env = envelope(&ok(
+        &db,
+        &[
+            "search",
+            "--json",
+            "--explain",
+            "--as-of",
+            ts.as_str(),
+            "kestrel",
+        ],
+    ));
+    let explain = env["explain"].as_array().expect("explain array");
+    assert_eq!(explain.len(), KESTREL_HITS);
+    for entry in explain {
+        let arms = entry["arms"].as_array().expect("arms array");
+        assert_eq!(arms.len(), 1, "the lexical arm produced the hit: {entry}");
+        assert_eq!(arms[0]["name"], "bm25");
+        assert!(
+            arms[0]["value"].as_f64().expect("arm value") >= 1.0,
+            "token-overlap relevance is the matched-term count: {entry}"
+        );
+        check_entry(entry);
+    }
+}
+
+#[test]
+fn search_explain_sketch_reports_the_exact_match_arm() {
+    let db = tmp_db();
+    seed(&db);
+    // The verbatim body has Hamming distance 0 from the query's sketch: the
+    // arm that retrieved it must still be reported, with a zero
+    // contribution (not dropped as a "zero contribution").
+    let body = MATCHED[0];
+    let env = envelope(&ok(
+        &db,
+        &["search", "--json", "--explain", "--sketch", body],
+    ));
+    let hits = env["data"].as_array().expect("data array");
+    assert_eq!(hits[0]["body"], body, "the exact match leads: {env}");
+    let entry = &env["explain"].as_array().expect("explain array")[0];
+    let arms = entry["arms"].as_array().expect("arms array");
+    assert_eq!(arms.len(), 1, "the sketch arm produced the hit: {entry}");
+    assert_eq!(arms[0]["name"], "sketch");
+    assert_eq!(arms[0]["value"], 0.0);
+    assert_eq!(check_entry(entry), 0.0);
 }
 
 #[test]

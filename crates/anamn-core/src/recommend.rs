@@ -190,19 +190,35 @@ pub struct Explain {
     pub reason: Option<&'static str>,
 }
 
-/// Keep the non-zero contributions, in the canonical output order.
-fn canon(order: &[&str], values: &[(&'static str, f64)]) -> Vec<(&'static str, f64)> {
-    let mut kept: Vec<(&'static str, f64)> = values
-        .iter()
-        .copied()
-        .filter(|(_, value)| *value != 0.0)
-        .collect();
-    kept.sort_by_key(|(name, _)| {
-        let idx = order.iter().position(|o| o == name).unwrap_or(order.len());
-        debug_assert!(idx < order.len(), "explain name {name} is not in the set");
-        idx
-    });
-    kept
+/// The names that are in the closed set, in the canonical output order.
+/// A name outside the set is dropped (and asserted in debug): a typo'd
+/// producer must never ship a name the closed set does not define, and it
+/// must not be sorted as if it were the last one either.
+///
+/// `drop_zero` is for `terms`; `arms` keep a zero contribution when that
+/// arm is the one that retrieved the row (an exact sketch match), and a
+/// computed `-0.0` is reported as `0.0`.
+fn canon(
+    order: &[&str],
+    values: &[(&'static str, f64)],
+    drop_zero: bool,
+) -> Vec<(&'static str, f64)> {
+    let mut kept: Vec<(usize, &'static str, f64)> = Vec::with_capacity(values.len());
+    for (name, value) in values {
+        let Some(idx) = order.iter().position(|o| o == name) else {
+            debug_assert!(false, "explain name {name} is not in the closed set");
+            continue;
+        };
+        if drop_zero && *value == 0.0 {
+            continue;
+        }
+        // Normalize the negative zero a subtraction can produce.
+        kept.push((idx, name, if *value == 0.0 { 0.0 } else { *value }));
+    }
+    kept.sort_by_key(|(idx, _, _)| *idx);
+    kept.into_iter()
+        .map(|(_, name, value)| (name, value))
+        .collect()
 }
 
 /// The notes, deduplicated, in the canonical output order.
@@ -213,26 +229,28 @@ fn canon_notes(notes: &[&'static str]) -> Vec<&'static str> {
             kept.push(note);
         }
     }
-    kept.sort_by_key(|name| {
-        let idx = NOTE_ORDER
-            .iter()
-            .position(|o| o == name)
-            .unwrap_or(NOTE_ORDER.len());
-        debug_assert!(
-            idx < NOTE_ORDER.len(),
-            "explain note {name} is not in the set"
-        );
-        idx
-    });
-    kept
+    let mut kept: Vec<(usize, &'static str)> = kept
+        .into_iter()
+        .filter_map(|name| match NOTE_ORDER.iter().position(|o| *o == name) {
+            Some(idx) => Some((idx, name)),
+            None => {
+                debug_assert!(false, "explain note {name} is not in the closed set");
+                None
+            }
+        })
+        .collect();
+    kept.sort_by_key(|(idx, _)| *idx);
+    kept.into_iter().map(|(_, name)| name).collect()
 }
 
 impl Explain {
-    /// A scored row. `arms`/`terms` are `(name, contribution)` pairs: zero
-    /// contributions are dropped and both lists serialize in the canonical
-    /// order, so two runs (and the two commands) agree byte for byte.
-    /// `total` is the sum of the kept terms — the score the row was ordered
-    /// by.
+    /// A scored row. `arms` are the retrieval arms that produced it, in the
+    /// canonical order — reported even at a zero contribution, because that
+    /// is still why the row is here; only the producer knows which arms
+    /// those are, so callers pass just those. `terms` drop their zero
+    /// contributions. Both serialize in the canonical order, so two runs
+    /// (and the two commands) agree byte for byte. `total` is the sum of
+    /// the kept terms — the score the row was ordered by.
     pub fn scored(
         id: String,
         arms: &[(&'static str, f64)],
@@ -240,8 +258,8 @@ impl Explain {
         notes: &[&'static str],
         packed: Option<bool>,
     ) -> Explain {
-        let arms = canon(&ARM_ORDER, arms);
-        let terms = canon(&TERM_ORDER, terms);
+        let arms = canon(&ARM_ORDER, arms, false);
+        let terms = canon(&TERM_ORDER, terms, true);
         // Summed by hand: `Iterator::sum` folds from `-0.0`, so a row with
         // no contributions at all (an explicit `*` request, a curated
         // entity pack) would report `-0.00` — a negative ordering score
@@ -469,11 +487,13 @@ pub fn context_with_filter_explained(
     let mentioned = query_entities(store, question);
     let aliased = aliased_ids(store, &mentioned);
     let feedback = store.feedback_scores()?;
-    // Set-level, non-additive effects. The trust partition the candidate
-    // list came through is not one of them: the pack re-scores every row,
-    // so tier order never decides where a row lands. The harness note is
-    // added below, and only when the preference actually took hold on a row
-    // here — the same rule the search notes use.
+    // Set-level, non-additive effects. The candidate list itself is the
+    // tier-partitioned, harness-preferred top 50 of the ranked matches, so
+    // tier order decides which rows are offered; it is still not a note,
+    // because the pack re-scores every offered row and the score (not the
+    // tier) decides where each one lands. The harness note is added below,
+    // and only when the preference actually took hold on a row here — the
+    // same rule the search notes use.
     let mut notes: Vec<&'static str> = Vec::new();
     if !require_facets.is_empty() {
         notes.push("facet-filter");
@@ -481,6 +501,9 @@ pub fn context_with_filter_explained(
     if !require_tags.is_empty() {
         notes.push("tag-filter");
     }
+    // Rows that only the alias expansion pulled in: the lexical arm never
+    // matched them, so `--explain` must not credit it (issue #258).
+    let mut alias_only: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Aliases live outside the FTS index, so a row carrying only the alias
     // would never be a BM25 candidate: add those rows back (relevance 0)
     // so the entity boost can rank them. This happens *before* the
@@ -498,6 +521,9 @@ pub fn context_with_filter_explained(
                 && !mem.tombstone
                 && mem.created_at <= now
             {
+                if explain {
+                    alias_only.insert(id.clone());
+                }
                 ranked.push((mem, 0.0));
             }
         }
@@ -552,8 +578,15 @@ pub fn context_with_filter_explained(
                 - validity;
             let detail = explain.then(|| {
                 let relevance_term = W_BM25 * relevance;
+                // The lexical arm retrieved this row unless an alias
+                // pulled it in; then it reports no arm at all.
+                let arms = if alias_only.contains(&memory.id) {
+                    Vec::new()
+                } else {
+                    vec![("bm25", relevance_term)]
+                };
                 Terms {
-                    arms: vec![("bm25", relevance_term)],
+                    arms,
                     terms: vec![
                         ("relevance", relevance_term),
                         ("recency", recency_term),
@@ -723,6 +756,7 @@ pub fn context_entity_explained(
     // materialize the whole bank to find a handful of rows.
     let mut items = Vec::new();
     let mut detail: Vec<Explain> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     for memory in store.memories_for_entity(name)? {
         let len: usize = memory.body.chars().count();
@@ -743,12 +777,17 @@ pub fn context_entity_explained(
                 score: 0.0,
             });
         } else if explain {
-            detail.push(Explain::over_budget(memory.id));
+            // Collected, not emitted here: `explain[i]` must describe
+            // `items[i]`, so packed entries lead the array.
+            skipped.push(memory.id);
         }
     }
     if items.is_empty() {
         return Err(CtxError::Abstain("no memories for entity".to_string()));
     }
+    // One entry per packed item, in item order, then the rows that did not
+    // fit — the same layout as the ranked pack.
+    detail.extend(skipped.into_iter().map(Explain::over_budget));
     Ok(ExplainedContext {
         pack: Pack {
             items,
@@ -924,15 +963,23 @@ pub fn context_with_semantic_explained(
         let lexical = W_BM25 * rel;
         let semantic = W_SEMANTIC * sim;
         let score = lexical + semantic - penalty + entity + feedback_term - validity;
-        let detail = explain.then(|| Terms {
-            arms: vec![("bm25", lexical), ("semantic", semantic)],
-            terms: vec![
-                ("relevance", lexical + semantic),
-                ("entity", entity),
-                ("feedback", feedback_term),
-                penalty_term,
-                ("validity", -validity),
-            ],
+        let detail = explain.then(|| {
+            // Every candidate was embedded, so the semantic arm produced
+            // each of them; the lexical arm only those it matched.
+            let mut arms = vec![("semantic", semantic)];
+            if lexical != 0.0 {
+                arms.push(("bm25", lexical));
+            }
+            Terms {
+                arms,
+                terms: vec![
+                    ("relevance", lexical + semantic),
+                    ("entity", entity),
+                    ("feedback", feedback_term),
+                    penalty_term,
+                    ("validity", -validity),
+                ],
+            }
         });
         scored.push(Scored {
             memory: memory.clone(),
