@@ -384,6 +384,7 @@ enum Cmd {
         entity: Option<String>,
         /// Optional embeddings endpoint (OpenAI-compatible `/embeddings`
         /// shape). Enables the semantic arm; on failure it falls back to BM25.
+        /// A cleartext non-loopback base is refused before any request (#265).
         /// `--facet`/`--tag` narrow the candidate set before embedding (#260).
         #[arg(long)]
         semantic: Option<String>,

@@ -86,6 +86,16 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
     let packed = if let Some(name) = entity.as_deref() {
         recommend::context_entity_explained(store, name, budget, explain)
     } else if let Some(url) = semantic.as_deref() {
+        // Same transport rule as every LLM call (#265): a cleartext base
+        // other than an exact loopback host would put the question and the
+        // candidate bodies on the wire in the clear, and this arm is billed
+        // per query. Refused here, *before* the arm runs: an error raised
+        // inside the embedder is mapped by core to `semantic: "fallback"`
+        // plus a normal BM25 pack, so the refusal would be invisible and
+        // the command would still exit 0. The `?` drops the accepted
+        // `TransportClass`: the semantic refusal is not class-carrying —
+        // there is no `--dry-run` preview here, unlike the LLM path (#264).
+        crate::extract::guard_base_url("semantic", url).map_err(|f| Failure::new(f.error))?;
         // Opt-in HTTP embeddings arm; core stays network-free.
         let embedder = semantic::HttpEmbedder {
             url: url.to_string(),
