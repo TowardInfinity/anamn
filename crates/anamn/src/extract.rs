@@ -265,10 +265,18 @@ pub(crate) fn complete_classified(
         }
         Protocol::Responses => {
             let url = endpoint(settings);
-            let body = serde_json::json!({
+            let mut body = serde_json::json!({
                 "model": settings.model,
                 "input": format!("{system}\n\n{user}"),
             });
+            // Same field and the same `Option` rule as the chat arm above: the
+            // judge's determinism rests on temperature 0, and omitting it here
+            // silently applied the provider's default instead (#267). A caller
+            // that passes `None` still writes nothing, so its body is
+            // byte-identical.
+            if let Some(t) = temperature {
+                body["temperature"] = t.into();
+            }
             let value = post_json_classified(
                 &url,
                 settings.api_key.as_deref(),
