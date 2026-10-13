@@ -14,14 +14,15 @@ Instructions for coding agents working in this repo.
   (`make ci` / GitHub Actions ubuntu-only) must stay green.
 - Device store is authoritative; sync cloud is ciphertext + metadata.
 - No plans, ADRs, transcripts, tokens, or `.dev.vars` in this repo.
-  Allowed docs: `README.md`, `LICENSE`, `SECURITY.md`, `CHANGELOG.md`,
-  `CONTRIBUTING.md`, `docs/cli.md`, `docs/sync-selfhost.md`, `AGENTS.md`,
-  `.agents/skills/*/SKILL.md` plus `.agents/skills/*/references/**` (project
-  skills and their reference material — nothing else under `.agents/`, and the
-  ban above reaches inside them), and the issue and pull request templates in
-  `.github/`.
+  Allowed docs: `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md` (generated —
+  `scripts/gen-notices.sh` writes it, never edit it by hand), `SECURITY.md`,
+  `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/cli.md`, `docs/sync-selfhost.md`,
+  `AGENTS.md`, `.agents/skills/*/SKILL.md` plus
+  `.agents/skills/*/references/**` (project skills and their reference
+  material — nothing else under `.agents/`, and the ban above reaches inside
+  them), and the issue and pull request templates in `.github/`.
 - Cloudflare: Workers Free tier only. Never Workers Paid, never R2/KV/DO/AI.
-- Verify with `make validate` (fmt, clippy `-D warnings`, serial tests, deny bans, deny licenses, shellcheck, `--version`); `make ci` is the same gate for Actions. Research before assuming: reproduce with evidence, never ship on "works here".
+- Verify with `make validate` (fmt, clippy `-D warnings`, serial tests, deny bans, deny licenses, third-party notices current, shellcheck, `--version`); `make ci` is the same gate for Actions. Research before assuming: reproduce with evidence, never ship on "works here".
 
 ## Working across sessions
 

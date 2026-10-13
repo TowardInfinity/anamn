@@ -11,12 +11,15 @@
 #   draft TAG [NOTES]      create a draft release in the mirror repo
 #   upload TAG FILE...     attach files to the (draft) release
 #   sums TAG               print canonical sums for TAG's assets plus the
-#                          installer (linux, windows, darwin order, then
-#                          install.sh; fails if any archive is missing)
+#                          checkout's release documents (linux, windows,
+#                          darwin order, then install.sh and
+#                          THIRD-PARTY-NOTICES.md; fails if an archive is
+#                          missing or the notices file is stale, #249)
 #   publish TAG            un-draft TAG (refuses unless the full set is
 #                          attached, the attached manifest verifies against
-#                          the trust root, and install.sh matches the sum it
-#                          names; that hash goes into the release entry)
+#                          the trust root, and install.sh and the notices
+#                          file match the sums it names; install.sh's hash
+#                          goes into the release entry)
 #   installer TAG          bump install.sh default + one-liners + README
 #                          binaries line in this checkout
 #   bump VER [--push]      bump Cargo.toml manifests, Cargo.lock, CHANGELOG.md,
@@ -30,10 +33,10 @@
 #      the file hashed in step 3 is the file uploaded in step 5)
 #   3. release.sh sums TAG > anamn-sha256sums.txt
 #   4. sign-release.sh [--yes] anamn-sha256sums.txt (key machine)
-#   5. release.sh upload TAG sums+.sig install.sh; release.sh publish TAG
-#      (publish refuses unless all eight assets are attached, the manifest
-#      verifies against the trust root, and the shipped install.sh matches the
-#      sum it names, #181)
+#   5. release.sh upload TAG sums+.sig install.sh THIRD-PARTY-NOTICES.md;
+#      release.sh publish TAG (publish refuses unless all nine assets are
+#      attached, the manifest verifies against the trust root, and the shipped
+#      install.sh and notices file match the sums they name, #181, #249)
 #   6. release.sh formula ...  (then PR the installer + README bump)
 #
 # ANAMN_RELEASE_PUBKEY overrides the trust root `publish` verifies the manifest
@@ -42,6 +45,10 @@ set -eu
 
 REPO="TowardInfinity/release"
 CANON="anamn-linux-aarch64.tar.gz anamn-linux-x86_64.tar.gz anamn-windows-x86_64.zip anamn-darwin-aarch64.tar.gz anamn-darwin-x86_64.tar.gz"
+# Generated from the locked graph and, like install.sh, a release document: it
+# joins the signed manifest and `publish` checks the shipped copy against the
+# sum that manifest names (#249).
+NOTICES="THIRD-PARTY-NOTICES.md"
 
 die() {
   echo "release.sh: $*" >&2
@@ -55,6 +62,14 @@ sha_of() {
   else
     shasum -a 256 "$1" | awk '{print $1}'
   fi
+}
+
+# The hash a signed manifest ($1) names for one asset ($2). `sha256sum -b`
+# writes `*name`, and a hand-edited manifest can carry CRLF; both would
+# otherwise read as "no entry". A duplicated entry yields two hashes and fails
+# the caller's comparison, which is the safe direction.
+signed_sum() {
+  tr -d '\r' <"$1" | awk -v want="$2" '{ n = $NF; sub(/^\*/, "", n); if (n == want) print $1 }'
 }
 
 step="${1:?Usage: $0 <build|smoke|draft|upload|sums|publish|formula|installer> [args]}"
@@ -140,6 +155,13 @@ sums)
   need gh
   TAG="${1:?sums needs TAG}"
   ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+  # This step's stdout *is* the manifest that gets signed (the runbook
+  # redirects it into anamn-sha256sums.txt), so both release documents are
+  # checked before anything is printed. A failure after the archives were
+  # printed would leave a partial manifest behind — the kind of file someone
+  # signs because it looks like a manifest (#249).
+  [ -f "$ROOT/install.sh" ] || die "no installer to hash at $ROOT/install.sh"
+  "$ROOT/scripts/gen-notices.sh" --check
   STAGE="$(mktemp -d)"
   trap 'rm -rf "$STAGE"' EXIT
   for asset in $CANON; do
@@ -152,8 +174,11 @@ sums)
   # and can swap the key before "verifying" an attacker-built release (#181).
   # Hash this checkout's copy — the same file step 4 uploads — so the signature
   # attests both halves, and `publish` can check the shipped file against it.
-  [ -f "$ROOT/install.sh" ] || die "no installer to hash at $ROOT/install.sh"
   printf '%s  %s\n' "$(sha_of "$ROOT/install.sh")" "install.sh"
+  # The notices file is a release document too, so it joins the same manifest,
+  # hashed from the same checkout after the regeneration check above (#249):
+  # a stale or missing file fails with nothing on stdout at all.
+  printf '%s  %s\n' "$(sha_of "$ROOT/$NOTICES")" "$NOTICES"
   ;;
 
 publish)
@@ -162,7 +187,7 @@ publish)
   HAVE="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
   # Reuse CANON: one list, so a new archive cannot be added to sums but
   # forgotten by publish.
-  for want in anamn-sha256sums.txt anamn-sha256sums.txt.sig install.sh $CANON; do
+  for want in anamn-sha256sums.txt anamn-sha256sums.txt.sig install.sh "$NOTICES" $CANON; do
     echo "$HAVE" | grep -qxF "$want" || die "missing asset on $TAG: $want"
   done
   ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -172,31 +197,34 @@ publish)
     || die "openssl is required to verify the release signature"
   STAGE="$(mktemp -d)"
   trap 'rm -rf "$STAGE"' EXIT
-  for asset in anamn-sha256sums.txt anamn-sha256sums.txt.sig install.sh; do
+  for asset in anamn-sha256sums.txt anamn-sha256sums.txt.sig install.sh "$NOTICES"; do
     gh release download "$TAG" --repo "$REPO" --pattern "$asset" --dir "$STAGE" --clobber \
       >/dev/null 2>&1 || die "cannot download $asset from $TAG"
   done
   # The manifest is only an anchor if the signature is checked, and this step
-  # compares the installer against it and then publishes the value in the
-  # release entry. Without this, swapping install.sh and the manifest together
-  # would be attested with the attacker's hash (#181). Assets can be replaced
-  # between this check and the un-draft: the window is GitHub's, not ours, and
-  # it stays bounded because a swapped *archive* still fails the installer's
-  # own checksum against this same verified manifest.
+  # compares the installer (and, since #249, the notices file) against it and
+  # then publishes the installer's hash in the release entry. Without this,
+  # swapping install.sh and the manifest together would be attested with the
+  # attacker's hash (#181). Assets can be replaced between this check and the
+  # un-draft: the window is GitHub's, not ours, and it stays bounded because a
+  # swapped *archive* still fails the installer's own checksum against this
+  # same verified manifest.
   openssl pkeyutl -verify -pubin -inkey "$PUB" \
     -sigfile "$STAGE/anamn-sha256sums.txt.sig" -in "$STAGE/anamn-sha256sums.txt" -rawin \
     >/dev/null 2>&1 \
     || die "the manifest on $TAG does not verify against $PUB; refusing to publish (#181)"
-  # `sha256sum -b` writes `*install.sh`, and a hand-edited manifest can carry
-  # CRLF; both would otherwise read as "no entry". A duplicated entry yields
-  # two hashes and fails the comparison below, which is the safe direction.
-  SIGNED_SHA="$(tr -d '\r' <"$STAGE/anamn-sha256sums.txt" \
-    | awk '{ n = $NF; sub(/^\*/, "", n); if (n == "install.sh") print $1 }')"
+  SIGNED_SHA="$(signed_sum "$STAGE/anamn-sha256sums.txt" install.sh)"
   [ -n "$SIGNED_SHA" ] \
     || die "the signed manifest on $TAG names no install.sh: re-run sums in the checkout that ships the installer (#181)"
   SHIPPED_SHA="$(sha_of "$STAGE/install.sh")"
   [ "$SIGNED_SHA" = "$SHIPPED_SHA" ] \
     || die "install.sh on $TAG does not match its signed sum (shipped $SHIPPED_SHA, signed $SIGNED_SHA); refusing to publish (#181)"
+  SIGNED_NOTICES="$(signed_sum "$STAGE/anamn-sha256sums.txt" "$NOTICES")"
+  [ -n "$SIGNED_NOTICES" ] \
+    || die "the signed manifest on $TAG names no $NOTICES: re-run sums in the checkout that ships it (#249)"
+  SHIPPED_NOTICES="$(sha_of "$STAGE/$NOTICES")"
+  [ "$SIGNED_NOTICES" = "$SHIPPED_NOTICES" ] \
+    || die "$NOTICES on $TAG does not match its signed sum (shipped $SHIPPED_NOTICES, signed $SIGNED_NOTICES); refusing to publish (#249)"
   # A reader should be able to compare the installer without opening the
   # manifest, so the release entry names the hash too. Replace any earlier
   # line rather than stacking one: a re-sign changes the value, and a repeated
@@ -382,6 +410,12 @@ cut | ship)
   NOTES="${2:-$TAG}"
   ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
+  # Fail before building anything if the notices file no longer matches the
+  # locked graph: `sums` re-checks it before signing, but a whole build and
+  # draft would already be spent (#249).
+  echo "===> Preflight: third-party notices match the locked graph..."
+  "$ROOT/scripts/gen-notices.sh" --check
+
   echo "===> 1/8 Building all platform packages into dist/..."
   "$ROOT/scripts/package-all.sh"
 
@@ -405,8 +439,8 @@ cut | ship)
   echo "===> 6/8 Signing checksums with release key..."
   "$ROOT/scripts/sign-release.sh" --yes "$ROOT/anamn-sha256sums.txt"
 
-  echo "===> 7/8 Uploading manifest, signature, and installer..."
-  "$0" upload "$TAG" "$ROOT/anamn-sha256sums.txt" "$ROOT/anamn-sha256sums.txt.sig" "$ROOT/install.sh"
+  echo "===> 7/8 Uploading manifest, signature, installer, and notices..."
+  "$0" upload "$TAG" "$ROOT/anamn-sha256sums.txt" "$ROOT/anamn-sha256sums.txt.sig" "$ROOT/install.sh" "$ROOT/$NOTICES"
   rm -f "$ROOT/anamn-sha256sums.txt" "$ROOT/anamn-sha256sums.txt.sig"
 
   echo "===> 8/8 Publishing release $TAG..."
@@ -468,7 +502,10 @@ cut | ship)
   ;;
 
 -h | --help | help)
-  sed -n '2,22p' "$0"
+  # The whole header comment block, up to `set -eu`. It used to be a fixed
+  # `sed -n '2,22p'`, which silently truncated the step list whenever the
+  # header grew (#249 added the notices file to two of those steps).
+  awk 'NR == 1 { next } /^set -eu$/ { exit } { print }' "$0"
   exit 0
   ;;
 *) die "unknown step: $step (try: build|draft|upload|sums|publish|formula|installer)" ;;

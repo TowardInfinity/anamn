@@ -64,8 +64,10 @@ deny = [
 # Obligations are notice-shaped and permissive. MIT, Apache-2.0, BSD, ISC,
 # Unicode-3.0 and CDLA-Permissive-2.0 ask that the notice travel with source and
 # binary distributions; Zlib asks it only for source distributions (an
-# acknowledgement in documentation is appreciated, not required). #249 tracks
-# the notices file none of that is discharged by yet.
+# acknowledgement in documentation is appreciated, not required). Those notices
+# are carried by THIRD-PARTY-NOTICES.md, generated from this same graph by
+# scripts/gen-notices.sh and checked by both the gate and the release flow
+# (#249).
 #
 # An entry stays while a crate in the graph declares it — BSD-2-Clause is here
 # because zerocopy declares it among its OR-alternatives — and is pruned once

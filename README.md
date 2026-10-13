@@ -294,4 +294,6 @@ deny.toml              forbids LLM provider crates (v1 is keyless/BM25)
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Third-party components and the licences they
+declare are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which
+ships with every release.
