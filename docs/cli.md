@@ -741,13 +741,15 @@ can actually discriminate. A signal that takes one value across the candidate
 set ranks nothing, so it contributes nothing rather than imposing the
 candidate order as a hidden tie-break; if no signal can discriminate, every
 fused score is equal and the order falls back to id order. Both modes are
-deterministic: no hash or insertion order reaches a result, and the same
-invocation repeated against an unchanged store repeats exactly — except that
-`context`'s payload carries the ordering `score`, whose recency term is taken
-from the current time, so two `context` runs a second apart differ there by
-about `1e-7` (the ranking does not move: the term is monotone in the stored
-`updated_at`). `search`'s payload carries no such number unless
-`--recency-half-life` or a fusion is in play.
+deterministic: the same invocation repeated against an unchanged store repeats
+exactly, and no hash order reaches a result — the only orders in play are the
+score, the id tie-break, and (for `search` with no half-life and a positive
+`bm25` weight) the incoming BM25 order. One payload number does tick:
+`context`'s ordering `score` has a recency term taken from the current time, so
+two `context` runs a second apart differ there by about `1e-7` (the ranking does
+not move: the term is monotone in the stored `updated_at`). `search` reports such
+a number only under `--recency-half-life` — a fusion alone reads no clock, and a
+zero recency term is omitted.
 
 Ties break by id in `context` (both modes) and in `search` when the recency
 term participated; `search` with no half-life and a positive `bm25` weight
