@@ -35,6 +35,7 @@ fn run(db: &std::path::Path, args: &[&str], extra: &[(&str, &str)]) -> Child {
     let mut cmd = Command::new(bin());
     cmd.args(args)
         .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-trust-key")
         .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_HARNESS")

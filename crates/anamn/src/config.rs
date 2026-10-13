@@ -5,12 +5,136 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use anamn_core::recommend;
 use anamn_core::store::Error;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FileConfig {
     pub extract: ExtractFile,
+    /// Ranking policy for `search` (issue #261).
+    pub search: RankingFile,
+    /// Ranking policy for `context` (issue #261).
+    pub context: RankingFile,
+}
+
+/// `[search]` / `[context]`: non-secret ranking policy (issue #261) — the
+/// named fusion and its weights, which are policy, not credentials, so they
+/// live here and keys never do. Absent is the default: `weighted` with every
+/// weight `1.0`, the ordering this CLI always had.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RankingFile {
+    /// `weighted` (default) or `rrf`.
+    pub fusion: Option<String>,
+    /// Named weight overrides. A name the command has no signal for is
+    /// refused, never ignored.
+    pub weights: std::collections::BTreeMap<String, f64>,
+}
+
+/// Resolve the fusion in force for one command: the built-in default, then
+/// the config file, then the flags (flags win). `None` means nothing was set
+/// anywhere, and the caller then takes the pre-fusion path, whose output is
+/// byte-identical (issue #261).
+///
+/// `allowed` are the signals the command ranks by; `armed` the subset *this
+/// invocation* can actually apply (for `search`, the recency arm only exists
+/// when `--recency-half-life` arms it). A **flag** naming a signal outside
+/// `armed` is refused — typed and dropped is the accept-and-ignore class this
+/// repo refuses — while the **file** may carry it, because weights there are
+/// policy for every run of the command, including the ones that arm the arm.
+pub fn resolve_fusion(
+    file: &RankingFile,
+    fusion_flag: Option<&str>,
+    weight_flags: &[String],
+    allowed: &[&str],
+    armed: &[&str],
+) -> Result<Option<recommend::FusionChoice>, Error> {
+    let mut choice = recommend::FusionChoice {
+        mode: recommend::Fusion::Weighted,
+        weights: recommend::Weights::default(),
+    };
+    let mut set = false;
+    if let Some(raw) = file.fusion.as_deref() {
+        choice.mode = recommend::Fusion::parse(raw).ok_or_else(|| {
+            Error::Invalid(format!(
+                "config.toml: unknown fusion {raw:?}; expected weighted or rrf"
+            ))
+        })?;
+        set = true;
+    }
+    for (name, value) in &file.weights {
+        apply_weight(&mut choice.weights, name, *value, allowed, "config.toml")?;
+        set = true;
+    }
+    if let Some(raw) = fusion_flag {
+        choice.mode = recommend::Fusion::parse(raw).ok_or_else(|| {
+            Error::Invalid(format!(
+                "--fusion: unknown value {raw:?}; expected weighted or rrf"
+            ))
+        })?;
+        set = true;
+    }
+    for raw in weight_flags {
+        let (name, value) = parse_weight_flag(raw)?;
+        // Name and value first: an unknown name must be refused for being
+        // unknown, never as an unarmed arm with advice about the flag that
+        // would arm one.
+        apply_weight(&mut choice.weights, name, value, allowed, "--weight")?;
+        // Zero is honest for an arm this run does not have — it is what the
+        // arm contributes anyway — so it is how a caller turns off a weight
+        // the file set. Anything else would be reported as in force while
+        // having no effect, which is the accept-and-ignore class this refuses.
+        if !armed.contains(&name) && value != 0.0 {
+            return Err(Error::Invalid(format!(
+                "--weight {name}: that signal is not in play for this run ({}); 0 is the only value that applies",
+                if armed.is_empty() {
+                    "no signal applies".to_string()
+                } else {
+                    format!("this run ranks by {}", armed.join(", "))
+                }
+            )));
+        }
+        set = true;
+    }
+    Ok(set.then_some(choice))
+}
+
+/// One named weight: the name must be a signal this command ranks by, and
+/// the value finite and non-negative (RRF has no meaning for a negative
+/// weight, and both modes are deterministic only for finite ones).
+fn apply_weight(
+    weights: &mut recommend::Weights,
+    name: &str,
+    value: f64,
+    allowed: &[&str],
+    origin: &str,
+) -> Result<(), Error> {
+    if !allowed.contains(&name) {
+        return Err(Error::Invalid(format!(
+            "{origin}: unknown ranking weight {name:?}; this command ranks by {}",
+            allowed.join(", ")
+        )));
+    }
+    if !value.is_finite() || value < 0.0 {
+        return Err(Error::Invalid(format!(
+            "{origin}: weight {name} must be a finite number >= 0, got {value}"
+        )));
+    }
+    weights.set(name, value);
+    Ok(())
+}
+
+/// `NAME=VALUE`, exactly one `=`.
+fn parse_weight_flag(raw: &str) -> Result<(&str, f64), Error> {
+    let (name, value) = raw
+        .split_once('=')
+        .ok_or_else(|| Error::Invalid(format!("--weight must be NAME=VALUE, got {raw:?}")))?;
+    let value: f64 = value
+        .trim()
+        .parse()
+        .map_err(|_| Error::Invalid(format!("--weight {name}: {value:?} is not a number")))?;
+    Ok((name.trim(), value))
 }
 
 #[derive(Debug, Default, Deserialize)]

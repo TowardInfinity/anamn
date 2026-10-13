@@ -25,11 +25,11 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates|extends|derives] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--explain] [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--fusion MODE] [--weight NAME=VALUE]... [--explain] [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--explain] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--fusion MODE] [--weight NAME=VALUE]... [--explain] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--skip-served] [--json]
@@ -233,6 +233,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   the fallback's candidates too, while its one-hop neighbour expansion stays
   unfiltered, as on the lexical path (#260). Off by default —
   plain `context` output is byte-identical.
+  `--fusion MODE` / `--weight NAME=VALUE` select and tune the named fusion
+  the pack is scored by; see **Named fusion** below. Refused with
+  `--semantic` and `--entity`, whose paths are not ranked by the named
+  signals — a fusion the file configured is refused there too, not dropped.
   `--record` writes the packed bodies to the device-local serve log
   (one row per distinct body; never synced, like feedback and promotions),
   and the JSON gains `recorded` with the count. It is how a later
@@ -335,6 +339,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   sketch until `doctor --rebuild-sketches`; rows without one are skipped.
   It is refused with `--as-of` (history has no sketches) and with
   `--recency-half-life` (a second ranking would contradict it).
+  `--fusion MODE` / `--weight NAME=VALUE` select and tune the named fusion
+  over the ranking arms; see **Named fusion** below. Refused with `--as-of`,
+  `--sketch` and `*`, which do not rank by the named signals — a fusion the
+  file configured is refused there too, not dropped.
 - `search --explain` reports, for every hit, which retrieval arms produced
   it and which score terms ranked it (#258). The ranking itself is
   unchanged: the breakdown is captured from the values the ranker already
@@ -372,7 +380,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   blend uses. `search "*"` reports an empty breakdown
   against every hit: no arm retrieved those rows, the explicit request did.
   Deterministic: repeated identical invocations produce byte-identical
-  output.
+  output. When a fusion is in play every entry also carries the `fusion`
+  block described under **Named fusion**.
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_EXPORT_PASSPHRASE` when set, else the DB-key environment
@@ -784,6 +793,131 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   or an exact-loopback `http://` URL (anything else is refused with
   `invalid` before any request), and the bearer is only ever attached to
   canonical GitHub hosts — a user-supplied mirror never receives it.
+
+## Named fusion
+
+`search` and `context` rank by a fusion over named signals. `--fusion`
+picks the mode, `--weight NAME=VALUE` (repeatable or comma-separated) tunes
+one signal's weight, and both are also policy in `config.toml` — they are
+configuration, not credentials, so they live there and keys never do:
+
+```toml
+[search]
+fusion = "weighted"            # or "rrf"; the default is weighted
+
+[search.weights]
+recency = 0.5
+
+[context]
+fusion = "rrf"
+
+[context.weights]
+bm25 = 2.0
+```
+
+Precedence is the repo's usual one: the built-in default, then the file,
+then the flags (flags win). This section is the only place that lists the
+modes, the signals and the defaults; the `search` and `context` bullets
+above only point here.
+
+**Modes.** `weighted` (the default) sums `weight × the signal's documented
+base amount` — the expression these commands always ranked by — over every
+signal, constant or not: a signal that takes one value on every candidate
+shifts every score by the same amount and still appears in that row's `terms`
+(unless its contribution is zero). `rrf` (reciprocal rank fusion) ranks the
+candidates once per signal (value descending; the penalty signals rank by the
+penalty, so a row that paid none sorts first) and sums `weight / (60 + rank)`,
+but only over the signals that can discriminate: on this mode a signal that
+takes one value across the candidate set ranks nothing, so it contributes
+nothing rather than imposing the candidate order as a hidden tie-break. If no
+signal can discriminate, every fused score is equal and the order falls back to
+id order. Both modes are deterministic: the same invocation repeated against an
+unchanged store repeats exactly, except that the numbers a recency term
+reaches tick: `context`'s item `score`, and under `context --explain` that
+item's `total` and its `recency` term, and under
+`search --explain --recency-half-life` the `recency` term with the `total`
+that sums it. They differ by about `1e-7` a second, because the term reads the
+clock; the ranking does not move, because the term is monotone in the stored
+`updated_at`. No hash order reaches a result. For `search`, the
+trust partition and a `--prefer-harness` preference reorder rows after the
+fusion has sorted them, and with no half-life a positive `bm25` weight keeps
+the incoming BM25 order, ties included.
+
+Ties break by id in `context` (both modes) and in `search` when the recency
+term participated; `search` with no half-life and a positive `bm25` weight
+keeps the incoming BM25 order, ties included — a positive multiple of a score
+cannot reorder it, so there is nothing to break. A **zero** `bm25` weight is
+the exception: every score lands in one tie group, so that run does order by
+id, and the same is true of `--weight bm25=0` in `context` and of the `rrf`
+fallback when no signal can discriminate. The *default* path is untouched on
+purpose: with no fusion in play, `search` still returns that same incoming
+order and `context` its own score order, so both stay byte-identical to the
+pre-fusion CLI.
+
+**The default is unchanged.** Every weight defaults to `1.0`, and one is an
+exact multiplier, so with no `--fusion`, no `--weight` and no config, both
+commands rank and print exactly as they did before fusion existed —
+byte-identical in human and `--json` output, `--explain` included. `--fusion
+weighted` with the default weights is that same path, ties included: with no
+half-life and a positive `bm25` weight the hits are already in BM25 order, so
+it is returned untouched, and when a weight or a half-life does make the
+expression act it is the very expression the pre-fusion ranking used. The
+commit that added fusion proved the first claim by running the pre-change
+binary (`ea895db`) and the new one over one seeded store across the flag
+battery (see the pull request); both claims are asserted by tests.
+
+**Signals.** `search` fuses `bm25` (the negated FTS rank) and `recency`
+(the decay arm, which only exists when `--recency-half-life` arms it):
+without a
+half-life a positive `bm25` weight cannot reorder anything, and with one it
+scales the lexical term against the decayed recency term and can. `context`
+fuses those two plus `facet`, `link`, `entity`, `harness`, `feedback`,
+`penalty-imported`, `penalty-foreign` and `validity` — one per signal the
+pack's score is built from.
+
+A weight name a command has no signal for is refused (`invalid`), not ignored;
+so is a negative or non-finite weight, an unknown `--fusion` value, and a
+`--weight recency=V` with a non-zero `V` on a run without
+`--recency-half-life` (the arm is off; `--weight recency=0` is accepted, since
+zero is what the arm already contributes). A `recency` weight in
+`[search.weights]` stays legal for the runs that do arm the arm — a config
+must not make plain `search` fail. Every weight is reported by `--explain`
+whether or not this run's candidates let it discriminate, and what reaches a
+row's `terms` follows the mode: under `rrf` only the signals that could
+discriminate appear (one that took a single value across the candidates ranked
+nothing), while under `weighted` every signal's contribution is listed, zero
+values omitted, so a constant non-zero one — a `facet` boost every row
+shares — is there even though it cannot reorder anything.
+
+**Weights in `--explain`.** When a fusion is in play — a flag was given, or
+the file configures one — every `explain` entry gains a `fusion` block
+beside `notes`: `{"mode": "weighted" | "rrf", "weights": [{"name", "value"},
+…]}`, holding only the signals that command fuses, in the canonical order
+above. The human `explain:` line gains
+`fusion=<mode> weights=<name:value,…>` at the end, and prints a magnitude
+below `0.1` with four decimals there (RRF's contributions are around `1/60`,
+which two decimals cannot tell apart; the line without a fusion keeps the two
+decimals it always had). With no fusion in play the field is absent and the
+line is exactly what it was before (issue #261). Under `rrf`, each entry's
+`terms` are the fused per-signal contributions — the values `total` summed —
+and the lexical arm is reported as the term `relevance`, the name the weighted
+mode uses for it.
+
+**Where a fusion cannot apply.** `search`'s `*` returns the whole live set
+unranked, and `--as-of`/`--sketch` rank by a single arm; `context`'s
+`--semantic` scores the embedder arm and `--entity` packs a curated set.
+The flags are refused there by clap, and a **mode** the file configures is
+refused by the command too, naming `config.toml` as the source — silently
+dropping a
+configured mode is the bug that refusal exists to prevent. A **weights-only**
+file is not refused: weights are policy those paths have no ranking to apply,
+so they simply do not apply — none of those five invocations fails because of
+them, and none of their output mentions the file. `hook recall` packs through
+`context`'s ranked path without a fusion, so a configured mode or weights do
+not reach it either; the hook takes no ranking flags, and that is the intended
+boundary. One consequence worth knowing: both commands now read
+`config.toml` (like `extract` and `reflect`), so a file that fails to parse,
+or that carries a rejected secret-looking key, fails them too.
 
 ## Paging and list caps
 

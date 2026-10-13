@@ -26,6 +26,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
     let out = Command::new(bin())
         .args(args)
         .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp2-cli-key")
         .env_remove("ANAMN_KEY")
         // A leaked harness must not reach the pack: `prefer-harness`
@@ -100,6 +101,7 @@ fn context_human_abstain_exits_3_with_the_code_once() {
     let out = Command::new(bin())
         .args(["context", "anything at all"])
         .env("ANAMN_DB", &db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp2-cli-key")
         .env_remove("ANAMN_KEY")
         .output()

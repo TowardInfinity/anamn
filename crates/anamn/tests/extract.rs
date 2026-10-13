@@ -98,6 +98,7 @@ fn extract_against_stub_remembers() {
             "we should use uv not pip",
         ])
         .env("ANAMN_DB", &db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-extract-key")
         .env_remove("ANAMN_KEY")
         .env("ANAMN_LLM_API_KEY", "stub-key")
@@ -133,6 +134,7 @@ fn extract_muse_responses_stub_remembers() {
             "we should use uv not pip",
         ])
         .env("ANAMN_DB", &db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-extract-key")
         .env_remove("ANAMN_KEY")
         .env("OPENCODE_API_KEY", "stub-key")
@@ -156,6 +158,7 @@ fn remember_works_without_llm_env() {
     let out = Command::new(bin())
         .args(["remember", "--json", "--text", "no llm needed here"])
         .env("ANAMN_DB", &db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-extract-key")
         .env_remove("ANAMN_KEY")
         .env_remove("OPENCODE_API_KEY")
@@ -210,6 +213,7 @@ fn extract_note_file_against_stub_remembers() {
             note_path.to_str().unwrap(),
         ])
         .env("ANAMN_DB", &db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-extract-key")
         .env_remove("ANAMN_KEY")
         .env("ANAMN_LLM_API_KEY", "stub-key")
@@ -236,6 +240,7 @@ fn extract_note_file_against_stub_remembers() {
             note_path.to_str().unwrap(),
         ])
         .env("ANAMN_DB", &db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-extract-key")
         .env_remove("ANAMN_KEY")
         .output()
@@ -276,6 +281,7 @@ fn extract_to(
         text,
     ])
     .env("ANAMN_DB", db)
+    .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
     .env("ANAMN_TEST_KEY", "wp-extract-key")
     .env_remove("ANAMN_KEY")
     .env_remove("ANAMN_LLM_API_KEY");

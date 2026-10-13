@@ -22,6 +22,10 @@ pub struct ContextOptions {
     pub tag: Vec<String>,
     pub record: bool,
     pub explain: bool,
+    /// `--fusion weighted|rrf`, when given (issue #261).
+    pub fusion: Option<String>,
+    /// `--weight NAME=VALUE`, repeatable (issue #261).
+    pub weight: Vec<String>,
 }
 
 /// `context` output: the pack, plus the serve-log count when `--record`
@@ -49,7 +53,48 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
         tag,
         record,
         explain,
+        fusion,
+        weight,
     } = opts;
+
+    // The named fusion is policy (`config.toml`) overridden by the flags;
+    // `None` when neither set anything, which is the unchanged default path
+    // (issue #261). Every signal is armed here: `context` applies all of them
+    // on its ranked path.
+    let file = crate::config::load_file().map_err(Failure::new)?;
+    let fusion_from_flags = fusion.is_some() || !weight.is_empty();
+    let fusion = crate::config::resolve_fusion(
+        &file.context,
+        fusion.as_deref(),
+        &weight,
+        &recommend::WEIGHT_ORDER,
+        &recommend::WEIGHT_ORDER,
+    )
+    .map_err(Failure::new)?;
+    // The two unranked paths take no fusion. clap refuses `--fusion` and
+    // `--weight` together with `--semantic`/`--entity`, so in practice the
+    // flag arm below is unreachable and only a *mode* the file configured
+    // reaches it — which is exactly the case worth refusing, because dropping
+    // configured policy silently is the bug this exists to prevent. Weights
+    // alone are policy a run has no ranking to apply, so they never refuse.
+    if fusion.is_some()
+        && (fusion_from_flags || file.context.fusion.is_some())
+        && (semantic.is_some() || entity.is_some())
+    {
+        let path = if semantic.is_some() {
+            "--semantic scores the embedder arm"
+        } else {
+            "--entity packs a curated, unscored set"
+        };
+        let source = if fusion_from_flags {
+            "--fusion/--weight"
+        } else {
+            "the fusion in [context] of config.toml"
+        };
+        return Err(Failure::new(Error::Invalid(format!(
+            "context: {path}; {source} cannot apply"
+        ))));
+    }
 
     if budget == 0 {
         return Err(Failure {
@@ -124,7 +169,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
     } else {
         // Facet/tag filters narrow the eligible rows; with none
         // set this is exactly `context_with` (P6g, #205).
-        recommend::context_with_filter_explained(
+        recommend::context_with_filter_fused(
             store,
             &question.join(" "),
             budget,
@@ -133,6 +178,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
             &facet,
             &tag,
             explain,
+            fusion.as_ref(),
         )
     };
     match packed {

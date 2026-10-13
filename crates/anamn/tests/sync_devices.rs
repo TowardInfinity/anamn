@@ -156,6 +156,7 @@ fn run(db: &PathBuf, args: &[&str]) -> (i32, String) {
     let out = Command::new(bin())
         .args(args)
         .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-devices-key")
         .env_remove("ANAMN_KEY")
         .output()
@@ -325,6 +326,7 @@ fn catch_up_pulls_http_tail_after_snapshot() {
             &url,
         ])
         .env("ANAMN_DB", &fresh)
+        .env("XDG_CONFIG_HOME", fresh.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-devices-key")
         .env_remove("ANAMN_KEY")
         .env("ANAMN_MAILBOX_TOKEN", "tok")

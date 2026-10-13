@@ -19,6 +19,7 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
     let out = Command::new(bin())
         .args(args)
         .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp-cap-key")
         .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_HARNESS")

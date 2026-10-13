@@ -1,6 +1,7 @@
 //! Read-path commands (P5a slice 7): get, search and history. Moved
 //! verbatim from `main.rs` (#103).
 
+use anamn_core::recommend;
 use anamn_core::store::{self, Store};
 
 use crate::{Failure, caller_harness, emit, print_search_json};
@@ -89,6 +90,10 @@ pub struct SearchOptions {
     pub tag: Vec<String>,
     pub sketch: bool,
     pub explain: bool,
+    /// `--fusion weighted|rrf`, when given (issue #261).
+    pub fusion: Option<String>,
+    /// `--weight NAME=VALUE`, repeatable (issue #261).
+    pub weight: Vec<String>,
 }
 
 /// `anamn search`: BM25 (optionally recency-blended), trust-partitioned,
@@ -105,7 +110,62 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
         tag,
         sketch,
         explain,
+        fusion,
+        weight,
     } = opts;
+
+    // The named fusion is policy (`config.toml`) overridden by the flags; it
+    // is `None` when neither set anything, which is the unchanged default
+    // path (issue #261).
+    let file = crate::config::load_file().map_err(Failure::new)?;
+    let fusion_from_flags = fusion.is_some() || !weight.is_empty();
+    // The recency arm exists only when `--recency-half-life` arms it, so a
+    // `recency` weight typed on a run without it would be dropped silently.
+    let mut armed: Vec<&str> = vec!["bm25"];
+    if recency_half_life > 0.0 {
+        armed.push("recency");
+    }
+    let fusion = crate::config::resolve_fusion(
+        &file.search,
+        fusion.as_deref(),
+        &weight,
+        &recommend::SEARCH_WEIGHTS,
+        &armed,
+    )
+    .map_err(Failure::new)?;
+    // Where the named signals do not rank, a fusion in play is refused rather
+    // than accepted and ignored: `*` returns the whole live set unranked, and
+    // `--sketch`/`--as-of` rank by a single arm. The flags get the same
+    // refusal from clap; this catches a mode that came from the file, which
+    // the user cannot see in the invocation.
+    //
+    // A fusion the *file* set only counts as an instruction when it names a
+    // **mode**: weights are policy (`[search.weights]`), and policy a run has
+    // no ranking to apply it to is simply not applied — it must never fail
+    // the invocation. Compare the config's own fields, not `fusion.is_some()`.
+    if fusion.is_some() && (fusion_from_flags || file.search.fusion.is_some()) {
+        let mut unranked: Vec<&str> = Vec::new();
+        if query.trim() == "*" {
+            unranked.push("`*` returns the whole live set unranked");
+        }
+        if sketch {
+            unranked.push("--sketch ranks by Hamming distance alone");
+        }
+        if as_of.is_some() {
+            unranked.push("--as-of ranks by term overlap alone");
+        }
+        if !unranked.is_empty() {
+            let source = if fusion_from_flags {
+                "--fusion/--weight"
+            } else {
+                "the fusion in [search] of config.toml"
+            };
+            return Err(Failure::new(store::Error::Invalid(format!(
+                "search: {}; {source} cannot apply",
+                unranked.join(", ")
+            ))));
+        }
+    }
 
     // The sketch arm ranks current rows by Hamming distance: history has no
     // sketches, and a second ranking would contradict it (#201 item 10).
@@ -156,6 +216,7 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
                     recency_half_life_days: (recency_half_life > 0.0).then_some(recency_half_life),
                     require_facets: facet,
                     require_tags: tag,
+                    fusion,
                 },
                 explain,
             ),

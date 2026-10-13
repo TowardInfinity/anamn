@@ -29,6 +29,7 @@ fn run(db: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, String, St
     let mut cmd = Command::new(bin());
     cmd.args(args)
         .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "wp4-agent-key");
     for (k, v) in extra_env {
         cmd.env(k, v);
