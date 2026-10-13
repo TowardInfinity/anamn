@@ -2,20 +2,17 @@
 //! catches up (snapshot import + mailbox tail) and finds the same
 //! project-facet memory via search.
 //!
-//! Temp paths are unique per process + counter; no shell-out.
+//! Temp paths come from `tests/common`; no shell-out.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+mod common;
 
 use anamn_core::portable;
 use anamn_core::store::{NewMemory, Store, WriteResult};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
 const KEY: &str = "test-key-wp1a";
 
-fn tmp_base() -> std::path::PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-sync-catchup-{}-{}.d", std::process::id(), n))
+fn tmp_base() -> common::TempPath {
+    common::dir("anamn-sync-catchup")
 }
 
 fn pending_ids(store: &Store) -> std::collections::HashSet<String> {
@@ -48,7 +45,7 @@ fn snapshot_plus_tail_converges_third_dir() {
     let mailbox = base.join("mailbox");
     let snap = base.join("snap.age");
 
-    let token = format!("catchup-wisteria-{}", std::process::id());
+    let token = format!("catchup-wisteria-{}", common::run_tag());
     let body_a = format!("{token} first memory");
     let body_b = format!("{token} mailbox tail");
 

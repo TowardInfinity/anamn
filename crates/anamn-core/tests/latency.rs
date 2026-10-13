@@ -1,15 +1,13 @@
 //! WP19: remember/search p95 < 50 ms with 10k live rows.
 
+mod common;
+
 use anamn_core::store::{NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-lat-{}-{}.db", std::process::id(), n))
+fn tmp_path() -> common::TempPath {
+    common::file("anamn-lat")
 }
 
 fn cleanup(path: &Path) {

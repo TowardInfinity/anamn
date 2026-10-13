@@ -23,11 +23,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+
+mod common;
 
 const TAG: &str = "anamn-v0.6.0-1";
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Fixed throwaway key (the repo uses `[42u8; 32]` for its other signed tests).
 const TEST_KEY: [u8; 32] = [42u8; 32];
@@ -73,15 +72,9 @@ fn sha256_of(path: &Path) -> String {
 /// is enough to drive them — and it lets a test break the tree on purpose
 /// without touching the repository's own notices file, which the other tests in
 /// this binary hash while they run in parallel.
-fn stage_checkout(tag: &str) -> PathBuf {
+fn stage_checkout(tag: &str) -> common::TempPath {
     let root = repo_root();
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "anamn-release-stage-{}-{}-{tag}.d",
-        std::process::id(),
-        n
-    ));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = common::dir(&format!("anamn-release-stage-{tag}"));
     fs::create_dir_all(dir.join("scripts")).unwrap();
     for member in ["anamn", "anamn-core", "anamn-sync"] {
         let to = dir.join("crates").join(member);
@@ -141,7 +134,8 @@ exit 0
 "#;
 
 struct Release {
-    dir: PathBuf,
+    /// The whole fixture tree; the guard takes it away again on drop.
+    dir: common::TempPath,
     bin: PathBuf,
     assets: PathBuf,
     log: PathBuf,
@@ -152,13 +146,7 @@ struct Release {
 
 impl Release {
     fn setup(tag: &str) -> Self {
-        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "anamn-release-manifest-{}-{}-{tag}.d",
-            std::process::id(),
-            n
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = common::dir(&format!("anamn-release-manifest-{tag}"));
         let bin = dir.join("bin");
         fs::create_dir_all(dir.join("files")).unwrap();
         fs::create_dir_all(&bin).unwrap();

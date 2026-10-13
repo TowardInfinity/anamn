@@ -9,16 +9,14 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn")
 }
 
 fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
@@ -563,8 +561,7 @@ fn init_sync_refuses_a_typo_without_creating_a_mailbox_dir() {
     // file:// URL must be refused, not joined as a local path (which
     // would look like working sync that never replicates).
     let db = tmp_db();
-    let dir = std::env::temp_dir().join(format!("anamn-typo-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::dir("anamn-typo");
     let bare = dir.to_string_lossy().to_string();
     let (code, out, _) = run(&db, &["init", "--json", "--sync", &bare]);
     assert_eq!(code, 1, "{out}");
@@ -1493,7 +1490,7 @@ fn export_md_scrub_is_opt_in() {
     assert!(err.contains("scrubbed: github"), "{err}");
 
     // To a file: the written bytes are redacted, and the report says so.
-    let dir = std::env::temp_dir().join(format!("anamn-mdout-{}", std::process::id()));
+    let dir = common::dir("anamn-mdout");
     std::fs::create_dir_all(&dir).expect("mkdir");
     let shared = dir.join("SHARED.md");
     let (code, out, _) = run(
@@ -1758,8 +1755,7 @@ fn sync_on_file_mailbox_stores_a_key_without_a_token() {
     // #115 review: setting only ANAMN_MAILBOX_KEY must be enough to
     // encrypt a file:// mailbox (there is no token role there).
     let db = tmp_db();
-    let dir = std::env::temp_dir().join(format!("anamn-f115-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::dir("anamn-f115");
     let url = format!("file://{}", dir.display());
     let out = Command::new(bin())
         .args(["sync", "on", &url, "--json"])
@@ -1980,7 +1976,7 @@ fn sync_status_reports_mailbox_cred_state() {
     // A file:// mailbox is a shared directory: it uses neither the token
     // nor the key, so "missing" would be wrong and an invite would be a
     // dead end (sync invite refuses file://).
-    let dir = std::env::temp_dir().join(format!("anamn-mailbox-{}", std::process::id()));
+    let dir = common::dir("anamn-mailbox");
     let file_url = format!("file://{}", dir.display());
     let (code, out, _) = run(&db, &["sync", "on", &file_url, "--json"]);
     assert_eq!(code, 0, "{out}");

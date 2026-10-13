@@ -17,14 +17,14 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 const BASELINE_FILE: &str = "bench-baseline.txt";
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
@@ -32,9 +32,8 @@ fn bin() -> PathBuf {
 
 /// Per-run XDG roots, so a developer's own `config.toml` can never resolve a
 /// different provider under the test's flags.
-fn tmp_dir(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let path = std::env::temp_dir().join(format!("anamn-bench-{}-{}-{tag}", std::process::id(), n));
+fn tmp_dir(tag: &str) -> common::TempPath {
+    let path = common::dir(&format!("anamn-bench-{tag}"));
     std::fs::create_dir_all(&path).expect("tmp dir");
     path
 }

@@ -7,26 +7,19 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-fusion-rev-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-fusion-rev")
 }
 
-fn tmp_cfg(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "anamn-fusion-revcfg-{}-{}-{tag}",
-        std::process::id(),
-        n
-    ));
+fn tmp_cfg(tag: &str) -> common::TempPath {
+    let dir = common::dir(&format!("anamn-fusion-revcfg-{tag}"));
     std::fs::create_dir_all(&dir).expect("mkdir");
     dir
 }

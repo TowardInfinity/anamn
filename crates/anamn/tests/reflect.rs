@@ -1,21 +1,21 @@
 //! #61: explicit reflect, off the hot path.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-refl-{}-{}-{tag}", std::process::id(), n))
+/// A scratch path for `tag`: a `HOME` the test creates, or the store beside
+/// it. Names come from `tests/common` (issue #274).
+fn tmp(tag: &str) -> common::TempPath {
+    common::dir(&format!("anamn-refl-{tag}"))
 }
 
 /// Read the full request (headers + Content-Length body) before answering,

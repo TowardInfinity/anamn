@@ -4,18 +4,16 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-sem-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-sem")
 }
 
 /// Read the full request (headers + Content-Length body) before answering,
@@ -242,8 +240,7 @@ fn semantic_arm_honours_as_of_and_does_not_hide_quarantined_rows() {
 
     // An imported (quarantined) row is down-ranked, never hidden: the stub
     // matches it, so the semantic arm still returns it.
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let vault = std::env::temp_dir().join(format!("anamn-sem-vault-{}-{}", std::process::id(), n));
+    let vault = common::dir("anamn-sem-vault");
     std::fs::create_dir_all(&vault).unwrap();
     std::fs::write(vault.join("note.md"), "secrets must never reach the log\n").unwrap();
     let vault_s = vault.to_string_lossy().to_string();

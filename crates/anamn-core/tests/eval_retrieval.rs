@@ -21,11 +21,12 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test -p anamn-core --test eval_retrieval`
 
+mod common;
+
 use anamn_core::recommend::{CtxError, context, context_entity};
 use anamn_core::store::{LinkRelation, NewMemory, Store, WriteResult};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Allowed recall@5 dip below the committed baseline (index noise guard).
@@ -33,11 +34,8 @@ const EPS: f64 = 0.02;
 /// Eval wall-clock is report-only (never gates CI): slow hardware must not flake.
 const BASELINE_FILE: &str = "eval-baseline.txt";
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-eval-{}-{}.db", std::process::id(), n))
+fn tmp_path() -> common::TempPath {
+    common::file("anamn-eval")
 }
 
 fn cleanup(path: &Path) {

@@ -2,22 +2,22 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-imd-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-imd")
 }
 
-fn vault() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("anamn-vault-{}-{}", std::process::id(), n));
+/// The import fixture directory. Its own prefix: `notes.rs` used to build the
+/// same `anamn-vault-<pid>-<n>` name, so a re-used pid handed one suite the
+/// other's fixture (issue #274).
+fn vault() -> common::TempPath {
+    let dir = common::dir("anamn-imd-vault");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("good.md"), "vault memory zxqort\n").unwrap();
     std::fs::write(dir.join("b-c.md"), "dash collision one\n").unwrap();
@@ -145,8 +145,8 @@ fn import_md_vault_flag_produces_stable_cross_path_ids() {
     // Simulate two different machines importing the same vault note from different host directories:
     // Machine A: /tmp/machine-a/vault/acme/decisions/2026-09-12-test.md
     // Machine B: /tmp/machine-b/vault/acme/decisions/2026-09-12-test.md
-    let base_a = std::env::temp_dir().join(format!("anamn-mach-a-{}", std::process::id()));
-    let base_b = std::env::temp_dir().join(format!("anamn-mach-b-{}", std::process::id()));
+    let base_a = common::dir("anamn-mach-a");
+    let base_b = common::dir("anamn-mach-b");
 
     let note_rel = "acme/decisions/2026-09-12-test.md";
     let note_a = base_a.join(note_rel);
@@ -215,7 +215,7 @@ fn import_md_vault_flag_produces_stable_cross_path_ids() {
 
 #[test]
 fn import_md_without_vault_flag_preserves_legacy_path_behavior() {
-    let base = std::env::temp_dir().join(format!("anamn-mach-legacy-{}", std::process::id()));
+    let base = common::dir("anamn-mach-legacy");
     let note_path = base.join("legacy.md");
     std::fs::create_dir_all(&base).unwrap();
     std::fs::write(&note_path, "legacy note content\n").unwrap();
@@ -238,8 +238,7 @@ fn import_md_without_vault_flag_preserves_legacy_path_behavior() {
 
 #[test]
 fn import_md_scrub_redacts_and_blocks() {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("anamn-scrub-vault-{}-{}", std::process::id(), n));
+    let dir = common::dir("anamn-scrub-vault");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("secret.md"),
@@ -309,8 +308,7 @@ fn import_md_scrub_redacts_and_blocks() {
 /// in a real note is rewritten while the prose survives.
 #[test]
 fn import_md_scrub_noise_skips_chatter() {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("anamn-noise-vault-{}-{}", std::process::id(), n));
+    let dir = common::dir("anamn-noise-vault");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("noise.md"), "HEARTBEAT\n").unwrap();
     std::fs::write(dir.join("real.md"), "the build failed\nNO_REPLY\n").unwrap();
@@ -397,8 +395,7 @@ fn import_md_scrub_noise_skips_chatter() {
 /// offending section instead of the whole file.
 #[test]
 fn import_md_scrub_noise_is_per_section() {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("anamn-noise-sect-{}-{}", std::process::id(), n));
+    let dir = common::dir("anamn-noise-sect");
     std::fs::create_dir_all(&dir).unwrap();
     let filler = "lorem ipsum dolor sit amet ".repeat(80);
     std::fs::write(
@@ -503,11 +500,7 @@ fn import_md_scrub_noise_is_per_section() {
 fn import_md_splits_sections_with_stable_ids() {
     let db = tmp_db();
     let db2 = tmp_db();
-    let dir = std::env::temp_dir().join(format!(
-        "anamn-split-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
+    let dir = common::dir("anamn-split");
     std::fs::create_dir_all(&dir).unwrap();
     // Above SPLIT_MIN_BYTES (1200) and three sections deep.
     let body = format!(

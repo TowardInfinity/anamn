@@ -1,22 +1,15 @@
 //! P3a (#136): the semantic arm embeds a bounded candidate set, not the
 //! whole bank, and reports how many bodies it paid for.
 
+mod common;
+
 use anamn_core::recommend::{self, CtxError, Embedder, SEMANTIC_CANDIDATE_CAP};
 use anamn_core::store::{NewMemory, Store, WriteResult};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-semfilter-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-semfilter-{tag}"))
 }
 
 fn cleanup(path: &Path) {

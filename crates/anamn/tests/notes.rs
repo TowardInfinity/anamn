@@ -2,22 +2,22 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-notes-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-notes")
 }
 
-fn tmp_vault() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-vault-{}-{}", std::process::id(), n))
+/// The vault these `notes`/`doctor` tests read. Its own prefix: both this suite
+/// and `import_md` used to build `anamn-vault-<pid>-<n>`, so a re-used pid
+/// handed one suite the other's fixture directory (issue #274).
+fn tmp_vault() -> common::TempPath {
+    common::dir("anamn-notes-vault")
 }
 
 fn run(db: &std::path::Path, args: &[&str]) -> serde_json::Value {
@@ -604,11 +604,7 @@ const OUTSIDE_NOTE: &str = "---\ntitle: Outside\ntype: decision\nproject: t\nsta
 fn notes_link_refuses_dotdot_and_outside_absolute() {
     let vault = tmp_vault();
     std::fs::create_dir_all(&vault).unwrap();
-    let outside = vault.parent().unwrap().join(format!(
-        "anamn-outside-{}-{}.md",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
+    let outside = common::file("anamn-outside");
     std::fs::write(&outside, OUTSIDE_NOTE).unwrap();
     let name = outside.file_name().unwrap().to_str().unwrap().to_string();
 
@@ -653,11 +649,7 @@ fn notes_link_refuses_dotdot_and_outside_absolute() {
 fn notes_link_refuses_symlinked_note() {
     let vault = tmp_vault();
     std::fs::create_dir_all(vault.join("notes")).unwrap();
-    let target = vault.parent().unwrap().join(format!(
-        "anamn-symlink-target-{}-{}.md",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
+    let target = common::file("anamn-symlink-target");
     std::fs::write(&target, OUTSIDE_NOTE).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&target, vault.join("notes/link.md")).unwrap();

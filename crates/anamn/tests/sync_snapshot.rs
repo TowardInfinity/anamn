@@ -6,17 +6,15 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_base() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-catchup-{}-{}.d", std::process::id(), n))
+fn tmp_base() -> common::TempPath {
+    common::dir("anamn-catchup")
 }
 
 struct Child {
@@ -51,7 +49,7 @@ fn snapshot_then_catch_up_converges_fresh_dir() {
     let mbox_url = format!("file://{}", mbox.display());
     let snap = base.join("snap.age");
 
-    let token = format!("cli-catchup-wisteria-{}", std::process::id());
+    let token = format!("cli-catchup-wisteria-{}", common::run_tag());
 
     // Device A: remember with the project facet, sync on, sync now.
     let r = run(
@@ -129,7 +127,7 @@ fn catch_up_preserves_previously_queued_local_rows() {
     let mbox_url = format!("file://{}", mbox.display());
     let snap = base.join("snap.age");
 
-    let token = format!("cli-catchup-local-{}", std::process::id());
+    let token = format!("cli-catchup-local-{}", common::run_tag());
 
     // Device A: one memory, pushed, snapshotted.
     let r = run(&db_a, &["remember", "--text", &format!("{token} grove")]);

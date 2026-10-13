@@ -1,20 +1,12 @@
 //! C1 links/chains: edges, neighbors, maintain feed, context expansion.
 //! Deterministic throughout; no network, no TTY.
 
+mod common;
+
 use anamn_core::store::{LinkDirection, LinkRelation, NewMemory, Store, WriteResult};
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> std::path::PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-links-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-links-{tag}"))
 }
 
 fn cleanup(path: &std::path::Path) {
@@ -187,7 +179,7 @@ fn edge_event(store: &Store, op: &str) -> anamn_core::store::SyncEvent {
         .expect("edge event")
 }
 
-fn two_stores(tag: &str) -> (Store, Store, std::path::PathBuf, std::path::PathBuf) {
+fn two_stores(tag: &str) -> (Store, Store, common::TempPath, common::TempPath) {
     let pa = tmp_path(&format!("{tag}-a"));
     let pb = tmp_path(&format!("{tag}-b"));
     let a = Store::open(&pa, "edge-key").expect("open A");

@@ -1,27 +1,20 @@
 //! R1/M1 at the CLI: review listing + drop, maintain dry-run + apply.
 //!
-//! Each command gets env explicitly (parallel-safe). Temp paths unique
-//! per process + counter. `--older-than 0` forces the age gate so
+//! Each command gets env explicitly (parallel-safe). Temp paths come from
+//! `tests/common`. `--older-than 0` forces the age gate so
 //! headless tests need no clock tricks.
+
+mod common;
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-review-cli-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_db(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-review-cli-{tag}"))
 }
 
 struct Child {

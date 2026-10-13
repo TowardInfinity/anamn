@@ -1,29 +1,22 @@
 //! `anamn init` key bootstrap: fresh homes get a working key with no
 //! prior setup (headless here: no OS store, piped stdin).
 //!
-//! Each command gets env explicitly (parallel-safe). Temp paths unique
-//! per process + counter. The interactive confirm gate needs a TTY plus
+//! Each command gets env explicitly (parallel-safe). Temp paths come from
+//! `tests/common`. The interactive confirm gate needs a TTY plus
 //! a working OS store, so it is unit-pinned (recovery roundtrip) and
 //! review-covered; these tests pin every headless path.
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-init-key-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_db(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-init-key-{tag}"))
 }
 
 struct Child {

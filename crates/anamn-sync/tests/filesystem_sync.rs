@@ -2,19 +2,16 @@
 //!
 //! Device A remembers with facet `project=foo`; after push + pull, device
 //! B finds it via search. Replicas never re-upload (B's outbox stays
-//! empty). Temp paths are unique per process + counter; no shell-out.
+//! empty). Temp paths come from `tests/common`; no shell-out.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+mod common;
 
 use anamn_core::store::{NewMemory, Store};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
 const KEY: &str = "test-key-wp1a";
 
-fn tmp_base() -> std::path::PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-sync-{}-{}.d", std::process::id(), n))
+fn tmp_base() -> common::TempPath {
+    common::dir("anamn-sync")
 }
 
 #[test]
@@ -31,7 +28,7 @@ fn same_project_converges_from_a_to_b() {
 
     let body = format!(
         "sync converge wisteria-{}-{}",
-        std::process::id(),
+        common::run_tag(),
         base.display()
     );
     let created = a
@@ -151,7 +148,7 @@ fn pull_skips_symlinks_and_over_budget_files() {
     let mut a = Store::open(&base.join("a.db"), KEY).expect("open A");
     let mut b = Store::open(&base.join("b.db"), KEY).expect("open B");
     a.remember(NewMemory {
-        body: format!("linkskip wisteria-{}", std::process::id()),
+        body: format!("linkskip wisteria-{}", common::run_tag()),
         ..Default::default()
     })
     .expect("remember");

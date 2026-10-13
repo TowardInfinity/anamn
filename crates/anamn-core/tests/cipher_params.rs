@@ -3,11 +3,10 @@
 //! KDF, lowers the page size, or changes the format must fail loudly
 //! instead of silently shipping weaker encryption.
 
+mod common;
+
 use anamn_core::store::Store;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn cleanup(path: &std::path::Path) {
     for suffix in ["", "-wal", "-shm"] {
@@ -19,11 +18,7 @@ fn cleanup(path: &std::path::Path) {
 
 #[test]
 fn sqlcipher_version_and_kdf_match_the_pinned_provider() {
-    let path = std::env::temp_dir().join(format!(
-        "anamn-cipher-{}-{}.db",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
+    let path = common::file("anamn-cipher");
     cleanup(&path);
     let store = Store::open(&path, "cipher-smoke-key").expect("open");
 

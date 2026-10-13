@@ -4,15 +4,13 @@
 //! only, so history search must scan version-at-time rows (token
 //! overlap) instead of the FTS index, or superseded text vanishes.
 
+mod common;
+
 use anamn_core::store::{NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-t2-{}-{}-{}.db", std::process::id(), n, tag))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-t2-{tag}"))
 }
 
 fn cleanup(path: &Path) {

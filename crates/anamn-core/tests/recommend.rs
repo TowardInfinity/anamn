@@ -6,16 +6,14 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
+mod common;
+
 use anamn_core::recommend::{self, CtxError, context, context_entity, context_with_filter};
 use anamn_core::store::{LinkRelation, Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-wp2-{}-{}-{}.db", std::process::id(), n, tag))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-wp2-{tag}"))
 }
 
 fn cleanup(path: &Path) {
@@ -351,11 +349,15 @@ fn alias_only_query_packs_without_lexical_matches() {
     {
         let conn = raw(&path, "wp2-alias-only");
         for id in [&second, &first] {
-            conn.execute(
-                "UPDATE memories SET updated_at = ?1 WHERE id = ?2",
-                rusqlite::params![pinned, id],
-            )
-            .expect("pin");
+            // One row per live id, and the pin is worthless if the WHERE
+            // silently matched nothing: assert the update landed.
+            let pinned_rows = conn
+                .execute(
+                    "UPDATE memories SET updated_at = ?1 WHERE id = ?2",
+                    rusqlite::params![pinned, id],
+                )
+                .expect("pin");
+            assert_eq!(pinned_rows, 1, "the pin must update exactly one row: {id}");
         }
     }
 

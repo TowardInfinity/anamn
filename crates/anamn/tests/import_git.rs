@@ -2,22 +2,19 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-git-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-git")
 }
 
-fn tmp_dir(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("anamn-git-{tag}-{}-{}", std::process::id(), n));
+fn tmp_dir(tag: &str) -> common::TempPath {
+    let dir = common::dir(&format!("anamn-git-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -78,7 +75,7 @@ fn commit(dir: &Path, message: &str, files: &[(&str, &str)]) {
 }
 
 /// A repository with three commits, newest last.
-fn repo() -> PathBuf {
+fn repo() -> common::TempPath {
     let dir = tmp_dir("repo");
     git(&dir, &["init", "-q", "-b", "main"]);
     commit(

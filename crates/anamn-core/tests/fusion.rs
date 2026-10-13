@@ -4,21 +4,15 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test -p anamn-core --test fusion`
 
+mod common;
+
 use anamn_core::recommend::{self, Fusion, FusionChoice, Weights, context_with_filter_fused};
 use anamn_core::store::{NewMemory, RankingOptions, Store, WriteResult, now_secs};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-fusion-{}-{}-{tag}.db",
-        std::process::id(),
-        n
-    ))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-fusion-{tag}"))
 }
 
 fn cleanup(path: &Path) {
@@ -149,7 +143,7 @@ impl Fixture {
     }
 }
 
-fn seed(tag: &str) -> (PathBuf, String, Store, Fixture) {
+fn seed(tag: &str) -> (common::TempPath, String, Store, Fixture) {
     let path = tmp_path(tag);
     let key = "fusion-key";
     let mut store = Store::open(&path, key).expect("open");

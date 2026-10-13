@@ -4,18 +4,16 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-ex-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-ex")
 }
 
 /// `Content-Length` from an HTTP header block. Header names are
@@ -172,7 +170,7 @@ fn remember_works_without_llm_env() {
 
 #[test]
 fn config_path_prints_xdg() {
-    let cfg = std::env::temp_dir().join(format!("anamn-cfg-{}", std::process::id()));
+    let cfg = common::dir("anamn-cfg");
     let out = Command::new(bin())
         .args(["config-path", "--json"])
         .env("XDG_CONFIG_HOME", &cfg)
@@ -190,7 +188,7 @@ fn config_path_prints_xdg() {
 fn extract_note_file_against_stub_remembers() {
     let db = tmp_db();
     let url = serve_chat();
-    let note_dir = std::env::temp_dir().join(format!("anamn-ext-note-{}", std::process::id()));
+    let note_dir = common::dir("anamn-ext-note");
     std::fs::create_dir_all(&note_dir).unwrap();
     let note_path = note_dir.join("decision.md");
     std::fs::write(
