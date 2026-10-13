@@ -313,51 +313,60 @@ pub struct Item {
     pub stored_body: String,
 }
 
-/// Character cap on a packed summary (issue #270). A body at or under this
-/// packs in full; a longer one is cut back to the last space inside the
-/// cap, so the cut never lands mid-word and the summary never runs past it.
+/// Character cap on a packed summary, the trailing `…` included (issue
+/// #270). A body at or under this cap packs in full — no marker — so short
+/// memories are unchanged; a longer one keeps at most `cap - 1` of its
+/// leading characters, cut back to the last whitespace inside that window,
+/// and gains the marker. The summary, marker included, is therefore never
+/// longer than the cap.
 pub const SUMMARY_MAX_CHARS: usize = 160;
 
 /// Deterministic summary of a body, computed at pack time from the text the
 /// store already holds (issue #270): no model call, no network, no stored
 /// column, so the same body always yields the same summary and a pack is
-/// reproducible. A cut summary carries a trailing `…`, so a consumer can
-/// tell a summary from a body that simply fits.
+/// reproducible.
+///
+/// A cut summary is at most [`SUMMARY_MAX_CHARS`] scalars long and carries a
+/// trailing `…`. With no whitespace in its window the cut is hard: the
+/// window itself is kept, so the marker only marks that scalars were
+/// dropped, it does not stand in for one. The marker tells a cut from a body
+/// that fits, but it is not a unique tag — two bodies sharing the kept
+/// prefix pack as the same text, and a stored body that already ends in `…`
+/// is indistinguishable from a cut. The JSON pack keeps every item's `id`
+/// (and `--detail` packs the stored body), so the identity is never lost
+/// there; the human output prints the packed text alone.
 pub fn summarize(body: &str) -> String {
-    let cap = SUMMARY_MAX_CHARS;
-    if body.chars().count() <= cap {
-        return body.to_string();
-    }
-    let prefix: String = body.chars().take(cap).collect();
-    let cut = prefix.rfind(char::is_whitespace).unwrap_or(prefix.len());
-    format!("{}…", &prefix[..cut])
+    summarize_displaced(body).0
 }
 
-/// The text one packed item carries (issue #270): the body itself with
-/// `detail`, its deterministic summary without it. Scored winners and
-/// one-hop neighbours go through this alike, so a pack never mixes the two
-/// texts and the budget measures exactly what the pack prints.
-fn packed_text(body: &str, detail: bool) -> String {
-    if detail {
-        body.to_string()
-    } else {
-        summarize(body)
+/// [`summarize`] plus how many body scalars the summary left out (issue
+/// #270): `0` when the body itself is the packed text. The marker is not
+/// body text, so it never counts as a kept scalar.
+fn summarize_displaced(body: &str) -> (String, usize) {
+    let total = body.chars().count();
+    if total <= SUMMARY_MAX_CHARS {
+        return (body.to_string(), 0);
     }
-}
-
-/// Body characters a packed item's text left out (issue #270): `None` on
-/// the `--detail` path, which packs the body in full.
-fn displaced_chars(body: &str, text: &str, detail: bool) -> Option<usize> {
-    (!detail).then(|| body.chars().count() - text.chars().count())
+    // One scalar is reserved for the marker, so the window is cap - 1.
+    let window: String = body.chars().take(SUMMARY_MAX_CHARS - 1).collect();
+    let kept = window.rfind(char::is_whitespace).unwrap_or(window.len());
+    let text = &window[..kept];
+    (format!("{text}…"), total - text.chars().count())
 }
 
 /// One packed item plus its displacement (issue #270): the stored row with
-/// `memory.body` replaced by the text the pack carries, and — on the
-/// summary path — how many body characters that text left out.
+/// `memory.body` replaced by the text the pack carries, and — on the summary
+/// path — how many body scalars that text left out. `None` when nothing
+/// stood in for the body: `--detail`, and a body the summary packs
+/// unchanged, so `--explain` on a short memory is exactly the pre-#270
+/// output.
 fn pack_item(memory: &Memory, score: f64, detail: bool) -> (Item, Option<usize>) {
     let stored_body = memory.body.clone();
-    let text = packed_text(&stored_body, detail);
-    let displaced = displaced_chars(&stored_body, &text, detail);
+    let (text, omitted) = if detail {
+        (stored_body.clone(), 0)
+    } else {
+        summarize_displaced(&stored_body)
+    };
     let mut memory = memory.clone();
     memory.body = text;
     (
@@ -367,7 +376,7 @@ fn pack_item(memory: &Memory, score: f64, detail: bool) -> (Item, Option<usize>)
             score,
             stored_body,
         },
-        displaced,
+        (omitted > 0).then_some(omitted),
     )
 }
 
@@ -465,8 +474,10 @@ pub struct Explain {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<Vec<&'static str>>,
     /// Set when a summary stood in for this row's body (issue #270): how
-    /// many body characters the summary left unpacked. Absent on the
-    /// `--detail` path, which packs the body itself.
+    /// many body scalars the summary left unpacked. Absent when nothing was
+    /// displaced — the `--detail` path, which packs the body itself, and a
+    /// body the summary packs unchanged — so a short memory's entry is
+    /// exactly the pre-#270 shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_displaced: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -588,8 +599,10 @@ impl Explain {
     }
 
     /// Record that a summary stood in for this row's body, and how many
-    /// body characters it left unpacked (`--explain`, issue #270). `None`
-    /// leaves the entry exactly as the pre-#270 CLI printed it.
+    /// body scalars it left unpacked (`--explain`, issue #270). `None`
+    /// leaves the entry exactly as the pre-#270 CLI printed it — which is
+    /// also what a body the summary packs unchanged reports, so the field
+    /// means "a summary displaced scalars", not "this row was packed".
     pub fn with_summary_displaced(mut self, displaced: Option<usize>) -> Explain {
         self.summary_displaced = displaced;
         self

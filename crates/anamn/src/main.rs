@@ -446,9 +446,14 @@ enum Cmd {
         explain: bool,
         /// Pack the stored body in full. Without it, each packed item
         /// carries a deterministic summary of its body — computed at pack
-        /// time, no model call, no network — cut at 160 characters on a
-        /// word boundary with a trailing `…`, and `--explain` reports how
-        /// many body characters each summary left out (#270).
+        /// time, no model call, no network — of at most 160 characters
+        /// *including* its trailing `…`: a body over that keeps its first
+        /// 159 characters, cut back to the last whitespace there, so the
+        /// cut never lands mid-word (with no whitespace in those 159 it is
+        /// a hard cut), and a body of 160 or fewer packs unchanged.
+        /// `--explain` reports `summary_displaced`, how many body
+        /// characters each summary left out; it is absent when nothing was
+        /// displaced, which includes `--detail` (#270).
         #[arg(long)]
         detail: bool,
         /// Named ranking fusion: `weighted` (default) or `rrf` (reciprocal
@@ -2210,8 +2215,9 @@ pub(crate) fn explain_line(explain: &recommend::Explain) -> String {
         }
         None => String::new(),
     };
-    // The summary the pack carried and the body characters it left out
-    // (#270): absent on the `--detail` path, which packs the body itself.
+    // The body scalars the pack's summary left out (#270): absent on the
+    // `--detail` path and when the summary packed the body unchanged, so a
+    // short memory's line is exactly the pre-#270 one.
     let summary = match explain.summary_displaced {
         Some(n) => format!(" summary-packed={n}"),
         None => String::new(),

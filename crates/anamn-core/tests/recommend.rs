@@ -7,7 +7,7 @@
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
 use anamn_core::recommend::{self, CtxError, context, context_entity, context_with_filter};
-use anamn_core::store::{Memory, NewMemory, Store, WriteResult};
+use anamn_core::store::{LinkRelation, Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -506,7 +506,7 @@ fn context_detail_packs_the_body_and_default_packs_the_summary() {
         None,
         &[],
         &[],
-        false,
+        true,
         None,
         false,
     )
@@ -517,6 +517,27 @@ fn context_detail_packs_the_body_and_default_packs_the_summary() {
         summary,
         &recommend::summarize(SUMMARY_LONG),
         "the summary is the documented one"
+    );
+    // ... and the packed text's own shape, independent of `summarize`, so a
+    // wrong cut fails here even if the function drifts with it.
+    assert!(
+        summary.chars().count() <= recommend::SUMMARY_MAX_CHARS,
+        "the summary never runs past the cap: {summary:?}"
+    );
+    assert!(
+        summary.ends_with('…'),
+        "a cut carries the marker: {summary:?}"
+    );
+    let kept = &summary[..summary.len() - '…'.len_utf8()];
+    assert!(
+        SUMMARY_LONG.starts_with(kept),
+        "the summary is a prefix of the body, marker aside: {summary:?}"
+    );
+    assert_eq!(
+        default.explain[0].summary_displaced,
+        Some(SUMMARY_LONG.chars().count() - kept.chars().count()),
+        "the displacement is the omitted body scalars, marker excluded: {:?}",
+        default.explain[0]
     );
     assert_eq!(
         default.pack.used_chars,
@@ -545,6 +566,275 @@ fn context_detail_packs_the_body_and_default_packs_the_summary() {
         detail.explain[0].summary_displaced.is_none(),
         "the --detail explain entry has no displacement: {:?}",
         detail.explain[0]
+    );
+
+    drop(store);
+    cleanup(&path);
+}
+
+// --- #270 boundaries: the cap counts the marker, and the displacement
+// --- counts omitted body scalars rather than subtracting lengths ---
+
+/// A body of exactly `SUMMARY_MAX_CHARS + 1` scalars with no whitespace
+/// anywhere. The old pack appended the marker *outside* the cap, so the
+/// summary was 161 scalars — as long as the body — and the displacement
+/// came out `0`: a scalar was dropped and the field said nothing was.
+#[test]
+fn summarize_fits_the_cap_with_the_marker_inside() {
+    let cap = recommend::SUMMARY_MAX_CHARS;
+    let spaceless = "z".repeat(cap + 1);
+    let summary = recommend::summarize(&spaceless);
+    assert_eq!(
+        summary.chars().count(),
+        cap,
+        "the marker counts against the cap: {summary:?}"
+    );
+    assert!(summary.ends_with('…'), "a cut carries the marker");
+    assert_eq!(
+        &summary[..summary.len() - '…'.len_utf8()],
+        &spaceless[..cap - 1],
+        "the kept text is the body's first cap-1 scalars"
+    );
+
+    // A much longer spaceless body is capped the same way.
+    let long = "z".repeat(4000);
+    assert_eq!(recommend::summarize(&long).chars().count(), cap);
+
+    // Multi-byte input is counted in scalars, not bytes: a CJK body is
+    // three bytes per scalar, so a byte-based cap would cut one at 53.
+    let cjk = "漢".repeat(cap + 40);
+    let summary = recommend::summarize(&cjk);
+    assert_eq!(summary.chars().count(), cap, "CJK body: {summary:?}");
+    assert!(summary.starts_with(&"漢".repeat(10)));
+
+    // U+00A0 is whitespace, so the cut lands on it.
+    let nbsp = format!("{}\u{a0}{}", "x".repeat(100), "y".repeat(100));
+    assert_eq!(
+        recommend::summarize(&nbsp),
+        format!("{}…", "x".repeat(100)),
+        "the cut lands on the no-break space"
+    );
+
+    // A body of exactly the cap packs in full, marker-less.
+    let exact = "k".repeat(cap);
+    assert_eq!(
+        recommend::summarize(&exact),
+        exact,
+        "a body at the cap packs unchanged"
+    );
+    // ... and so does a body at the cap ending in a space.
+    let exact_space = format!("{} ", "k".repeat(cap - 1));
+    assert_eq!(recommend::summarize(&exact_space), exact_space);
+
+    // The whitespace cut keeps its shape with one scalar reserved.
+    let words = "kestrel merlin harrier ".repeat(20);
+    let summary = recommend::summarize(&words);
+    assert!(summary.chars().count() <= cap, "{summary:?}");
+    assert!(summary.ends_with('…'));
+    assert!(words.starts_with(&summary[..summary.len() - '…'.len_utf8()]));
+    assert_eq!(
+        recommend::summarize(&words),
+        summary,
+        "same body, same summary"
+    );
+}
+
+/// The false zero, through the pack: `summary_displaced` must count the
+/// body scalars the summary dropped, never report 0 for a cut. The fixture
+/// is a searchable token followed by 154 spaceless scalars — 161 in all,
+/// one over the cap, no whitespace to cut back to — so the pack is capped
+/// and two body scalars go.
+#[test]
+fn pack_reports_the_scalars_the_summary_dropped() {
+    let path = tmp_path("displaced");
+    let mut store = Store::open(&path, "wp2-key-displaced").expect("open");
+    let body = format!("kestrel-{}", "z".repeat(153));
+    assert_eq!(body.chars().count(), 161, "fixture: cap + 1 scalars");
+    remember(&mut store, &body, &[]);
+
+    let packed = recommend::context_with_filter_fused_detail(
+        &store,
+        "kestrel",
+        4000,
+        None,
+        None,
+        &[],
+        &[],
+        true,
+        None,
+        false,
+    )
+    .expect("summary pack");
+    let text = &packed.pack.items[0].memory.body;
+    assert_eq!(text.chars().count(), recommend::SUMMARY_MAX_CHARS);
+    assert!(
+        text.ends_with('…'),
+        "capped text carries the marker: {text:?}"
+    );
+    assert_eq!(
+        packed.explain[0].summary_displaced,
+        Some(2),
+        "the two dropped body scalars: {:?}",
+        packed.explain[0]
+    );
+    assert_eq!(
+        packed.explain[0].summary_displaced,
+        Some(body.chars().count() - (text.chars().count() - 1)),
+        "the marker is not a kept body scalar: {:?}",
+        packed.explain[0]
+    );
+
+    drop(store);
+    cleanup(&path);
+}
+
+/// A body the summary packs unchanged displaces nothing: the entry is
+/// exactly the pre-#270 shape, with no field to report.
+#[test]
+fn a_body_that_fits_carries_no_displacement() {
+    let path = tmp_path("fits");
+    let mut store = Store::open(&path, "wp2-key-fits").expect("open");
+    let short = "kestrel merlin harrier kite";
+    remember(&mut store, short, &[]);
+
+    let packed = recommend::context_with_filter_fused_detail(
+        &store,
+        "kestrel",
+        4000,
+        None,
+        None,
+        &[],
+        &[],
+        true,
+        None,
+        false,
+    )
+    .expect("summary pack");
+    assert_eq!(
+        packed.pack.items[0].memory.body, short,
+        "a short body packs unchanged"
+    );
+    assert!(
+        packed.explain[0].summary_displaced.is_none(),
+        "nothing was displaced, so nothing is reported: {:?}",
+        packed.explain[0]
+    );
+
+    drop(store);
+    cleanup(&path);
+}
+
+/// Neighbour rows carry their own stored body and their own displacement:
+/// the expansion packs the neighbour's summary, not the winner's.
+#[test]
+fn neighbour_rows_report_their_own_displacement() {
+    let path = tmp_path("neighbor-sum");
+    let mut store = Store::open(&path, "wp2-key-neighbor-sum").expect("open");
+    let winner = remember(&mut store, SUMMARY_LONG, &[]);
+    let neighbor = remember(
+        &mut store,
+        "bramblewick lantern ledger sits under the cartographic atlas and every entry in it names a drumlin, a hollow, and the long survey line that crosses them both near the winter boundary, and the keeper walks it twice a season",
+        &[],
+    );
+    store
+        .link(&winner.id, &neighbor.id, LinkRelation::Relates)
+        .expect("link");
+
+    let packed = recommend::context_with_filter_fused_detail(
+        &store,
+        "kestrel merlin",
+        4000,
+        None,
+        None,
+        &[],
+        &[],
+        true,
+        None,
+        false,
+    )
+    .expect("summary pack");
+    assert_eq!(
+        packed.pack.items.len(),
+        2,
+        "the winner plus its one-hop neighbour: {:?}",
+        packed.pack.items
+    );
+    let mut seen: Vec<usize> = Vec::new();
+    for (i, item) in packed.pack.items.iter().enumerate() {
+        assert_eq!(
+            item.memory.body,
+            recommend::summarize(&item.stored_body),
+            "row {i} packs the summary of its own stored body"
+        );
+        assert!(
+            item.memory.body.chars().count() <= recommend::SUMMARY_MAX_CHARS,
+            "row {i} stays within the cap"
+        );
+        let omitted = packed.explain[i].summary_displaced.expect("displacement");
+        assert_eq!(
+            Some(omitted),
+            Some(item.stored_body.chars().count() - (item.memory.body.chars().count() - 1)),
+            "row {i} counts its own omitted scalars: {:?}",
+            packed.explain[i]
+        );
+        assert!(omitted > 0, "row {i} was cut, so it displaced scalars");
+        seen.push(omitted);
+    }
+    assert_ne!(
+        seen[0], seen[1],
+        "the two bodies differ, so the two counts must too"
+    );
+
+    drop(store);
+    cleanup(&path);
+}
+
+/// A row that was scored but did not fit the budget was never packed, so
+/// it reports no displacement — even on the summary path.
+#[test]
+fn over_budget_rows_report_no_displacement() {
+    let path = tmp_path("overbudget");
+    let mut store = Store::open(&path, "wp2-key-overbudget").expect("open");
+    // Two long, matching rows; 200 chars fits one 160-scalar summary only.
+    remember(
+        &mut store,
+        &format!("kestrel merlin harrier {}", "alpha ".repeat(40)),
+        &[],
+    );
+    remember(&mut store, &format!("kestrel {}", "beta ".repeat(40)), &[]);
+
+    let packed = recommend::context_with_filter_fused_detail(
+        &store,
+        "kestrel merlin harrier",
+        200,
+        None,
+        None,
+        &[],
+        &[],
+        true,
+        None,
+        false,
+    )
+    .expect("summary pack");
+    assert_eq!(
+        packed.pack.items.len(),
+        1,
+        "only one summary fits 200 chars"
+    );
+    assert!(
+        packed.explain[0].summary_displaced.is_some(),
+        "the packed row reports what its summary dropped: {:?}",
+        packed.explain[0]
+    );
+    let over = packed
+        .explain
+        .iter()
+        .find(|e| e.packed == Some(false))
+        .unwrap_or_else(|| panic!("one row missed the budget: {:?}", packed.explain));
+    assert_eq!(over.reason, Some("over-budget"));
+    assert!(
+        over.summary_displaced.is_none(),
+        "an over-budget row was never packed: {over:?}"
     );
 
     drop(store);

@@ -204,8 +204,16 @@ fn context_explain_records_what_the_summary_displaced() {
         .unwrap_or_else(|| panic!("summary path records the displacement: {entry}"));
     assert_eq!(
         displaced as usize,
-        SUMMARY_LONG.chars().count() - packed.chars().count(),
-        "displacement is the unpacked body characters: {entry}"
+        SUMMARY_LONG.chars().count() - (packed.chars().count() - 1),
+        "displacement is the omitted body scalars, the marker excluded: {entry}"
+    );
+    assert!(
+        packed.chars().count() <= 160,
+        "the summary never runs past the cap, marker included: {packed:?}"
+    );
+    assert!(
+        packed.ends_with('…'),
+        "a cut carries the marker: {packed:?}"
     );
 
     // `--detail` packs the body: nothing was displaced and no note exists.
@@ -240,6 +248,96 @@ fn context_human_explain_line_reports_the_summary_displacement() {
     assert!(
         !out.contains(SUMMARY_LONG),
         "the human pack prints the summary, not the full body: {out}"
+    );
+}
+
+/// The 161-scalar false zero, end to end: the pack never runs past the cap
+/// (marker included) and `summary_displaced` counts the dropped body
+/// scalars, not the length delta.
+#[test]
+fn context_caps_the_summary_with_the_marker_inside() {
+    let db = tmp_db();
+    // A searchable token, then 149 spaceless scalars: 161 in all, one over
+    // the cap, with no whitespace to cut back to. The old pack emitted 161
+    // scalars — the body's own length — and reported a displacement of 0.
+    let body = format!("bramblewick-{}", "z".repeat(149));
+    assert_eq!(body.chars().count(), 161, "fixture: cap + 1 scalars");
+    remember(&db, &body, &[]);
+
+    let (code, out) = run(&db, &["context", "--json", "--explain", "bramblewick"]);
+    assert_eq!(code, 0, "context --explain: {out}");
+    let env = envelope(&out);
+    let packed = env["data"]["items"][0]["body"]
+        .as_str()
+        .expect("packed body");
+    assert_eq!(
+        packed.chars().count(),
+        160,
+        "the marker is inside the cap: {packed:?}"
+    );
+    assert!(packed.ends_with('…'), "capped text carries the marker");
+    assert!(
+        body.starts_with(&packed[..packed.len() - '…'.len_utf8()]),
+        "the summary is the body's own prefix: {packed:?}"
+    );
+    assert_eq!(
+        env["explain"][0]["summary_displaced"], 2,
+        "the two dropped body scalars: {out}"
+    );
+    // The human line states the same count.
+    let (code, out) = run(&db, &["context", "--explain", "bramblewick"]);
+    assert_eq!(code, 0, "context --explain: {out}");
+    assert!(
+        out.contains("summary-packed=2"),
+        "the human line reports the dropped scalars: {out}"
+    );
+}
+
+/// A memory the summary packs unchanged reports nothing: `--explain` on a
+/// short body is exactly the pre-#270 output, JSON and human alike.
+#[test]
+fn context_short_body_displaces_nothing() {
+    let db = tmp_db();
+    let short = "bramblewick lantern ledger";
+    assert!(short.chars().count() <= 160);
+    remember(&db, short, &[]);
+
+    let (code, out) = run(&db, &["context", "--json", "--explain", "bramblewick"]);
+    assert_eq!(code, 0, "context --explain: {out}");
+    let env = envelope(&out);
+    assert_eq!(
+        env["data"]["items"][0]["body"], short,
+        "a short body packs unchanged: {out}"
+    );
+    let entry = &env["explain"][0];
+    assert!(
+        entry.get("summary_displaced").is_none(),
+        "nothing was displaced, so no field is emitted: {entry}"
+    );
+
+    let (code, out) = run(&db, &["context", "--explain", "bramblewick"]);
+    assert_eq!(code, 0, "context --explain: {out}");
+    assert!(
+        !out.contains("summary-packed="),
+        "nothing was displaced, so the human token is absent: {out}"
+    );
+}
+
+/// `--detail` packs the body in the human output too, and reports nothing.
+#[test]
+fn context_human_detail_packs_the_body_and_reports_nothing() {
+    let db = tmp_db();
+    remember(&db, SUMMARY_LONG, &[]);
+
+    let (code, out) = run(&db, &["context", "--explain", "--detail", "bramblewick"]);
+    assert_eq!(code, 0, "context --detail --explain: {out}");
+    assert!(
+        out.contains(SUMMARY_LONG),
+        "the human pack prints the full body: {out}"
+    );
+    assert!(
+        !out.contains("summary-packed="),
+        "--detail displaces nothing: {out}"
     );
 }
 

@@ -276,6 +276,65 @@ fn remember_writes_and_history_and_context_read_it_back() {
 }
 
 #[test]
+fn the_context_tool_advertises_detail_and_serves_the_full_body() {
+    let dir = tmp("ctx-detail");
+    let db = dir.join("m.db");
+    init(&db);
+    // Over the 160-character summary cap, so the default pack is cut and
+    // `detail: true` must return the stored body itself.
+    let body = "the bramblewick lantern ledger sits under the cartographic atlas and every entry in it names a drumlin, a hollow, and the long survey line that crosses them both near the winter boundary, and the keeper walks it twice a season";
+    assert!(body.chars().count() > 160, "fixture is over the cap");
+    let out = serve(
+        &db,
+        false,
+        &[
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"remember","arguments":{{"text":"{body}"}}}}}}"#
+            ),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        ],
+    );
+    assert_eq!(out[0]["result"]["isError"], false, "{:?}", out[0]);
+    // The schema says a caller may ask for the old body.
+    let context = out[1]["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|t| t["name"] == "context")
+        .expect("context tool");
+    assert_eq!(
+        context["inputSchema"]["properties"]["detail"]["type"], "boolean",
+        "the context schema advertises detail: {context}"
+    );
+
+    let summary = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"context","arguments":{"question":"bramblewick","budget":4000}}}"#,
+        ],
+    );
+    let env: Value = serde_json::from_str(content_text(&summary[0])).expect("envelope");
+    let packed = env["data"]["items"][0]["body"].as_str().expect("body");
+    assert!(packed.chars().count() <= 160, "summary pack: {packed:?}");
+    assert!(packed.ends_with('…'));
+
+    let full = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"context","arguments":{"question":"bramblewick","budget":4000,"detail":true}}}"#,
+        ],
+    );
+    let env: Value = serde_json::from_str(content_text(&full[0])).expect("envelope");
+    assert_eq!(
+        env["data"]["items"][0]["body"], body,
+        "detail: true packs the stored body"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_server_serves_without_a_prebuilt_store() {
     let dir = tmp("nostore");
     let db = dir.join("m.db"); // never initialized
