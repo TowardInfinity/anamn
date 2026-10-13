@@ -21,9 +21,15 @@ fn tmp(tag: &str) -> PathBuf {
     p
 }
 
+/// The one place this file spawns the CLI, so no spawn site can forget the
+/// isolation. `XDG_CONFIG_HOME` matters here more than elsewhere: the server
+/// re-execs the CLI as a child with the inherited environment for its
+/// `search`/`context` tools, so a host config would reach the tools through
+/// the server even when the test's own invocation looks isolated.
 fn env_cmd(db: &Path) -> Command {
     let mut cmd = Command::new(bin());
     cmd.env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("ANAMN_TEST_KEY", "test-key-wp1a")
         .env("ANAMN_TEST_KEYSTORE", "off")
         .env_remove("ANAMN_KEY");

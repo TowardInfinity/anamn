@@ -744,11 +744,13 @@ takes one value across the candidate set ranks nothing, so it contributes
 nothing rather than imposing the candidate order as a hidden tie-break. If no
 signal can discriminate, every fused score is equal and the order falls back to
 id order. Both modes are deterministic: the same invocation repeated against an
-unchanged store repeats exactly, except that two payload numbers tick —
-`context`'s ordering `score`, and `search --explain`'s recency term when
-`--recency-half-life` is set — which differ by about `1e-7` a second, because
-the term reads the clock; the ranking does not move, because it is monotone in
-the stored `updated_at`. No hash order reaches a result. For `search`, the
+unchanged store repeats exactly, except that the numbers a recency term
+reaches tick: `context`'s item `score`, and under `context --explain` that
+item's `total` and its `recency` term, and under
+`search --explain --recency-half-life` the `recency` term with the `total`
+that sums it. They differ by about `1e-7` a second, because the term reads the
+clock; the ranking does not move, because it is monotone in the stored
+`updated_at`. No hash order reaches a result. For `search`, the
 trust partition and a `--prefer-harness` preference reorder rows after the
 fusion has sorted them, and with no half-life a positive `bm25` weight keeps
 the incoming BM25 order, ties included.
@@ -792,8 +794,12 @@ so is a negative or non-finite weight, an unknown `--fusion` value, and a
 zero is what the arm already contributes). A `recency` weight in
 `[search.weights]` stays legal for the runs that do arm the arm — a config
 must not make plain `search` fail. Every weight is reported by `--explain`
-whether or not this run's candidates let it discriminate; a signal that could
-not discriminate is simply absent from that run's `terms`.
+whether or not this run's candidates let it discriminate, and what reaches a
+row's `terms` follows the mode: under `rrf` only the signals that could
+discriminate appear (one that took a single value across the candidates ranked
+nothing), while under `weighted` every signal's contribution is listed, zero
+values omitted, so a constant non-zero one — a `facet` boost every row
+shares — is there even though it cannot reorder anything.
 
 **Weights in `--explain`.** When a fusion is in play — a flag was given, or
 the file configures one — every `explain` entry gains a `fusion` block
@@ -805,20 +811,23 @@ below `0.1` with four decimals there (RRF's contributions are around `1/60`,
 which two decimals cannot tell apart; the line without a fusion keeps the two
 decimals it always had). With no fusion in play the field is absent and the
 line is exactly what it was before (issue #261). Under `rrf`, each entry's
-`terms` are the fused per-signal contributions — one per signal that could
-discriminate, the values `total` summed — and the lexical arm is reported as
-the term `relevance`, the name the weighted mode uses for it. Under `weighted`
-an entry lists every signal's contribution, zero values omitted, so a constant
-signal with a non-zero value (a `facet` boost every row shares) is listed there
-even though it cannot reorder anything.
+`terms` are the fused per-signal contributions — the values `total` summed —
+and the lexical arm is reported as the term `relevance`, the name the weighted
+mode uses for it.
 
-**Where a fusion cannot apply it is refused, not dropped.** `search`'s `*`
-returns the whole live set unranked, and `--as-of`/`--sketch` rank by a single
-arm; `context`'s `--semantic` scores the embedder arm and `--entity` packs a
-curated set. The flags are refused there by clap, and a fusion the *file*
-configured is refused by the command with a message naming `config.toml` as
-the source — silently not applying configured policy is the bug that refusal
-exists to prevent. One consequence worth knowing: both commands now read
+**Where a fusion cannot apply.** `search`'s `*` returns the whole live set
+unranked, and `--as-of`/`--sketch` rank by a single arm; `context`'s
+`--semantic` scores the embedder arm and `--entity` packs a curated set.
+The flags are refused there by clap, and a **mode** the file configures is
+refused by the command too, naming `config.toml` as the source — silently
+dropping a
+configured mode is the bug that refusal exists to prevent. A **weights-only**
+file is not refused: weights are policy those paths have no ranking to apply,
+so they simply do not apply — none of those five invocations fails because of
+them, and none of their output mentions the file. `hook recall` packs through
+`context`'s ranked path without a fusion, so a configured mode or weights do
+not reach it either; the hook takes no ranking flags, and that is the intended
+boundary. One consequence worth knowing: both commands now read
 `config.toml` (like `extract` and `reflect`), so a file that fails to parse,
 or that carries a rejected secret-looking key, fails them too.
 
