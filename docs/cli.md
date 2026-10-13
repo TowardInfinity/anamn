@@ -199,9 +199,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   sharing search's matching rules (trimmed tokens, case folded, empty token
   = no constraint). The filter narrows the eligible set before scoring, so
   a pack that matches nothing abstains rather than packing unfiltered rows;
-  neighbor expansion is not filtered. Refused with
-  `--as-of`/`--semantic`/`--entity`, which select their own candidate sets
-  (#205).
+  neighbor expansion is not filtered. On the `--semantic` path the same
+  filter runs before the bodies are embedded, so a row the filter excludes is
+  never a scored candidate and is never sent to the embedder; the BM25
+  fallback keeps the lexical path's behaviour above (#260). Refused with
+  `--as-of` and `--entity`,
+  which select their own candidate sets (#205).
   Each packed item carries a `section`: `stable` for durable facts,
   `recent` for captured episodes (rows facetted `experience`), so a
   consumer can separate them without guessing (#124).
@@ -212,11 +215,16 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   candidate set are embedded via that OpenAI-compatible endpoint and each
   candidate is scored `bm25 + cosine` (`ANAMN_SEMANTIC_API_KEY` supplies the
   bearer token). The candidates are the best-BM25 matches, or the newest rows
-  when the query matches nothing lexically; `--semantic-candidates N`
+  when the query matches nothing lexically; `--facet`/`--tag` narrow that set
+  before anything is embedded, so the arm never pays for a row the filter
+  excludes (#260). `--semantic-candidates N`
   (default 200) caps how many bodies are paid for, and the JSON reports the
-  count as `semantic_candidates`, so the arm is never O(whole bank) per call.
+  count actually embedded — post-filter — as `semantic_candidates`, so the
+  arm is never O(whole bank) per call.
   The JSON gains `semantic: "ran"`; if the endpoint is unreachable it
-  silently falls back to BM25 with `semantic: "fallback"`. Off by default —
+  silently falls back to BM25 with `semantic: "fallback"` — the filter picks
+  the fallback's candidates too, while its one-hop neighbour expansion stays
+  unfiltered, as on the lexical path (#260). Off by default —
   plain `context` output is byte-identical.
   `--record` writes the packed bodies to the device-local serve log
   (one row per distinct body; never synced, like feedback and promotions),
@@ -231,7 +239,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   rows are *offered*, while the score decides where each offered row lands
   (which is why `trust-partition` is not a `context` note). With
   `--semantic`, the lexical matches the arm saw — the same tier-partitioned
-  top 50 — re-ordered by BM25 and capped at `--semantic-candidates`
+  top 50, restricted to the rows carrying every `--facet`/`--tag` value —
+  re-ordered by BM25 and capped at `--semantic-candidates`
   (default 200; the cap is not tier-aware), or, when the
   lexical arm matched nothing, the newest `--semantic-candidates` live
   rows. The human output gains one indented
@@ -244,11 +253,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `packed: true`; the terms are the ones the score was summed from
   (`relevance`, `recency`, `facet`, `link`, `entity`, `harness`,
   `feedback`, `penalty-imported`, `penalty-foreign`, `validity`, zero
-  values omitted). `notes` reports `facet-filter` / `tag-filter` on the
-  lexical path when that filter was **requested** (they narrow the candidate
-  set, but nothing in the computation says a row was dropped by them; the
-  `--semantic` path does not take the filters at all, so it never reports
-  them — see [#260](https://github.com/TowardInfinity/anamn/issues/260)),
+  values omitted). `notes` reports `facet-filter` / `tag-filter` on either
+  path when that filter was **requested** (they narrow the candidate set,
+  but nothing in the computation says a row was dropped by them; under
+  `--semantic` the filter is what picked the embedded candidates — #260),
   `harness-preference`
   when a same-harness preference actually took hold on a row here (with
   `--prefer-harness`: some scored row carries that harness — the additive
@@ -271,7 +279,8 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   semantic arm reports two arms (`bm25`, `semantic`) whose sum is the
   `relevance` term (the `bm25` arm is absent for a row the lexical query
   never matched); on `semantic: "fallback"` the arm did not run and no
-  `semantic-arm` note is reported. The abstain path is unchanged (exit 3).
+  `semantic-arm` note is reported, while a requested
+  `--facet`/`--tag` still does. The abstain path is unchanged (exit 3).
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even

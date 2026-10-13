@@ -383,6 +383,7 @@ enum Cmd {
         entity: Option<String>,
         /// Optional embeddings endpoint (OpenAI-compatible `/embeddings`
         /// shape). Enables the semantic arm; on failure it falls back to BM25.
+        /// `--facet`/`--tag` narrow the candidate set before embedding (#260).
         #[arg(long)]
         semantic: Option<String>,
         /// Bodies embedded per `--semantic` call (default 200). Raise it to
@@ -393,12 +394,15 @@ enum Cmd {
         #[arg(long)]
         semantic_model: Option<String>,
         /// Only rows carrying every one of these facets (repeatable or
-        /// comma-separated). Refused with `--as-of`, `--semantic` and
-        /// `--entity`, which select their own candidate sets (P6g, #205).
+        /// comma-separated). Narrow the eligible rows before scoring, on
+        /// the lexical and the `--semantic` path alike — under `--semantic`
+        /// they are applied before embedding, so filtered-out bodies are
+        /// never paid for (#260). Refused with `--as-of` and `--entity`,
+        /// which select their own candidate sets (P6g, #205).
         #[arg(
             long = "facet",
             value_delimiter = ',',
-            conflicts_with_all = ["as_of", "semantic", "entity"]
+            conflicts_with_all = ["as_of", "entity"]
         )]
         facet: Vec<String>,
         /// Only rows carrying every one of these tags (repeatable or
@@ -406,7 +410,7 @@ enum Cmd {
         #[arg(
             long = "tag",
             value_delimiter = ',',
-            conflicts_with_all = ["as_of", "semantic", "entity"]
+            conflicts_with_all = ["as_of", "entity"]
         )]
         tag: Vec<String>,
         /// Record the packed bodies in the local serve log, so a later

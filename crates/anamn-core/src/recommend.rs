@@ -833,6 +833,14 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 /// fails, the pack falls back to BM25 and is tagged `semantic: "fallback"`;
 /// a successful arm is tagged `semantic: "ran"`. Off by default — callers opt
 /// in per run, and `remember` never calls it.
+///
+/// `require_facets`/`require_tags` narrow the eligible rows exactly as they
+/// do on the lexical path, and under `--semantic` they run **before** the
+/// bodies are embedded (#260): a row the filter excludes is never a scored
+/// candidate and is never sent to the embedder. The BM25 fallback keeps the
+/// lexical path's behaviour, including its deliberately unfiltered one-hop
+/// neighbour expansion. Empty lists are exactly the unfiltered arm.
+#[allow(clippy::too_many_arguments)]
 pub fn context_with_semantic(
     store: &Store,
     question: &str,
@@ -840,6 +848,8 @@ pub fn context_with_semantic(
     as_of: Option<i64>,
     prefer_harness: Option<&str>,
     candidate_cap: usize,
+    require_facets: &[String],
+    require_tags: &[String],
     embedder: &dyn Embedder,
 ) -> Result<Pack, CtxError> {
     Ok(context_with_semantic_explained(
@@ -849,6 +859,8 @@ pub fn context_with_semantic(
         as_of,
         prefer_harness,
         candidate_cap,
+        require_facets,
+        require_tags,
         embedder,
         false,
     )?
@@ -867,6 +879,8 @@ pub fn context_with_semantic_explained(
     as_of: Option<i64>,
     prefer_harness: Option<&str>,
     candidate_cap: usize,
+    require_facets: &[String],
+    require_tags: &[String],
     embedder: &dyn Embedder,
     explain: bool,
 ) -> Result<ExplainedContext, CtxError> {
@@ -887,6 +901,18 @@ pub fn context_with_semantic_explained(
     let live = match as_of {
         Some(ts) => store.list_live_as_of(ts)?,
         None => store.list_live()?,
+    };
+    // Facet/tag filters narrow the eligible set before anything is ranked or
+    // embedded (P6g #205, #260): a row without the requested facet/tag is
+    // never a candidate of this arm, so it is neither scored nor embedded.
+    // The BM25 fallback below re-enters the lexical path, whose one-hop
+    // neighbour expansion is deliberately not filtered.
+    let live: Vec<Memory> = if require_facets.is_empty() && require_tags.is_empty() {
+        live
+    } else {
+        live.into_iter()
+            .filter(|m| store::matches_filter(m, require_facets, require_tags))
+            .collect()
     };
     if live.is_empty() {
         return Err(CtxError::Abstain("no matches".to_string()));
@@ -916,6 +942,12 @@ pub fn context_with_semantic_explained(
     }
     idx.truncate(cap);
     let candidates: Vec<&Memory> = idx.iter().map(|i| &live[*i]).collect();
+    // Nothing to embed: a filter can leave the live set non-empty while
+    // excluding every row the query matched. Abstaining here is the same
+    // outcome the arm reached after the round trip, minus the bill.
+    if candidates.is_empty() {
+        return Err(CtxError::Abstain("no matches".to_string()));
+    }
     let embedded = candidates.len();
     let mut texts = Vec::with_capacity(embedded + 1);
     texts.push(question.to_string());
@@ -924,15 +956,17 @@ pub fn context_with_semantic_explained(
         Ok(v) if v.len() == texts.len() => v,
         _ => {
             // Endpoint down or a bad payload: BM25 only, flagged. The arm
-            // did not run, so the breakdown carries no semantic arm.
+            // did not run, so the breakdown carries no semantic arm. The
+            // filters travel with the fallback: the flags must hold on
+            // both arms (#260).
             let mut fallback = context_with_filter_explained(
                 store,
                 question,
                 budget,
                 as_of,
                 prefer_harness,
-                &[],
-                &[],
+                require_facets,
+                require_tags,
                 explain,
             )?;
             fallback.pack.semantic = Some("fallback");
@@ -941,6 +975,12 @@ pub fn context_with_semantic_explained(
     };
     let qv = &vectors[0];
     let mut notes: Vec<&'static str> = vec!["semantic-arm"];
+    if !require_facets.is_empty() {
+        notes.push("facet-filter");
+    }
+    if !require_tags.is_empty() {
+        notes.push("tag-filter");
+    }
     let now = as_of.unwrap_or_else(store::now_secs);
     let mut scored: Vec<Scored> = Vec::new();
     for (i, memory) in candidates.into_iter().enumerate() {
