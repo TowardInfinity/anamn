@@ -577,16 +577,21 @@ fn search_explain_sketch_reports_the_exact_match_arm() {
     // arm that retrieved it must still be reported, with a zero
     // contribution (not dropped as a "zero contribution").
     let body = MATCHED[0];
-    let env = envelope(&ok(
-        &db,
-        &["search", "--json", "--explain", "--sketch", body],
-    ));
+    let raw = ok(&db, &["search", "--json", "--explain", "--sketch", body]);
+    let env = envelope(&raw);
     let hits = env["data"].as_array().expect("data array");
     assert_eq!(hits[0]["body"], body, "the exact match leads: {env}");
     let entry = &env["explain"].as_array().expect("explain array")[0];
     let arms = entry["arms"].as_array().expect("arms array");
     assert_eq!(arms.len(), 1, "the sketch arm produced the hit: {entry}");
     assert_eq!(arms[0]["name"], "sketch");
+    // The arm keeps a zero contribution (finding 7), and JSON must carry `0.0`
+    // rather than `-0.0`: an f64 comparison cannot tell them apart, so assert
+    // the serialized bytes.
+    assert!(
+        raw.contains("{\"name\":\"sketch\",\"value\":0.0}"),
+        "the sketch arm must serialize as 0.0, not -0.0: {raw}"
+    );
     assert_eq!(arms[0]["value"], 0.0);
     assert_eq!(check_entry(entry), 0.0);
 }

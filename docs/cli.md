@@ -230,8 +230,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   tier-partitioned, harness-preferred matches — tier order decides which
   rows are *offered*, while the score decides where each offered row lands
   (which is why `trust-partition` is not a `context` note). With
-  `--semantic`, the best-BM25 matches re-ordered by BM25 and capped at
-  `--semantic-candidates` (default 200, no tier partition), or, when the
+  `--semantic`, the lexical matches the arm saw — the same tier-partitioned
+  top 50 — re-ordered by BM25 and capped at `--semantic-candidates`
+  (default 200; the cap is not tier-aware), or, when the
   lexical arm matched nothing, the newest `--semantic-candidates` live
   rows. The human output gains one indented
   `explain:` line after each packed body (`  explain: total=4.28
@@ -243,9 +244,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `packed: true`; the terms are the ones the score was summed from
   (`relevance`, `recency`, `facet`, `link`, `entity`, `harness`,
   `feedback`, `penalty-imported`, `penalty-foreign`, `validity`, zero
-  values omitted). `notes` reports `facet-filter` / `tag-filter` when that
-  filter was **requested** (they narrow the candidate set, but nothing in
-  the computation says a row was dropped by them), `harness-preference`
+  values omitted). `notes` reports `facet-filter` / `tag-filter` on the
+  lexical path when that filter was **requested** (they narrow the candidate
+  set, but nothing in the computation says a row was dropped by them; the
+  `--semantic` path does not take the filters at all, so it never reports
+  them — see [#260](https://github.com/TowardInfinity/anamn/issues/260)),
+  `harness-preference`
   when a same-harness preference actually took hold on a row here (with
   `--prefer-harness`: some scored row carries that harness — the additive
   `harness` term is that provenance match, whereas the same-named note in
