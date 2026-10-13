@@ -29,6 +29,19 @@ agent trips on in this repository.
   `main`, so `git branch --merged` cannot prove a branch landed. Check the PR
   instead (`gh pr list --state all --head <branch>`) and delete the branch after
   merge.
+- **The branch-only gate cannot see a conflict with `main`'s new code.** A
+  `pull_request` run compiles the *merge* of the branch with `main`, so rebase
+  onto the current `main` before the final verification, or the merge result —
+  not the branch — is what CI judges. #274's first landing lost a `COUNTER`
+  import that way (`main` had grown a second use in the same file) and failed
+  both CI jobs while the local gate was green.
+- **A test's scratch path comes from `tests/common`, never from `pid + counter`.**
+  A pid is unique among *live* processes only and `$TMPDIR` outlives them, so
+  `$TMPDIR/<prefix>-<pid>-<n>` hands a later run an earlier run's store — or, for
+  two suites that built the same name, another suite's fixture (#274). The shared
+  helper per crate's test tree is fresh by construction, clears whatever is
+  already at the name before use, and removes what it named when the guard drops;
+  its own tests pin all three properties.
 
 ## The gate
 

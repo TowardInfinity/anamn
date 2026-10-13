@@ -1,26 +1,20 @@
 //! WP22: dead HTTP mailbox and 429 keep the local outbox.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::thread;
 
 use anamn_core::store::{NewMemory, Store, WriteResult};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// The page-cap knob is process-global, so its test serializes itself
 /// (P5b, #204).
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-http-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_db(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-http-{tag}"))
 }
 
 fn remember(store: &mut Store, body: &str) {

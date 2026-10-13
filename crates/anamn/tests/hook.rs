@@ -2,19 +2,17 @@
 //! memory for a turn prompt and, on every failure path, inject nothing and
 //! exit 0 — a hook never breaks a turn.
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-hook-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-hook")
 }
 
 struct Out {

@@ -7,13 +7,12 @@
 //! foreign releases, page 2 carries ours. `update --check` downloads nothing,
 //! so the assertion is on what it *found*.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const TAG: &str = "anamn-v9.9.9-1";
 
@@ -21,13 +20,8 @@ fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_base(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-update-paging-{}-{}-{tag}.d",
-        std::process::id(),
-        n
-    ))
+fn tmp_base(tag: &str) -> common::TempPath {
+    common::dir(&format!("anamn-update-paging-{tag}"))
 }
 
 /// A full page (100 entries, GitHub's maximum) of another product's releases.
@@ -112,12 +106,14 @@ fn serve() -> String {
 #[test]
 fn update_looks_past_a_page_of_another_products_releases() {
     let base = serve();
+    let db = tmp_base("db");
+    let cfg = tmp_base("cfg");
     let out = Command::new(bin())
         .args(["update", "--check", "--json"])
         .env("ANAMN_API_BASE", &base)
         .env("ANAMN_SOURCE_REPO", "test/repo")
-        .env("ANAMN_DB", tmp_base("db").join("a.db"))
-        .env("XDG_CONFIG_HOME", tmp_base("cfg"))
+        .env("ANAMN_DB", db.join("a.db"))
+        .env("XDG_CONFIG_HOME", &cfg)
         .env("ANAMN_KEY", "paging-test-key")
         .output()
         .expect("run anamn update --check");

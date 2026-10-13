@@ -1,21 +1,14 @@
 //! Retention/compaction (P2e, #195): pruning is opt-in, dry-runnable, and
 //! never touches live rows, the current version, or an open conflict.
 
+mod common;
+
 use anamn_core::store::{NewMemory, PruneOptions, ResolvePreference, Store, WriteResult, now_secs};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-prune-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-prune-{tag}"))
 }
 
 fn cleanup(path: &Path) {

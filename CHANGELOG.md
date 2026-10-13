@@ -66,6 +66,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   judge's deliberate `0.0` survives there and verdicts are as deterministic as they
   already were on `chat`; callers that pass none still send no key, so their
   request bodies are byte-identical (#267, #269).
+- The test suites no longer name their scratch artifacts after a pid, so a later run
+  cannot inherit an earlier run's leftovers. `$TMPDIR/<prefix>-<pid>-<n>` was collidable
+  in principle and collided in practice: a pid is unique among *live* processes only,
+  and the temp directory outlives them, so a re-used pid was handed the earlier run's
+  file. That is how `explain` failed the gate (#274): `seed` appended a second copy of
+  the fixture to a stale store — every hit count doubled, and `context` abstained on the
+  now-tied top two — while a store written by a newer binary was refused outright
+  (`store schema vN is newer than this anamn`). The same shape was reachable in `cli` (a
+  second 60 rows in the paging fixture), in `dash` (a stale store a live server would
+  serve), and beyond; `import_md` and `notes` even built the *same*
+  `anamn-vault-<pid>-<n>` name, so one suite could find the other's fixture. All 79
+  sites across the three crates' test trees now take their path from a shared
+  `tests/common` helper, which is fresh by construction — a per-process tag drawn from
+  the OS randomness `std` already seeds itself with, plus a counter, so two runs cannot
+  pick the same name even on the same pid — clears anything already at the name before
+  use (the store, its `-wal`/`-shm`/`-journal` sidecars, and a directory fixture's
+  contents), and removes what it named when the guard drops, so a suite drains its
+  residue instead of leaving it for the next run. Three tests in that module pin those
+  properties: two calls in one process never share a name, a name from the pid+counter
+  scheme is never handed out, and a store left at a reused name is cleared before use
+  (#274).
+- The `recommend` alias-only packing test no longer depends on the second it runs in:
+  its two rows are remembered microseconds apart, and the expectation — a tie, broken by
+  id — held only while both landed in the same second. A second boundary between the two
+  calls left the later row genuinely fresher, its recency term decided the pack order,
+  and the id tie-break was never reached. Both rows are now pinned to one instant, read
+  once (#274).
 
 ### Security
 

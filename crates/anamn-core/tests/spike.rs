@@ -7,11 +7,10 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
+mod common;
+
 use anamn_core::store::{Error, NewMemory, Store, WriteResult, error_code};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// The process environment is shared by every test in this binary, so the
 /// env-touching test serializes itself instead of forcing the whole suite
@@ -21,14 +20,8 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Distinctive phrase unlikely to appear anywhere else on disk.
 const PHRASE: &str = "zephyrmantle quandary vulpine 7f3a9c21";
 
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-wp1a-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-wp1a-{tag}"))
 }
 
 fn related_files(path: &Path) -> Vec<PathBuf> {

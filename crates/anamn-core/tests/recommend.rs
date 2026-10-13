@@ -6,16 +6,14 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
+mod common;
+
 use anamn_core::recommend::{self, CtxError, context, context_entity, context_with_filter};
 use anamn_core::store::{LinkRelation, Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-wp2-{}-{}-{}.db", std::process::id(), n, tag))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-wp2-{tag}"))
 }
 
 fn cleanup(path: &Path) {
@@ -25,6 +23,14 @@ fn cleanup(path: &Path) {
         os.push(suffix);
         let _ = std::fs::remove_file(PathBuf::from(os));
     }
+}
+
+/// A raw connection to a test store, for the fixture edits the API does not
+/// expose (backdating `updated_at`).
+fn raw(path: &Path, key: &str) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(path).expect("raw open");
+    conn.pragma_update(None, "key", key).expect("key");
+    conn
 }
 
 fn remember(store: &mut Store, body: &str, facets: &[&str]) -> Memory {
@@ -332,6 +338,28 @@ fn alias_only_query_packs_without_lexical_matches() {
         .alias_add("quixotic-corp", &second)
         .expect("alias one");
     store.alias_add("quixotic-corp", &first).expect("alias two");
+    // Recency is the one signal that can differ between two rows that are
+    // otherwise identical, and it is read off `updated_at`: the two rows are
+    // remembered microseconds apart, but a second boundary between the calls
+    // would leave the later one genuinely fresher, its score would decide the
+    // order, and the id tie-break below would never be reached. Pin both to
+    // one instant, read once, so the tie is the fixture's and not the
+    // runner's (`recency.rs` pins away the same trap).
+    let pinned = anamn_core::store::now_secs();
+    {
+        let conn = raw(&path, "wp2-alias-only");
+        for id in [&second, &first] {
+            // One row per live id, and the pin is worthless if the WHERE
+            // silently matched nothing: assert the update landed.
+            let pinned_rows = conn
+                .execute(
+                    "UPDATE memories SET updated_at = ?1 WHERE id = ?2",
+                    rusqlite::params![pinned, id],
+                )
+                .expect("pin");
+            assert_eq!(pinned_rows, 1, "the pin must update exactly one row: {id}");
+        }
+    }
 
     let pack = context(&store, "quixotic-corp", 4000).expect("alias-only pack");
     let mut want = vec![first.as_str(), second.as_str()];

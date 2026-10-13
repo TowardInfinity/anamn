@@ -9,24 +9,17 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-judge-cli-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_db(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-judge-cli-{tag}"))
 }
 
 struct Child {

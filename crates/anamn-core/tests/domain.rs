@@ -7,15 +7,13 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
+mod common;
+
 use anamn_core::store::{Error, Memory, NewMemory, ResolvePreference, Store, WriteResult};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-wp1-{}-{}-{}.db", std::process::id(), n, tag))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-wp1-{tag}"))
 }
 
 fn cleanup(path: &Path) {

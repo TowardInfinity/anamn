@@ -4,16 +4,14 @@
 //! a tag value is findable without appearing in the body; a drifted or
 //! wiped index can be rebuilt from the rows.
 
+mod common;
+
 use anamn_core::store::{DB_SCHEMA_VERSION, NewMemory, Store, WriteResult};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-fts-{}-{}-{}.db", std::process::id(), n, tag))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-fts-{tag}"))
 }
 
 fn cleanup(path: &Path) {

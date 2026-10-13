@@ -7,6 +7,8 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
+mod common;
+
 use anamn_core::portable::{
     EXPORT_PASSPHRASE_ENV, ImportScans, decrypt_export, export_encrypted,
     export_passphrase_candidates, export_plaintext, import_bytes, import_bytes_with, import_json,
@@ -15,14 +17,11 @@ use anamn_core::portable::{
 use anamn_core::scrub::{NoiseMode, ScrubMode};
 use anamn_core::store::{Error, Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 const PASS: &str = "wp3-test-passphrase";
 
-fn tmp_path(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-wp3-{}-{}-{}.db", std::process::id(), n, tag))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-wp3-{tag}"))
 }
 
 fn cleanup(path: &Path) {

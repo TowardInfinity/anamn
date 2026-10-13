@@ -9,30 +9,23 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a ANAMN_TEST_KEYSTORE=off cargo test -p anamn --test fusion`
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-fusion-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-fusion")
 }
 
 /// A one-entry config dir per test: no host `~/.config/anamn/config.toml` can
 /// reach the run, which would change the weights in force.
-fn tmp_cfg(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "anamn-fusion-cfg-{}-{}-{tag}",
-        std::process::id(),
-        n
-    ));
+fn tmp_cfg(tag: &str) -> common::TempPath {
+    let dir = common::dir(&format!("anamn-fusion-cfg-{tag}"));
     std::fs::create_dir_all(&dir).expect("mkdir");
     dir
 }

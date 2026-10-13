@@ -1,24 +1,16 @@
 //! #201 item 2: the local serve log and the opt-in served-content skip.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp(tag: &str, ext: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-serve-{}-{}-{}.{}",
-        std::process::id(),
-        n,
-        tag,
-        ext
-    ))
+fn tmp(tag: &str, ext: &str) -> common::TempPath {
+    common::file(&format!("anamn-serve-{tag}.{ext}"))
 }
 
 struct Child {

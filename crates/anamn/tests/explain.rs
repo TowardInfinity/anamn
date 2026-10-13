@@ -5,9 +5,6 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// The closed name sets the contract allows (issue #258).
 const ARMS: [&str; 3] = ["bm25", "sketch", "semantic"];
@@ -32,13 +29,17 @@ const NOTES: [&str; 6] = [
     "semantic-arm",
 ];
 
+mod common;
+
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-explain-{}-{}.db", std::process::id(), n))
+/// Scratch store for one test: fresh by construction and cleared before use,
+/// so a pid this suite used earlier in the day cannot hand it a store that
+/// run left behind (see `tests/common`).
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-explain")
 }
 
 /// Modelled on `cli.rs::run`: same env isolation, so a shell-exported

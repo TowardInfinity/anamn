@@ -2,24 +2,16 @@
 //! Time is injected (`now`), never backdated: tests write rows at real
 //! now and query with a future `now`.
 
+mod common;
+
 use anamn_core::maintain::{
     DEFAULT_STALE_SECS, DUP_JACCARD_THRESHOLD, ProposalKind, ReviewReason, is_near_duplicate,
     maintain_proposals, near_duplicate_of, near_duplicate_of_where, review_candidates,
 };
 use anamn_core::store::{NewMemory, Store, WriteResult};
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> std::path::PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-maintain-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-maintain-{tag}"))
 }
 
 fn cleanup(path: &std::path::Path) {

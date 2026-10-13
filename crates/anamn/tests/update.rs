@@ -3,31 +3,25 @@
 //! The stub serves a releases list (with a decoy non-anamn tag first),
 //! a tags endpoint, and three files (asset, sums, signature) signed by
 //! a throwaway test key. Tampered sums must fail closed. Each command
-//! gets env explicitly; temp paths are unique per process + counter.
+//! gets env explicitly; temp paths come from `tests/common`.
+
+mod common;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 const TAG: &str = "anamn-v9.9.9-1";
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_base(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-update-{}-{}-{}.d",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_base(tag: &str) -> common::TempPath {
+    common::dir(&format!("anamn-update-{tag}"))
 }
 
 /// Asset/member names for this host (mirrors the binary's table; the
@@ -84,7 +78,7 @@ impl Drop for CleanDir {
 
 struct Stub {
     base: String,
-    dir: PathBuf,
+    dir: common::TempPath,
     member: String,
 }
 
@@ -210,7 +204,7 @@ fn stub(tag: &str, tamper: bool) -> Stub {
 #[test]
 fn check_reports_available_without_downloading() {
     let st = stub(TAG, false);
-    let _clean = CleanDir(st.dir.clone());
+    let _clean = CleanDir(st.dir.to_path_buf());
     let r = run(&st.base, &["update", "--check", "--json"]);
     assert_eq!(r.code, 0, "check: {}", r.stderr);
     let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("envelope");
@@ -223,7 +217,7 @@ fn check_reports_available_without_downloading() {
 #[test]
 fn check_reports_current_when_releases_match() {
     let st = stub("anamn-v0.2.0-0", false);
-    let _clean = CleanDir(st.dir.clone());
+    let _clean = CleanDir(st.dir.to_path_buf());
     let r = run(&st.base, &["update", "--check"]);
     assert_eq!(r.code, 0, "check: {}", r.stderr);
     assert!(r.stdout.contains("already current"), "got: {}", r.stdout);
@@ -233,7 +227,7 @@ fn check_reports_current_when_releases_match() {
 #[test]
 fn explicit_old_pin_errors_instead_of_noop() {
     let st = stub("anamn-v0.2.0-0", false);
-    let _clean = CleanDir(st.dir.clone());
+    let _clean = CleanDir(st.dir.to_path_buf());
     let r = run(
         &st.base,
         &["update", "--version", "anamn-v0.2.0-0", "--json"],
@@ -246,7 +240,7 @@ fn explicit_old_pin_errors_instead_of_noop() {
 #[test]
 fn apply_needs_yes() {
     let st = stub(TAG, false);
-    let _clean = CleanDir(st.dir.clone());
+    let _clean = CleanDir(st.dir.to_path_buf());
     let r = run(&st.base, &["update", "--version", TAG, "--json"]);
     assert_ne!(r.code, 0, "must refuse without --yes");
     assert!(r.stdout.contains("--yes"), "got: {}", r.stdout);
@@ -263,7 +257,7 @@ fn apply_needs_yes() {
 fn foreign_key_signed_asset_refused() {
     let st = stub(TAG, false);
     let out = tmp_base("out");
-    let (_clean_st, _clean_out) = (CleanDir(st.dir.clone()), CleanDir(out.clone()));
+    let (_clean_st, _clean_out) = (CleanDir(st.dir.to_path_buf()), CleanDir(out.to_path_buf()));
     let r = run(
         &st.base,
         &[
@@ -291,7 +285,7 @@ fn foreign_key_signed_asset_refused() {
 fn tampered_sums_fail_closed() {
     let st = stub(TAG, true);
     let out = tmp_base("out");
-    let (_clean_st, _clean_out) = (CleanDir(st.dir.clone()), CleanDir(out.clone()));
+    let (_clean_st, _clean_out) = (CleanDir(st.dir.to_path_buf()), CleanDir(out.to_path_buf()));
     let r = run(
         &st.base,
         &[

@@ -1,20 +1,12 @@
 //! Trust tiers (T1) + provenance capture (P1): derivation, promotions,
 //! search partition, context penalty. No network, no TTY, no OS store.
 
+mod common;
+
 use anamn_core::store::{NewMemory, Store, TrustTier, WriteResult, derive_trust};
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn tmp_path(tag: &str) -> std::path::PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-trust-{}-{}-{}.db",
-        std::process::id(),
-        n,
-        tag
-    ))
+fn tmp_path(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-trust-{tag}"))
 }
 
 fn cleanup(path: &std::path::Path) {

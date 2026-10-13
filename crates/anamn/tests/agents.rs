@@ -4,25 +4,25 @@
 //! The dry-run test redirects HOME and cwd into temp dirs and asserts the
 //! filesystem is byte-identical before and after.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp(tag: &str, ext: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-ag-{}-{}-{}.{}",
-        std::process::id(),
-        n,
-        tag,
-        ext
-    ))
+/// A scratch path for `tag`: `ext` is `db` for a store, `d` for a directory
+/// the caller creates. Names come from `tests/common`, so a re-used pid
+/// cannot hand a test an earlier run's file (issue #274).
+fn tmp(tag: &str, ext: &str) -> common::TempPath {
+    let prefix = format!("anamn-ag-{tag}.{ext}");
+    if ext == "d" {
+        common::dir(&prefix)
+    } else {
+        common::file(&prefix)
+    }
 }
 
 fn run(db: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, String, String) {

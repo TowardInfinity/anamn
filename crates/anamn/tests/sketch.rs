@@ -1,22 +1,16 @@
 //! #201 item 10: `search --sketch` and the doctor backfill.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp(tag: &str, ext: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "anamn-sketch-cli-{}-{}-{tag}.{ext}",
-        std::process::id(),
-        n
-    ))
+fn tmp(tag: &str, ext: &str) -> common::TempPath {
+    common::file(&format!("anamn-sketch-cli-{tag}.{ext}"))
 }
 
 struct Child {

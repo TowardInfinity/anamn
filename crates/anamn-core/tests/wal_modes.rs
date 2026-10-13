@@ -2,12 +2,13 @@
 //! Store::open ran its chmod. They hold plaintext memory pages, so the
 //! store owns the process umask and they must be owner-only.
 
+mod common;
+
 #[cfg(unix)]
 mod unix {
     use anamn_core::store::{NewMemory, Store, WriteResult};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     // SAFETY: `umask` is a libc call with no preconditions; the block is
     // `unsafe extern` because a declaration that does not match the C
@@ -15,8 +16,6 @@ mod unix {
     unsafe extern "C" {
         fn umask(mask: u32) -> u32;
     }
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     fn sidecar(path: &Path, suffix: &str) -> PathBuf {
         let mut os = path.as_os_str().to_owned();
@@ -44,11 +43,7 @@ mod unix {
 
     #[test]
     fn sidecars_created_after_open_are_owner_only() {
-        let path = std::env::temp_dir().join(format!(
-            "anamn-wal-{}-{}.db",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::SeqCst)
-        ));
+        let path = crate::common::file("anamn-wal");
         cleanup(&path);
 
         // The state a permissive shell hands the process. Store::open must

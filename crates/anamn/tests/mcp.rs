@@ -1,22 +1,20 @@
 //! `anamn mcp`: the stdio Model Context Protocol server. Framing, tool
 //! list, dispatch, and the read-only switch.
 
+mod common;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let p = std::env::temp_dir().join(format!("anamn-mcp-{}-{}-{}", std::process::id(), n, tag));
+fn tmp(tag: &str) -> common::TempPath {
+    let p = common::dir(&format!("anamn-mcp-{tag}"));
     std::fs::create_dir_all(&p).expect("temp dir");
     p
 }

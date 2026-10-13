@@ -2,17 +2,15 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod common;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
-fn tmp_db() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-ih-{}-{}.db", std::process::id(), n))
+fn tmp_db() -> common::TempPath {
+    common::file("anamn-ih")
 }
 
 fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
@@ -43,9 +41,8 @@ fn data(stdout: &str) -> serde_json::Value {
 }
 
 /// Hermes L1 fixture: MEMORY.md has two `§`-separated entries, USER.md one.
-fn l1_dir() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("anamn-l1-{}-{}", std::process::id(), n));
+fn l1_dir() -> common::TempPath {
+    let dir = common::dir("anamn-l1");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("MEMORY.md"),
@@ -57,9 +54,8 @@ fn l1_dir() -> PathBuf {
 }
 
 /// OMH fixture: two approved records + one volatile.
-fn omh_dir() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("anamn-omh-{}-{}", std::process::id(), n));
+fn omh_dir() -> common::TempPath {
+    let dir = common::dir("anamn-omh");
     std::fs::create_dir_all(&dir).unwrap();
     let rec = |id: &str, ty: &str, ret: &str, summary: &str| {
         serde_json::json!({
@@ -228,8 +224,7 @@ fn omh_skips_volatile_unless_flag() {
 #[test]
 fn refuses_non_l1_input_kind() {
     let db = tmp_db();
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let f = std::env::temp_dir().join(format!("anamn-transcript-{}-{}.md", std::process::id(), n));
+    let f = common::file("anamn-transcript");
     std::fs::write(&f, "session transcript chatter\n").unwrap();
     let (code, out) = run(
         &db,
@@ -244,8 +239,7 @@ fn refuses_non_l1_input_kind() {
 #[test]
 fn import_hermes_scrub_redacts() {
     let db = tmp_db();
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("anamn-l1s-{}-{}", std::process::id(), n));
+    let dir = common::dir("anamn-l1s");
     std::fs::create_dir_all(&dir).unwrap();
     let secret = format!("sk-{}", "a".repeat(20));
     std::fs::write(
@@ -296,8 +290,7 @@ fn import_hermes_scrub_redacts() {
 #[test]
 fn import_hermes_scrub_noise_skips_chatter() {
     let db = tmp_db();
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("anamn-l1n-{}-{}", std::process::id(), n));
+    let dir = common::dir("anamn-l1n");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("MEMORY.md"),
