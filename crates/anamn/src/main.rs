@@ -574,7 +574,7 @@ enum Cmd {
     },
     /// Create the local store. Bootstraps the DB key on first run (generates + stores + confirms recovery). Optional --sync URL or invite; omit = local only.
     Init {
-        /// Worker URL (`https://…`) or invite (`anamn-sync:1|…`). Skip = local.
+        /// Worker URL (`https://…`) or invite (`anamn-sync:1|…`, `:2|…`, `:3|…`). Skip = local.
         #[arg(long)]
         sync: Option<String>,
     },
@@ -799,8 +799,15 @@ enum SyncAction {
     Off,
     /// Push origin events and pull/apply remote ones now.
     Now,
-    /// Print a pasteable HTTPS invite (`anamn-sync:1|url|token|key`).
-    Invite,
+    /// Print a pasteable HTTPS invite (`anamn-sync:3|url|key|nonce`): the
+    /// one-time nonce admits exactly one device, and no credential travels
+    /// in the string (#272).
+    Invite {
+        /// Bind the nonce to one device id. Required to give an enrolled
+        /// device that has no write key its first one.
+        #[arg(long = "for")]
+        for_device: Option<String>,
+    },
     /// Accept a pasteable HTTPS invite on this device.
     Accept {
         /// Invite string from `anamn sync invite`.
@@ -825,6 +832,11 @@ enum SyncAction {
     Revoke {
         /// Device id to remove (see `sync devices`).
         device_id: String,
+        /// Retire the last device on purpose. That empties the allowlist,
+        /// which returns the mailbox to legacy bearer-only mode (any Bearer
+        /// can read and prune), so it must be asked for explicitly (#272).
+        #[arg(long)]
+        reopen_bootstrap: bool,
     },
     /// Catch up a store: import the snapshot at `--from`, ack the
     /// borrowed outbox rows it queued (local rows stay queued), then
@@ -1957,12 +1969,18 @@ fn init_finish(
                 message: "unsupported: sync is refused on Windows".to_string(),
             });
         }
-        if s.starts_with("anamn-sync:1") {
+        if s.starts_with("anamn-sync:") {
+            // v1/v2 carry a credential; v3 (an active allowlist) carries
+            // only the mailbox key and the enrollment nonce (#272). Store
+            // whatever the invite has; `sync accept` is what uses the nonce.
             let inv = anamn_sync::parse_invite(&s).map_err(Failure::new)?;
             store.set_sync_url(&inv.url).map_err(Failure::new)?;
-            store
-                .set_mailbox_creds(&inv.token, &inv.key)
-                .map_err(Failure::new)?;
+            match inv.token.as_deref() {
+                Some(token) => store
+                    .set_mailbox_creds(token, &inv.key)
+                    .map_err(Failure::new)?,
+                None => store.set_mailbox_key(&inv.key).map_err(Failure::new)?,
+            }
             store.set_sync_enabled(true).map_err(Failure::new)?;
         } else if anamn_sync::is_http_url(&s) {
             if !anamn_sync::tls_or_loopback(&s) {
@@ -2266,9 +2284,11 @@ fn caller_harness(flag: Option<String>) -> Option<String> {
     })
 }
 
-/// Stored HTTPS mailbox (url, token) for device commands. `file://`
+/// Stored HTTPS mailbox (url, optional owner credential) for device
+/// commands. The bearer is optional: a device paired by a v3 invite holds
+/// only its own write key and signs every request (#272). `file://`
 /// mailboxes have no server to enforce membership: P7 is HTTPS-only.
-fn http_mailbox_creds(store: &Store) -> Result<(String, String), Failure> {
+fn http_mailbox_creds(store: &Store) -> Result<(String, Option<String>), Failure> {
     let url = store.sync_url().map_err(Failure::new)?.ok_or_else(|| {
         Failure::new(Error::SyncNotOn(
             "sync is not on (run: anamn sync on … or sync accept)".to_string(),
@@ -2279,14 +2299,7 @@ fn http_mailbox_creds(store: &Store) -> Result<(String, String), Failure> {
             "device commands need an HTTPS mailbox (file:// has no registry)".to_string(),
         )));
     }
-    let token = store
-        .mailbox_token()
-        .map_err(Failure::new)?
-        .ok_or_else(|| {
-            Failure::new(Error::SyncCredentials(
-                "missing mailbox token (sync accept or ANAMN_MAILBOX_TOKEN)".to_string(),
-            ))
-        })?;
+    let token = store.mailbox_token().map_err(Failure::new)?;
     Ok((url, token))
 }
 

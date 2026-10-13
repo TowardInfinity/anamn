@@ -211,7 +211,7 @@ fn poison_row_is_skipped_and_watermark_advances() {
     let url = serve_poison_pull(pull);
 
     let (pushed, pulled, applied, skipped) =
-        anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
+        anamn_sync::http_sync_now(&mut store, &url, Some("tok"), "mailbox-key-wp22")
             .expect("poison must not wedge sync");
     assert_eq!((pushed, pulled, applied, skipped), (1, 3, 1, 2));
     assert_eq!(store.pull_seq().expect("seq"), 3);
@@ -225,7 +225,8 @@ fn poison_row_is_skipped_and_watermark_advances() {
     );
     // Second run converges instead of re-hitting the poison row.
     let (pushed2, pulled2, applied2, skipped2) =
-        anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22").expect("second run");
+        anamn_sync::http_sync_now(&mut store, &url, Some("tok"), "mailbox-key-wp22")
+            .expect("second run");
     assert_eq!((pushed2, applied2, skipped2), (0, 0, 0));
     assert!(pulled2 <= 2);
     drop(store);
@@ -237,9 +238,13 @@ fn dead_url_keeps_outbox() {
     let mut store = Store::open(&path, "wp22-key").expect("open");
     remember(&mut store, "dead url keeps outbox kelp");
     assert_eq!(store.outbox_pending().unwrap().len(), 1);
-    let err =
-        anamn_sync::http_sync_now(&mut store, "http://127.0.0.1:1", "tok", "mailbox-key-wp22")
-            .expect_err("dead url");
+    let err = anamn_sync::http_sync_now(
+        &mut store,
+        "http://127.0.0.1:1",
+        Some("tok"),
+        "mailbox-key-wp22",
+    )
+    .expect_err("dead url");
     assert!(err.to_string().contains("http"), "{err}");
     assert_eq!(store.outbox_pending().unwrap().len(), 1);
     drop(store);
@@ -255,8 +260,8 @@ fn http_429_keeps_outbox() {
         429,
         r#"{"ok":false,"error":{"code":"quota-exceeded","message":"x"}}"#,
     );
-    let err =
-        anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22").expect_err("429");
+    let err = anamn_sync::http_sync_now(&mut store, &url, Some("tok"), "mailbox-key-wp22")
+        .expect_err("429");
     assert!(
         err.to_string().contains("quota")
             || err.to_string().contains("429")
@@ -323,25 +328,34 @@ fn serve_devices(mode: &'static str) -> String {
 #[test]
 fn device_registry_membership_enroll_revoke_and_403() {
     use anamn_sync::{MailboxMembership, enroll_device, mailbox_membership, revoke_device};
+    // 32 zero bytes, base64url: the Worker only checks the shape.
+    let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     // Legacy worker (404): shared-token mode, no registry.
     let legacy = serve_devices("legacy");
     assert_eq!(
-        mailbox_membership(&legacy, "tok").expect("legacy"),
+        mailbox_membership(&legacy, Some("tok"), "dev-keeper", secret).expect("legacy"),
         MailboxMembership::Legacy
     );
     // Open allowlist: enroll + revoke round-trip.
     let open = serve_devices("open");
     assert_eq!(
-        mailbox_membership(&open, "tok").expect("open"),
+        mailbox_membership(&open, Some("tok"), "dev-keeper", secret).expect("open"),
         MailboxMembership::Open
     );
-    // 32 zero bytes, base64url: the Worker only checks the shape.
-    let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    assert!(enroll_device(&open, "tok", "dev-keeper", secret, None).expect("enroll"));
-    assert!(revoke_device(&open, "tok", "dev-keeper", secret, "dev-keeper").expect("revoke"));
+    assert!(enroll_device(&open, Some("tok"), "dev-keeper", secret, None).expect("enroll"));
+    let revoked = revoke_device(
+        &open,
+        Some("tok"),
+        "dev-keeper",
+        secret,
+        "dev-keeper",
+        false,
+    )
+    .expect("revoke");
+    assert!(revoked.revoked);
     // Active allowlist: members listed.
     let active = serve_devices("active");
-    match mailbox_membership(&active, "tok").expect("active") {
+    match mailbox_membership(&active, Some("tok"), "dev-keeper", secret).expect("active") {
         MailboxMembership::Active { members } => assert_eq!(members, vec!["dev-keeper"]),
         other => panic!("expected active, got {other:?}"),
     }
@@ -349,7 +363,7 @@ fn device_registry_membership_enroll_revoke_and_403() {
     let path = tmp_db("devices-403");
     let mut store = Store::open(&path, "wp22-key").expect("open");
     remember(&mut store, "devices wisteria kelp");
-    let err = anamn_sync::http_sync_now(&mut store, &active, "tok", "mailbox-key-wp22")
+    let err = anamn_sync::http_sync_now(&mut store, &active, Some("tok"), "mailbox-key-wp22")
         .expect_err("403 push must fail");
     assert!(err.to_string().contains("not enrolled"), "{err}");
     assert_eq!(
@@ -452,7 +466,7 @@ fn pull_stops_when_a_full_page_advances_nothing() {
     // Pretend we already applied this page: the stub still returns it.
     store.set_pull_seq(20).expect("seq");
     let (url, hits) = serve_fixed_full_page();
-    let err = anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
+    let err = anamn_sync::http_sync_now(&mut store, &url, Some("tok"), "mailbox-key-wp22")
         .expect_err("a non-advancing full page must stop the pull");
     let msg = err.to_string();
     assert!(msg.contains("watermark"), "reason is reported: {msg}");
@@ -476,7 +490,7 @@ fn pull_stops_after_page_cap() {
     let (url, hits) = serve_endless_full_pages();
     let saved = std::env::var("ANAMN_TEST_PULL_PAGE_CAP").ok();
     unsafe { std::env::set_var("ANAMN_TEST_PULL_PAGE_CAP", "3") };
-    let err = anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
+    let err = anamn_sync::http_sync_now(&mut store, &url, Some("tok"), "mailbox-key-wp22")
         .expect_err("the cap must stop an endless tail");
     match saved {
         Some(v) => unsafe { std::env::set_var("ANAMN_TEST_PULL_PAGE_CAP", v) },
@@ -525,8 +539,9 @@ fn transient_5xx_is_retried_and_push_succeeds() {
     remember(&mut store, "retry survivor kelp");
     assert_eq!(store.outbox_pending().expect("outbox").len(), 1);
 
-    let (pushed, _, _, _) = anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
-        .expect("two 500s are retried, then the push lands");
+    let (pushed, _, _, _) =
+        anamn_sync::http_sync_now(&mut store, &url, Some("tok"), "mailbox-key-wp22")
+            .expect("two 500s are retried, then the push lands");
     assert_eq!(pushed, 1);
     assert_eq!(
         store.outbox_pending().expect("outbox").len(),
@@ -586,8 +601,9 @@ fn push_is_signed_with_the_device_secret() {
     let device = store.device_id().expect("device");
 
     let (url, captured) = serve_capture_push();
-    let (pushed, _, _, _) = anamn_sync::http_sync_now(&mut store, &url, "tok", "mailbox-key-wp22")
-        .expect("push + empty pull");
+    let (pushed, _, _, _) =
+        anamn_sync::http_sync_now(&mut store, &url, Some("tok"), "mailbox-key-wp22")
+            .expect("push + empty pull");
     assert_eq!(pushed, 1);
 
     let req = captured.lock().unwrap().clone().expect("a push arrived");
@@ -610,6 +626,265 @@ fn push_is_signed_with_the_device_secret() {
     mac.update(format!("{ts}\nPOST /v1/push\n{body}").as_bytes());
     let want = B64URL.encode(mac.finalize().into_bytes());
     assert_eq!(sig, want, "signature must cover the exact body sent");
+
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #272: a pull and a roster read carry the same per-device signature, over
+/// `<METHOD> <path>\n`, because on an active allowlist they are the only
+/// thing standing between a revoked device and the ciphertext (the Bearer is
+/// the owner's credential, not a device's).
+#[test]
+fn pull_and_roster_are_signed_with_the_device_secret() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    use std::sync::{Arc, Mutex};
+
+    /// Recompute the Worker's check: `<ts>\n<canonical>`, device secret.
+    fn assert_signature(head: &str, secret: &str, device: &str, canonical: &str) {
+        let header = |name: &str| -> Option<String> {
+            head.lines()
+                .find(|l| l.to_ascii_lowercase().starts_with(&format!("{name}:")))
+                .and_then(|l| l.split_once(':'))
+                .map(|(_, v)| v.trim().to_string())
+        };
+        assert_eq!(header("x-device").as_deref(), Some(device), "X-Device");
+        let ts: i64 = header("x-timestamp")
+            .expect("x-timestamp")
+            .parse()
+            .expect("seconds");
+        let sig = header("x-signature").expect("x-signature");
+        let key = B64URL.decode(secret).expect("secret decodes");
+        let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("mac");
+        mac.update(format!("{ts}\n{canonical}").as_bytes());
+        let want = B64URL.encode(mac.finalize().into_bytes());
+        assert_eq!(sig, want, "signature must cover {canonical:?}");
+    }
+
+    // A stub mailbox: the roster answers the empty allowlist, pulls are
+    // empty. Both requests are captured.
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&seen);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(6) {
+            let Ok(mut s) = incoming else { continue };
+            let req = read_request(&mut s);
+            let line = req.lines().next().unwrap_or("").to_string();
+            let body = if line.starts_with("GET /v1/devices") {
+                r#"{"ok":true,"devices":[]}"#.to_string()
+            } else {
+                r#"{"ok":true,"events":[]}"#.to_string()
+            };
+            sink.lock().unwrap().push(req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let url = format!("http://{addr}");
+
+    let path = tmp_db("signed-reads");
+    let mut store = Store::open(&path, "wp-signed-reads-key").expect("open");
+    remember(&mut store, "signed reads kelp");
+    let secret = store.device_secret().expect("secret");
+    let device = store.device_id().expect("device");
+
+    assert_eq!(
+        anamn_sync::mailbox_membership(&url, Some("tok"), &device, &secret).expect("roster"),
+        anamn_sync::MailboxMembership::Open
+    );
+    let (pulled, applied, skipped) =
+        anamn_sync::http_pull_apply(&mut store, &url, Some("tok"), "mailbox-key-wp22")
+            .expect("pull");
+    assert_eq!((pulled, applied, skipped), (0, 0, 0));
+
+    let reqs = seen.lock().unwrap().clone();
+    let roster = reqs
+        .iter()
+        .find(|r| r.starts_with("GET /v1/devices"))
+        .expect("roster request");
+    assert_signature(
+        roster.split_once("\r\n\r\n").expect("headers").0,
+        &secret,
+        &device,
+        "GET /v1/devices\n",
+    );
+    let pull = reqs
+        .iter()
+        .find(|r| r.starts_with("GET /v1/pull"))
+        .expect("pull request");
+    assert_signature(
+        pull.split_once("\r\n\r\n").expect("headers").0,
+        &secret,
+        &device,
+        "GET /v1/pull\n",
+    );
+    // The pull also names the device it signs for, so the Worker can bind
+    // the two (#272).
+    assert!(pull.contains(&format!("device={device}")), "{pull}");
+
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #272 finding 4: the enroll signature covers the exact JSON body, and the
+/// revoke signature covers the target id — so a captured signature cannot be
+/// replayed with a different secret or onto another device.
+#[test]
+fn enroll_and_revoke_signatures_bind_their_fields() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    use std::sync::{Arc, Mutex};
+
+    /// Recompute the Worker's check: `<ts>\n<canonical>`, device secret.
+    fn assert_signature(head: &str, secret: &str, device: &str, canonical: &str) {
+        let header = |name: &str| -> Option<String> {
+            head.lines()
+                .find(|l| l.to_ascii_lowercase().starts_with(&format!("{name}:")))
+                .and_then(|l| l.split_once(':'))
+                .map(|(_, v)| v.trim().to_string())
+        };
+        assert_eq!(header("x-device").as_deref(), Some(device), "X-Device");
+        let ts: i64 = header("x-timestamp")
+            .expect("x-timestamp")
+            .parse()
+            .expect("seconds");
+        let sig = header("x-signature").expect("x-signature");
+        let key = B64URL.decode(secret).expect("secret decodes");
+        let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("mac");
+        mac.update(format!("{ts}\n{canonical}").as_bytes());
+        let want = B64URL.encode(mac.finalize().into_bytes());
+        assert_eq!(sig, want, "signature must cover {canonical:?}");
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&seen);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(6) {
+            let Ok(mut s) = incoming else { continue };
+            let req = read_request(&mut s);
+            let line = req.lines().next().unwrap_or("").to_string();
+            let body = if line.starts_with("POST /v1/devices") {
+                r#"{"ok":true,"enrolled":true,"device_id":"dev-keeper"}"#.to_string()
+            } else {
+                r#"{"ok":true,"revoked":true,"device_id":"dev-target","mailbox_mode":"allowlist"}"#
+                    .to_string()
+            };
+            sink.lock().unwrap().push(req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let url = format!("http://{addr}");
+
+    // 32 zero bytes, base64url: the Worker only checks the shape.
+    let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    assert!(
+        anamn_sync::enroll_device(&url, Some("tok"), "dev-keeper", secret, None).expect("enroll")
+    );
+    let report =
+        anamn_sync::revoke_device(&url, Some("tok"), "dev-keeper", secret, "dev-target", false)
+            .expect("revoke");
+    assert!(report.revoked);
+    // The owner's explicit reopen is what may empty the allowlist, and it is
+    // asked for on the wire (#272 finding 3c).
+    let reopened =
+        anamn_sync::revoke_device(&url, Some("tok"), "dev-keeper", secret, "dev-target", true)
+            .expect("reopen");
+    assert!(reopened.revoked);
+
+    let reqs = seen.lock().unwrap().clone();
+    let enroll = reqs
+        .iter()
+        .find(|r| r.starts_with("POST /v1/devices"))
+        .expect("enroll request");
+    let (head, body) = enroll.split_once("\r\n\r\n").expect("headers + body");
+    // The canonical is the route plus the bytes actually sent.
+    assert_signature(
+        head,
+        secret,
+        "dev-keeper",
+        &format!("POST /v1/devices\n{body}"),
+    );
+    let revoke = reqs
+        .iter()
+        .find(|r| r.starts_with("DELETE /v1/devices"))
+        .expect("revoke request");
+    let head = revoke.split_once("\r\n\r\n").expect("headers").0;
+    assert_signature(head, secret, "dev-keeper", "DELETE /v1/devices\ndev-target");
+    assert!(revoke.contains("device_id=dev-target"), "{revoke}");
+    assert!(
+        !revoke.contains("reopen="),
+        "a plain revoke asks for no reopen: {revoke}"
+    );
+    let reopened = reqs
+        .iter()
+        .filter(|r| r.starts_with("DELETE /v1/devices"))
+        .nth(1)
+        .expect("reopen request");
+    assert!(
+        reopened.contains("reopen=bootstrap"),
+        "the owner's explicit reopen must reach the Worker: {reopened}"
+    );
+}
+
+/// #272 finding 6: a device paired by a v3 invite holds no mailbox bearer, so
+/// a pull sends the per-device signature and no `Authorization` header — the
+/// write key never travels as a bearer a log could capture.
+#[test]
+fn a_tokenless_device_sends_no_bearer() {
+    use std::sync::{Arc, Mutex};
+
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&seen);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for incoming in listener.incoming().take(4) {
+            let Ok(mut s) = incoming else { continue };
+            let req = read_request(&mut s);
+            sink.lock().unwrap().push(req);
+            let body = r#"{"ok":true,"events":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let url = format!("http://{addr}");
+
+    let path = tmp_db("tokenless");
+    let mut store = Store::open(&path, "wp-tokenless-key").expect("open");
+    let (pulled, applied, skipped) =
+        anamn_sync::http_pull_apply(&mut store, &url, None, "mailbox-key-wp22").expect("pull");
+    assert_eq!((pulled, applied, skipped), (0, 0, 0));
+
+    let reqs = seen.lock().unwrap().clone();
+    let pull = reqs
+        .iter()
+        .find(|r| r.starts_with("GET /v1/pull"))
+        .expect("pull request");
+    assert!(
+        !pull.to_ascii_lowercase().contains("\nauthorization:"),
+        "a tokenless device must send no bearer: {pull}"
+    );
+    assert!(
+        pull.to_ascii_lowercase().contains("\nx-signature:"),
+        "it authenticates with its own signature: {pull}"
+    );
 
     drop(store);
     let _ = std::fs::remove_file(&path);

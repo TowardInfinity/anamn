@@ -203,8 +203,10 @@ anamn sync status                  # device id, URL, pending outbox events
 ```
 
 HTTPS pairing instead of a shared dir: `anamn sync invite` on A prints
-one `anamn-sync:1|…` string, `anamn sync accept` takes it on B (probed
-before it overwrites anything). A brand-new device skips the tail with
+one `anamn-sync:3|…` string (a one-time nonce and no credential: the
+joiner signs with the key it generates itself), and `anamn sync accept`
+takes it on B (probed before it overwrites
+anything). A brand-new device skips the tail with
 a snapshot: `anamn sync snapshot --out snap.age` on A, then
 `anamn sync catch-up --from snap.age --mailbox <url>` on the new box.
 Windows is local-only (`sync on` refused).

@@ -29,14 +29,21 @@ CREATE TABLE IF NOT EXISTS device_keys (
     secret TEXT NOT NULL
 );
 
--- One-time enrollment nonces (#107). On an active allowlist only a
--- keeper-minted, unused, unexpired nonce can add a device, so a revoked
--- device cannot re-enroll itself. Created by re-applying this file.
+-- One-time enrollment nonces (#107, #272). On an active allowlist only a
+-- keeper- or owner-minted, unused, unexpired nonce can add a device, so a
+-- revoked device cannot re-enroll itself. `device_id` binds the nonce to one
+-- target (NULL = whoever holds the string, for a device that has not
+-- enrolled yet); `minted_by` names the device that minted it (NULL/empty =
+-- the owner credential). A revoke deletes the unused invites of the device
+-- it ejects, so a nonce minted before the revoke cannot bring it back.
+-- Existing mailboxes: apply src/migrate-272.sql for the two columns.
 CREATE TABLE IF NOT EXISTS invites (
     nonce TEXT PRIMARY KEY,
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
-    used_at INTEGER
+    used_at INTEGER,
+    minted_by TEXT,
+    device_id TEXT
 );
 
 -- Fail-closed Free-tier guard: daily write reservations. When the day's
