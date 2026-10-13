@@ -833,6 +833,13 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 /// fails, the pack falls back to BM25 and is tagged `semantic: "fallback"`;
 /// a successful arm is tagged `semantic: "ran"`. Off by default — callers opt
 /// in per run, and `remember` never calls it.
+///
+/// `require_facets`/`require_tags` narrow the eligible rows exactly as they
+/// do on the lexical path, and they are applied to the candidate set
+/// **before** it is embedded (#260): a filtered-out row can never be scored
+/// or packed, and is never paid for. Empty lists are exactly the unfiltered
+/// arm.
+#[allow(clippy::too_many_arguments)]
 pub fn context_with_semantic(
     store: &Store,
     question: &str,
@@ -840,6 +847,8 @@ pub fn context_with_semantic(
     as_of: Option<i64>,
     prefer_harness: Option<&str>,
     candidate_cap: usize,
+    require_facets: &[String],
+    require_tags: &[String],
     embedder: &dyn Embedder,
 ) -> Result<Pack, CtxError> {
     Ok(context_with_semantic_explained(
@@ -849,6 +858,8 @@ pub fn context_with_semantic(
         as_of,
         prefer_harness,
         candidate_cap,
+        require_facets,
+        require_tags,
         embedder,
         false,
     )?
@@ -867,6 +878,8 @@ pub fn context_with_semantic_explained(
     as_of: Option<i64>,
     prefer_harness: Option<&str>,
     candidate_cap: usize,
+    require_facets: &[String],
+    require_tags: &[String],
     embedder: &dyn Embedder,
     explain: bool,
 ) -> Result<ExplainedContext, CtxError> {
@@ -887,6 +900,17 @@ pub fn context_with_semantic_explained(
     let live = match as_of {
         Some(ts) => store.list_live_as_of(ts)?,
         None => store.list_live()?,
+    };
+    // Facet/tag filters narrow the eligible set before anything is ranked or
+    // embedded (P6g #205, #260): a pack under a filter abstains rather than
+    // quietly including a row that does not match, and the embedding bill
+    // covers only the rows that can actually be packed.
+    let live: Vec<Memory> = if require_facets.is_empty() && require_tags.is_empty() {
+        live
+    } else {
+        live.into_iter()
+            .filter(|m| store::matches_filter(m, require_facets, require_tags))
+            .collect()
     };
     if live.is_empty() {
         return Err(CtxError::Abstain("no matches".to_string()));
@@ -924,15 +948,17 @@ pub fn context_with_semantic_explained(
         Ok(v) if v.len() == texts.len() => v,
         _ => {
             // Endpoint down or a bad payload: BM25 only, flagged. The arm
-            // did not run, so the breakdown carries no semantic arm.
+            // did not run, so the breakdown carries no semantic arm. The
+            // filters travel with the fallback: the flags must hold on
+            // both arms (#260).
             let mut fallback = context_with_filter_explained(
                 store,
                 question,
                 budget,
                 as_of,
                 prefer_harness,
-                &[],
-                &[],
+                require_facets,
+                require_tags,
                 explain,
             )?;
             fallback.pack.semantic = Some("fallback");
@@ -941,6 +967,12 @@ pub fn context_with_semantic_explained(
     };
     let qv = &vectors[0];
     let mut notes: Vec<&'static str> = vec!["semantic-arm"];
+    if !require_facets.is_empty() {
+        notes.push("facet-filter");
+    }
+    if !require_tags.is_empty() {
+        notes.push("tag-filter");
+    }
     let now = as_of.unwrap_or_else(store::now_secs);
     let mut scored: Vec<Scored> = Vec::new();
     for (i, memory) in candidates.into_iter().enumerate() {

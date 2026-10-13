@@ -101,6 +101,11 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
             as_of,
             prefer.as_deref(),
             semantic_candidates,
+            // The filters narrow the candidate set *before* it is embedded:
+            // a row without the facet/tag is never scored, packed or paid
+            // for (#260).
+            &facet,
+            &tag,
             &embedder,
             explain,
         )

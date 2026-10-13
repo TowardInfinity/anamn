@@ -1537,18 +1537,37 @@ fn context_facet_filters_and_conflicts() {
     assert_eq!(items, 1, "only the matching facet packs: {out}");
 
     // Every selection flag that owns its candidate set is refused with the
-    // filter rather than silently ignoring it.
-    for flag in [
-        vec!["--as-of", "1000"],
-        vec!["--semantic", "http://127.0.0.1:9"],
-        vec!["--entity", "acme"],
-    ] {
+    // filter rather than silently ignoring it. `--semantic` is not one of
+    // them any more: it takes the filter and narrows the candidate set
+    // before embedding (#260).
+    for flag in [vec!["--as-of", "1000"], vec!["--entity", "acme"]] {
         let mut args = vec!["context", "--json", "--facet", "project"];
         args.extend(flag.iter().copied());
         args.push("ctx filter cli");
         let (code, _, err) = run(&db, &args);
         assert_eq!(code, 2, "{:?} must conflict: {err}", flag);
     }
+
+    // The endpoint is closed, so the arm falls back to BM25 — the filter
+    // must hold there too (#260).
+    let (code, out, err) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--semantic",
+            "http://127.0.0.1:9",
+            "--facet",
+            "project",
+            "ctx filter cli",
+        ],
+    );
+    assert_eq!(code, 0, "filtered semantic pack: {err}");
+    let env = envelope(&out);
+    assert_eq!(env["data"]["semantic"], "fallback");
+    let items = env["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "the filter holds on the fallback: {out}");
+    assert_eq!(items[0]["body"], "ctx filter cli alpha");
 
     let _ = std::fs::remove_file(&db);
 }
