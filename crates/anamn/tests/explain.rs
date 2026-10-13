@@ -36,9 +36,26 @@ fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
+/// A store path no earlier run can have left anything behind at.
+///
+/// A pid is unique among *live* processes, not over time: the process counter
+/// wraps, so the suite can be handed a pid it used hours ago — and the temp
+/// dir still holds that run's store under these exact names. `seed` would then
+/// append a second copy of the fixture to the old store (doubling every hit
+/// count, and making `context` abstain on the now-tied top two), and a store
+/// written by a newer binary is refused outright. Clear the name's residues —
+/// the store, SQLite's WAL sidecars, and the config dir `run` points
+/// `XDG_CONFIG_HOME` at — so the name starts fresh.
 fn tmp_db() -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("anamn-explain-{}-{}.db", std::process::id(), n))
+    let db = std::env::temp_dir().join(format!("anamn-explain-{}-{}.db", std::process::id(), n));
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(format!("{}-wal", db.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db.display()));
+    let cfg = db.with_extension("cfg");
+    let _ = std::fs::remove_file(&cfg);
+    let _ = std::fs::remove_dir_all(&cfg);
+    db
 }
 
 /// Modelled on `cli.rs::run`: same env isolation, so a shell-exported
