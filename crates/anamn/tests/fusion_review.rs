@@ -649,8 +649,11 @@ fn weights_alone_never_refuse_an_unranked_invocation() {
     );
 
     // The five invocations the rule is about, with a dead loopback endpoint
-    // for the semantic arm (it falls back to BM25, which still packs).
-    let cases: [Vec<&str>; 5] = [
+    // for the semantic arm (it falls back to BM25). The three `search` ones
+    // have one right answer — they rank over the whole live set and succeed —
+    // while the two `context` ones may pack **or** abstain by design, so the
+    // rule's promise there is only that they are not refused.
+    let search_cases: [Vec<&str>; 3] = [
         vec!["search", "--json", "*"],
         vec![
             "search",
@@ -660,6 +663,8 @@ fn weights_alone_never_refuse_an_unranked_invocation() {
             "quartz kestrel",
         ],
         vec!["search", "--json", "--sketch", "quartz kestrel"],
+    ];
+    let context_cases: [Vec<&str>; 2] = [
         vec![
             "context",
             "--json",
@@ -674,22 +679,27 @@ fn weights_alone_never_refuse_an_unranked_invocation() {
         ],
     ];
 
-    for args in &cases {
-        // Weights alone: the invocation runs, and nothing mentions a fusion.
+    for args in &search_cases {
         let (code, out, err) = run_in(&db, &weights_only, args);
         assert_eq!(
             code, 0,
             "a weights-only config must not fail {args:?} (out: {out} stderr: {err})"
         );
-        assert!(
-            !out.contains("config.toml") && !err.contains("config.toml"),
-            "{args:?} must not mention the file at all: {out} {err}"
+        assert_not_a_refusal(args, &out, &err);
+    }
+    for args in &context_cases {
+        // This fixture does carry the entity and a lexical pack, so both of
+        // these pack today; what the rule promises is the absence of the
+        // refusal, and that alone is what is asserted.
+        let (code, out, err) = run_in(&db, &weights_only, args);
+        assert_ne!(
+            code, 1,
+            "a weights-only config must not refuse {args:?} (out: {out} stderr: {err})"
         );
-        assert!(
-            !out.contains("cannot apply") && !err.contains("cannot apply"),
-            "{args:?} must not refuse: {out} {err}"
-        );
+        assert_not_a_refusal(args, &out, &err);
+    }
 
+    for args in search_cases.iter().chain(context_cases.iter()) {
         // A configured mode: refused, and the file is named as the source.
         let (code, out, err) = run_in(&db, &mode, args);
         assert_eq!(
@@ -713,6 +723,18 @@ fn weights_alone_never_refuse_an_unranked_invocation() {
     }
 
     let _ = std::fs::remove_file(&db);
+}
+
+/// A weights-only config must leave no trace of a refusal in the output.
+fn assert_not_a_refusal(args: &[&str], out: &str, err: &str) {
+    assert!(
+        !out.contains("config.toml") && !err.contains("config.toml"),
+        "{args:?} must not mention the file at all: {out} {err}"
+    );
+    assert!(
+        !out.contains("cannot apply") && !err.contains("cannot apply"),
+        "{args:?} must not refuse: {out} {err}"
+    );
 }
 
 /// An unknown weight name is refused for the *name*, not for being unarmed:
