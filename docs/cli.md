@@ -25,11 +25,11 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates|extends|derives] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--explain] [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--explain] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--skip-served] [--json]
@@ -223,6 +223,28 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   and the JSON gains `recorded` with the count. It is how a later
   `import --skip-served` knows what this device already handed out
   (#201 item 2).
+  `--explain` reports, per packed item, the arms and terms behind its
+  score, and why every scored row that missed the budget was dropped
+  (#258). Ranking is unchanged. The human output gains one indented
+  `explain:` line after each packed body (`  explain: total=4.28
+  arms=bm25:2.76 terms=relevance:2.76,recency:1.00,facet:0.50
+  notes=` — zero terms omitted, fixed order, two decimals); `--json` adds
+  a top-level `explain` array beside `data`, with one entry per packed
+  item in `data.items` order followed by one entry per scored row that did
+  not fit. A packed entry carries the same keys as `search --explain` plus
+  `packed: true`; the terms are the ones the score was summed from
+  (`relevance`, `recency`, `facet`, `link`, `entity`, `harness`,
+  `feedback`, `penalty-imported`, `penalty-foreign`, `validity`, zero
+  values omitted) and `notes` reports `facet-filter`, `tag-filter`,
+  `harness-preference` and `semantic-arm` when they applied. A row that was
+  scored but not packed is only `{"id", "packed": false, "reason":
+  "over-budget"}` — it has no ordering score of its own. A neighbor that
+  filled leftover budget was never scored, so its entry carries no arms,
+  terms or notes and `total` 0.0. `--entity` packs a curated set, so its
+  entries report `packed: true` with `total` 0.0 and no arms or terms. The
+  semantic arm reports two arms (`bm25`, `semantic`) whose sum is the
+  `relevance` term; on `semantic: "fallback"` the arm did not run and no
+  `semantic-arm` note is reported. The abstain path is unchanged (exit 3).
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even
@@ -270,6 +292,31 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   sketch until `doctor --rebuild-sketches`; rows without one are skipped.
   It is refused with `--as-of` (history has no sketches) and with
   `--recency-half-life` (a second ranking would contradict it).
+- `search --explain` reports, for every hit, which retrieval arms produced
+  it and which score terms ranked it (#258). The ranking itself is
+  unchanged: the breakdown is captured from the values the ranker already
+  computes, never recomputed. The human output gains one indented
+  `explain:` line after each hit:
+  `  explain: total=0.53 arms=bm25:0.53 terms=relevance:0.53 notes=`
+  — fixed field order, comma-separated `name:value`, values at two
+  decimals. `--json` adds a top-level `explain` array beside `data`, one
+  entry per hit **in the same order as `data`**, each with:
+  `id` (the hit's id), `arms` (`{name, value}` — the retrieval arm that
+  produced the hit and its contribution to `total`; `bm25` for the lexical
+  arm, which under `--as-of` is term overlap rather than BM25, `sketch`
+  under `--sketch`), `terms` (`{name, value}` — the additive contributions
+  that make up `total`; `relevance` is the negated BM25 rank, so a term
+  appearing in over half the corpus can push it negative), `total` (the
+  score the hit was ordered by — the sum of `terms`), and `notes` (the
+  non-additive effects that applied to the result set:
+  `trust-partition`, `harness-preference`, `facet-filter`, `tag-filter`,
+  `sketch-arm`). Zero-contribution arms and terms are omitted, and both
+  lists print in a fixed order (`bm25`, `sketch`, `semantic`;
+  `relevance`, `recency`, `facet`, `link`, `entity`, `harness`, `feedback`,
+  `penalty-imported`, `penalty-foreign`, `validity`). `search "*"` reports
+  an empty breakdown against every hit: no arm retrieved those rows, the
+  explicit request did. Deterministic: repeated identical invocations
+  produce byte-identical output.
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_EXPORT_PASSPHRASE` when set, else the DB-key environment
@@ -635,7 +682,9 @@ to it (#135, #177).
 
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
 Documented top-level extras: `search --json` adds `total` and
-`truncated` (see `search` above); `remember --scrub --json` adds
+`truncated`, plus `explain` under `--explain` (see `search` above);
+`context --json --explain` adds `explain` beside `data`;
+`remember --scrub --json` adds
 `scrubbed` (matched pattern labels, never secrets). Every other
 command's envelope is exactly the base keys. Extras that live *inside*
 `data` are named with their command: `get --linked` nests `linked`, and
