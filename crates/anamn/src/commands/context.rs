@@ -102,8 +102,10 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
             prefer.as_deref(),
             semantic_candidates,
             // The filters narrow the candidate set *before* it is embedded:
-            // a row without the facet/tag is never scored, packed or paid
-            // for (#260).
+            // a row without the facet/tag is never a candidate of this arm
+            // and never sent to the embedder (#260). The BM25 fallback
+            // inside re-enters the lexical path, whose neighbour expansion
+            // is deliberately unfiltered.
             &facet,
             &tag,
             &embedder,

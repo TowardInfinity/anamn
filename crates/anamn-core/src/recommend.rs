@@ -835,10 +835,11 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 /// in per run, and `remember` never calls it.
 ///
 /// `require_facets`/`require_tags` narrow the eligible rows exactly as they
-/// do on the lexical path, and they are applied to the candidate set
-/// **before** it is embedded (#260): a filtered-out row can never be scored
-/// or packed, and is never paid for. Empty lists are exactly the unfiltered
-/// arm.
+/// do on the lexical path, and under `--semantic` they run **before** the
+/// bodies are embedded (#260): a row the filter excludes is never a scored
+/// candidate and is never sent to the embedder. The BM25 fallback keeps the
+/// lexical path's behaviour, including its deliberately unfiltered one-hop
+/// neighbour expansion. Empty lists are exactly the unfiltered arm.
 #[allow(clippy::too_many_arguments)]
 pub fn context_with_semantic(
     store: &Store,
@@ -902,9 +903,10 @@ pub fn context_with_semantic_explained(
         None => store.list_live()?,
     };
     // Facet/tag filters narrow the eligible set before anything is ranked or
-    // embedded (P6g #205, #260): a pack under a filter abstains rather than
-    // quietly including a row that does not match, and the embedding bill
-    // covers only the rows that can actually be packed.
+    // embedded (P6g #205, #260): a row without the requested facet/tag is
+    // never a candidate of this arm, so it is neither scored nor embedded.
+    // The BM25 fallback below re-enters the lexical path, whose one-hop
+    // neighbour expansion is deliberately not filtered.
     let live: Vec<Memory> = if require_facets.is_empty() && require_tags.is_empty() {
         live
     } else {
@@ -940,6 +942,12 @@ pub fn context_with_semantic_explained(
     }
     idx.truncate(cap);
     let candidates: Vec<&Memory> = idx.iter().map(|i| &live[*i]).collect();
+    // Nothing to embed: a filter can leave the live set non-empty while
+    // excluding every row the query matched. Abstaining here is the same
+    // outcome the arm reached after the round trip, minus the bill.
+    if candidates.is_empty() {
+        return Err(CtxError::Abstain("no matches".to_string()));
+    }
     let embedded = candidates.len();
     let mut texts = Vec::with_capacity(embedded + 1);
     texts.push(question.to_string());

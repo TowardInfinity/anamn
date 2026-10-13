@@ -269,6 +269,30 @@ fn semantic_arm_filters_the_candidate_set_before_embedding() {
     assert!(matches!(err, CtxError::Abstain(_)), "{err:?}");
     assert!(none.calls.borrow().is_empty(), "nothing was embedded");
 
+    // A filter can keep the live set non-empty while excluding every row the
+    // query matched: the candidate set, not only the live set, has to be
+    // non-empty before anything is embedded (#260).
+    let unmatched = Recorder {
+        calls: RefCell::new(Vec::new()),
+    };
+    let err = recommend::context_with_semantic(
+        &store,
+        "dropped",
+        4000,
+        None,
+        None,
+        SEMANTIC_CANDIDATE_CAP,
+        &facets,
+        &[],
+        &unmatched,
+    )
+    .expect_err("no candidate matches");
+    assert!(matches!(err, CtxError::Abstain(_)), "{err:?}");
+    assert!(
+        unmatched.calls.borrow().is_empty(),
+        "an empty candidate set must not be embedded"
+    );
+
     drop(store);
     cleanup(&path);
 }

@@ -200,8 +200,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   = no constraint). The filter narrows the eligible set before scoring, so
   a pack that matches nothing abstains rather than packing unfiltered rows;
   neighbor expansion is not filtered. On the `--semantic` path the same
-  filter runs before the bodies are embedded, so a filtered-out row is never
-  scored, packed or paid for (#260). Refused with `--as-of` and `--entity`,
+  filter runs before the bodies are embedded, so a row the filter excludes is
+  never a scored candidate and is never sent to the embedder; the BM25
+  fallback keeps the lexical path's behaviour above (#260). Refused with
+  `--as-of` and `--entity`,
   which select their own candidate sets (#205).
   Each packed item carries a `section`: `stable` for durable facts,
   `recent` for captured episodes (rows facetted `experience`), so a
@@ -220,8 +222,9 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   count actually embedded — post-filter — as `semantic_candidates`, so the
   arm is never O(whole bank) per call.
   The JSON gains `semantic: "ran"`; if the endpoint is unreachable it
-  silently falls back to BM25 with `semantic: "fallback"` — the
-  `--facet`/`--tag` filter holds on both arms (#260). Off by default —
+  silently falls back to BM25 with `semantic: "fallback"` — the filter picks
+  the fallback's candidates too, while its one-hop neighbour expansion stays
+  unfiltered, as on the lexical path (#260). Off by default —
   plain `context` output is byte-identical.
   `--record` writes the packed bodies to the device-local serve log
   (one row per distinct body; never synced, like feedback and promotions),

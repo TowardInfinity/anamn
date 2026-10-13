@@ -28,6 +28,10 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
         .env("ANAMN_DB", db)
         .env("ANAMN_TEST_KEY", "wp2-cli-key")
         .env_remove("ANAMN_KEY")
+        // A leaked harness must not reach the pack: `prefer-harness`
+        // reorders rows and adds a note (#260).
+        .env_remove("ANAMN_HARNESS")
+        .env_remove("ANAMN_SESSION")
         .output()
         .expect("run anamn");
     (
@@ -127,10 +131,13 @@ fn context_help_works() {
 
 // --- #260: `context --semantic` honours `--facet` / `--tag` ---
 //
-// The filters narrow the candidate set *before* the bodies are embedded,
-// so a filtered-out row is never scored, packed or listed — and never
-// paid for. The stub below records how many inputs each embeddings call
-// carried, which is what makes the pre-embed ordering observable.
+// On the arm's own path the filters narrow the candidate set *before* the
+// bodies are embedded, so a row they exclude is never a scored candidate
+// and never paid for. The BM25 fallback keeps the lexical path's behaviour,
+// neighbour expansion included, so these fixtures assert only what they
+// exercise. The stub below records how many inputs each embeddings call
+// carried, which is what makes the pre-embed ordering — and the absence of
+// a call — observable.
 
 fn envelope(out: &str) -> serde_json::Value {
     serde_json::from_str(out).expect("envelope")
@@ -394,9 +401,10 @@ fn context_semantic_filters_before_embedding() {
 
 #[test]
 fn context_semantic_fallback_still_applies_the_filters() {
-    // The endpoint is closed, so the arm falls back to BM25 — the filter
-    // must hold there too, otherwise the fallback would hand out rows the
-    // flags excluded.
+    // The endpoint is closed, so the arm falls back to BM25. The fallback
+    // keeps the lexical path's behaviour: the filter picks the candidates,
+    // while its one-hop neighbour expansion is not filtered (nothing here
+    // is linked, so this fixture proves only the former).
     let db = tmp_db();
     let alpha = remember(
         &db,
@@ -437,6 +445,45 @@ fn context_semantic_fallback_still_applies_the_filters() {
             .iter()
             .any(|e| e["id"] == alpha.as_str()),
         "the tagged row is what the fallback packed: {env}"
+    );
+
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn context_semantic_embeds_nothing_when_the_filter_empties_the_candidates() {
+    // The query's only lexical match is a row the filter excludes, so the
+    // candidate set is empty even though the filtered live set is not: no
+    // candidate means no embedding round trip, not a lone question POST.
+    let db = tmp_db();
+    let untagged = remember(&db, "bramblewick ledger untagged", &[]);
+    remember(&db, "quillfeather cipher row", &["--tag", "keepme"]);
+    let (url, calls) = embed_stub();
+
+    let (code, out) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--semantic",
+            &url,
+            "--tag",
+            "keepme",
+            "bramblewick ledger",
+        ],
+    );
+    assert_eq!(code, 3, "the filter leaves no candidate: {out}");
+    let env = envelope(&out);
+    assert_eq!(env["error"]["code"], "abstained");
+    let seen = calls.lock().expect("calls").clone();
+    assert_eq!(
+        seen.len(),
+        0,
+        "no candidate may be embedded, the stub saw {seen:?}"
+    );
+    assert!(
+        !out.contains(&untagged),
+        "the excluded row is not reported either: {out}"
     );
 
     let _ = std::fs::remove_file(&db);
