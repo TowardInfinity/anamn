@@ -686,10 +686,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   stubs (no network, nothing but loopback) and compares the report against
   the committed baseline `crates/anamn/tests/bench-baseline.txt`. That
   baseline is digest-gated: it stores an FNV-1a digest of the whole fixture
-  (task ids, prompts, case inputs and labels), the digest must equal the
-  one the run computes, and every recorded number must equal a freshly
-  computed one, so a hand-edited number fails rather than passing. Fixture
-  or code changes therefore re-record it, locally only:
+  (task ids, prompts, temperatures, case inputs and labels), the digest must
+  equal the one the run computes, and every recorded number must equal a
+  freshly computed one, so a hand-edited number fails rather than passing.
+  Fixture or code changes therefore re-record it, locally only:
   `BENCH_RECORD=1 cargo test -p anamn --test bench_llm` (it refuses to run
   under `CI`, exactly like `EVAL_RECORD=1` for the retrieval baseline), and
   the diff is reviewed in the same pull request. Latency is deliberately not

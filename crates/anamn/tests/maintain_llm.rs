@@ -10,6 +10,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -133,17 +134,29 @@ fn reply(s: &mut std::net::TcpStream, code: &str, body: &str) {
 /// Serve fixed routes (path → body) on loopback; returns base URL.
 /// Unknown paths 404. Enough connections for probe + verdicts.
 fn serve(routes: HashMap<String, String>) -> String {
+    serve_capturing(routes).0
+}
+
+/// `serve`, and the raw requests it answered (so a test can assert what the
+/// product actually posted, not only what it replied).
+fn serve_capturing(routes: HashMap<String, String>) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let posted = Arc::clone(&captured);
     thread::spawn(move || {
         for incoming in listener.incoming().take(16) {
             let mut s = match incoming {
                 Ok(s) => s,
                 Err(_) => continue,
             };
-            let Some((path, _, _)) = read_request(&mut s) else {
+            let Some((path, _, req)) = read_request(&mut s) else {
                 continue;
             };
+            posted
+                .lock()
+                .expect("captured")
+                .push(String::from_utf8_lossy(&req).to_string());
             let (code, body) = match routes.get(&path) {
                 Some(b) => ("200 OK".to_string(), b.clone()),
                 None => ("404 Not Found".to_string(), String::new()),
@@ -151,7 +164,21 @@ fn serve(routes: HashMap<String, String>) -> String {
             reply(&mut s, &code, &body);
         }
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), captured)
+}
+
+/// The JSON body of one captured raw request, when it has one: the discovery
+/// probe is a GET with no body, so absence is normal here.
+fn request_json(raw: &str) -> Option<serde_json::Value> {
+    let body = raw
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .unwrap_or(raw)
+        .trim();
+    if body.is_empty() {
+        return None;
+    }
+    serde_json::from_str(body).ok()
 }
 
 fn chat_body(verdict_json: &str) -> String {
@@ -317,5 +344,50 @@ fn no_provider_errors_with_setup_guidance() {
     );
     assert_ne!(r.code, 0, "must fail with no server");
     assert!(r.stdout.contains("no local provider"), "got: {}", r.stdout);
+    cleanup(&db);
+}
+
+/// The product side of the bench's verdict temperature (#262 review): the
+/// bench fixture reads `judge::JUDGE_TEMPERATURE`, and this pins that
+/// `judge_pair` actually sends it. Changing the call site back to `None` left
+/// every other suite green, so without this the fixture could describe a value
+/// the product stopped sending.
+#[test]
+fn verdict_requests_carry_the_verdict_temperature() {
+    let db = tmp_db("judge-temperature");
+    seed_dup_pair(&db);
+    let verdict = r#"{"duplicate": true, "reason": "same ledger fact"}"#;
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/api/tags".to_string(),
+        r#"{"models": [{"name": "test-ollama"}]}"#.to_string(),
+    );
+    routes.insert("/v1/chat/completions".to_string(), chat_body(verdict));
+    let (base, captured) = serve_capturing(routes);
+    let r = run(
+        &db,
+        &["maintain", "--with-llm", "--json"],
+        &[
+            ("ANAMN_APPLE_FM_BASE_URL", "http://127.0.0.1:1/v1"),
+            ("ANAMN_OLLAMA_BASE_URL", &base),
+        ],
+    );
+    assert_eq!(r.code, 0, "judge: {} {}", r.stdout, r.stderr);
+
+    // The verdict POST is the captured request that carries messages; the
+    // discovery probe has none.
+    let calls: Vec<serde_json::Value> = captured
+        .lock()
+        .expect("captured")
+        .iter()
+        .filter_map(|raw| request_json(raw))
+        .filter(|value| value.get("messages").is_some())
+        .collect();
+    assert_eq!(calls.len(), 1, "one verdict call: {calls:?}");
+    assert_eq!(
+        calls[0]["temperature"].as_f64(),
+        Some(0.0),
+        "judge_pair must send its verdict temperature: {calls:?}"
+    );
     cleanup(&db);
 }

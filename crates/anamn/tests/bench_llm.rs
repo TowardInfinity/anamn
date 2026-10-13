@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -126,11 +126,18 @@ struct Stub {
     hits: Arc<Mutex<HashMap<String, usize>>>,
     /// Every request body in arrival order: what the bench actually posted.
     bodies: Arc<Mutex<Vec<String>>>,
+    /// Requests that hit no route: a test that means to exercise a served
+    /// path's body asserts this is 0.
+    misses: Arc<AtomicUsize>,
 }
 
 impl Stub {
     fn hits_for(&self, needle: &str) -> usize {
         *self.hits.lock().expect("hits").get(needle).unwrap_or(&0)
+    }
+
+    fn misses(&self) -> usize {
+        self.misses.load(Ordering::SeqCst)
     }
 
     /// Requests whose body contains `marker`.
@@ -220,8 +227,10 @@ fn serve(routes: Vec<(&'static str, Reply)>) -> Stub {
     let addr = listener.local_addr().expect("stub addr");
     let hits: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
     let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let misses = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&hits);
     let posted = Arc::clone(&bodies);
+    let missed = Arc::clone(&misses);
     thread::spawn(move || {
         for incoming in listener.incoming() {
             let Ok(mut s) = incoming else { continue };
@@ -230,6 +239,7 @@ fn serve(routes: Vec<(&'static str, Reply)>) -> Stub {
             };
             posted.lock().expect("bodies").push(body.clone());
             let Some((_, reply)) = routes.iter().find(|(route, _)| *route == path) else {
+                missed.fetch_add(1, Ordering::SeqCst);
                 reply_raw(&mut s, "404 Not Found", "");
                 continue;
             };
@@ -263,6 +273,7 @@ fn serve(routes: Vec<(&'static str, Reply)>) -> Stub {
         base_url: format!("http://{addr}"),
         hits,
         bodies,
+        misses,
     }
 }
 
@@ -735,45 +746,59 @@ fn dedup_posts_the_products_temperature() {
 
 /// A 404 that names a missing model is not a wrong path. Ollama answers
 /// `{"error":{"message":"model 'x' not found","type":"not_found_error"}}` on
-/// both base shapes, so classifying by status alone told an operator to fix the
-/// URL when the model was the problem.
+/// both base shapes, and its native `/api/chat` answers
+/// `{"error":"model 'x' not found"}` — classifying by status alone told an
+/// operator to fix the URL when the model was the problem.
 #[test]
 fn a_404_that_names_a_missing_model_is_its_own_class() {
-    let stub = serve(vec![(
-        "/v1/chat/completions",
-        Reply::Status {
-            code: "404 Not Found",
-            body: r#"{"error":{"message":"model 'definitely-not-pulled-xyz' not found, try pulling it first","type":"not_found_error"}}"#
-                .to_string(),
-        },
-    )]);
-    // The correct preset base: the path is served, only the model is missing.
-    let data = bench_data(&format!("{}/v1", stub.base_url), &["--task", "extraction"]);
-    let row = task(&data, "extraction");
-    assert_eq!(row["ok"], 0, "{row}");
-    assert_eq!(
-        row["failures"]["missing-model"], row["attempts"],
-        "a named missing model is its own class: {row}"
-    );
-    assert_eq!(
-        row["failures"]["wrong-path-404"].as_u64().unwrap_or(0),
-        0,
-        "the path was served: {row}"
-    );
+    for (dialect, body) in [
+        (
+            "openai-compatible error object",
+            r#"{"error":{"message":"model 'definitely-not-pulled-xyz' not found, try pulling it first","type":"not_found_error"}}"#,
+        ),
+        (
+            "native error string",
+            r#"{"error":"model 'definitely-not-pulled-xyz' not found"}"#,
+        ),
+    ] {
+        let stub = serve(vec![(
+            "/v1/chat/completions",
+            Reply::Status {
+                code: "404 Not Found",
+                body: body.to_string(),
+            },
+        )]);
+        // The correct preset base: the path is served, only the model is missing.
+        let data = bench_data(&format!("{}/v1", stub.base_url), &["--task", "extraction"]);
+        let row = task(&data, "extraction");
+        assert_eq!(row["ok"], 0, "{dialect}: {row}");
+        assert_eq!(
+            row["failures"]["missing-model"], row["attempts"],
+            "{dialect}: a named missing model is its own class: {row}"
+        );
+        assert_eq!(
+            row["failures"]["wrong-path-404"].as_u64().unwrap_or(0),
+            0,
+            "{dialect}: the path was served: {row}"
+        );
+    }
 }
 
-/// The other branch keeps its class: a 404 whose body does not identify a model
-/// is the path prefix (Go's plain `404 page not found`).
+/// The other branch keeps its class: a 404 whose body does not name a model is
+/// the path prefix. The stub serves the path the bench asks for and answers
+/// with Go's plain 404 page, so this is the wrong path *and* the wrong-path
+/// body, not a route miss with an empty body.
 #[test]
 fn a_plain_404_stays_the_wrong_path_class() {
     let stub = serve(vec![(
-        "/v1/chat/completions",
+        "/chat/completions",
         Reply::Status {
             code: "404 Not Found",
             body: "404 page not found\n".to_string(),
         },
     )]);
-    // Base without `/v1`: the bench posts `/chat/completions`, which 404s.
+    // The base without `/v1`: the bench posts `/chat/completions`, the stub
+    // answers 404 with that body, and the class must stay the path's.
     let data = bench_data(&stub.base_url, &["--task", "extraction"]);
     let row = task(&data, "extraction");
     assert_eq!(
@@ -785,4 +810,7 @@ fn a_plain_404_stays_the_wrong_path_class() {
         0,
         "{row}"
     );
+    // The plain-text body came from the served route, not a route miss: the
+    // stub's miss counter stayed at zero, so the classifier really saw it.
+    assert_eq!(stub.misses(), 0, "the 404 body must come from the route");
 }

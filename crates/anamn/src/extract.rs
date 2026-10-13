@@ -19,9 +19,15 @@ pub fn distill(
     complete(settings, sys, text, "extract-error", "extract", None)
 }
 
-/// The input rule every path shares: an empty (or whitespace-only) input is
-/// refused before anything is resolved or sent. `--dry-run` calls this too, so
-/// a preview cannot exit 0 on work the call refuses (#262 review).
+/// The input rule for the paths that take *user text*: an empty (or
+/// whitespace-only) input is refused before any request is sent. `--dry-run`
+/// calls this too, so a preview cannot exit 0 on work the call refuses (#262
+/// review).
+///
+/// `reflect` is the other LLM path and needs no equivalent: its payload is
+/// store-derived (a context pack, or `--ids`), it returns before any call when
+/// there is nothing to reflect on, and the store refuses an empty body on write
+/// (`body must not be empty`), so the pack it would send is never empty.
 pub(crate) fn check_input(text: &str) -> Result<(), Error> {
     if text.trim().is_empty() {
         return Err(Error::Invalid(
@@ -398,25 +404,30 @@ fn post_json_classified(
         .map_err(|e| CallFailure::new(CallClass::BadJson, ns, format!("bad json: {e}")))
 }
 
-/// Does this 404 body identify a missing model? Ollama's shape is
+/// Does this 404 body identify a missing model? The rule is the body's
+/// message, because that is the only field that names the model: Ollama says
 /// `{"error":{"message":"model 'x' not found, try pulling it first",
-/// "type":"not_found_error"}}`; OpenAI-compatible servers say a model "does
-/// not exist". A body that is not JSON, or that does not name a model, is left
-/// to the wrong-path class.
+/// "type":"not_found_error"}}`, its native `/api/chat` says
+/// `{"error":"model 'x' not found"}`, and OpenAI-compatible servers say a model
+/// "does not exist" — `fm serve` pairs a `not_found` type with such a message
+/// too. A body that is not JSON, that names no model, or that only carries a
+/// `not_found_error` *type* is left to the wrong-path class: a gateway can 404
+/// an unknown route with that shape, and reading it as a model problem is the
+/// misdirection this split exists to prevent.
 fn missing_model_404(body: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return false;
     };
     let error = value.get("error").unwrap_or(&value);
-    if error.get("type").and_then(|t| t.as_str()) == Some("not_found_error") {
-        return true;
-    }
-    let message = error
-        .get("message")
-        .or_else(|| value.get("message"))
-        .and_then(|m| m.as_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    // `error` is a string in some dialects, an object in others.
+    let message = match error {
+        serde_json::Value::String(text) => Some(text.as_str()),
+        _ => error
+            .get("message")
+            .or_else(|| value.get("message"))
+            .and_then(|m| m.as_str()),
+    };
+    let message = message.unwrap_or("").to_ascii_lowercase();
     message.contains("model")
         && (message.contains("not found")
             || message.contains("does not exist")
@@ -553,22 +564,26 @@ mod tests {
         );
     }
 
-    /// The 404 split, both directions: Ollama's missing-model body is its own
-    /// class, and anything that does not name a model stays the wrong path.
-    /// A status-only rule would send the reader to fix the URL (#262 review).
+    /// The 404 split, both directions: a body that names a missing model is its
+    /// own class, and anything that does not stays the wrong path. A
+    /// status-only rule would send the reader to fix the URL (#262 review).
     #[test]
     fn a_404_body_identifies_a_missing_model_only_when_it_names_one() {
         // Ollama, verbatim (live shape on 2.0.68).
         assert!(missing_model_404(
             r#"{"error":{"message":"model 'definitely-not-pulled-xyz' not found, try pulling it first","type":"not_found_error"}}"#
         ));
-        // Same identification without the type field, and the OpenAI wording.
+        // Same identification without the type field, the OpenAI wording, and
+        // Ollama's native `/api/chat` shape, where `error` is a bare string.
         assert!(missing_model_404(
             r#"{"error":{"message":"model 'x' not found"}}"#
         ));
         assert!(missing_model_404(
             r#"{"error":{"message":"The model `x` does not exist"}}"#
         ));
+        assert!(missing_model_404(r#"{"error":"model 'x' not found"}"#));
+        // A top-level message, no `error` wrapper at all.
+        assert!(missing_model_404(r#"{"message":"model 'x' not found"}"#));
         // A wrong path: Go's plain page, an empty body, HTML, and JSON that
         // names something else.
         assert!(!missing_model_404("404 page not found\n"));
@@ -582,6 +597,16 @@ mod tests {
         // server complaining about a *parameter* must not read as one.
         assert!(!missing_model_404(
             r#"{"error":{"message":"model is required"}}"#
+        ));
+        // A `not_found_error` *type* alone names no model, so it stays the
+        // wrong-path class: a gateway can 404 an unknown route with this shape.
+        assert!(!missing_model_404(
+            r#"{"error":{"type":"not_found_error"}}"#
+        ));
+        // Nor does a "not found" message that names no model: the rule is
+        // "names a model", not "says not found".
+        assert!(!missing_model_404(
+            r#"{"error":{"message":"not found","type":"not_found_error"}}"#
         ));
     }
 }
