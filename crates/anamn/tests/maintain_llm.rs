@@ -181,6 +181,19 @@ fn request_json(raw: &str) -> Option<serde_json::Value> {
     serde_json::from_str(body).ok()
 }
 
+/// The JSON bodies of captured requests that carry `key`: the chat body has
+/// `messages` and the responses body has `input`, so the filter picks the
+/// protocol's own POST out of probe/other traffic.
+fn captured_bodies(captured: &Arc<Mutex<Vec<String>>>, key: &str) -> Vec<serde_json::Value> {
+    captured
+        .lock()
+        .expect("captured")
+        .iter()
+        .filter_map(|raw| request_json(raw))
+        .filter(|value| value.get(key).is_some())
+        .collect()
+}
+
 fn chat_body(verdict_json: &str) -> String {
     serde_json::json!({
         "choices": [{"message": {"content": verdict_json}}]
@@ -388,6 +401,124 @@ fn verdict_requests_carry_the_verdict_temperature() {
         calls[0]["temperature"].as_f64(),
         Some(0.0),
         "judge_pair must send its verdict temperature: {calls:?}"
+    );
+    cleanup(&db);
+}
+
+/// #267: the responses arm must carry the verdict temperature exactly as the
+/// chat arm does. The judge's determinism argument is temperature 0; dropping
+/// it here applies the provider's default instead, so the same pair can get
+/// different verdicts between runs.
+#[test]
+fn responses_verdict_requests_carry_the_verdict_temperature() {
+    let db = tmp_db("responses-temperature");
+    seed_dup_pair(&db);
+    let verdict = r#"{"duplicate": true, "reason": "same ledger fact"}"#;
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/responses".to_string(),
+        serde_json::json!({"output_text": verdict}).to_string(),
+    );
+    let (base, captured) = serve_capturing(routes);
+    let r = run(
+        &db,
+        &[
+            "maintain",
+            "--with-llm",
+            "--provider",
+            "opencode-zen",
+            "--model",
+            "muse-spark-stub",
+            "--protocol",
+            "responses",
+            "--json",
+        ],
+        &[
+            ("OPENCODE_API_KEY", "test-dummy"),
+            ("ANAMN_EXTRACT_BASE_URL", &base),
+        ],
+    );
+    assert_eq!(r.code, 0, "judge: {} {}", r.stdout, r.stderr);
+
+    // The verdict POST carries the responses `input`; no discovery probe runs
+    // for the opencode-zen preset, so this is the only body of that shape.
+    let calls = captured_bodies(&captured, "input");
+    assert_eq!(calls.len(), 1, "one verdict call: {calls:?}");
+    assert_eq!(
+        calls[0]["temperature"].as_f64(),
+        Some(0.0),
+        "judge_pair must send its verdict temperature over responses: {calls:?}"
+    );
+    cleanup(&db);
+}
+
+/// #267: a caller that supplies no temperature (the `--text` distill path)
+/// still sends no `temperature` key on **either** protocol — the field is
+/// written only when the caller gave one, so existing bodies stay
+/// byte-identical.
+#[test]
+fn no_temperature_is_sent_when_the_caller_supplies_none() {
+    let distilled = "A distilled ledger fact.";
+    // chat: the ollama preset defaults to the chat protocol.
+    let db = tmp_db("none-chat");
+    let mut routes = HashMap::new();
+    routes.insert("/v1/chat/completions".to_string(), chat_body(distilled));
+    let (base, captured) = serve_capturing(routes);
+    let base_v1 = format!("{base}/v1");
+    let r = run(
+        &db,
+        &[
+            "extract",
+            "--text",
+            "some ledger note",
+            "--provider",
+            "ollama",
+            "--model",
+            "m",
+            "--json",
+        ],
+        &[("ANAMN_EXTRACT_BASE_URL", base_v1.as_str())],
+    );
+    assert_eq!(r.code, 0, "extract chat: {} {}", r.stdout, r.stderr);
+    let calls = captured_bodies(&captured, "messages");
+    assert_eq!(calls.len(), 1, "one extract call: {calls:?}");
+    assert!(
+        calls[0].get("temperature").is_none(),
+        "a None caller must send no temperature: {calls:?}"
+    );
+    cleanup(&db);
+
+    // responses: the opencode-zen preset resolves to that protocol.
+    let db = tmp_db("none-responses");
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/responses".to_string(),
+        serde_json::json!({"output_text": distilled}).to_string(),
+    );
+    let (base, captured) = serve_capturing(routes);
+    let r = run(
+        &db,
+        &[
+            "extract",
+            "--text",
+            "some ledger note",
+            "--provider",
+            "opencode-zen",
+            "--model",
+            "muse-spark-stub",
+            "--json",
+        ],
+        &[
+            ("OPENCODE_API_KEY", "test-dummy"),
+            ("ANAMN_EXTRACT_BASE_URL", &base),
+        ],
+    );
+    assert_eq!(r.code, 0, "extract responses: {} {}", r.stdout, r.stderr);
+    let calls = captured_bodies(&captured, "input");
+    assert_eq!(calls.len(), 1, "one extract call: {calls:?}");
+    assert!(
+        calls[0].get("temperature").is_none(),
+        "a None caller must send no temperature: {calls:?}"
     );
     cleanup(&db);
 }

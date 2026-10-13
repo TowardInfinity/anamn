@@ -20,7 +20,8 @@ fn tmp(tag: &str) -> PathBuf {
 
 /// Read the full request (headers + Content-Length body) before answering,
 /// so a reply cannot RST while the client is still writing its body.
-fn read_request(s: &mut std::net::TcpStream) {
+/// Returns the raw bytes for a caller that wants to inspect the body.
+fn read_request(s: &mut std::net::TcpStream) -> Vec<u8> {
     let mut req = Vec::new();
     let mut buf = [0u8; 4096];
     while let Ok(n) = s.read(&mut buf) {
@@ -47,14 +48,30 @@ fn read_request(s: &mut std::net::TcpStream) {
             break;
         }
     }
+    req
 }
 
 fn serve_json(body: &'static str) -> String {
+    serve_capturing_json(body).0
+}
+
+/// `serve_json`, plus the raw request it answered: a test can then assert the
+/// body the product actually posted, not only what the stub replied.
+fn serve_capturing_json(
+    body: &'static str,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let captured: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let posted = std::sync::Arc::clone(&captured);
     thread::spawn(move || {
         if let Ok((mut s, _)) = listener.accept() {
-            read_request(&mut s);
+            let req = read_request(&mut s);
+            posted
+                .lock()
+                .expect("captured")
+                .push(String::from_utf8_lossy(&req).to_string());
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -62,7 +79,7 @@ fn serve_json(body: &'static str) -> String {
             let _ = s.write_all(resp.as_bytes());
         }
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), captured)
 }
 
 /// Run with an isolated HOME (no config.toml) and no extract env, so
@@ -354,4 +371,55 @@ fn reflect_evidence_is_opt_in_and_names_sources() {
     // The verdict still round-trips its source ids.
     assert_eq!(d["ids"], serde_json::json!([a, b]));
     cleanup(&home, &db);
+}
+
+/// #267: `reflect` passes no temperature, so no `temperature` key may appear
+/// in its body on **either** protocol — the field is written only when the
+/// caller supplies one.
+#[test]
+fn reflect_sends_no_temperature_on_either_protocol() {
+    for protocol in ["chat", "responses"] {
+        let home = tmp(&format!("home-temp-{protocol}"));
+        std::fs::create_dir_all(&home).unwrap();
+        let db = tmp(&format!("db-temp-{protocol}"));
+        let a = remember(&home, &db, "alpha wisteria decision");
+        let b = remember(&home, &db, "beta wisteria decision");
+        let ids = format!("{a},{b}");
+        // The stub answers any path; the reply shape follows the protocol.
+        let canned = if protocol == "chat" {
+            r#"{"choices":[{"message":{"content":"Prefer wisteria"}}]}"#
+        } else {
+            r#"{"output_text":"Prefer wisteria"}"#
+        };
+        let (url, captured) = serve_capturing_json(canned);
+        let (code, out) = run(
+            &home,
+            &db,
+            &[
+                "reflect",
+                "--json",
+                "--ids",
+                &ids,
+                "--provider",
+                "openai-compatible",
+                "--model",
+                "stub-fast",
+                "--base-url",
+                &url,
+                "--protocol",
+                protocol,
+            ],
+        );
+        assert_eq!(code, 0, "{protocol}: {out}");
+        let bodies = captured.lock().expect("captured").clone();
+        assert_eq!(bodies.len(), 1, "{protocol}: {bodies:?}");
+        let raw = &bodies[0];
+        let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(raw);
+        let value: serde_json::Value = serde_json::from_str(body.trim()).expect("json body");
+        assert!(
+            value.get("temperature").is_none(),
+            "{protocol}: a None caller must send no temperature: {value}"
+        );
+        cleanup(&home, &db);
+    }
 }
