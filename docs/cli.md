@@ -222,6 +222,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   (default 200) caps how many bodies are paid for, and the JSON reports the
   count actually embedded — post-filter — as `semantic_candidates`, so the
   arm is never O(whole bank) per call.
+  A cleartext base other than an exact loopback host (`127.0.0.1`,
+  `localhost`, `::1`) is refused **before any request** — `invalid`, exit 1,
+  the same rule and message shape as the LLM transport guard, shared with it
+  so the two cannot drift (#265): the question and the candidate bodies must
+  never travel in the clear, and this arm is billed per call. The fallback
+  below covers a transport that fails, never a base the rule rejects.
   The JSON gains `semantic: "ran"`; if the endpoint is unreachable it
   silently falls back to BM25 with `semantic: "fallback"` — the filter picks
   the fallback's candidates too, while its one-hop neighbour expansion stays

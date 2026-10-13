@@ -225,7 +225,14 @@ fn read_body(s: &mut TcpStream) -> Option<Vec<u8>> {
 /// A loopback OpenAI-compatible `/embeddings` stub: one vector per input,
 /// with the input count of every call recorded. No network beyond loopback.
 fn embed_stub() -> (String, Arc<Mutex<Vec<usize>>>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let (port, calls) = embed_stub_bound("127.0.0.1");
+    (format!("http://127.0.0.1:{port}"), calls)
+}
+
+/// The same stub on an explicit bind address, returning the port so a
+/// caller can point a URL it built itself at it (#265).
+fn embed_stub_bound(bind: &str) -> (u16, Arc<Mutex<Vec<usize>>>) {
+    let listener = std::net::TcpListener::bind((bind, 0)).expect("bind");
     let addr = listener.local_addr().expect("addr");
     let calls: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&calls);
@@ -253,7 +260,7 @@ fn embed_stub() -> (String, Arc<Mutex<Vec<usize>>>) {
             let _ = s.shutdown(std::net::Shutdown::Write);
         }
     });
-    (format!("http://{addr}"), calls)
+    (addr.port(), calls)
 }
 
 #[test]
@@ -485,6 +492,163 @@ fn context_semantic_embeds_nothing_when_the_filter_empties_the_candidates() {
         !out.contains(&untagged),
         "the excluded row is not reported either: {out}"
     );
+
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn context_semantic_refuses_a_cleartext_non_loopback_base() {
+    // #265: the embeddings arm obeys the same transport rule as every LLM
+    // call (P1a, #182) — a cleartext non-loopback base would put the
+    // question and the candidate bodies (up to `--semantic-candidates`) on
+    // the wire in the clear. The refusal lands in the CLI, before the arm
+    // is called: an error raised inside the embedder would be swallowed by
+    // the BM25 fallback in core, which still exits 0 — a guard whose error
+    // a fallback absorbs is not a guard.
+    let db = tmp_db();
+    remember(&db, "bramblewick ledger alpha", &[]);
+
+    // The refused base is a socket that really answers: `127.1` is the
+    // historical shorthand for `127.0.0.1`, which the transport rule
+    // refuses because it accepts only an *exact* loopback host
+    // (`127.0.0.1` / `localhost` / `::1`, no tricks), while the resolver
+    // still maps it onto the loopback stub below. Zero recorded calls
+    // therefore means "never sent", not "never arrived". A genuinely
+    // remote clear base is covered further down.
+    let (port, calls) = embed_stub_bound("127.0.0.1");
+    let remote = format!("http://127.1:{port}");
+    assert_ne!(
+        remote,
+        format!("http://127.0.0.1:{port}"),
+        "the refused fixture must not be the exact-loopback base the rule accepts"
+    );
+
+    let (code, out) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--semantic",
+            &remote,
+            "bramblewick ledger",
+        ],
+    );
+    assert_eq!(code, 1, "a cleartext non-loopback base is refused: {out}");
+    let env = envelope(&out);
+    assert_eq!(env["ok"], false);
+    assert_eq!(env["error"]["code"], "invalid");
+    let msg = env["error"]["message"].as_str().expect("message");
+    assert!(
+        msg.contains("semantic: refuse cleartext HTTP to a non-loopback host"),
+        "the message names the arm and the rule: {msg}"
+    );
+    assert!(msg.contains(&remote), "the message names the base: {msg}");
+    assert!(msg.contains("https://"), "the message names the fix: {msg}");
+    assert!(
+        msg.ends_with("(transport: refused)"),
+        "the refusal names the transport class, as the LLM path's does: {msg}"
+    );
+    assert!(
+        calls.lock().expect("calls").is_empty(),
+        "a refused transport sends nothing — not even a fallback request"
+    );
+
+    // The human path refuses identically: exit 1, message on stderr, no
+    // envelope.
+    let out = Command::new(bin())
+        .args(["context", "--semantic", &remote, "bramblewick ledger"])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp2-cli-key")
+        .env_remove("ANAMN_KEY")
+        .env_remove("ANAMN_HARNESS")
+        .env_remove("ANAMN_SESSION")
+        .output()
+        .expect("run anamn");
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code(), Some(1), "stderr: {err}");
+    assert!(
+        err.contains("refuse cleartext HTTP to a non-loopback host"),
+        "stderr: {err}"
+    );
+    assert!(out.stdout.is_empty(), "a refused run packs nothing");
+    assert!(calls.lock().expect("calls").is_empty(), "still no request");
+
+    // An address that would otherwise hang (TEST-NET-2 is unroutable) is
+    // refused just as fast: the refusal is the CLI guard, not a connection
+    // that happened to fail.
+    let started = std::time::Instant::now();
+    let (code, out) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--semantic",
+            "http://198.51.100.7/v1",
+            "bramblewick ledger",
+        ],
+    );
+    assert_eq!(code, 1, "an unroutable cleartext base is refused: {out}");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "the guard must fail before the request, took {elapsed:?}"
+    );
+
+    // Loopback `http://` is still accepted — and really used.
+    let (local, local_calls) = embed_stub();
+    let (code, out) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--semantic",
+            &local,
+            "bramblewick ledger",
+        ],
+    );
+    assert_eq!(code, 0, "loopback http still runs the arm: {out}");
+    assert_eq!(envelope(&out)["data"]["semantic"], "ran");
+    assert_eq!(
+        local_calls.lock().expect("calls").as_slice(),
+        &[2],
+        "question + 1 candidate"
+    );
+
+    // `https://` clears the guard; the connection to the closed port 1 then
+    // fails, so the arm falls back as before.
+    let (code, out) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--semantic",
+            "https://127.0.0.1:1",
+            "bramblewick ledger",
+        ],
+    );
+    assert_eq!(code, 0, "https is not refused: {out}");
+    assert_eq!(envelope(&out)["data"]["semantic"], "fallback");
+    assert!(
+        !out.contains("refuse cleartext"),
+        "https must not be refused: {out}"
+    );
+
+    // A reachable-but-broken endpoint keeps its documented fallback.
+    let (code, out) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--semantic",
+            "http://127.0.0.1:1",
+            "bramblewick ledger",
+        ],
+    );
+    assert_eq!(
+        code, 0,
+        "a broken loopback endpoint still falls back: {out}"
+    );
+    assert_eq!(envelope(&out)["data"]["semantic"], "fallback");
 
     let _ = std::fs::remove_file(&db);
 }
