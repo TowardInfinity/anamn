@@ -226,10 +226,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `--explain` reports, per packed item, the arms and terms behind its
   score, and why every scored row that missed the budget was dropped
   (#258). Ranking is unchanged. The scored rows are the candidate set the
-  pack saw: the top 50 of the ranked, tier-partitioned, harness-preferred
-  matches — tier order decides which rows are *offered*, while the score
-  decides where each offered row lands (which is why `trust-partition` is
-  not a `context` note). The human output gains one indented
+  pack saw: without `--semantic`, the top 50 of the ranked,
+  tier-partitioned, harness-preferred matches — tier order decides which
+  rows are *offered*, while the score decides where each offered row lands
+  (which is why `trust-partition` is not a `context` note). With
+  `--semantic`, the best-BM25 matches re-ordered by BM25 and capped at
+  `--semantic-candidates` (default 200, no tier partition), or, when the
+  lexical arm matched nothing, the newest `--semantic-candidates` live
+  rows. The human output gains one indented
   `explain:` line after each packed body (`  explain: total=4.28
   arms=bm25:2.76 terms=relevance:2.76,recency:1.00,facet:0.50
   notes=` — zero terms omitted, fixed order, two decimals); `--json` adds
@@ -239,10 +243,17 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `packed: true`; the terms are the ones the score was summed from
   (`relevance`, `recency`, `facet`, `link`, `entity`, `harness`,
   `feedback`, `penalty-imported`, `penalty-foreign`, `validity`, zero
-  values omitted) and `notes` reports `facet-filter`, `tag-filter`,
-  `harness-preference` (only when the preference actually took hold on a
-  row here; the additive `harness` term is the provenance match the
-  preference boosts) and `semantic-arm` when they applied.
+  values omitted). `notes` reports `facet-filter` / `tag-filter` when that
+  filter was **requested** (they narrow the candidate set, but nothing in
+  the computation says a row was dropped by them), `harness-preference`
+  when a same-harness preference actually took hold on a row here (with
+  `--prefer-harness`: some scored row carries that harness — the additive
+  `harness` term is that provenance match, whereas the same-named note in
+  `search --explain` means the within-tier order really did change), and
+  `semantic-arm` when the arm ran — under `--semantic` the `semantic`
+  arm is reported for **every embedded candidate**, which is why an
+  alias-only row can show `arms=[semantic:0.00]` while the lexical path
+  reports no arm for it at all.
   **Packed entries always lead the array**, one per item in `data.items`
   order; the rows that did not fit follow. A row that was scored but not
   packed is only `{"id", "packed": false, "reason": "over-budget"}` — it
@@ -334,9 +345,11 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   already lead, reports no note. Under `--recency-half-life`, `total` is
   the blend's own ordering key (`bm25` normalized to the best match, minus
   `0.25 * 0.5^(age_days / half_life)`) multiplied by a positive constant,
-  so the page order and `total` agree by construction; the `recency` term
-  is therefore reported in units of `0.25 × max|bm25|`, the same
-  normalization the blend uses. `search "*"` reports an empty breakdown
+  so within the blend's own ordering the page and `total` agree by
+  construction; the tier and harness reorders are what move rows
+  afterwards (their notes say so). The `recency` term is therefore
+  reported in units of `0.25 × max|bm25|`, the same normalization the
+  blend uses. `search "*"` reports an empty breakdown
   against every hit: no arm retrieved those rows, the explicit request did.
   Deterministic: repeated identical invocations produce byte-identical
   output.

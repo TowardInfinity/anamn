@@ -368,11 +368,13 @@ impl Store {
         });
         // One clock reading, shared by the blend and the reported recency
         // term: `total` has to be exactly the key the page was ordered by,
-        // not a second look at a clock that may have ticked on.
-        let now = now_secs();
-        let all = match half_life {
-            Some(half_life) => blend_recency(all, half_life, now),
-            None => all,
+        // not a second look at a clock that may have ticked on. Read only
+        // when the blend runs — with no blend there is no recency term to
+        // report, so the default search path never pays for a clock.
+        let blend_now = half_life.map(|_| now_secs());
+        let all = match (half_life, blend_now) {
+            (Some(half_life), Some(now)) => blend_recency(all, half_life, now),
+            _ => all,
         };
         let mut terms: std::collections::HashMap<String, HitTerms> =
             std::collections::HashMap::new();
@@ -384,8 +386,8 @@ impl Store {
                 // over half the corpus its IDF is negative, and zeroing that
                 // would report a score the ranking never used.
                 let relevance = -rank;
-                let recency = match (half_life, blend_scale) {
-                    (Some(half_life), Some(scale)) => {
+                let recency = match (half_life, blend_scale, blend_now) {
+                    (Some(half_life), Some(scale), Some(now)) => {
                         let age_days = (now - memory.updated_at).max(0) as f64 / 86_400.0;
                         RECENCY_WEIGHT * scale * 0.5f64.powf(age_days / half_life)
                     }

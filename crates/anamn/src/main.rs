@@ -2222,4 +2222,21 @@ mod tests {
             assert!(parse_when(spec).is_err(), "{spec:?} must be refused");
         }
     }
+
+    /// A hair below zero must not print as `-0.00`, and a `-0.0` arm value
+    /// (an exact sketch match) prints as `0.00` (issue #258).
+    #[test]
+    fn explain_line_never_prints_negative_zero() {
+        let entry = recommend::Explain::scored(
+            "01TEST".to_string(),
+            &[("sketch", -0.0)],
+            &[("validity", -0.0001)],
+            &[],
+            None,
+        );
+        assert_eq!(
+            explain_line(&entry),
+            "  explain: total=0.00 arms=sketch:0.00 terms=validity:0.00 notes="
+        );
+    }
 }
