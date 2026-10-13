@@ -31,6 +31,14 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// Scoped auth token for dispatch authentication (or ANAMN_TOKEN).
+    /// Pass with no value on `dash` to mint a startup admin token.
+    /// `--token=<token>`: `=` is required because the value is optional, so
+    /// a space-separated form would swallow the next positional
+    /// (`anamn --token get mem_1` reads `get` as the credential).
+    #[arg(long, global = true, num_args = 0..=1, require_equals = true, default_missing_value = "")]
+    token: Option<String>,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -645,10 +653,6 @@ enum Cmd {
         /// TCP port. 0 = ephemeral (tests).
         #[arg(long, default_value_t = 7431)]
         port: u16,
-        /// Require this token on every route (or `ANAMN_DASH_TOKEN`).
-        /// Pass `--token` with no value to mint a random one and print it.
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
-        token: Option<String>,
     },
     /// Summarize the bank: trust-tier mix, repeated entities, facet counts.
     Profile,
@@ -740,6 +744,53 @@ enum Cmd {
         #[command(subcommand)]
         action: NotesAction,
     },
+    /// Manage scoped auth tokens: create, list, revoke, log (issue #273).
+    Token {
+        #[command(subcommand)]
+        action: TokenAction,
+    },
+    /// Forget a memory: local tombstone by default, or permanent erasure with `--hard`.
+    Forget {
+        /// Memory id to forget.
+        id: String,
+        /// Permanently remove all versions, links, feedback, and conflicts for this id.
+        #[arg(long)]
+        hard: bool,
+    },
+}
+
+/// Scoped token operations under `anamn token ...`.
+#[derive(Subcommand, Debug)]
+enum TokenAction {
+    /// Mint a new scoped token. Prints plaintext once.
+    Create {
+        /// Token name (unique).
+        #[arg(long)]
+        name: String,
+        /// Privilege scope: read, write, or admin.
+        #[arg(long)]
+        scope: String,
+        /// Expiry: a duration from now (`30d`, `12h`, `3600s`), or an
+        /// absolute unix timestamp (same convention as
+        /// `remember --valid-until`).
+        #[arg(long)]
+        ttl: Option<String>,
+        /// Allowed daily UTC time window (HH:MM-HH:MM, e.g. 09:00-19:00).
+        #[arg(long)]
+        window: Option<String>,
+        /// Host harness this token is minted for (e.g. claude, opencode, agy).
+        #[arg(long)]
+        harness: Option<String>,
+    },
+    /// List stored tokens (metadata only; never displays tokens or hashes).
+    List,
+    /// Revoke a token by name or id.
+    Revoke {
+        /// Token name or id to revoke.
+        name_or_id: String,
+    },
+    /// Show the token audit log.
+    Log,
 }
 
 /// Note operations under `anamn notes ...`.
@@ -978,6 +1029,200 @@ fn main() {
 /// `error.code` (and exit code 3) for weak-signal `context` abstention.
 const ABSTAIN_CODE: &str = "abstained";
 
+/// What a credential must be able to do to run a command (issue #273).
+/// Ordered `Read < Write < Admin`, so `max` reads as "the stronger of the
+/// two" when a flag raises a command's requirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Access {
+    Read,
+    Write,
+    Admin,
+}
+
+impl Access {
+    fn name(self) -> &'static str {
+        match self {
+            Access::Read => "read",
+            Access::Write => "write",
+            Access::Admin => "admin",
+        }
+    }
+
+    fn satisfied_by(self, scope: store::Scope) -> bool {
+        match self {
+            Access::Read => scope.can_read(),
+            Access::Write => scope.can_write(),
+            Access::Admin => scope.can_admin(),
+        }
+    }
+}
+
+/// Where a command's credential is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// The command opens the store and needs at least this access.
+    Store(Access),
+    /// The command runs before the store is opened, so there is no store to
+    /// validate a credential against: `init` creates it, `key set` exists for
+    /// a store that will not open, and `setup`/`update`/`bench`/`config-path`
+    /// never touch it. `hook` and `completions` run on every turn and on
+    /// shell startup, and must never break on an ambient `ANAMN_TOKEN`. A
+    /// token is ignored here (never accepted, never refused): keep these
+    /// commands off any credential you export.
+    PreStore,
+    /// The command validates the credential itself, per request, because it
+    /// accepts one per call rather than once at startup: `dash` takes it as a
+    /// URL/header/cookie and enforces a scope per route, `mcp` takes it per
+    /// JSON-RPC call. See their modules for the per-route scopes.
+    SelfGated,
+}
+
+/// The default-deny allowlist (issue #273). `review`/`doctor`/`context`/
+/// `entity`/`reflect`/`maintain`/`forget` sit at the *least* access their
+/// command needs; `Cmd::required_access` raises that for the flags that turn
+/// a reader into a writer. `None` means the name is not classified, which
+/// `Cmd::required_access` treats as `Admin` and
+/// `every_subcommand_is_classified` refuses to let through.
+///
+/// The old shape was a denylist (`requires_admin`/`requires_write`), so any
+/// command it forgot — `key` was one — fell through to the weakest
+/// credential. This table inverts that: a command is reachable only by the
+/// scopes it is listed for.
+fn command_gate(name: &str) -> Option<Gate> {
+    Some(match name {
+        // Read: they never write to the store.
+        "get" | "search" | "history" | "context" | "profile" | "export" | "export-md"
+        | "doctor" | "review" | "reflect" | "entity" | "maintain" => Gate::Store(Access::Read),
+        // Write: they add to, or tombstone, the store.
+        "remember" | "supersede" | "resolve" | "promote" | "feedback" | "link" | "unlink"
+        | "import" | "import-md" | "import-hermes" | "import-git" | "capture-turn" | "extract"
+        | "forget" => Gate::Store(Access::Write),
+        // Admin: they own the store's key, its credentials, its sync state,
+        // or its irreversible maintenance.
+        "key" | "token" | "sync" => Gate::Store(Access::Admin),
+        // Gated per request by the command itself.
+        "dash" | "mcp" => Gate::SelfGated,
+        // No store, so no credential to check against.
+        "init" | "setup" | "update" | "bench" | "config-path" | "hook" | "completions"
+        | "notes" => Gate::PreStore,
+        _ => return None,
+    })
+}
+
+impl Cmd {
+    /// The clap subcommand name for this value.
+    fn name(&self) -> &'static str {
+        match self {
+            Cmd::Remember { .. } => "remember",
+            Cmd::ImportMd { .. } => "import-md",
+            Cmd::ImportHermes { .. } => "import-hermes",
+            Cmd::ImportGit { .. } => "import-git",
+            Cmd::CaptureTurn { .. } => "capture-turn",
+            Cmd::Get { .. } => "get",
+            Cmd::Search { .. } => "search",
+            Cmd::History { .. } => "history",
+            Cmd::Supersede { .. } => "supersede",
+            Cmd::Resolve { .. } => "resolve",
+            Cmd::Promote { .. } => "promote",
+            Cmd::Feedback { .. } => "feedback",
+            Cmd::Link { .. } => "link",
+            Cmd::Unlink { .. } => "unlink",
+            Cmd::Review { .. } => "review",
+            Cmd::Maintain { .. } => "maintain",
+            Cmd::Context { .. } => "context",
+            Cmd::Entity { .. } => "entity",
+            Cmd::Reflect { .. } => "reflect",
+            Cmd::Export { .. } => "export",
+            Cmd::ExportMd { .. } => "export-md",
+            Cmd::Import { .. } => "import",
+            Cmd::Init { .. } => "init",
+            Cmd::Extract { .. } => "extract",
+            Cmd::ConfigPath => "config-path",
+            Cmd::Bench { .. } => "bench",
+            Cmd::Dash { .. } => "dash",
+            Cmd::Profile => "profile",
+            Cmd::Doctor { .. } => "doctor",
+            Cmd::Key { .. } => "key",
+            Cmd::Setup { .. } => "setup",
+            Cmd::Mcp { .. } => "mcp",
+            Cmd::Hook { .. } => "hook",
+            Cmd::Completions { .. } => "completions",
+            Cmd::Update { .. } => "update",
+            Cmd::Sync { .. } => "sync",
+            Cmd::Notes { .. } => "notes",
+            Cmd::Token { .. } => "token",
+            Cmd::Forget { .. } => "forget",
+        }
+    }
+
+    /// The access the flags raise a command to, for the flags that turn a
+    /// reader into a writer. Never lowers, so an unlisted flag combination
+    /// cannot fall below the command's floor in `command_gate`.
+    fn flagged_access(&self) -> Access {
+        match self {
+            Cmd::Context { record: true, .. } => Access::Write,
+            Cmd::Review { drop: Some(_), .. } => Access::Write,
+            // `entity <name> <id>` writes an alias; `--drop` removes it.
+            Cmd::Entity { name: Some(_), .. } | Cmd::Entity { id: Some(_), .. } => Access::Write,
+            // `--provider` writes a quarantined observation, `--consolidate`
+            // links one; without a provider nothing is written.
+            Cmd::Reflect {
+                provider: Some(_), ..
+            }
+            | Cmd::Reflect {
+                consolidate: true, ..
+            } => Access::Write,
+            Cmd::Doctor {
+                rebuild_fts: true, ..
+            }
+            | Cmd::Doctor {
+                rebuild_sketches: true,
+                ..
+            } => Access::Write,
+            Cmd::Maintain { apply: true, .. } => Access::Admin,
+            Cmd::Forget { hard: true, .. } => Access::Admin,
+            _ => Access::Read,
+        }
+    }
+
+    /// The access this command requires, or `None` when no credential is
+    /// checked here (`Gate::PreStore` / `Gate::SelfGated`). Default-deny: an
+    /// unclassified name is treated as admin.
+    fn required_access(&self) -> Option<Access> {
+        match command_gate(self.name()) {
+            Some(Gate::Store(base)) => Some(base.max(self.flagged_access())),
+            Some(Gate::PreStore | Gate::SelfGated) => None,
+            None => Some(Access::Admin),
+        }
+    }
+}
+
+/// Refuse a command the presented credential's scope does not reach
+/// (issue #273). Runs before any command dispatch, so a refusal has written
+/// nothing.
+fn check_token_access(cmd: &Cmd, token: &str, store: &mut Store) -> Result<(), Failure> {
+    let Some(required) = cmd.required_access() else {
+        // `dash` and `mcp` authenticate per request, and a command handled
+        // before the store opens never sees a credential. An empty value is
+        // meaningful to `dash` (it mints one), so it is only refused for the
+        // commands this gate actually covers.
+        return Ok(());
+    };
+    if token.is_empty() {
+        return Err(Failure::new(Error::Invalid(
+            "refusing empty token".to_string(),
+        )));
+    }
+    let auth = store.token_validate(token).map_err(Failure::new)?;
+    if !required.satisfied_by(auth.scope) {
+        return Err(Failure::new(Error::Invalid(format!(
+            "{} scope required for this command",
+            required.name()
+        ))));
+    }
+    Ok(())
+}
+
 /// `--json` detection for the usage-error path, where clap parsing
 /// failed so no parsed `Cli` exists. A standalone `--json` token before
 /// `--` counts, in either verb order (`anamn --json <verb>` and
@@ -1154,6 +1399,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
         return commands::notes::run(action, cli.json);
     }
 
+    let resolved_token = cli
+        .token
+        .clone()
+        .or_else(|| std::env::var("ANAMN_TOKEN").ok().filter(|t| !t.is_empty()));
+
     // The MCP server owns its own process lifetime and opens no store of its
     // own: each tool call opens what it needs. Handling it here means the
     // server answers the handshake even when the store is missing or unkeyed,
@@ -1161,6 +1411,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
     if let Cmd::Mcp { read_only } = &cli.cmd {
         return commands::mcp::run(commands::mcp::Options {
             read_only: *read_only,
+            token: resolved_token,
         });
     }
 
@@ -1173,6 +1424,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
             .map_err(Failure::new)?;
     }
     let (mut store, key_source) = Store::open_with_resolved_key(&path).map_err(Failure::new)?;
+
+    // Scoped token enforcement (issue #273): a per-scope allowlist, default
+    // deny, applied before any command runs. `dash` and `mcp` are excluded
+    // because they validate the credential per request themselves (a token
+    // can arrive with each call, not only at startup); commands handled
+    // above return before this point and never see the store.
+    if let Some(tok_str) = &resolved_token {
+        check_token_access(&cli.cmd, tok_str, &mut store)?;
+    }
+
     let json = cli.json;
 
     match cli.cmd {
@@ -1477,10 +1738,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 json,
             )?;
         }
-        Cmd::Dash { bind, port, token } => {
+        Cmd::Dash { bind, port } => {
             // Token precedence: the flag (empty = mint one), then the env
             // var, then none (documented as trusting every local user).
-            let token = match token {
+            let token = match resolved_token {
                 Some(t) if t.is_empty() => Some(mint_dash_token().map_err(Failure::new)?),
                 Some(t) => Some(t),
                 None => std::env::var("ANAMN_DASH_TOKEN")
@@ -1632,6 +1893,59 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 },
                 json,
             )?;
+        }
+        Cmd::Token { action } => match action {
+            TokenAction::Create {
+                name,
+                scope,
+                ttl,
+                window,
+                harness,
+            } => {
+                commands::token::create(
+                    &mut store,
+                    &name,
+                    &scope,
+                    ttl.as_deref(),
+                    window.as_deref(),
+                    harness.as_deref(),
+                    json,
+                )?;
+            }
+            TokenAction::List => {
+                commands::token::list(&store, json)?;
+            }
+            TokenAction::Revoke { name_or_id } => {
+                commands::token::revoke(&mut store, &name_or_id, json)?;
+            }
+            TokenAction::Log => {
+                commands::token::log(&store, json)?;
+            }
+        },
+        Cmd::Forget { id, hard } => {
+            if hard {
+                let deleted = store.hard_delete(&id).map_err(Failure::new)?;
+                if !deleted {
+                    return Err(Failure::new(Error::NotFound(format!(
+                        "memory not found: {id}"
+                    ))));
+                }
+                if json {
+                    print_json(
+                        true,
+                        &serde_json::json!({"id": id, "hard": true, "deleted": true}),
+                    );
+                } else {
+                    println!("permanently erased memory {id}");
+                }
+            } else {
+                store.tombstone(&id).map_err(Failure::new)?;
+                if json {
+                    print_json(true, &serde_json::json!({"id": id, "tombstone": true}));
+                } else {
+                    println!("tombstoned memory {id}");
+                }
+            }
         }
     }
     Ok(())
@@ -2099,8 +2413,9 @@ fn setup_text(
 }
 
 /// Parse a validity bound: absolute unix seconds, or a duration from now
-/// (`30s`/`5m`/`12h`/`7d`/`2w`). Local only — nothing here needs a
-/// network or a provider.
+/// (`30s`/`5m`/`12h`/`7d`/`2w`). One convention for every time value in the
+/// CLI (`remember --valid-until`, `supersede`, `token create --ttl`). Local
+/// only — nothing here needs a network or a provider.
 fn parse_when(s: &str) -> Result<i64, Error> {
     let s = s.trim();
     if s.is_empty() {
@@ -2111,7 +2426,12 @@ fn parse_when(s: &str) -> Result<i64, Error> {
             .parse::<i64>()
             .map_err(|_| Error::Invalid(format!("bad unix timestamp: {s}")));
     }
-    let (num, unit) = s.split_at(s.len() - 1);
+    // Cut the trailing unit character on a char boundary: a byte index
+    // (`split_at(s.len() - 1)`) panics for a non-ASCII last character
+    // (`--ttl 3é`, `--valid-until 3é`) instead of erroring.
+    let mut chars = s.chars();
+    let unit = chars.next_back().expect("checked non-empty above");
+    let num = chars.as_str();
     let n: i64 = num
         .parse()
         .map_err(|_| Error::Invalid(format!("bad time `{s}` (want <n>s|m|h|d|w)")))?;
@@ -2121,11 +2441,11 @@ fn parse_when(s: &str) -> Result<i64, Error> {
         )));
     }
     let scale: i64 = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3_600,
-        "d" => 86_400,
-        "w" => 604_800,
+        's' => 1,
+        'm' => 60,
+        'h' => 3_600,
+        'd' => 86_400,
+        'w' => 604_800,
         _ => {
             return Err(Error::Invalid(format!(
                 "unknown time unit in `{s}` (want s|m|h|d|w)"
@@ -2402,6 +2722,130 @@ mod tests {
             "-1",
             "99999999999999999999d",
         ] {
+            assert!(parse_when(spec).is_err(), "{spec:?} must be refused");
+        }
+    }
+
+    /// Parse a full argv into the subcommand, the way `main` does. Building
+    /// the value through clap also proves the flag maps to the field the
+    /// classification reads.
+    fn cmd_of(args: &[&str]) -> Cmd {
+        let mut argv = vec!["anamn"];
+        argv.extend_from_slice(args);
+        Cli::parse_from(argv).cmd
+    }
+
+    /// Issue #273: authorization is a default-deny allowlist, so every clap
+    /// subcommand must be classified. A command added later would otherwise
+    /// fall back to admin (safe, but silently unclassified) — this test is
+    /// the gap detector, and it enumerates clap's own tree rather than a
+    /// hand-kept list.
+    #[test]
+    fn every_subcommand_is_classified() {
+        use clap::CommandFactory as _;
+        // The whole tree, through the parser (`Subcommand` itself has no
+        // `CommandFactory`).
+        let command = Cli::command();
+        let declared: Vec<String> = command
+            .get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .collect();
+        assert!(
+            declared.len() > 30,
+            "the whole tree is enumerated: {declared:?}"
+        );
+        let missing: Vec<&String> = declared
+            .iter()
+            .filter(|name| command_gate(name).is_none())
+            .collect();
+        assert!(missing.is_empty(), "unclassified subcommands: {missing:?}");
+        // Nested subcommands (token sync notes key hook) are reached through
+        // their parent's gate.
+        for parent in ["token", "sync", "notes", "key", "hook"] {
+            let sub = command
+                .find_subcommand(parent)
+                .unwrap_or_else(|| panic!("{parent} exists"));
+            assert!(
+                sub.get_subcommands().next().is_some(),
+                "{parent} has subcommands"
+            );
+        }
+    }
+
+    /// The flag-shaped writers, and the commands the old denylist forgot
+    /// (issue #273 findings 1 and 2).
+    #[test]
+    fn flag_shaped_writers_are_classified() {
+        for (args, want) in [
+            (vec!["get", "mem_1"], Some(Access::Read)),
+            (vec!["search", "q"], Some(Access::Read)),
+            (vec!["context", "q"], Some(Access::Read)),
+            (vec!["context", "--record", "q"], Some(Access::Write)),
+            (vec!["review"], Some(Access::Read)),
+            (vec!["review", "--drop", "mem_1"], Some(Access::Write)),
+            (vec!["entity"], Some(Access::Read)),
+            (vec!["entity", "Probe", "mem_1"], Some(Access::Write)),
+            (
+                vec!["entity", "Probe", "mem_1", "--drop"],
+                Some(Access::Write),
+            ),
+            (vec!["reflect", "q"], Some(Access::Read)),
+            (
+                vec!["reflect", "--provider", "ollama", "q"],
+                Some(Access::Write),
+            ),
+            (vec!["reflect", "q", "--consolidate"], Some(Access::Write)),
+            (vec!["doctor"], Some(Access::Read)),
+            (vec!["doctor", "--rebuild-fts"], Some(Access::Write)),
+            (vec!["doctor", "--rebuild-sketches"], Some(Access::Write)),
+            (vec!["maintain"], Some(Access::Read)),
+            (vec!["maintain", "--prune"], Some(Access::Read)),
+            (vec!["maintain", "--apply"], Some(Access::Admin)),
+            (vec!["forget", "mem_1"], Some(Access::Write)),
+            (vec!["forget", "mem_1", "--hard"], Some(Access::Admin)),
+            (vec!["remember", "--text", "x"], Some(Access::Write)),
+            (vec!["extract", "--text", "x"], Some(Access::Write)),
+            (vec!["key", "rekey"], Some(Access::Admin)),
+            (vec!["key", "status"], Some(Access::Admin)),
+            (vec!["token", "list"], Some(Access::Admin)),
+            (vec!["sync", "status"], Some(Access::Admin)),
+            // No store is opened, so no credential can be checked.
+            (vec!["update"], None),
+            (vec!["completions", "zsh"], None),
+            // Validated per request by the command itself.
+            (vec!["dash"], None),
+            (vec!["mcp"], None),
+        ] {
+            assert_eq!(cmd_of(&args).required_access(), want, "{args:?}");
+        }
+    }
+
+    /// Scope ordering, and the default-deny backstop for a name nobody
+    /// classified.
+    #[test]
+    fn scopes_map_to_access_least_to_most() {
+        use store::Scope;
+        for (access, allowed) in [
+            (Access::Read, vec![Scope::Read, Scope::Write, Scope::Admin]),
+            (Access::Write, vec![Scope::Write, Scope::Admin]),
+            (Access::Admin, vec![Scope::Admin]),
+        ] {
+            for scope in [Scope::Read, Scope::Write, Scope::Admin] {
+                assert_eq!(
+                    access.satisfied_by(scope),
+                    allowed.contains(&scope),
+                    "{access:?} vs {scope:?}"
+                );
+            }
+        }
+        assert_eq!(command_gate("a-command-added-later"), None);
+    }
+
+    /// A non-ASCII time value must be an error, not a panic on a byte index
+    /// (issue #273 finding 6; this is the `remember --valid-until` site).
+    #[test]
+    fn parse_when_refuses_non_ascii_without_panicking() {
+        for spec in ["3é", "é", "1١", "2é", "3\u{200b}"] {
             assert!(parse_when(spec).is_err(), "{spec:?} must be refused");
         }
     }

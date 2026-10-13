@@ -352,7 +352,7 @@ fn spawn_dash(db: &std::path::Path, extra: &[&str]) -> (std::process::Child, Str
 #[test]
 fn dash_requires_the_token_when_configured() {
     let db = tmp_db();
-    let (mut child, url) = spawn_dash(&db, &["--token", "s3cret"]);
+    let (mut child, url) = spawn_dash(&db, &["--token=s3cret"]);
     let addr = addr_of(&url);
     assert!(url.contains("?token=s3cret"), "{url}");
 
@@ -458,7 +458,7 @@ fn dash_post_actions_are_token_gated_and_resolve() {
         "drop me dash",
     ]);
 
-    let (mut child, url) = spawn_dash(&db, &["--token", "s3cret"]);
+    let (mut child, url) = spawn_dash(&db, &["--token=s3cret"]);
     let addr = addr_of(&url);
 
     // The page renders both resolve directions and the drop action.

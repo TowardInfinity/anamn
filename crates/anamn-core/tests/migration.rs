@@ -194,3 +194,134 @@ fn a_newer_schema_version_is_refused() {
     }
     cleanup(&path);
 }
+
+/// v7 is the scoped-token schema (#273). `bring_to_current` reproduces the
+/// `SCHEMA` DDL by hand, so a fresh store and a migrated one must agree on
+/// those tables column for column — otherwise a store created before v7
+/// would carry a different token schema than a new one.
+#[test]
+fn fresh_and_migrated_stores_agree_on_the_token_schema() {
+    let fresh = tmp_path("fresh-tokens");
+    let migrated = tmp_path("migrated-tokens");
+    let key = "migration-tokens-key";
+
+    {
+        let store = Store::open(&fresh, key).expect("fresh open");
+        drop(store);
+        let conn = raw(&fresh, key);
+        assert!(
+            columns(&conn, "auth_tokens").contains(&"token_hash".to_string()),
+            "a fresh store has the v7 token tables"
+        );
+    }
+    // A store that predates v7: the tables are absent and the stamp says 6.
+    {
+        let store = Store::open(&migrated, key).expect("open to stamp");
+        drop(store);
+        let conn = raw(&migrated, key);
+        conn.execute_batch(
+            "DROP TABLE auth_tokens;
+             DROP TABLE token_audit_log;
+             PRAGMA user_version = 6;",
+        )
+        .expect("wind back to v6");
+    }
+    {
+        let store = Store::open(&migrated, key).expect("reopen migrates to v7");
+        drop(store);
+    }
+
+    let a = raw(&fresh, key);
+    let b = raw(&migrated, key);
+    assert_eq!(
+        user_version(&a),
+        DB_SCHEMA_VERSION as i64,
+        "the migrated store is stamped current"
+    );
+    assert_eq!(user_version(&b), DB_SCHEMA_VERSION as i64);
+    for table in ["auth_tokens", "token_audit_log"] {
+        assert_eq!(
+            columns(&b, table),
+            columns(&a, table),
+            "{table}: the migration must match the fresh schema"
+        );
+        assert_eq!(
+            shape(&b, table),
+            shape(&a, table),
+            "{table}: declared types, nullability and keys must match"
+        );
+        assert_eq!(
+            indexes(&b, table),
+            indexes(&a, table),
+            "{table}: the unique indexes must match"
+        );
+    }
+    cleanup(&fresh);
+    cleanup(&migrated);
+}
+
+/// `PRAGMA table_info` as `(name, declared type, NOT NULL, primary key)`.
+fn shape(conn: &Connection, table: &str) -> Vec<(String, String, bool, bool)> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .expect("prepare");
+    stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)? != 0,
+            r.get::<_, i64>(5)? != 0,
+        ))
+    })
+    .expect("map")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("shape")
+}
+
+/// Index names for a table, sorted.
+fn indexes(conn: &Connection, table: &str) -> Vec<String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA index_list({table})"))
+        .expect("prepare");
+    let mut names: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .expect("map")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("indexes");
+    names.sort();
+    names
+}
+
+/// The v7 step repeats the token DDL verbatim, the way the v4/v5/v6 steps
+/// repeat theirs. `SCHEMA` runs before every version step, so a drift between
+/// the two copies is invisible at runtime (`CREATE TABLE IF NOT EXISTS` wins
+/// on whichever ran first) — this compares the source itself, which is the
+/// only place the difference would show.
+#[test]
+fn the_v7_step_repeats_the_token_ddl_verbatim() {
+    fn blocks(src: &str, table: &str) -> Vec<String> {
+        let marker = format!("CREATE TABLE IF NOT EXISTS {table}(");
+        src.split(&marker)
+            .skip(1)
+            .map(|rest| {
+                let end = rest.find(");").expect("terminated statement");
+                rest[..end].split_whitespace().collect::<Vec<_>>().join(" ")
+            })
+            .collect()
+    }
+
+    let src = include_str!("../src/store.rs");
+    for table in ["auth_tokens", "token_audit_log"] {
+        let found = blocks(src, table);
+        assert_eq!(
+            found.len(),
+            2,
+            "{table}: expected the fresh schema and the v7 step, got {}",
+            found.len()
+        );
+        assert_eq!(
+            found[0], found[1],
+            "{table}: the migration must repeat the schema verbatim"
+        );
+    }
+}

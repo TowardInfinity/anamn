@@ -22,6 +22,22 @@ pub fn serve(
             addr.ip()
         )));
     }
+    // A supplied credential is *registered* (bounded, labelled, audited), not
+    // merely validated: the listener needs a row to authenticate against.
+    // Registration is refused loudly for a secret whose row was revoked
+    // (#273 findings 7, 8, 9).
+    let alias = match token.as_deref().filter(|t| !t.is_empty()) {
+        Some(t) => Some(
+            store
+                .token_register_alias(
+                    t,
+                    anamn_core::store::Scope::Write,
+                    anamn_core::store::token::ALIAS_TTL_SECS,
+                )
+                .map_err(|e| Error::Invalid(format!("dash: cannot register --token: {e}")))?,
+        ),
+        None => None,
+    };
     let base = format!("http://{addr}");
     // With a token, the printed URL carries it so a browser click works;
     // the API also accepts it as an `Authorization: Bearer` header.
@@ -40,8 +56,22 @@ pub fn serve(
                     "bind": addr.ip().to_string(),
                     "port": addr.port(),
                     "auth": if token.is_some() { "token" } else { "none" },
+                    "token_name": alias.as_ref().map(|a| a.name.clone()),
+                    "token_scope": alias.as_ref().map(|a| a.scope.name()),
+                    "token_expires_at": alias.as_ref().and_then(|a| a.expires_at),
                 }
             })
+        );
+    } else if let Some(ref a) = alias {
+        println!(
+            "anamn dash {url}\n  token required (header `Authorization: Bearer <token>` or ?token=);\n  \
+             registered as `{}` ({} scope, expires at {}; revoke with `anamn token revoke {}`); Ctrl-C to stop",
+            a.name,
+            a.scope.name(),
+            a.expires_at
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "never".to_string()),
+            a.name,
         );
     } else if token.is_some() {
         println!(
@@ -76,6 +106,27 @@ pub fn serve(
     Ok(())
 }
 
+/// Refuse a write-class route for a credential that cannot write, and report
+/// whether it was refused. `None` means the console was started without a
+/// token, so it is loopback-only and every route is allowed (W4, #80).
+fn deny_without_write(
+    auth: Option<&anamn_core::store::AuthToken>,
+    stream: &mut TcpStream,
+    route: &str,
+) -> bool {
+    if auth.map(|a| a.scope.can_write()).unwrap_or(true) {
+        return false;
+    }
+    let body = format!("forbidden: {route} requires write or admin scope");
+    let _ = write_res(
+        stream,
+        "403 Forbidden",
+        "text/plain; charset=utf-8",
+        body.as_bytes(),
+    );
+    true
+}
+
 fn loopback_host(bind: &str) -> Result<&'static str, Error> {
     match bind {
         "127.0.0.1" | "localhost" => Ok("127.0.0.1"),
@@ -101,45 +152,68 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
     // Every route — including `/api/shutdown` — needs the token when one
     // is configured: the point is that other local users cannot read or
     // stop the store (W4, #80).
-    if let Some(want) = token {
-        let presented = bearer_token(&headers)
-            .or_else(|| query_param(&target, "token"))
-            .or_else(|| cookie_token(&headers));
-        // A page load that carried the token in its URL gets a cookie, so
-        // the dashboard's own links and fetches keep working instead of
-        // 401ing one click later (W4 review). `/api/*` keeps accepting
-        // `?token=` directly, which is the documented script form.
-        let is_api = target.split('?').next().unwrap_or("/").starts_with("/api/");
-        if !is_api
-            && presented.as_deref() == Some(want)
-            && cookie_token(&headers).as_deref() != Some(want)
-            && bearer_token(&headers).is_none()
-        {
-            let path = target.split('?').next().unwrap_or("/");
-            let extra = format!(
-                "Location: {path}\r\nSet-Cookie: anamn_dash_token={want}; Path=/; HttpOnly; SameSite=Strict\r\n"
-            );
-            let _ = write_res_with(
-                stream,
-                "302 Found",
-                "text/plain; charset=utf-8",
-                b"see other",
-                &extra,
-            );
-            return Ok(());
+    let presented = bearer_token(&headers)
+        .or_else(|| query_param(&target, "token"))
+        .or_else(|| cookie_token(&headers));
+
+    let auth_record = if let Some(ref pres) = presented {
+        match store.token_validate(pres) {
+            Ok(tok) => Some(tok),
+            Err(e) => {
+                let msg = format!("unauthorized: {e}");
+                let _ = write_res(
+                    stream,
+                    "401 Unauthorized",
+                    "text/plain; charset=utf-8",
+                    msg.as_bytes(),
+                );
+                return Ok(());
+            }
         }
-        if presented.as_deref() != Some(want) {
-            let _ = write_res(
-                stream,
-                "401 Unauthorized",
-                "text/plain; charset=utf-8",
-                b"unauthorized: dash token required (?token= or Authorization: Bearer)",
-            );
-            return Ok(());
-        }
+    } else if token.is_some() {
+        let _ = write_res(
+            stream,
+            "401 Unauthorized",
+            "text/plain; charset=utf-8",
+            b"unauthorized: dash token required (?token= or Authorization: Bearer)",
+        );
+        return Ok(());
+    } else {
+        None
+    };
+
+    // A page load that carried the token in its URL gets a cookie, so
+    // the dashboard's own links and fetches keep working instead of
+    // 401ing one click later (W4 review). `/api/*` keeps accepting
+    // `?token=` directly, which is the documented script form.
+    let is_api = target.split('?').next().unwrap_or("/").starts_with("/api/");
+    if !is_api
+        && let Some(ref pres) = presented
+        && cookie_token(&headers).as_deref() != Some(pres)
+        && bearer_token(&headers).is_none()
+    {
+        let path = target.split('?').next().unwrap_or("/");
+        let extra = format!(
+            "Location: {path}\r\nSet-Cookie: anamn_dash_token={pres}; Path=/; HttpOnly; SameSite=Strict\r\n"
+        );
+        let _ = write_res_with(
+            stream,
+            "302 Found",
+            "text/plain; charset=utf-8",
+            b"see other",
+            &extra,
+        );
+        return Ok(());
     }
+
     let path = target.split('?').next().unwrap_or("/");
     if path == "/api/shutdown" {
+        // Stopping the console is write-class, like `/api/action`: `read` is
+        // documented as "read Dash routes", and a read credential used to be
+        // able to stop the operator's server (#273 finding 5).
+        if deny_without_write(auth_record.as_ref(), stream, "/api/shutdown") {
+            return Ok(());
+        }
         let is_json = target.contains("json");
         if is_json {
             let _ = write_res(
@@ -161,6 +235,9 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
     // route so the form is trivial (#138). They sit behind the token check
     // above, exactly like `/api/shutdown`.
     if method == "POST" && path == "/api/action" {
+        if deny_without_write(auth_record.as_ref(), stream, "/api/action") {
+            return Ok(());
+        }
         // CSRF guard: a browser sends `Origin` on a cross-origin POST.
         // Accept a missing Origin (curl/scripts) or a loopback one; refuse
         // a foreign page even when no token is configured (#138).

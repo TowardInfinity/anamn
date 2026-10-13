@@ -121,6 +121,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
  "rpassword",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -139,6 +140,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "ulid",
 ]
 
