@@ -393,15 +393,51 @@ fn rrf_context_order_is_pinned() {
     );
     // Every signal but `bm25` and `recency` is constant in this fixture (no
     // links, no entities, no feedback, no tier penalty, one facet each), and
-    // a constant signal still ranks — by the candidate's id. Eight id-ranked
-    // arms outweigh two that discriminate, so the fused order is the id
-    // order. Pinned: a change to the fusion moves it.
-    assert_eq!(first, fx.by_id(), "rrf context order moved");
+    // a signal that cannot discriminate carries no ranking information: it
+    // contributes nothing, so the fusion is exactly these two arms. Pinned:
+    // a change to the fusion moves it.
+    assert_eq!(
+        roles(&fx, &first),
+        ["zephyr", "best", "long", "alpha", "mid"],
+        "rrf context order moved"
+    );
     assert_ne!(
         roles(&fx, &first),
         ["zephyr", "best", "alpha", "long", "mid"],
         "rrf must not silently be the weighted order"
     );
+    assert_ne!(
+        roles(&fx, &first),
+        ["best", "alpha", "mid", "long", "zephyr"],
+        "rrf must not silently be the lexical order"
+    );
+    assert_ne!(
+        roles(&fx, &first),
+        ["zephyr", "long", "mid", "alpha", "best"],
+        "rrf must not silently be the recency order"
+    );
+
+    // The terms say which arms fused: the two that vary, and only those.
+    let explained = context_with_filter_fused(
+        &store,
+        "quartz kestrel",
+        4000,
+        None,
+        None,
+        &[],
+        &[],
+        true,
+        Some(&rrf),
+    )
+    .expect("pack");
+    let names: Vec<&str> = explained.explain[0]
+        .terms
+        .as_deref()
+        .expect("terms")
+        .iter()
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(names, ["relevance", "recency"], "only varying signals fuse");
 
     // Weighting one arm far above the others makes the fusion follow it, in
     // both directions: RRF is a weighted rank sum, not a fixed interleave.

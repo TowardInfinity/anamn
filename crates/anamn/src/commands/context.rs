@@ -59,15 +59,36 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
 
     // The named fusion is policy (`config.toml`) overridden by the flags;
     // `None` when neither set anything, which is the unchanged default path
-    // (issue #261).
+    // (issue #261). Every signal is armed here: `context` applies all of them
+    // on its ranked path.
     let file = crate::config::load_file().map_err(Failure::new)?;
+    let fusion_from_flags = fusion.is_some() || !weight.is_empty();
     let fusion = crate::config::resolve_fusion(
         &file.context,
         fusion.as_deref(),
         &weight,
         &recommend::WEIGHT_ORDER,
+        &recommend::WEIGHT_ORDER,
     )
     .map_err(Failure::new)?;
+    // The two unranked paths take no fusion (their flags are clap conflicts);
+    // a mode the *file* configured is refused rather than dropped, so a
+    // configured fusion is never silently not applied (issue #261 review).
+    if fusion.is_some() && (semantic.is_some() || entity.is_some()) {
+        let path = if semantic.is_some() {
+            "--semantic scores the embedder arm"
+        } else {
+            "--entity packs a curated, unscored set"
+        };
+        let source = if fusion_from_flags {
+            "--fusion/--weight"
+        } else {
+            "the fusion in [context] of config.toml"
+        };
+        return Err(Failure::new(Error::Invalid(format!(
+            "context: {path}; {source} cannot apply"
+        ))));
+    }
 
     if budget == 0 {
         return Err(Failure {

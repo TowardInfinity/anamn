@@ -36,11 +36,19 @@ pub struct RankingFile {
 /// the config file, then the flags (flags win). `None` means nothing was set
 /// anywhere, and the caller then takes the pre-fusion path, whose output is
 /// byte-identical (issue #261).
+///
+/// `allowed` are the signals the command ranks by; `armed` the subset *this
+/// invocation* can actually apply (for `search`, the recency arm only exists
+/// when `--recency-half-life` arms it). A **flag** naming a signal outside
+/// `armed` is refused — typed and dropped is the accept-and-ignore class this
+/// repo refuses — while the **file** may carry it, because weights there are
+/// policy for every run of the command, including the ones that arm the arm.
 pub fn resolve_fusion(
     file: &RankingFile,
     fusion_flag: Option<&str>,
     weight_flags: &[String],
     allowed: &[&str],
+    armed: &[&str],
 ) -> Result<Option<recommend::FusionChoice>, Error> {
     let mut choice = recommend::FusionChoice {
         mode: recommend::Fusion::Weighted,
@@ -69,6 +77,20 @@ pub fn resolve_fusion(
     }
     for raw in weight_flags {
         let (name, value) = parse_weight_flag(raw)?;
+        // Zero is honest for an arm this run does not have — it is what the
+        // arm contributes anyway — so it is how a caller turns off a weight
+        // the file set. Anything else would be reported as in force while
+        // having no effect, which is the accept-and-ignore class this refuses.
+        if !armed.contains(&name) && value != 0.0 {
+            return Err(Error::Invalid(format!(
+                "--weight {name}: that signal is not in play for this run ({}); 0 is the only value that applies",
+                if armed.is_empty() {
+                    "no signal applies".to_string()
+                } else {
+                    format!("this run ranks by {}", armed.join(", "))
+                }
+            )));
+        }
         apply_weight(&mut choice.weights, name, value, allowed, "--weight")?;
         set = true;
     }

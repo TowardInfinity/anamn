@@ -400,9 +400,9 @@ impl Store {
         // report, so the default search path never pays for a clock.
         let blend_now = half_life.map(|_| now_secs());
         // Named fusion (issue #261). `None` is the pre-fusion path exactly:
-        // no weights, no reordering beyond the blend. `weighted` with the
-        // default weights and no blend reorders nothing either, because
-        // multiplying by one is exact and returns the input order.
+        // no weights, no reordering beyond the blend. `weighted` keeps that
+        // order too — its general path sorts stably on `weight × score`, and
+        // a positive multiple of a score preserves its order, ties included.
         let default_weights = crate::recommend::Weights::default();
         let weights = match &opts.fusion {
             Some(choice) => &choice.weights,
@@ -417,12 +417,14 @@ impl Store {
             },
             Some(choice) => match choice.mode {
                 crate::recommend::Fusion::Weighted => {
-                    blend_weighted(all, half_life, blend_now.unwrap_or_else(now_secs), weights)
+                    // `blend_now` is `Some` only when a half-life armed the
+                    // recency arm, so no clock is read for a fusion that has
+                    // no recency term to compute.
+                    blend_weighted(all, half_life, blend_now, weights)
                 }
                 crate::recommend::Fusion::Rrf => {
-                    let now = blend_now.unwrap_or_else(now_secs);
                     let ids: Vec<String> = all.iter().map(|(m, _)| m.id.clone()).collect();
-                    let arms = search_arms(&all, half_life, now);
+                    let arms = search_arms(&all, half_life, blend_now);
                     let (scores, detail) =
                         crate::recommend::fuse_arms(&arms, &ids, weights, want_detail);
                     if want_detail {

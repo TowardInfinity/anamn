@@ -118,13 +118,49 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
     // is `None` when neither set anything, which is the unchanged default
     // path (issue #261).
     let file = crate::config::load_file().map_err(Failure::new)?;
+    let fusion_from_flags = fusion.is_some() || !weight.is_empty();
+    // The recency arm exists only when `--recency-half-life` arms it, so a
+    // `recency` weight typed on a run without it would be dropped silently.
+    let mut armed: Vec<&str> = vec!["bm25"];
+    if recency_half_life > 0.0 {
+        armed.push("recency");
+    }
     let fusion = crate::config::resolve_fusion(
         &file.search,
         fusion.as_deref(),
         &weight,
         &recommend::SEARCH_WEIGHTS,
+        &armed,
     )
     .map_err(Failure::new)?;
+    // Where the named signals do not rank, a fusion in play is refused rather
+    // than accepted and ignored: `*` returns the whole live set unranked, and
+    // `--sketch`/`--as-of` rank by a single arm. The flags get the same
+    // refusal from clap; this catches a mode that came from the file, which
+    // the user cannot see in the invocation.
+    if fusion.is_some() {
+        let mut unranked: Vec<&str> = Vec::new();
+        if query.trim() == "*" {
+            unranked.push("`*` returns the whole live set unranked");
+        }
+        if sketch {
+            unranked.push("--sketch ranks by Hamming distance alone");
+        }
+        if as_of.is_some() {
+            unranked.push("--as-of ranks by term overlap alone");
+        }
+        if !unranked.is_empty() {
+            let source = if fusion_from_flags {
+                "--fusion/--weight"
+            } else {
+                "the fusion in [search] of config.toml"
+            };
+            return Err(Failure::new(store::Error::Invalid(format!(
+                "search: {}; {source} cannot apply",
+                unranked.join(", ")
+            ))));
+        }
+    }
 
     // The sketch arm ranks current rows by Hamming distance: history has no
     // sketches, and a second ranking would contradict it (#201 item 10).

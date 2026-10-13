@@ -121,9 +121,13 @@ pub const WEIGHT_ORDER: [&str; 10] = [
 /// name; a name a command has no signal for is refused, never ignored.
 pub const SEARCH_WEIGHTS: [&str; 2] = ["bm25", "recency"];
 
-/// Rank constant of reciprocal rank fusion. Ranks are 0-based, so the
-/// constant only damps the tail; 60 is the value the original TREC paper
-/// used and the one every RRF implementation quotes.
+/// Rank constant of reciprocal rank fusion, from Cormack, Clarke and
+/// Büttcher, *Reciprocal Rank Fusion outperforms Condorcet and individual
+/// Rank Learning Methods* (SIGIR 2009), which every RRF implementation
+/// quotes. Ranks here are 0-based (`RRF_K + rank`), so this code's first
+/// contribution is `1/RRF_K` where the paper's 1-based convention starts at
+/// `1/(k + 1)`: both are monotone in rank, so the offset cannot reorder
+/// anything.
 pub const RRF_K: f64 = 60.0;
 
 /// One named weight in force (`--explain`, issue #261).
@@ -171,11 +175,6 @@ impl Weights {
             }
             None => false,
         }
-    }
-
-    /// True when every weight is the default `1.0`: the pre-fusion ranking.
-    pub fn is_default(&self) -> bool {
-        self.values.iter().all(|v| *v == 1.0)
     }
 
     /// The weights in force for `names`, in canonical order: what
@@ -245,6 +244,17 @@ fn rrf_fuse(
     for (name, values) in arms {
         let weight = weights.get(name);
         if weight == 0.0 {
+            continue;
+        }
+        // A signal that takes one value across the whole candidate set
+        // carries no ranking information: its "rank order" would just be the
+        // candidate order, and giving it a full `1/(RRF_K + rank)` term would
+        // let a constant signal outweigh every discriminating one (with a
+        // homogeneous pack, the eight constant signals beat the two that
+        // vary). It contributes nothing instead, and the terms say so by
+        // leaving it out.
+        let first = values.first();
+        if values.iter().all(|value| Some(value) == first) {
             continue;
         }
         let mut order: Vec<usize> = (0..ids.len()).collect();
@@ -615,15 +625,25 @@ pub struct ExplainedContext {
     pub explain: Vec<Explain>,
 }
 
-/// One scored candidate: the row, the relevance its arm produced, the final
-/// ordering score, every signal the fusion may use, and — only when
-/// `--explain` asked for it — the arms and terms that produced that score.
-/// `None` keeps the default path free of per-row allocations.
+/// One scored lexical candidate: the row, the relevance its arm produced,
+/// the final ordering score, every signal the fusion may use, and — only
+/// when `--explain` asked for it — the arms and terms that produced that
+/// score. `None` keeps the default path free of per-row allocations.
 struct Scored {
     memory: Memory,
     relevance: f64,
     score: f64,
     signals: Signals,
+    detail: Option<Terms>,
+}
+
+/// One scored semantic candidate. This path ranks `lexical + cosine` inline
+/// and the embedder arm is not part of the named fusion (issue #261), so it
+/// carries no [`Signals`] — a row type of its own, rather than signal values
+/// that nothing reads and that would not reproduce this score.
+struct SemanticScored {
+    memory: Memory,
+    score: f64,
     detail: Option<Terms>,
 }
 
@@ -1328,7 +1348,7 @@ pub fn context_with_semantic_explained(
     let qv = &vectors[0];
     let mut notes: Vec<&'static str> = vec!["semantic-arm"];
     let now = as_of.unwrap_or_else(store::now_secs);
-    let mut scored: Vec<Scored> = Vec::new();
+    let mut scored: Vec<SemanticScored> = Vec::new();
     for (i, memory) in candidates.into_iter().enumerate() {
         // Same tier rule as `context_with`: quarantined and foreign rows are
         // down-ranked, never hidden.
@@ -1367,24 +1387,9 @@ pub fn context_with_semantic_explained(
                 ],
             }
         });
-        scored.push(Scored {
+        scored.push(SemanticScored {
             memory: memory.clone(),
-            relevance: lexical + semantic,
             score,
-            // The semantic arm is not part of the named fusion (issue #261),
-            // so these are the signals this path actually has.
-            signals: Signals {
-                relevance: lexical + semantic,
-                recency: 0.0,
-                facet: 0.0,
-                link: 0.0,
-                harness: 0.0,
-                entity,
-                feedback: feedback_term,
-                penalty,
-                penalty_name: penalty_term.0,
-                validity,
-            },
             detail,
         });
     }

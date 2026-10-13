@@ -243,15 +243,19 @@ enum Cmd {
         #[arg(long)]
         explain: bool,
         /// Named ranking fusion: `weighted` (default) or `rrf` (reciprocal
-        /// rank fusion over the enabled arms). Refused with `--sketch` and
-        /// `--as-of`, which rank by one arm. `--explain` reports the mode
-        /// and the weights in force (#261).
+        /// rank fusion over the signals that can discriminate). Refused with
+        /// `--sketch`, `--as-of` and the whole-set `*`, which do not rank by
+        /// the named signals, and refused where `[search]` in config.toml
+        /// configures one. `--explain` reports the mode and the weights in
+        /// force (#261).
         #[arg(long, conflicts_with_all = ["sketch", "as_of"])]
         fusion: Option<String>,
         /// Set one named ranking weight: `--weight NAME=VALUE`, repeatable
-        /// or comma-separated. This command ranks by `bm25` and `recency`,
-        /// and the recency arm is armed by `--recency-half-life`. Defaults
-        /// come from `[search.weights]` in config.toml; this flag wins.
+        /// or comma-separated. This command ranks by `bm25` and `recency`;
+        /// the recency arm exists only with `--recency-half-life`, so a
+        /// non-zero `recency` weight without it is refused (`0` is accepted).
+        /// Defaults come from `[search.weights]` in config.toml; this flag
+        /// wins.
         #[arg(long = "weight", value_delimiter = ',', conflicts_with_all = ["sketch", "as_of"])]
         weight: Vec<String>,
     },
@@ -435,9 +439,11 @@ enum Cmd {
         #[arg(long)]
         explain: bool,
         /// Named ranking fusion: `weighted` (default) or `rrf` (reciprocal
-        /// rank fusion over the signals). Refused with `--semantic` and
-        /// `--entity`, which do not rank by the named signals. `--explain`
-        /// reports the mode and the weights in force (#261).
+        /// rank fusion over the signals that can discriminate). Refused with
+        /// `--semantic` and `--entity`, which do not rank by the named
+        /// signals, and refused where `[context]` in config.toml configures
+        /// one. `--explain` reports the mode and the weights in force
+        /// (#261).
         #[arg(long, conflicts_with_all = ["semantic", "entity"])]
         fusion: Option<String>,
         /// Set one named ranking weight: `--weight NAME=VALUE`, repeatable
@@ -2060,15 +2066,28 @@ fn print_json_explained<T: serde::Serialize>(data: &T, explain: &[recommend::Exp
 /// notes=trust-partition`. Fixed order (the canonical arm/term/note lists),
 /// comma-separated `name:value`, values at two decimals. A run with a named
 /// fusion in force appends `fusion=<mode> weights=<name:value,…>` (issue
-/// #261); without one the line is exactly what the pre-fusion CLI printed.
+/// #261) and prints a magnitude below `0.1` with four decimals — RRF's
+/// contributions are around `1/60`, which two decimals cannot tell apart —
+/// while a run with no fusion in play prints exactly what the pre-fusion CLI
+/// printed, which the default byte-identity comparison depends on.
 pub(crate) fn explain_line(explain: &recommend::Explain) -> String {
-    // A hair below zero must not print as `-0.00`: the JSON keeps the exact
-    // value, the human line reports the two-decimal score.
-    let two_decimals = |value: f64| -> f64 { if value.abs() < 0.005 { 0.0 } else { value } };
+    let precise = explain.fusion.is_some();
+    let render = |value: f64| -> String {
+        // A hair below zero must not print as `-0.00`: the JSON keeps the
+        // exact value, the human line reports the rounded one.
+        let value = if value.abs() < 0.005 { 0.0 } else { value };
+        if value == 0.0 {
+            "0.00".to_string()
+        } else if precise && value.abs() < 0.1 {
+            format!("{value:.4}")
+        } else {
+            format!("{value:.2}")
+        }
+    };
     let pairs = |values: &[(String, f64)]| -> String {
         values
             .iter()
-            .map(|(name, value)| format!("{name}:{:.2}", two_decimals(*value)))
+            .map(|(name, value)| format!("{name}:{}", render(*value)))
             .collect::<Vec<_>>()
             .join(",")
     };
@@ -2099,8 +2118,8 @@ pub(crate) fn explain_line(explain: &recommend::Explain) -> String {
         None => String::new(),
     };
     format!(
-        "  explain: total={:.2} arms={} terms={} notes={notes}{fusion}",
-        two_decimals(explain.total.unwrap_or(0.0)),
+        "  explain: total={} arms={} terms={} notes={notes}{fusion}",
+        render(explain.total.unwrap_or(0.0)),
         pairs(&arms),
         pairs(&terms),
     )

@@ -129,8 +129,8 @@ impl Fixture {
         ]
     }
 
-    /// Id order: the fallback a clock-free fusion lands on when every signal
-    /// ties, and deliberately not the relevance order.
+    /// Id order: what a weight that leaves every score in one tie group
+    /// orders by, and deliberately not the relevance order.
     fn by_id(&self) -> Vec<String> {
         let mut ids = vec![
             self.best.clone(),
@@ -169,6 +169,9 @@ fn seed(db: &std::path::Path, cfg: &std::path::Path) -> Fixture {
         "quartz kestrel zephyr zephyr zephyr zephyr",
     );
     remember(db, cfg, "fx-c", "quartz kestrel");
+    // One live edge: `link` then varies for two rows, so `context` has a
+    // second signal that can discriminate (see `rrf_order_is_pinned…`).
+    ok(db, cfg, &["link", "fx-a", "fx-c"]);
     Fixture {
         best: "fx-c".to_string(),
         alpha: "fx-a".to_string(),
@@ -215,16 +218,36 @@ fn context_default_order_is_pinned() {
     let _ = std::fs::remove_file(&db);
 }
 
-/// A weight that decides the order must move it, so the pins above are
-/// assertions about the ranking and not tautologies. Zeroing the lexical
-/// weight leaves the id-ordered fallback, which is not the relevance order.
+/// A weight that can decide the order moves it, and one that cannot leaves it
+/// alone — so the pins above are assertions about the ranking, not
+/// tautologies. `search` ranks by `bm25` alone here (no `--recency-half-life`
+/// arms the recency arm), so a positive scalar weight preserves its order
+/// (ties included), while zero puts every score in one tie group and the
+/// documented fusion tie-break — id — is the whole order.
 #[test]
-fn a_perturbed_weight_moves_the_order() {
+fn a_perturbed_weight_moves_the_order_only_when_it_can() {
     let db = tmp_db();
     let cfg = tmp_cfg("perturb");
     let fx = seed(&db, &cfg);
 
-    let search = hit_ids(&envelope(&ok(
+    for weight in ["bm25=1", "bm25=2"] {
+        let ids = hit_ids(&envelope(&ok(
+            &db,
+            &cfg,
+            &[
+                "search",
+                "--json",
+                "--fusion",
+                "weighted",
+                "--weight",
+                weight,
+                "quartz kestrel",
+            ],
+        )));
+        assert_eq!(ids, fx.by_relevance(), "{weight} must not reorder search");
+    }
+
+    let zeroed = hit_ids(&envelope(&ok(
         &db,
         &cfg,
         &[
@@ -237,13 +260,22 @@ fn a_perturbed_weight_moves_the_order() {
             "quartz kestrel",
         ],
     )));
-    assert_eq!(search, fx.by_id(), "zeroed bm25 is an id order");
+    assert_eq!(
+        zeroed,
+        fx.by_id(),
+        "a zero lexical weight leaves one tie group, ordered by id"
+    );
     assert_ne!(
-        search,
+        zeroed,
         fx.by_relevance(),
         "the search pin must be able to move"
     );
 
+    // Both the lexical and the recency arm are weighted out, so the only
+    // signal left is the live edge: the linked pair leads, and every tie that
+    // remains is broken by id. The order therefore cannot depend on the second
+    // the rows were seeded in — with the recency arm in play it could, which
+    // is why it is zeroed here rather than left to the wall clock.
     let context = context_ids(&envelope(&ok(
         &db,
         &cfg,
@@ -255,7 +287,7 @@ fn a_perturbed_weight_moves_the_order() {
             "--fusion",
             "weighted",
             "--weight",
-            "bm25=0",
+            "bm25=0,recency=0",
             "quartz kestrel",
         ],
     )));
@@ -263,6 +295,17 @@ fn a_perturbed_weight_moves_the_order() {
         context,
         fx.by_relevance(),
         "the context pin must be able to move"
+    );
+    assert_eq!(
+        context,
+        vec![
+            fx.alpha.clone(),
+            fx.best.clone(),
+            fx.long.clone(),
+            fx.zephyr.clone(),
+            fx.mid.clone(),
+        ],
+        "without the lexical arm the linked rows lead, ties by id"
     );
     let _ = std::fs::remove_file(&db);
 }
@@ -284,6 +327,8 @@ fn explain_reports_the_fusion_in_force() {
             "--explain",
             "--fusion",
             "weighted",
+            "--recency-half-life",
+            "30",
             "--weight",
             "recency=0.5",
             "quartz kestrel",
@@ -342,9 +387,9 @@ fn default_explain_is_untouched() {
 }
 
 /// `rrf` is selectable, its order is pinned, and it repeats byte for byte.
-/// The recency arm is off here so the pin cannot depend on the second the
-/// store was seeded in; the recency-armed order is pinned against fixed
-/// timestamps in the core test.
+/// The recency arm is weighted out here so the pin cannot depend on the
+/// second the store was seeded in; the recency-armed order is pinned against
+/// fixed timestamps in the core test.
 #[test]
 fn rrf_order_is_pinned_and_deterministic() {
     let db = tmp_db();
@@ -365,10 +410,123 @@ fn rrf_order_is_pinned_and_deterministic() {
     let first = ok(&db, &cfg, &args);
     let second = ok(&db, &cfg, &args);
     assert_eq!(first, second, "rrf must repeat byte for byte");
+    // Two arms really fuse — the lexical one and the live edge — so the order
+    // is neither arm's own order.
     assert_eq!(
         context_ids(&envelope(&first)),
-        fx.by_id(),
+        vec![
+            fx.alpha.clone(),
+            fx.best.clone(),
+            fx.long.clone(),
+            fx.mid.clone(),
+            fx.zephyr.clone(),
+        ],
         "rrf context order moved"
+    );
+
+    let lexical_only = ok(
+        &db,
+        &cfg,
+        &[
+            "context",
+            "--json",
+            "--budget",
+            "2000",
+            "--fusion",
+            "rrf",
+            "--weight",
+            "recency=0,link=0",
+            "quartz kestrel",
+        ],
+    );
+    assert_eq!(
+        context_ids(&envelope(&lexical_only)),
+        fx.by_relevance(),
+        "with one arm left, rrf preserves that arm's order"
+    );
+
+    // The breakdown says which arms fused and the terms are the fused
+    // contributions, summing to `total` (docs/cli.md).
+    let env = envelope(&ok(
+        &db,
+        &cfg,
+        &[
+            "context",
+            "--json",
+            "--budget",
+            "2000",
+            "--explain",
+            "--fusion",
+            "rrf",
+            "--weight",
+            "recency=0",
+            "quartz kestrel",
+        ],
+    ));
+    assert_eq!(env["explain"][0]["fusion"]["mode"], "rrf");
+    let terms = env["explain"][0]["terms"]
+        .as_array()
+        .expect("terms")
+        .clone();
+    let names: Vec<&str> = terms
+        .iter()
+        .map(|t| t["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["relevance", "link"], "the varying signals fuse");
+    // The terms are the fused contributions: `rank` is 0-based, so the
+    // lexical ranks contribute exactly `1/(60 + rank)`, once each.
+    let mut relevance: Vec<f64> = env["explain"]
+        .as_array()
+        .expect("explain")
+        .iter()
+        .map(|e| e["terms"][0]["value"].as_f64().expect("value"))
+        .collect();
+    assert_eq!(relevance.len(), 5, "every packed row is explained");
+    relevance.sort_by(|a, b| b.total_cmp(a));
+    for (rank, value) in relevance.iter().enumerate() {
+        let want = 1.0 / (60.0 + rank as f64);
+        assert!(
+            (value - want).abs() < 1e-12,
+            "rank {rank} must contribute 1/(60+{rank}): {value}"
+        );
+    }
+    let total = env["explain"][0]["total"].as_f64().expect("total");
+    let sum: f64 = env["explain"][0]["terms"]
+        .as_array()
+        .expect("terms")
+        .iter()
+        .map(|t| t["value"].as_f64().expect("v"))
+        .sum();
+    assert!((total - sum).abs() < 1e-12, "total must sum the terms");
+    assert_eq!(
+        env["explain"][0]["arms"][0]["name"], "bm25",
+        "the arm that retrieved the row is still reported"
+    );
+
+    // The human line is readable under a fusion: RRF's ~1/60 contributions
+    // need four decimals (the default line keeps two).
+    let human = ok(
+        &db,
+        &cfg,
+        &[
+            "context",
+            "--explain",
+            "--budget",
+            "2000",
+            "--fusion",
+            "rrf",
+            "--weight",
+            "recency=0",
+            "quartz kestrel",
+        ],
+    );
+    let line = human
+        .lines()
+        .find(|l| l.starts_with("  explain:"))
+        .expect("explain line");
+    assert!(
+        line.contains("total=0.0331") && line.contains("relevance:0.0164"),
+        "a fusion line must print small magnitudes to four decimals: {line}"
     );
 
     let search = [
@@ -390,7 +548,9 @@ fn rrf_order_is_pinned_and_deterministic() {
     let _ = std::fs::remove_file(&db);
 }
 
-/// Unknown names and values are refused, never silently ignored.
+/// Unknown names and values are refused, never silently ignored — with the
+/// repo's app-level shape: exit 1 and `invalid` (a usage error, exit 2, is
+/// what clap raises for the flag *combinations* it can see).
 #[test]
 fn unknown_fusion_values_are_refused() {
     let db = tmp_db();
@@ -404,10 +564,28 @@ fn unknown_fusion_values_are_refused() {
         vec!["search", "--json", "--weight", "facet=1", "quartz"],
         vec!["context", "--json", "--weight", "bogus=1", "quartz"],
         vec!["search", "--json", "--weight", "bm25=-1", "quartz"],
+        vec!["search", "--json", "--weight", "bm25=nan", "quartz"],
+        vec!["search", "--json", "--weight", "bm25=inf", "quartz"],
+        vec!["search", "--json", "--weight", "bm25", "quartz"],
+        vec!["search", "--json", "--weight", "bm25=x", "quartz"],
+        // The recency arm is not in play without `--recency-half-life`; 0 is
+        // the only value that already holds there.
+        vec!["search", "--json", "--weight", "recency=3", "quartz"],
     ] {
-        let (code, _out, err) = run_in(&db, &cfg, &args);
-        assert_ne!(code, 0, "{args:?} must fail (stderr: {err})");
+        let (code, out, err) = run_in(&db, &cfg, &args);
+        assert_eq!(code, 1, "{args:?} must fail with 1 (out: {out} {err})");
+        let env = envelope(&out);
+        assert_eq!(env["ok"], false, "{args:?}: {out}");
+        assert_eq!(env["error"]["code"], "invalid", "{args:?}: {out}");
     }
+
+    // Zero is accepted for the arm that is off, so a file's recency weight can
+    // be turned off for one run.
+    ok(
+        &db,
+        &cfg,
+        &["search", "--json", "--weight", "recency=0", "quartz"],
+    );
     let _ = std::fs::remove_file(&db);
 }
 
@@ -454,6 +632,8 @@ fn fusion_is_refused_where_it_does_not_apply() {
             "search",
             "--json",
             "--explain",
+            "--recency-half-life",
+            "30",
             "--weight",
             "bm25=2,recency=0.5",
             "quartz kestrel",
@@ -502,6 +682,81 @@ fn config_carries_the_weights() {
         ],
     ));
     assert_eq!(env["explain"][0]["fusion"]["weights"][0]["value"], 7.0);
+    let _ = std::fs::remove_file(&db);
+}
+
+/// The documented recency-weight pair: a `recency` weight in the file is
+/// policy for the runs that arm the arm (a config must not make plain
+/// `search` fail), while the same weight typed as a flag is refused, because a
+/// flag that cannot apply would be reported as in force.
+#[test]
+fn a_file_recency_weight_is_policy_and_the_flag_is_refused() {
+    let db = tmp_db();
+    let cfg = tmp_cfg("recency-weight");
+    write_cfg(&cfg, "[search.weights]\nrecency = 5.0\n");
+    seed(&db, &cfg);
+
+    let term_names = |env: &serde_json::Value| -> Vec<String> {
+        env["explain"][0]["terms"]
+            .as_array()
+            .expect("terms")
+            .iter()
+            .map(|t| t["name"].as_str().expect("name").to_string())
+            .collect()
+    };
+
+    // No half-life: the file weight is legal, the block reports it in force,
+    // and the unarmed arm contributes nothing, so `terms` leaves it out.
+    let env = envelope(&ok(
+        &db,
+        &cfg,
+        &["search", "--json", "--explain", "quartz kestrel"],
+    ));
+    let weights = env["explain"][0]["fusion"]["weights"]
+        .as_array()
+        .expect("weights")
+        .clone();
+    assert_eq!(weights[0]["name"], "bm25");
+    assert_eq!(weights[1]["name"], "recency");
+    assert_eq!(weights[1]["value"], 5.0);
+    assert_eq!(
+        term_names(&env),
+        ["relevance"],
+        "an arm that is off has no term"
+    );
+
+    // The same weight typed as a flag is refused.
+    let (code, out, err) = run_in(
+        &db,
+        &cfg,
+        &[
+            "search",
+            "--json",
+            "--weight",
+            "recency=5",
+            "quartz kestrel",
+        ],
+    );
+    assert_eq!(code, 1, "the flag must be refused (out: {out} {err})");
+    assert_eq!(envelope(&out)["error"]["code"], "invalid");
+
+    // Arm the arm and the file weight applies: its term is back.
+    let env = envelope(&ok(
+        &db,
+        &cfg,
+        &[
+            "search",
+            "--json",
+            "--explain",
+            "--recency-half-life",
+            "30",
+            "quartz kestrel",
+        ],
+    ));
+    assert!(
+        term_names(&env).contains(&"recency".to_string()),
+        "the armed arm must contribute: {env}"
+    );
     let _ = std::fs::remove_file(&db);
 }
 

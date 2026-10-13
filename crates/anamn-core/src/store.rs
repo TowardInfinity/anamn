@@ -644,44 +644,71 @@ fn blend_recency(hits: Vec<(Memory, f64)>, half_life_days: f64, now: i64) -> Vec
 
 /// Like [`blend_recency`], with the named fusion's weights (issue #261): the
 /// lexical signal is weighted by `bm25` and the recency signal by `recency`.
-/// The default weights are `1.0`, and multiplying by one is exact, so the
-/// default key is bit-identical to [`blend_recency`]'s.
+/// The default weights are `1.0`, and multiplying by one is exact, so with
+/// them this key is bit-identical to [`blend_recency`]'s.
 ///
-/// With no half-life the recency arm is off, and with the default weights the
-/// input order is already the ranking — it is returned untouched, which is
-/// what keeps `--fusion weighted` byte-identical to no fusion at all.
+/// With no half-life the recency arm is off and the only weighted signal is
+/// `bm25`, a positive scalar on a score the hits are already ordered by — so
+/// the input order *is* the ranking, ties included, and it is returned
+/// untouched. That is not an optimization but the equality the default path
+/// needs: the general path below tie-breaks by id, which would reorder a tied
+/// pair the default (no fusion) path leaves alone. A `bm25` weight of zero is
+/// the one no-half-life case that is not order-preserving (every score lands
+/// in one tie group), so it takes the general path and orders by id.
+///
+/// `now` is only read when a half-life armed the recency arm, so a fusion
+/// without one pays for no clock, exactly like the default path.
 fn blend_weighted(
     hits: Vec<(Memory, f64)>,
     half_life_days: Option<f64>,
-    now: i64,
+    now: Option<i64>,
     weights: &crate::recommend::Weights,
 ) -> Vec<(Memory, f64)> {
-    if half_life_days.is_none() && weights.is_default() {
-        return hits;
-    }
     let lexical_weight = weights.get("bm25");
     let recency_weight = weights.get("recency");
-    let scale = hits
-        .iter()
-        .map(|(_, s)| s.abs())
-        .fold(0.0f64, f64::max)
-        .max(f64::EPSILON);
-    let mut out: Vec<(Memory, f64, f64)> = hits
-        .into_iter()
-        .map(|(m, score)| {
-            let key = match half_life_days {
-                Some(half_life) => {
+    if half_life_days.is_none() && lexical_weight > 0.0 {
+        return hits;
+    }
+    match (half_life_days, now) {
+        (Some(half_life), Some(now)) => {
+            let scale = hits
+                .iter()
+                .map(|(_, s)| s.abs())
+                .fold(0.0f64, f64::max)
+                .max(f64::EPSILON);
+            let mut out: Vec<(Memory, f64, f64)> = hits
+                .into_iter()
+                .map(|(m, score)| {
                     let age_days = (now - m.updated_at).max(0) as f64 / 86_400.0;
                     let decay = 0.5f64.powf(age_days / half_life);
-                    lexical_weight * (score / scale) - recency_weight * RECENCY_WEIGHT * decay
+                    let key =
+                        lexical_weight * (score / scale) - recency_weight * RECENCY_WEIGHT * decay;
+                    (m, score, key)
+                })
+                .collect();
+            out.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.id.cmp(&b.0.id)));
+            out.into_iter().map(|(m, score, _)| (m, score)).collect()
+        }
+        _ => {
+            // A zero lexical weight: every score is in one tie group, so the
+            // id tie-break is the whole order. `0.0 * score` would be `-0.0`
+            // for the negative BM25 ranks and `total_cmp` orders that below
+            // `0.0`, so the key is normalized instead of multiplied.
+            let key = |score: f64| {
+                if lexical_weight == 0.0 {
+                    0.0
+                } else {
+                    lexical_weight * score
                 }
-                None => lexical_weight * score,
             };
-            (m, score, key)
-        })
-        .collect();
-    out.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.id.cmp(&b.0.id)));
-    out.into_iter().map(|(m, score, _)| (m, score)).collect()
+            let mut out: Vec<(Memory, f64, f64)> = hits
+                .into_iter()
+                .map(|(m, score)| (m, score, key(score)))
+                .collect();
+            out.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.id.cmp(&b.0.id)));
+            out.into_iter().map(|(m, score, _)| (m, score)).collect()
+        }
+    }
 }
 
 /// The search arms for RRF (issue #261): `(name, value per hit)`. The
@@ -690,11 +717,11 @@ fn blend_weighted(
 fn search_arms(
     hits: &[(Memory, f64)],
     half_life_days: Option<f64>,
-    now: i64,
+    now: Option<i64>,
 ) -> Vec<(&'static str, Vec<f64>)> {
     let mut arms: Vec<(&'static str, Vec<f64>)> =
         vec![("bm25", hits.iter().map(|(_, score)| -score).collect())];
-    if let Some(half_life) = half_life_days {
+    if let (Some(half_life), Some(now)) = (half_life_days, now) {
         arms.push((
             "recency",
             hits.iter()
