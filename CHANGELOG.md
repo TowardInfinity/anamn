@@ -12,11 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `anamn search --explain` and `anamn context --explain` report, per result, the
   retrieval arms that produced it, the additive score terms behind its rank, the
   non-additive effects that applied (`trust-partition`, `harness-preference`,
-  `facet-filter`/`tag-filter`, the sketch and semantic arms), and — for `context` —
+  `facet-filter`/`tag-filter`, the sketch and semantic arms), and — in `--json` —
   why every scored row that missed the budget was left out. The breakdown is
-  captured from the values the ranker already computes, never recomputed, so it
-  cannot drift from the score; without the flag both the human and `--json` output
-  stay byte-identical (#258, #259).
+  captured from the values the ranker already computes rather than recomputed
+  independently, and the reported total is asserted against the ordering score to
+  within `1e-9`; without the flag both the human and `--json` output stay
+  byte-identical (#258, #259).
 - `anamn search` and `anamn context` accept `--fusion weighted|rrf` and repeatable
   `--weight NAME=VALUE`, with `[search.weights]`/`[context.weights]` tables in
   `config.toml` as policy (precedence: built-in → file → flag). `weighted` is the
