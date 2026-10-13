@@ -601,6 +601,11 @@ pub struct RankingOptions {
     pub require_facets: Vec<String>,
     /// Only rows carrying **all** of these tags.
     pub require_tags: Vec<String>,
+    /// The named fusion the caller asked for (issue #261). `None` is the
+    /// default: no fusion in play, the pre-fusion ordering, byte-identical.
+    /// `Some` names the mode and weights the ranking applies, and `--explain`
+    /// reports them.
+    pub fusion: Option<crate::recommend::FusionChoice>,
 }
 
 impl RankingOptions {
@@ -635,6 +640,72 @@ fn blend_recency(hits: Vec<(Memory, f64)>, half_life_days: f64, now: i64) -> Vec
         .collect();
     out.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.id.cmp(&b.0.id)));
     out.into_iter().map(|(m, score, _)| (m, score)).collect()
+}
+
+/// Like [`blend_recency`], with the named fusion's weights (issue #261): the
+/// lexical signal is weighted by `bm25` and the recency signal by `recency`.
+/// The default weights are `1.0`, and multiplying by one is exact, so the
+/// default key is bit-identical to [`blend_recency`]'s.
+///
+/// With no half-life the recency arm is off, and with the default weights the
+/// input order is already the ranking — it is returned untouched, which is
+/// what keeps `--fusion weighted` byte-identical to no fusion at all.
+fn blend_weighted(
+    hits: Vec<(Memory, f64)>,
+    half_life_days: Option<f64>,
+    now: i64,
+    weights: &crate::recommend::Weights,
+) -> Vec<(Memory, f64)> {
+    if half_life_days.is_none() && weights.is_default() {
+        return hits;
+    }
+    let lexical_weight = weights.get("bm25");
+    let recency_weight = weights.get("recency");
+    let scale = hits
+        .iter()
+        .map(|(_, s)| s.abs())
+        .fold(0.0f64, f64::max)
+        .max(f64::EPSILON);
+    let mut out: Vec<(Memory, f64, f64)> = hits
+        .into_iter()
+        .map(|(m, score)| {
+            let key = match half_life_days {
+                Some(half_life) => {
+                    let age_days = (now - m.updated_at).max(0) as f64 / 86_400.0;
+                    let decay = 0.5f64.powf(age_days / half_life);
+                    lexical_weight * (score / scale) - recency_weight * RECENCY_WEIGHT * decay
+                }
+                None => lexical_weight * score,
+            };
+            (m, score, key)
+        })
+        .collect();
+    out.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.id.cmp(&b.0.id)));
+    out.into_iter().map(|(m, score, _)| (m, score)).collect()
+}
+
+/// The search arms for RRF (issue #261): `(name, value per hit)`. The
+/// lexical arm ranks by BM25 relevance; the recency arm exists only when a
+/// half-life armed it. `hits` is in hit order.
+fn search_arms(
+    hits: &[(Memory, f64)],
+    half_life_days: Option<f64>,
+    now: i64,
+) -> Vec<(&'static str, Vec<f64>)> {
+    let mut arms: Vec<(&'static str, Vec<f64>)> =
+        vec![("bm25", hits.iter().map(|(_, score)| -score).collect())];
+    if let Some(half_life) = half_life_days {
+        arms.push((
+            "recency",
+            hits.iter()
+                .map(|(m, _)| {
+                    let age_days = (now - m.updated_at).max(0) as f64 / 86_400.0;
+                    0.5f64.powf(age_days / half_life)
+                })
+                .collect(),
+        ));
+    }
+    arms
 }
 
 /// Encrypted memory store. Owns a single [`Connection`].

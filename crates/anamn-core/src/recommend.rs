@@ -72,6 +72,211 @@ const HARNESS_BOOST: f64 = 0.02;
 /// BM25 still leads on an exact term hit.
 const W_SEMANTIC: f64 = 4.0;
 
+/// Named fusion over the ranking signals (issue #261). `Weighted` is the
+/// default: every signal contributes `weight * base`, which with the
+/// default weights is exactly the pre-fusion score. `Rrf` ranks the
+/// candidates once per signal and sums `weight / (RRF_K + rank)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fusion {
+    #[default]
+    Weighted,
+    Rrf,
+}
+
+impl Fusion {
+    /// Parse the explicit setting: `weighted` or `rrf`. An unknown value is
+    /// an error at the call site, never a silent default.
+    pub fn parse(s: &str) -> Option<Fusion> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "weighted" => Some(Fusion::Weighted),
+            "rrf" => Some(Fusion::Rrf),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Fusion::Weighted => "weighted",
+            Fusion::Rrf => "rrf",
+        }
+    }
+}
+
+/// The closed set of named ranking signals, in canonical output order.
+/// `search` fuses `bm25` and `recency`; `context` fuses all of them.
+pub const WEIGHT_ORDER: [&str; 10] = [
+    "bm25",
+    "recency",
+    "facet",
+    "link",
+    "entity",
+    "harness",
+    "feedback",
+    "penalty-imported",
+    "penalty-foreign",
+    "validity",
+];
+
+/// The signals `search` can weight. `context` takes every [`WEIGHT_ORDER`]
+/// name; a name a command has no signal for is refused, never ignored.
+pub const SEARCH_WEIGHTS: [&str; 2] = ["bm25", "recency"];
+
+/// Rank constant of reciprocal rank fusion. Ranks are 0-based, so the
+/// constant only damps the tail; 60 is the value the original TREC paper
+/// used and the one every RRF implementation quotes.
+pub const RRF_K: f64 = 60.0;
+
+/// One named weight in force (`--explain`, issue #261).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Weight {
+    pub name: &'static str,
+    pub value: f64,
+}
+
+/// The weights in force: a multiplier per named signal, `1.0` meaning the
+/// signal contributes exactly its documented base amount. Every default is
+/// `1.0`, so an unconfigured run ranks exactly as it did before fusion
+/// existed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Weights {
+    values: [f64; WEIGHT_ORDER.len()],
+}
+
+impl Default for Weights {
+    fn default() -> Self {
+        Weights {
+            values: [1.0; WEIGHT_ORDER.len()],
+        }
+    }
+}
+
+impl Weights {
+    /// The weight of `name`; `1.0` for a name outside the closed set, which
+    /// only an internal caller with a literal could pass.
+    pub fn get(&self, name: &str) -> f64 {
+        WEIGHT_ORDER
+            .iter()
+            .position(|n| *n == name)
+            .map(|i| self.values[i])
+            .unwrap_or(1.0)
+    }
+
+    /// Set one named weight. False when `name` is outside the closed set, so
+    /// a typo'd name is refused rather than silently dropped.
+    pub fn set(&mut self, name: &str, value: f64) -> bool {
+        match WEIGHT_ORDER.iter().position(|n| *n == name) {
+            Some(i) => {
+                self.values[i] = value;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// True when every weight is the default `1.0`: the pre-fusion ranking.
+    pub fn is_default(&self) -> bool {
+        self.values.iter().all(|v| *v == 1.0)
+    }
+
+    /// The weights in force for `names`, in canonical order: what
+    /// `--explain` reports and what the docs call the weight surface.
+    pub fn report(&self, names: &[&'static str]) -> Vec<Weight> {
+        WEIGHT_ORDER
+            .iter()
+            .filter(|n| names.contains(n))
+            .map(|name| Weight {
+                name,
+                value: self.get(name),
+            })
+            .collect()
+    }
+}
+
+/// A fusion in play (issue #261): the mode plus the weights it applies.
+/// `None` at a call site means the caller asked for no fusion, which is the
+/// pre-fusion path — byte-identical output, no fusion block in `--explain`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FusionChoice {
+    pub mode: Fusion,
+    pub weights: Weights,
+}
+
+impl FusionChoice {
+    /// The `--explain` attribution for one hit: the mode in force and the
+    /// weights applied to exactly the signals `names`.
+    pub fn report(&self, names: &[&'static str]) -> FusionReport {
+        FusionReport {
+            mode: self.mode.name(),
+            weights: self.weights.report(names),
+        }
+    }
+}
+
+/// `--explain`'s fusion attribution (issue #261), per hit like `notes`: the
+/// mode the row was ordered by and the weights in force for that command.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct FusionReport {
+    pub mode: &'static str,
+    pub weights: Vec<Weight>,
+}
+
+/// Per-candidate, per-signal fused contributions (issue #261): for each
+/// candidate, `(signal, weight / (RRF_K + rank))`. The values the fused
+/// score summed, which is what `--explain` reports as `terms`.
+pub type FusedTerms = Vec<Vec<(&'static str, f64)>>;
+
+/// Reciprocal rank fusion: each signal ranks the candidates on its own
+/// (value descending, ties by the candidate's id, so no hash order can reach
+/// the outcome) and the fused score sums `weight / (RRF_K + rank)`. A signal
+/// weighted zero does not participate. `ids` is in candidate order. With
+/// `detail`, each candidate's per-signal contributions come back too.
+fn rrf_fuse(
+    arms: &[(&'static str, Vec<f64>)],
+    ids: &[String],
+    weights: &Weights,
+    detail: bool,
+) -> (Vec<f64>, FusedTerms) {
+    let mut scores = vec![0.0f64; ids.len()];
+    let mut contributions: FusedTerms = if detail {
+        vec![Vec::new(); ids.len()]
+    } else {
+        Vec::new()
+    };
+    for (name, values) in arms {
+        let weight = weights.get(name);
+        if weight == 0.0 {
+            continue;
+        }
+        let mut order: Vec<usize> = (0..ids.len()).collect();
+        order.sort_by(|&a, &b| {
+            values[b]
+                .total_cmp(&values[a])
+                .then_with(|| ids[a].cmp(&ids[b]))
+        });
+        for (rank, &i) in order.iter().enumerate() {
+            let value = weight / (RRF_K + rank as f64);
+            scores[i] += value;
+            if detail {
+                contributions[i].push((name, value));
+            }
+        }
+    }
+    (scores, contributions)
+}
+
+/// Reciprocal rank fusion over caller-supplied arms (issue #261): the fused
+/// score per candidate, in `ids` order, plus — when `detail` — each
+/// candidate's per-signal contributions, the values the score summed.
+/// [`rrf_fuse`] owns the rule.
+pub fn fuse_arms(
+    arms: &[(&'static str, Vec<f64>)],
+    ids: &[String],
+    weights: &Weights,
+    detail: bool,
+) -> (Vec<f64>, FusedTerms) {
+    rrf_fuse(arms, ids, weights, detail)
+}
+
 /// Tokens too common to carry signal for MATCH queries.
 const STOPWORDS: &[&str] = &[
     "what", "when", "where", "which", "who", "whom", "whose", "how", "why", "is", "are", "was",
@@ -188,6 +393,11 @@ pub struct Explain {
     pub packed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
+    /// The fusion the row was ordered by, present only when the caller asked
+    /// for one (issue #261). Absent for an unconfigured run, which keeps the
+    /// default output byte-identical to the pre-fusion CLI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fusion: Option<FusionReport>,
 }
 
 /// The names that are in the closed set, in the canonical output order.
@@ -285,7 +495,15 @@ impl Explain {
             notes: Some(canon_notes(notes)),
             packed,
             reason: None,
+            fusion: None,
         }
+    }
+
+    /// Attach the fusion this row was ordered by (`--explain`, issue #261).
+    /// `None` leaves the entry exactly as the pre-fusion CLI printed it.
+    pub fn with_fusion(mut self, fusion: Option<FusionReport>) -> Explain {
+        self.fusion = fusion;
+        self
     }
 
     /// A row that was scored but did not fit the budget: it has no ordering
@@ -299,6 +517,7 @@ impl Explain {
             notes: None,
             packed: Some(false),
             reason: Some("over-budget"),
+            fusion: None,
         }
     }
 }
@@ -397,14 +616,123 @@ pub struct ExplainedContext {
 }
 
 /// One scored candidate: the row, the relevance its arm produced, the final
-/// ordering score, and — only when `--explain` asked for it — the arms and
-/// terms that produced that score. `None` keeps the default path free of
-/// per-row allocations.
+/// ordering score, every signal the fusion may use, and — only when
+/// `--explain` asked for it — the arms and terms that produced that score.
+/// `None` keeps the default path free of per-row allocations.
 struct Scored {
     memory: Memory,
     relevance: f64,
     score: f64,
+    signals: Signals,
     detail: Option<Terms>,
+}
+
+/// The named signals one candidate carries, each already at its documented
+/// base amount. A fusion multiplies and sums them (`weighted`) or ranks the
+/// candidates by each in turn (`rrf`); neither reading changes a signal.
+#[derive(Debug, Clone, Copy)]
+struct Signals {
+    /// BM25 relevance, `-rank` clamped at zero.
+    relevance: f64,
+    /// Recency decay, `W_RECENCY * 0.5^(age / half-life)`.
+    recency: f64,
+    facet: f64,
+    link: f64,
+    harness: f64,
+    entity: f64,
+    feedback: f64,
+    /// Trust penalty magnitude for this row's tier (0 for a local row).
+    penalty: f64,
+    /// The signal name that penalty belongs to, for `--explain`.
+    penalty_name: &'static str,
+    /// Validity-window penalty magnitude.
+    validity: f64,
+}
+
+impl Signals {
+    /// The tier penalty as its own named signal (0.0 for the other tier).
+    fn penalty_imported(&self) -> f64 {
+        if self.penalty_name == "penalty-imported" {
+            self.penalty
+        } else {
+            0.0
+        }
+    }
+
+    fn penalty_foreign(&self) -> f64 {
+        if self.penalty_name == "penalty-foreign" {
+            self.penalty
+        } else {
+            0.0
+        }
+    }
+
+    /// The weighted sum: the pre-fusion expression, with each named
+    /// contribution multiplied by its weight. Every weight defaults to
+    /// `1.0`, so the default result is bit-identical to the pre-fusion
+    /// score (multiplying by one is exact), and the terms are added in the
+    /// same order they always were.
+    fn weighted_score(&self, weights: &Weights) -> f64 {
+        weights.get("bm25") * W_BM25 * self.relevance
+            + weights.get("recency") * self.recency
+            + weights.get("facet") * self.facet
+            - weights.get(self.penalty_name) * self.penalty
+            + weights.get("link") * self.link
+            + weights.get("harness") * self.harness
+            + weights.get("entity") * self.entity
+            + weights.get("feedback") * self.feedback
+            - weights.get("validity") * self.validity
+    }
+
+    /// The `weighted` mode's `--explain` terms: one per signal, each the
+    /// contribution it made to the score above.
+    fn weighted_terms(&self, weights: &Weights) -> Vec<(&'static str, f64)> {
+        vec![
+            ("relevance", weights.get("bm25") * W_BM25 * self.relevance),
+            ("recency", weights.get("recency") * self.recency),
+            ("facet", weights.get("facet") * self.facet),
+            ("link", weights.get("link") * self.link),
+            ("entity", weights.get("entity") * self.entity),
+            ("harness", weights.get("harness") * self.harness),
+            ("feedback", weights.get("feedback") * self.feedback),
+            (
+                self.penalty_name,
+                -weights.get(self.penalty_name) * self.penalty,
+            ),
+            ("validity", -weights.get("validity") * self.validity),
+        ]
+    }
+}
+
+/// The context signals as RRF arms: `(signal name, its value per
+/// candidate)`. The penalties are negated so a row that paid none sorts
+/// first when the signal is ranked.
+fn rrf_arms(rows: &[Scored]) -> Vec<(&'static str, Vec<f64>)> {
+    let arm = |name: &'static str, of: fn(&Signals) -> f64| {
+        (name, rows.iter().map(|r| of(&r.signals)).collect())
+    };
+    vec![
+        arm("bm25", |s| s.relevance),
+        arm("recency", |s| s.recency),
+        arm("facet", |s| s.facet),
+        arm("link", |s| s.link),
+        arm("entity", |s| s.entity),
+        arm("harness", |s| s.harness),
+        arm("feedback", |s| s.feedback),
+        arm("penalty-imported", |s| -s.penalty_imported()),
+        arm("penalty-foreign", |s| -s.penalty_foreign()),
+        arm("validity", |s| -s.validity),
+    ]
+}
+
+/// The `--explain` term name for a signal: the lexical arm is called
+/// `relevance` in the term list, every other signal keeps its own name.
+fn term_name(signal: &'static str) -> &'static str {
+    if signal == "bm25" {
+        "relevance"
+    } else {
+        signal
+    }
 }
 
 /// The `--explain` contributions for one scored row.
@@ -472,6 +800,36 @@ pub fn context_with_filter_explained(
     require_tags: &[String],
     explain: bool,
 ) -> Result<ExplainedContext, CtxError> {
+    context_with_filter_fused(
+        store,
+        question,
+        budget,
+        as_of,
+        prefer_harness,
+        require_facets,
+        require_tags,
+        explain,
+        None,
+    )
+}
+
+/// Like [`context_with_filter_explained`], with an explicit named fusion
+/// (issue #261). `None` is exactly the default: `weighted` with every weight
+/// `1.0`, whose score is the pre-fusion expression bit for bit. `Some` is
+/// the caller opting in — the mode it names orders the pack and `--explain`
+/// reports it.
+#[allow(clippy::too_many_arguments)]
+pub fn context_with_filter_fused(
+    store: &Store,
+    question: &str,
+    budget: usize,
+    as_of: Option<i64>,
+    prefer_harness: Option<&str>,
+    require_facets: &[String],
+    require_tags: &[String],
+    explain: bool,
+    fusion: Option<&FusionChoice>,
+) -> Result<ExplainedContext, CtxError> {
     let Some(match_query) = match_query(question) else {
         return Err(CtxError::Abstain("no searchable terms".to_string()));
     };
@@ -537,77 +895,99 @@ pub fn context_with_filter_explained(
     if ranked.is_empty() {
         return Err(CtxError::Abstain("no matches".to_string()));
     }
+    // Every signal each candidate carries, captured once. The fusion mode
+    // then decides how they combine (multiplied and summed, or ranked per
+    // signal), so no two readings of a signal can drift.
     let mut scored: Vec<Scored> = ranked
         .into_iter()
         .map(|(memory, rank)| {
             let relevance = (-rank).max(0.0);
-            // The penalty is the magnitude; its term is the signed
-            // contribution, named for the tier that applied it.
-            let (penalty, penalty_term) = match store.trust_tier(&memory) {
-                Ok(store::TrustTier::Imported) => {
-                    (PENALTY_IMPORTED, ("penalty-imported", -PENALTY_IMPORTED))
-                }
-                Ok(store::TrustTier::Foreign) => {
-                    (PENALTY_FOREIGN, ("penalty-foreign", -PENALTY_FOREIGN))
-                }
-                _ => (0.0, ("penalty-imported", 0.0)),
+            // The penalty is the magnitude; `--explain` names it for the
+            // tier that applied it.
+            let (penalty, penalty_name) = match store.trust_tier(&memory) {
+                Ok(store::TrustTier::Imported) => (PENALTY_IMPORTED, "penalty-imported"),
+                Ok(store::TrustTier::Foreign) => (PENALTY_FOREIGN, "penalty-foreign"),
+                _ => (0.0, "penalty-imported"),
             };
-            let boost = if linked.contains(memory.id.as_str()) {
-                LINK_BOOST
-            } else {
-                0.0
-            };
-            let mine = match (
-                want,
-                store::provenance_harness(memory.provenance.as_deref()),
-            ) {
-                (Some(w), Some(h)) if w == h => HARNESS_BOOST,
-                _ => 0.0,
-            };
-            let entity = entity_boost(&memory, &mentioned, &aliased);
-            let facet = facet_boost(&memory.facets);
-            let recency_term = W_RECENCY * recency(now, memory.updated_at);
-            let feedback_term =
-                FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64;
-            let validity = validity_penalty(&memory, now);
-            let score = W_BM25 * relevance + recency_term + facet - penalty
-                + boost
-                + mine
-                + entity
-                + feedback_term
-                - validity;
-            let detail = explain.then(|| {
-                let relevance_term = W_BM25 * relevance;
-                // The lexical arm retrieved this row unless an alias
-                // pulled it in; then it reports no arm at all.
-                let arms = if alias_only.contains(&memory.id) {
-                    Vec::new()
+            let signals = Signals {
+                relevance,
+                recency: W_RECENCY * recency(now, memory.updated_at),
+                facet: facet_boost(&memory.facets),
+                link: if linked.contains(memory.id.as_str()) {
+                    LINK_BOOST
                 } else {
-                    vec![("bm25", relevance_term)]
-                };
-                Terms {
-                    arms,
-                    terms: vec![
-                        ("relevance", relevance_term),
-                        ("recency", recency_term),
-                        ("facet", facet),
-                        ("link", boost),
-                        ("entity", entity),
-                        ("harness", mine),
-                        ("feedback", feedback_term),
-                        penalty_term,
-                        ("validity", -validity),
-                    ],
-                }
-            });
+                    0.0
+                },
+                harness: match (
+                    want,
+                    store::provenance_harness(memory.provenance.as_deref()),
+                ) {
+                    (Some(w), Some(h)) if w == h => HARNESS_BOOST,
+                    _ => 0.0,
+                },
+                entity: entity_boost(&memory, &mentioned, &aliased),
+                feedback: FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64,
+                penalty,
+                penalty_name,
+                validity: validity_penalty(&memory, now),
+            };
             Scored {
                 memory,
                 relevance,
-                score,
-                detail,
+                score: 0.0,
+                signals,
+                detail: None,
             }
         })
         .collect();
+    // The default fusion is `weighted` with every weight 1.0, and a weight
+    // of 1.0 is an exact multiplier — so the default sum here is
+    // bit-identical to the score the pre-fusion ranking used.
+    let mut default_weights = Weights::default();
+    let weights = match fusion {
+        Some(choice) => &choice.weights,
+        None => &mut default_weights,
+    };
+    let mode = fusion.map(|c| c.mode).unwrap_or(Fusion::Weighted);
+    let report = fusion.map(|c| c.report(&WEIGHT_ORDER));
+    // In RRF the per-signal contributions also stand in for the `terms`
+    // breakdown, so they are captured once here rather than recomputed.
+    let mut rrf_detail: Option<FusedTerms> = None;
+    match mode {
+        Fusion::Weighted => {
+            for row in &mut scored {
+                row.score = row.signals.weighted_score(weights);
+            }
+        }
+        Fusion::Rrf => {
+            let ids: Vec<String> = scored.iter().map(|r| r.memory.id.clone()).collect();
+            let arms = rrf_arms(&scored);
+            let (scores, detail) = rrf_fuse(&arms, &ids, weights, explain);
+            for (row, score) in scored.iter_mut().zip(scores) {
+                row.score = score;
+            }
+            rrf_detail = Some(detail);
+        }
+    }
+    if explain {
+        for (i, row) in scored.iter_mut().enumerate() {
+            // The lexical arm retrieved this row unless an alias pulled it
+            // in; then it reports no arm at all.
+            let arms = if alias_only.contains(&row.memory.id) {
+                Vec::new()
+            } else {
+                vec![("bm25", W_BM25 * row.relevance)]
+            };
+            let terms = match &rrf_detail {
+                Some(detail) => detail[i]
+                    .iter()
+                    .map(|(name, value)| (term_name(name), *value))
+                    .collect(),
+                None => row.signals.weighted_terms(weights),
+            };
+            row.detail = Some(Terms { arms, terms });
+        }
+    }
     if explain
         && want.is_some_and(|w| {
             scored
@@ -713,8 +1093,14 @@ pub fn context_with_filter_explained(
                 ),
                 None => Explain::scored(item.memory.id.clone(), &[], &[], &[], Some(true)),
             })
+            .map(|e| e.with_fusion(report.clone()))
             .collect();
-        out.extend(skipped.into_iter().map(Explain::over_budget));
+        out.extend(
+            skipped
+                .into_iter()
+                .map(Explain::over_budget)
+                .map(|e| e.with_fusion(report.clone())),
+        );
         out
     } else {
         Vec::new()
@@ -985,6 +1371,20 @@ pub fn context_with_semantic_explained(
             memory: memory.clone(),
             relevance: lexical + semantic,
             score,
+            // The semantic arm is not part of the named fusion (issue #261),
+            // so these are the signals this path actually has.
+            signals: Signals {
+                relevance: lexical + semantic,
+                recency: 0.0,
+                facet: 0.0,
+                link: 0.0,
+                harness: 0.0,
+                entity,
+                feedback: feedback_term,
+                penalty,
+                penalty_name: penalty_term.0,
+                validity,
+            },
             detail,
         });
     }

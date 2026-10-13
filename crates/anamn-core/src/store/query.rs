@@ -21,11 +21,18 @@ struct HitTerms {
 
 impl HitTerms {
     /// The `--explain` entry for one hit: the arm and terms in the canonical
-    /// order, zero contributions dropped, `total` = Σ terms.
-    fn explain(&self, id: &str, notes: &[&'static str], packed: Option<bool>) -> Explain {
+    /// order, zero contributions dropped, `total` = Σ terms, and the fusion
+    /// the hit was ordered by when the caller asked for one (issue #261).
+    fn explain(
+        &self,
+        id: &str,
+        notes: &[&'static str],
+        packed: Option<bool>,
+        fusion: Option<&crate::recommend::FusionReport>,
+    ) -> Explain {
         let arms: Vec<(&'static str, f64)> = self.arm.into_iter().collect();
         let terms = [("relevance", self.relevance), ("recency", self.recency)];
-        Explain::scored(id.to_string(), &arms, &terms, notes, packed)
+        Explain::scored(id.to_string(), &arms, &terms, notes, packed).with_fusion(fusion.cloned())
     }
 }
 
@@ -38,12 +45,22 @@ pub struct ExplainedPage {
     pub detail: Vec<Explain>,
 }
 
+/// What `--explain` needs beside the rows: the set-level notes the reorders
+/// produced and the fusion in force, when the caller asked for one (issue
+/// #261). Grouped so the ranked paths pass one thing, and so neither can be
+/// left behind halfway down.
+#[derive(Default)]
+struct DetailContext {
+    notes: Vec<&'static str>,
+    fusion: Option<crate::recommend::FusionReport>,
+}
+
 /// The tail every ranked search path shares: the window, the match count
-/// before it, and the `--explain` notes the trust/harness reorders produced.
+/// before it, and the detail the ranking produced.
 struct RankedWindow {
     total: usize,
     hits: Vec<(Memory, f64)>,
-    notes: Vec<&'static str>,
+    detail: DetailContext,
 }
 
 /// The `--explain` breakdown for a page, from the terms captured while
@@ -52,13 +69,14 @@ fn detail_of(
     hits: &[(Memory, f64)],
     map: &std::collections::HashMap<String, HitTerms>,
     notes: &[&'static str],
+    fusion: Option<&crate::recommend::FusionReport>,
 ) -> Vec<Explain> {
     hits.iter()
         .map(|(m, _)| {
             map.get(&m.id)
                 .copied()
                 .unwrap_or_default()
-                .explain(&m.id, notes, None)
+                .explain(&m.id, notes, None, fusion)
         })
         .collect()
 }
@@ -313,8 +331,17 @@ impl Store {
             // every hit reports an empty breakdown (total 0.0, id order).
             // `*` ignores `--limit`/`--offset` by contract (#127): the whole
             // live set is the request.
-            let window =
-                self.finish_page(hits, prefer_harness, usize::MAX, 0, want_detail, notes)?;
+            let window = self.finish_page(
+                hits,
+                prefer_harness,
+                usize::MAX,
+                0,
+                want_detail,
+                DetailContext {
+                    notes,
+                    fusion: None,
+                },
+            )?;
             return Ok(self.explained_page(window, &std::collections::HashMap::new(), want_detail));
         }
         const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
@@ -372,9 +399,45 @@ impl Store {
         // when the blend runs — with no blend there is no recency term to
         // report, so the default search path never pays for a clock.
         let blend_now = half_life.map(|_| now_secs());
-        let all = match (half_life, blend_now) {
-            (Some(half_life), Some(now)) => blend_recency(all, half_life, now),
-            _ => all,
+        // Named fusion (issue #261). `None` is the pre-fusion path exactly:
+        // no weights, no reordering beyond the blend. `weighted` with the
+        // default weights and no blend reorders nothing either, because
+        // multiplying by one is exact and returns the input order.
+        let default_weights = crate::recommend::Weights::default();
+        let weights = match &opts.fusion {
+            Some(choice) => &choice.weights,
+            None => &default_weights,
+        };
+        let mut rrf_terms: std::collections::HashMap<String, Vec<(&'static str, f64)>> =
+            std::collections::HashMap::new();
+        let all = match &opts.fusion {
+            None => match (half_life, blend_now) {
+                (Some(half_life), Some(now)) => blend_recency(all, half_life, now),
+                _ => all,
+            },
+            Some(choice) => match choice.mode {
+                crate::recommend::Fusion::Weighted => {
+                    blend_weighted(all, half_life, blend_now.unwrap_or_else(now_secs), weights)
+                }
+                crate::recommend::Fusion::Rrf => {
+                    let now = blend_now.unwrap_or_else(now_secs);
+                    let ids: Vec<String> = all.iter().map(|(m, _)| m.id.clone()).collect();
+                    let arms = search_arms(&all, half_life, now);
+                    let (scores, detail) =
+                        crate::recommend::fuse_arms(&arms, &ids, weights, want_detail);
+                    if want_detail {
+                        for (id, contributions) in ids.iter().zip(detail) {
+                            rrf_terms.insert(id.clone(), contributions);
+                        }
+                    }
+                    // Best fused score first, ties by id: a total order, so
+                    // the page cannot depend on the order the arms produced.
+                    let mut fused: Vec<((Memory, f64), f64)> =
+                        all.into_iter().zip(scores).collect();
+                    fused.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.0.id.cmp(&b.0.0.id)));
+                    fused.into_iter().map(|(hit, _)| hit).collect()
+                }
+            },
         };
         let mut terms: std::collections::HashMap<String, HitTerms> =
             std::collections::HashMap::new();
@@ -389,21 +452,52 @@ impl Store {
                 let recency = match (half_life, blend_scale, blend_now) {
                     (Some(half_life), Some(scale), Some(now)) => {
                         let age_days = (now - memory.updated_at).max(0) as f64 / 86_400.0;
-                        RECENCY_WEIGHT * scale * 0.5f64.powf(age_days / half_life)
+                        weights.get("recency")
+                            * RECENCY_WEIGHT
+                            * scale
+                            * 0.5f64.powf(age_days / half_life)
                     }
                     _ => 0.0,
+                };
+                // Under RRF the terms are the fused contributions — the
+                // values the ordering score summed — not the raw signals.
+                let (relevance, recency) = match rrf_terms.get(&memory.id) {
+                    Some(contributions) => {
+                        let of = |name: &str| {
+                            contributions
+                                .iter()
+                                .find(|(n, _)| *n == name)
+                                .map(|(_, v)| *v)
+                                .unwrap_or(0.0)
+                        };
+                        (of("bm25"), of("recency"))
+                    }
+                    None => (weights.get("bm25") * relevance, recency),
                 };
                 terms.insert(
                     memory.id.clone(),
                     HitTerms {
-                        arm: Some(("bm25", relevance)),
+                        arm: Some(("bm25", -rank)),
                         relevance,
                         recency,
                     },
                 );
             }
         }
-        let window = self.finish_page(all, prefer_harness, limit, offset, want_detail, notes)?;
+        let window = self.finish_page(
+            all,
+            prefer_harness,
+            limit,
+            offset,
+            want_detail,
+            DetailContext {
+                notes,
+                fusion: opts
+                    .fusion
+                    .as_ref()
+                    .map(|c| c.report(&crate::recommend::SEARCH_WEIGHTS)),
+            },
+        )?;
         Ok(self.explained_page(window, &terms, want_detail))
     }
 
@@ -510,7 +604,17 @@ impl Store {
                 );
             }
         }
-        let window = self.finish_page(hits, prefer_harness, limit, offset, want_detail, notes)?;
+        let window = self.finish_page(
+            hits,
+            prefer_harness,
+            limit,
+            offset,
+            want_detail,
+            DetailContext {
+                notes,
+                fusion: None,
+            },
+        )?;
         Ok(self.explained_page(window, &terms, want_detail))
     }
 
@@ -635,7 +739,17 @@ impl Store {
         // Same order as the live path: score -> tier partition -> harness
         // prefer -> window (issue #185).
         let notes: Vec<&'static str> = Vec::new();
-        let window = self.finish_page(hits, prefer_harness, limit, offset, want_detail, notes)?;
+        let window = self.finish_page(
+            hits,
+            prefer_harness,
+            limit,
+            offset,
+            want_detail,
+            DetailContext {
+                notes,
+                fusion: None,
+            },
+        )?;
         Ok(self.explained_page(window, &terms, want_detail))
     }
 
@@ -672,9 +786,10 @@ impl Store {
         limit: usize,
         offset: usize,
         want_detail: bool,
-        mut notes: Vec<&'static str>,
+        detail: DetailContext,
     ) -> Result<RankedWindow, Error> {
         let total = all.len();
+        let DetailContext { mut notes, fusion } = detail;
         let (hits, partitioned) = self.partition_by_trust(all)?;
         let (hits, preferred) = self.apply_harness_prefer(hits, prefer_harness)?;
         if want_detail {
@@ -686,7 +801,11 @@ impl Store {
             }
         }
         let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
-        Ok(RankedWindow { total, hits, notes })
+        Ok(RankedWindow {
+            total,
+            hits,
+            detail: DetailContext { notes, fusion },
+        })
     }
 
     /// Package a window and the terms captured while ranking into the page
@@ -697,9 +816,13 @@ impl Store {
         map: &std::collections::HashMap<String, HitTerms>,
         want_detail: bool,
     ) -> ExplainedPage {
-        let RankedWindow { total, hits, notes } = window;
+        let RankedWindow {
+            total,
+            hits,
+            detail,
+        } = window;
         let detail = if want_detail {
-            detail_of(&hits, map, &notes)
+            detail_of(&hits, map, &detail.notes, detail.fusion.as_ref())
         } else {
             Vec::new()
         };

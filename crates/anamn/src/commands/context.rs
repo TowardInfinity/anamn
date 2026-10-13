@@ -22,6 +22,10 @@ pub struct ContextOptions {
     pub tag: Vec<String>,
     pub record: bool,
     pub explain: bool,
+    /// `--fusion weighted|rrf`, when given (issue #261).
+    pub fusion: Option<String>,
+    /// `--weight NAME=VALUE`, repeatable (issue #261).
+    pub weight: Vec<String>,
 }
 
 /// `context` output: the pack, plus the serve-log count when `--record`
@@ -49,7 +53,21 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
         tag,
         record,
         explain,
+        fusion,
+        weight,
     } = opts;
+
+    // The named fusion is policy (`config.toml`) overridden by the flags;
+    // `None` when neither set anything, which is the unchanged default path
+    // (issue #261).
+    let file = crate::config::load_file().map_err(Failure::new)?;
+    let fusion = crate::config::resolve_fusion(
+        &file.context,
+        fusion.as_deref(),
+        &weight,
+        &recommend::WEIGHT_ORDER,
+    )
+    .map_err(Failure::new)?;
 
     if budget == 0 {
         return Err(Failure {
@@ -107,7 +125,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
     } else {
         // Facet/tag filters narrow the eligible rows; with none
         // set this is exactly `context_with` (P6g, #205).
-        recommend::context_with_filter_explained(
+        recommend::context_with_filter_fused(
             store,
             &question.join(" "),
             budget,
@@ -116,6 +134,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
             &facet,
             &tag,
             explain,
+            fusion.as_ref(),
         )
     };
     match packed {

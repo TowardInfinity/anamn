@@ -242,6 +242,18 @@ enum Cmd {
         /// `explain:` line per hit. Ranking is unchanged (#258).
         #[arg(long)]
         explain: bool,
+        /// Named ranking fusion: `weighted` (default) or `rrf` (reciprocal
+        /// rank fusion over the enabled arms). Refused with `--sketch` and
+        /// `--as-of`, which rank by one arm. `--explain` reports the mode
+        /// and the weights in force (#261).
+        #[arg(long, conflicts_with_all = ["sketch", "as_of"])]
+        fusion: Option<String>,
+        /// Set one named ranking weight: `--weight NAME=VALUE`, repeatable
+        /// or comma-separated. This command ranks by `bm25` and `recency`,
+        /// and the recency arm is armed by `--recency-half-life`. Defaults
+        /// come from `[search.weights]` in config.toml; this flag wins.
+        #[arg(long = "weight", value_delimiter = ',', conflicts_with_all = ["sketch", "as_of"])]
+        weight: Vec<String>,
     },
     /// All versions of a memory, oldest first, plus open conflicts.
     History {
@@ -422,6 +434,19 @@ enum Cmd {
         /// unchanged (#258).
         #[arg(long)]
         explain: bool,
+        /// Named ranking fusion: `weighted` (default) or `rrf` (reciprocal
+        /// rank fusion over the signals). Refused with `--semantic` and
+        /// `--entity`, which do not rank by the named signals. `--explain`
+        /// reports the mode and the weights in force (#261).
+        #[arg(long, conflicts_with_all = ["semantic", "entity"])]
+        fusion: Option<String>,
+        /// Set one named ranking weight: `--weight NAME=VALUE`, repeatable
+        /// or comma-separated. Signals: bm25, recency, facet, link, entity,
+        /// harness, feedback, penalty-imported, penalty-foreign, validity.
+        /// Defaults come from `[context.weights]` in config.toml; this flag
+        /// wins.
+        #[arg(long = "weight", value_delimiter = ',', conflicts_with_all = ["semantic", "entity"])]
+        weight: Vec<String>,
     },
     /// List canonical entity names, or map a memory to one:
     /// `entity <name> <id>` adds an explicit alias (`--drop` removes it).
@@ -1086,6 +1111,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             tag,
             sketch,
             explain,
+            fusion,
+            weight,
         } => {
             commands::query::search(
                 &mut store,
@@ -1100,6 +1127,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     tag,
                     sketch,
                     explain,
+                    fusion,
+                    weight,
                 },
                 json,
             )?;
@@ -1430,6 +1459,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             tag,
             record,
             explain,
+            fusion,
+            weight,
         } => {
             commands::context::run(
                 &mut store,
@@ -1446,6 +1477,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     tag,
                     record,
                     explain,
+                    fusion,
+                    weight,
                 },
                 json,
             )?;
@@ -2025,7 +2058,9 @@ fn print_json_explained<T: serde::Serialize>(data: &T, explain: &[recommend::Exp
 /// One human `explain:` line for a scored hit (issue #258):
 /// `  explain: total=0.94 arms=bm25:0.83 terms=relevance:0.83,recency:0.11
 /// notes=trust-partition`. Fixed order (the canonical arm/term/note lists),
-/// comma-separated `name:value`, values at two decimals.
+/// comma-separated `name:value`, values at two decimals. A run with a named
+/// fusion in force appends `fusion=<mode> weights=<name:value,…>` (issue
+/// #261); without one the line is exactly what the pre-fusion CLI printed.
 pub(crate) fn explain_line(explain: &recommend::Explain) -> String {
     // A hair below zero must not print as `-0.00`: the JSON keeps the exact
     // value, the human line reports the two-decimal score.
@@ -2052,8 +2087,19 @@ pub(crate) fn explain_line(explain: &recommend::Explain) -> String {
         .map(|t| (t.name.to_string(), t.value))
         .collect();
     let notes = explain.notes.as_deref().unwrap_or_default().join(",");
+    let fusion = match &explain.fusion {
+        Some(f) => {
+            let weights: Vec<(String, f64)> = f
+                .weights
+                .iter()
+                .map(|w| (w.name.to_string(), w.value))
+                .collect();
+            format!(" fusion={} weights={}", f.mode, pairs(&weights))
+        }
+        None => String::new(),
+    };
     format!(
-        "  explain: total={:.2} arms={} terms={} notes={notes}",
+        "  explain: total={:.2} arms={} terms={} notes={notes}{fusion}",
         two_decimals(explain.total.unwrap_or(0.0)),
         pairs(&arms),
         pairs(&terms),

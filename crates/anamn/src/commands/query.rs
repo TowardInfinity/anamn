@@ -1,6 +1,7 @@
 //! Read-path commands (P5a slice 7): get, search and history. Moved
 //! verbatim from `main.rs` (#103).
 
+use anamn_core::recommend;
 use anamn_core::store::{self, Store};
 
 use crate::{Failure, caller_harness, emit, print_search_json};
@@ -89,6 +90,10 @@ pub struct SearchOptions {
     pub tag: Vec<String>,
     pub sketch: bool,
     pub explain: bool,
+    /// `--fusion weighted|rrf`, when given (issue #261).
+    pub fusion: Option<String>,
+    /// `--weight NAME=VALUE`, repeatable (issue #261).
+    pub weight: Vec<String>,
 }
 
 /// `anamn search`: BM25 (optionally recency-blended), trust-partitioned,
@@ -105,7 +110,21 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
         tag,
         sketch,
         explain,
+        fusion,
+        weight,
     } = opts;
+
+    // The named fusion is policy (`config.toml`) overridden by the flags; it
+    // is `None` when neither set anything, which is the unchanged default
+    // path (issue #261).
+    let file = crate::config::load_file().map_err(Failure::new)?;
+    let fusion = crate::config::resolve_fusion(
+        &file.search,
+        fusion.as_deref(),
+        &weight,
+        &recommend::SEARCH_WEIGHTS,
+    )
+    .map_err(Failure::new)?;
 
     // The sketch arm ranks current rows by Hamming distance: history has no
     // sketches, and a second ranking would contradict it (#201 item 10).
@@ -156,6 +175,7 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
                     recency_half_life_days: (recency_half_life > 0.0).then_some(recency_half_life),
                     require_facets: facet,
                     require_tags: tag,
+                    fusion,
                 },
                 explain,
             ),
