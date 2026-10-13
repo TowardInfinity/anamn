@@ -29,7 +29,7 @@ anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] 
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--fusion MODE] [--weight NAME=VALUE]... [--explain] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--detail] [--fusion MODE] [--weight NAME=VALUE]... [--explain] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--skip-served] [--json]
@@ -242,6 +242,22 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   and the JSON gains `recorded` with the count. It is how a later
   `import --skip-served` knows what this device already handed out
   (#201 item 2).
+  Each packed item carries a **summary** of its body by default: a
+  deterministic cut computed at pack time from the text the store already
+  holds — no model call, no network, no stored column, so the same body
+  always yields the same text. A body over 160 characters is cut back to
+  the last whitespace inside the cap and gains a trailing `…`; a body at or
+  under it packs in full, so short memories are unchanged. The summary is
+  what `--budget` measures, what the JSON `items[].body` prints, and what
+  the human output shows — never a column rewritten, so `search`, ranking,
+  and stored data are untouched. `--detail` packs the stored body byte for
+  byte instead, the pre-#270 behaviour (#270).
+  `--explain` gains `summary_displaced` on every packed entry a summary was
+  used for — the body characters that text left out — and the human
+  `explain:` line gains `summary-packed=N`. Both are absent with `--detail`.
+  The serve log still hashes the **stored** body, summary or not, so
+  `--record` plus `import --skip-served` behaves identically under both
+  packing modes.
   `--explain` reports, per packed item, the arms and terms behind its
   score, and why every scored row that missed the budget was dropped
   (#258). Ranking is unchanged. The scored rows are the candidate set the

@@ -6,7 +6,7 @@
 //!
 //! Run: `ANAMN_TEST_KEY=test-key-wp1a cargo test`
 
-use anamn_core::recommend::{CtxError, context, context_entity, context_with_filter};
+use anamn_core::recommend::{self, CtxError, context, context_entity, context_with_filter};
 use anamn_core::store::{Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -445,6 +445,107 @@ fn context_entity_matches_in_sql_not_by_scanning_the_bank() {
     let pack = context_entity(&store, "alice", 4000).expect("entity pack");
     let got: Vec<String> = pack.items.iter().map(|i| i.memory.id.clone()).collect();
     assert_eq!(got, expected, "pack is the same id-ordered set");
+
+    drop(store);
+    cleanup(&path);
+}
+
+// --- #270: the summary is computed at pack time from the stored body ---
+
+/// Over the summary cap, so the default pack must be cut and the
+/// `--detail` pack must carry the body itself.
+const SUMMARY_LONG: &str = "kestrel merlin harrier kite sparrowhawk and the long survey line that crosses them both near the winter boundary marks every drumlin and hollow in the ledger, and the ledger's keeper keeps the copy that the survey hands back at the end of every season";
+
+#[test]
+fn summarize_is_deterministic_and_cut_at_the_cap() {
+    let once = recommend::summarize(SUMMARY_LONG);
+    assert_eq!(
+        once,
+        recommend::summarize(SUMMARY_LONG),
+        "same body, same summary"
+    );
+    assert!(
+        once.chars().count() < SUMMARY_LONG.chars().count(),
+        "a body over the cap is cut: {once:?}"
+    );
+    // A body at or under the cap packs in full: short memories are unchanged.
+    let short = "kestrel merlin harrier";
+    assert_eq!(recommend::summarize(short), short);
+}
+
+#[test]
+fn context_detail_packs_the_body_and_default_packs_the_summary() {
+    let path = tmp_path("detail");
+    let mut store = Store::open(&path, "wp2-key-detail").expect("open");
+    remember(&mut store, SUMMARY_LONG, &[]);
+
+    // The unchanged wrapper packs the body: reflect, hook and eval rely
+    // on it, so only `context`'s packing mode changed.
+    let packed = recommend::context_with_filter_fused(
+        &store,
+        "kestrel merlin",
+        4000,
+        None,
+        None,
+        &[],
+        &[],
+        false,
+        None,
+    )
+    .expect("fused pack");
+    assert_eq!(
+        packed.pack.items[0].memory.body, SUMMARY_LONG,
+        "the wrapper delegates to the body path"
+    );
+
+    let default = recommend::context_with_filter_fused_detail(
+        &store,
+        "kestrel merlin",
+        4000,
+        None,
+        None,
+        &[],
+        &[],
+        false,
+        None,
+        false,
+    )
+    .expect("summary pack");
+    let summary = &default.pack.items[0].memory.body;
+    assert_ne!(*summary, SUMMARY_LONG, "the default pack is the summary");
+    assert_eq!(
+        summary,
+        &recommend::summarize(SUMMARY_LONG),
+        "the summary is the documented one"
+    );
+    assert_eq!(
+        default.pack.used_chars,
+        summary.chars().count(),
+        "the summary counts against the budget"
+    );
+
+    let detail = recommend::context_with_filter_fused_detail(
+        &store,
+        "kestrel merlin",
+        4000,
+        None,
+        None,
+        &[],
+        &[],
+        true,
+        None,
+        true,
+    )
+    .expect("detail pack");
+    assert_eq!(
+        detail.pack.items[0].memory.body, SUMMARY_LONG,
+        "detail packs the body byte for byte"
+    );
+    assert!(
+        detail.explain[0].summary_displaced.is_none(),
+        "the --detail explain entry has no displacement: {:?}",
+        detail.explain[0]
+    );
 
     drop(store);
     cleanup(&path);

@@ -26,6 +26,9 @@ pub struct ContextOptions {
     pub fusion: Option<String>,
     /// `--weight NAME=VALUE`, repeatable (issue #261).
     pub weight: Vec<String>,
+    /// `--detail`: pack the full body instead of the deterministic
+    /// summary (issue #270). Off by default.
+    pub detail: bool,
 }
 
 /// `context` output: the pack, plus the serve-log count when `--record`
@@ -55,6 +58,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
         explain,
         fusion,
         weight,
+        detail,
     } = opts;
 
     // The named fusion is policy (`config.toml`) overridden by the flags;
@@ -129,7 +133,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
     // captured, never recomputed, so the two cannot drift. Without the flag
     // nothing extra is built.
     let packed = if let Some(name) = entity.as_deref() {
-        recommend::context_entity_explained(store, name, budget, explain)
+        recommend::context_entity_explained_detail(store, name, budget, explain, detail)
     } else if let Some(url) = semantic.as_deref() {
         // Same transport rule as every LLM call (#265): a cleartext base
         // other than an exact loopback host would put the question and the
@@ -149,7 +153,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
                 .ok()
                 .filter(|k| !k.is_empty()),
         };
-        recommend::context_with_semantic_explained(
+        recommend::context_with_semantic_explained_detail(
             store,
             &question.join(" "),
             budget,
@@ -165,11 +169,12 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
             &tag,
             &embedder,
             explain,
+            detail,
         )
     } else {
         // Facet/tag filters narrow the eligible rows; with none
         // set this is exactly `context_with` (P6g, #205).
-        recommend::context_with_filter_fused(
+        recommend::context_with_filter_fused_detail(
             store,
             &question.join(" "),
             budget,
@@ -179,21 +184,25 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
             &tag,
             explain,
             fusion.as_ref(),
+            detail,
         )
     };
     match packed {
         Ok(recommend::ExplainedContext {
             pack,
-            explain: detail,
+            explain: explained,
         }) => {
             // Opt-in local serve log (#201 item 2): remember which bodies
             // this pack handed out, so a later `import --skip-served` can
             // refuse to re-ingest them. Never synced.
             let recorded = if record {
+                // The body the store holds, not the packed text: a summary
+                // must not change what a later `import --skip-served`
+                // recognizes as already served (issue #270).
                 let bodies: Vec<(String, String)> = pack
                     .items
                     .iter()
-                    .map(|i| (i.memory.id.clone(), i.memory.body.clone()))
+                    .map(|i| (i.memory.id.clone(), i.stored_body.clone()))
                     .collect();
                 Some(
                     store
@@ -211,7 +220,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
                 // The `explain` array sits beside `data`, parallel to its
                 // items (`--explain` only, issue #258).
                 if explain {
-                    print_json_explained(&report, &detail);
+                    print_json_explained(&report, &explained);
                 } else {
                     print_json(true, &report);
                 }
@@ -224,7 +233,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
             let mut out: Vec<String> = Vec::new();
             for (i, item) in pack.items.iter().enumerate() {
                 out.push(item.memory.body.clone());
-                if let Some(entry) = detail.get(i) {
+                if let Some(entry) = explained.get(i) {
                     out.push(explain_line(entry));
                 }
             }
