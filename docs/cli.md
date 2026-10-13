@@ -29,7 +29,7 @@ anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] 
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--fusion MODE] [--weight NAME=VALUE]... [--explain] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--detail] [--fusion MODE] [--weight NAME=VALUE]... [--explain] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--skip-served] [--json]
@@ -242,6 +242,34 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   and the JSON gains `recorded` with the count. It is how a later
   `import --skip-served` knows what this device already handed out
   (#201 item 2).
+  Each packed item carries a **summary** of its body by default: a
+  deterministic cut computed at pack time from the text the store already
+  holds — no model call, no network, no stored column, so the same body
+  always yields the same text. The summary is at most 160 characters
+  *including* its trailing `…`: a body over that keeps its first 159
+  characters, cut back to the last whitespace among them so the cut never
+  lands mid-word — and hard-cut at 159 when there is no whitespace there —
+  while a body of 160 characters or fewer packs in full with no marker, so
+  short memories are unchanged. The summary is what `--budget` measures,
+  what the JSON `items[].body` prints, and what the human output shows —
+  never a column rewritten, so `search`, ranking, and stored data are
+  untouched. `--detail` packs the stored body byte for byte instead, the
+  pre-#270 behaviour (#270).
+  The marker says a cut happened; it is not a unique tag. Two bodies that
+  share the kept prefix pack as the same text, and a stored body that itself
+  ends in `…` looks like a cut. The JSON keeps every item's `id` and
+  `--detail` packs the stored body, so nothing is lost there; the human
+  output prints the packed text alone.
+  `--explain` gains `summary_displaced` on every packed entry a summary
+  actually cut — the number of body characters that summary left out, the
+  marker not counted among them — and the human `explain:` line gains
+  `summary-packed=N`. Both are absent when nothing was displaced:
+  `--detail`, and a body of 160 characters or fewer, which the summary
+  packs unchanged, so a short memory's `--explain` is exactly the pre-#270
+  output.
+  The serve log still hashes the **stored** body, summary or not, so
+  `--record` plus `import --skip-served` behaves identically under both
+  packing modes.
   `--explain` reports, per packed item, the arms and terms behind its
   score, and why every scored row that missed the budget was dropped
   (#258). Ranking is unchanged. The scored rows are the candidate set the
@@ -551,7 +579,10 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
 - `mcp` serves the Model Context Protocol over stdio (one JSON-RPC message
   per line) for agent hosts that speak MCP. Tools: `search`, `get`,
   `history`, `context`, and `remember`; `--read-only` drops `remember`
-  and refuses it. Each tool runs this same binary with `--json` and returns
+  and refuses it. `context` takes `question`, `budget`, `entity`, and
+  `detail` — the last of these is the CLI's `--detail`, so a caller that
+  needs the stored body rather than the 160-character summary asks for it
+  explicitly (#270). Each tool runs this same binary with `--json` and returns
   that envelope as text, so there is no second code path to drift. Stdio
   only: no listener, no network, and the server inherits the same store,
   key, and permissions as the CLI.

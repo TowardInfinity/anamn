@@ -304,6 +304,80 @@ pub struct Item {
     /// facetted `experience`), so a caller — or a model reading the pack —
     /// can tell a fact from a turn transcript (P3f, #124).
     pub section: &'static str,
+    /// The body the store actually holds (issue #270). The item's
+    /// `memory.body` is the text the pack carries — a summary by default,
+    /// the body itself with `--detail` — so what the serve log hashes and
+    /// `--record` writes stays the stored body whatever the packing mode.
+    /// Never serialized.
+    #[serde(skip)]
+    pub stored_body: String,
+}
+
+/// Character cap on a packed summary, the trailing `…` included (issue
+/// #270). A body at or under this cap packs in full — no marker — so short
+/// memories are unchanged; a longer one keeps at most `cap - 1` of its
+/// leading characters, cut back to the last whitespace inside that window,
+/// and gains the marker. The summary, marker included, is therefore never
+/// longer than the cap.
+pub const SUMMARY_MAX_CHARS: usize = 160;
+
+/// Deterministic summary of a body, computed at pack time from the text the
+/// store already holds (issue #270): no model call, no network, no stored
+/// column, so the same body always yields the same summary and a pack is
+/// reproducible.
+///
+/// A cut summary is at most [`SUMMARY_MAX_CHARS`] scalars long and carries a
+/// trailing `…`. With no whitespace in its window the cut is hard: the
+/// window itself is kept, so the marker only marks that scalars were
+/// dropped, it does not stand in for one. The marker tells a cut from a body
+/// that fits, but it is not a unique tag — two bodies sharing the kept
+/// prefix pack as the same text, and a stored body that already ends in `…`
+/// is indistinguishable from a cut. The JSON pack keeps every item's `id`
+/// (and `--detail` packs the stored body), so the identity is never lost
+/// there; the human output prints the packed text alone.
+pub fn summarize(body: &str) -> String {
+    summarize_displaced(body).0
+}
+
+/// [`summarize`] plus how many body scalars the summary left out (issue
+/// #270): `0` when the body itself is the packed text. The marker is not
+/// body text, so it never counts as a kept scalar.
+fn summarize_displaced(body: &str) -> (String, usize) {
+    let total = body.chars().count();
+    if total <= SUMMARY_MAX_CHARS {
+        return (body.to_string(), 0);
+    }
+    // One scalar is reserved for the marker, so the window is cap - 1.
+    let window: String = body.chars().take(SUMMARY_MAX_CHARS - 1).collect();
+    let kept = window.rfind(char::is_whitespace).unwrap_or(window.len());
+    let text = &window[..kept];
+    (format!("{text}…"), total - text.chars().count())
+}
+
+/// One packed item plus its displacement (issue #270): the stored row with
+/// `memory.body` replaced by the text the pack carries, and — on the summary
+/// path — how many body scalars that text left out. `None` when nothing
+/// stood in for the body: `--detail`, and a body the summary packs
+/// unchanged, so `--explain` on a short memory is exactly the pre-#270
+/// output.
+fn pack_item(memory: &Memory, score: f64, detail: bool) -> (Item, Option<usize>) {
+    let stored_body = memory.body.clone();
+    let (text, omitted) = if detail {
+        (stored_body.clone(), 0)
+    } else {
+        summarize_displaced(&stored_body)
+    };
+    let mut memory = memory.clone();
+    memory.body = text;
+    (
+        Item {
+            section: section_of(&memory),
+            memory,
+            score,
+            stored_body,
+        },
+        (omitted > 0).then_some(omitted),
+    )
 }
 
 /// Section label for a packed row (P3f, #124).
@@ -399,6 +473,13 @@ pub struct Explain {
     pub total: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<Vec<&'static str>>,
+    /// Set when a summary stood in for this row's body (issue #270): how
+    /// many body scalars the summary left unpacked. Absent when nothing was
+    /// displaced — the `--detail` path, which packs the body itself, and a
+    /// body the summary packs unchanged — so a short memory's entry is
+    /// exactly the pre-#270 shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_displaced: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub packed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -503,6 +584,7 @@ impl Explain {
             ),
             total: Some(total),
             notes: Some(canon_notes(notes)),
+            summary_displaced: None,
             packed,
             reason: None,
             fusion: None,
@@ -516,6 +598,16 @@ impl Explain {
         self
     }
 
+    /// Record that a summary stood in for this row's body, and how many
+    /// body scalars it left unpacked (`--explain`, issue #270). `None`
+    /// leaves the entry exactly as the pre-#270 CLI printed it — which is
+    /// also what a body the summary packs unchanged reports, so the field
+    /// means "a summary displaced scalars", not "this row was packed".
+    pub fn with_summary_displaced(mut self, displaced: Option<usize>) -> Explain {
+        self.summary_displaced = displaced;
+        self
+    }
+
     /// A row that was scored but did not fit the budget: it has no ordering
     /// score of its own, so it reports only why it is absent.
     pub fn over_budget(id: String) -> Explain {
@@ -525,6 +617,7 @@ impl Explain {
             terms: None,
             total: None,
             notes: None,
+            summary_displaced: None,
             packed: Some(false),
             reason: Some("over-budget"),
             fusion: None,
@@ -833,11 +926,9 @@ pub fn context_with_filter_explained(
     )
 }
 
-/// Like [`context_with_filter_explained`], with an explicit named fusion
-/// (issue #261). `None` is exactly the default: `weighted` with every weight
-/// `1.0`, whose score is the pre-fusion expression bit for bit. `Some` is
-/// the caller opting in — the mode it names orders the pack and `--explain`
-/// reports it.
+/// Default packing (issue #270): the full body, byte for byte, as every
+/// caller before the summary default — reflect, hook, the eval floors —
+/// packs it.
 #[allow(clippy::too_many_arguments)]
 pub fn context_with_filter_fused(
     store: &Store,
@@ -849,6 +940,39 @@ pub fn context_with_filter_fused(
     require_tags: &[String],
     explain: bool,
     fusion: Option<&FusionChoice>,
+) -> Result<ExplainedContext, CtxError> {
+    context_with_filter_fused_detail(
+        store,
+        question,
+        budget,
+        as_of,
+        prefer_harness,
+        require_facets,
+        require_tags,
+        explain,
+        fusion,
+        true,
+    )
+}
+
+/// Like [`context_with_filter_explained`], with an explicit named fusion
+/// (issue #261). `None` is exactly the default: `weighted` with every weight
+/// `1.0`, whose score is the pre-fusion expression bit for bit. `Some` is
+/// the caller opting in — the mode it names orders the pack and `--explain`
+/// reports it. With `detail`, each packed item carries the stored body
+/// itself (issue #270); without it, a deterministic summary of it.
+#[allow(clippy::too_many_arguments)]
+pub fn context_with_filter_fused_detail(
+    store: &Store,
+    question: &str,
+    budget: usize,
+    as_of: Option<i64>,
+    prefer_harness: Option<&str>,
+    require_facets: &[String],
+    require_tags: &[String],
+    explain: bool,
+    fusion: Option<&FusionChoice>,
+    detail: bool,
 ) -> Result<ExplainedContext, CtxError> {
     let Some(match_query) = match_query(question) else {
         return Err(CtxError::Abstain("no searchable terms".to_string()));
@@ -1043,22 +1167,21 @@ pub fn context_with_filter_fused(
     // skipped rows keep their id so `--explain` can report them.
     let mut items: Vec<Item> = Vec::new();
     let mut item_detail: Vec<Option<Terms>> = Vec::new();
+    let mut item_displaced: Vec<Option<usize>> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     let mut packed: std::collections::HashSet<String> = std::collections::HashSet::new();
     for row in scored {
-        let len: usize = row.memory.body.chars().count();
+        let (item, displaced) = pack_item(&row.memory, row.score, detail);
+        let len: usize = item.memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
             packed.insert(row.memory.id.clone());
             if explain {
                 item_detail.push(row.detail);
             }
-            items.push(Item {
-                section: section_of(&row.memory),
-                memory: row.memory,
-                score: row.score,
-            });
+            items.push(item);
+            item_displaced.push(displaced);
         } else if explain {
             skipped.push(row.memory.id);
         }
@@ -1079,7 +1202,8 @@ pub fn context_with_filter_fused(
                 if mem.tombstone {
                     continue;
                 }
-                let len: usize = mem.body.chars().count();
+                let (item, displaced) = pack_item(&mem, 0.0, detail);
+                let len: usize = item.memory.body.chars().count();
                 if used_chars + len <= budget {
                     used_chars += len;
                     packed.insert(mem.id.clone());
@@ -1087,11 +1211,8 @@ pub fn context_with_filter_fused(
                         // Filled leftover budget: no arms, no terms, score 0.
                         item_detail.push(None);
                     }
-                    items.push(Item {
-                        section: section_of(&mem),
-                        memory: mem,
-                        score: 0.0,
-                    });
+                    items.push(item);
+                    item_displaced.push(displaced);
                 }
             }
             if used_chars >= budget {
@@ -1103,17 +1224,21 @@ pub fn context_with_filter_fused(
         let mut out: Vec<Explain> = items
             .iter()
             .zip(item_detail)
-            .map(|(item, detail)| match detail {
-                Some(t) => Explain::scored(
-                    item.memory.id.clone(),
-                    &t.arms,
-                    &t.terms,
-                    &notes,
-                    Some(true),
-                ),
-                None => Explain::scored(item.memory.id.clone(), &[], &[], &[], Some(true)),
+            .zip(item_displaced)
+            .map(|((item, detail), displaced)| {
+                let e = match detail {
+                    Some(t) => Explain::scored(
+                        item.memory.id.clone(),
+                        &t.arms,
+                        &t.terms,
+                        &notes,
+                        Some(true),
+                    ),
+                    None => Explain::scored(item.memory.id.clone(), &[], &[], &[], Some(true)),
+                };
+                e.with_summary_displaced(displaced)
+                    .with_fusion(report.clone())
             })
-            .map(|e| e.with_fusion(report.clone()))
             .collect();
         out.extend(
             skipped
@@ -1153,6 +1278,19 @@ pub fn context_entity_explained(
     budget: usize,
     explain: bool,
 ) -> Result<ExplainedContext, CtxError> {
+    context_entity_explained_detail(store, entity, budget, explain, true)
+}
+
+/// Like [`context_entity_explained`], with the packing mode explicit (issue
+/// #270): `detail` packs each stored body itself, the default packs the
+/// deterministic summary of it.
+pub fn context_entity_explained_detail(
+    store: &Store,
+    entity: &str,
+    budget: usize,
+    explain: bool,
+    detail: bool,
+) -> Result<ExplainedContext, CtxError> {
     let name = entity.trim();
     if name.is_empty() {
         return Err(CtxError::Abstain("empty entity".to_string()));
@@ -1161,27 +1299,21 @@ pub fn context_entity_explained(
     // `entity:<name>` tag are read, in id order, so the pack does not
     // materialize the whole bank to find a handful of rows.
     let mut items = Vec::new();
-    let mut detail: Vec<Explain> = Vec::new();
+    let mut detail_out: Vec<Explain> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     for memory in store.memories_for_entity(name)? {
-        let len: usize = memory.body.chars().count();
+        let (item, displaced) = pack_item(&memory, 0.0, detail);
+        let len: usize = item.memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
             if explain {
-                detail.push(Explain::scored(
-                    memory.id.clone(),
-                    &[],
-                    &[],
-                    &[],
-                    Some(true),
-                ));
+                detail_out.push(
+                    Explain::scored(memory.id.clone(), &[], &[], &[], Some(true))
+                        .with_summary_displaced(displaced),
+                );
             }
-            items.push(Item {
-                section: section_of(&memory),
-                memory,
-                score: 0.0,
-            });
+            items.push(item);
         } else if explain {
             // Collected, not emitted here: `explain[i]` must describe
             // `items[i]`, so packed entries lead the array.
@@ -1193,7 +1325,7 @@ pub fn context_entity_explained(
     }
     // One entry per packed item, in item order, then the rows that did not
     // fit — the same layout as the ranked pack.
-    detail.extend(skipped.into_iter().map(Explain::over_budget));
+    detail_out.extend(skipped.into_iter().map(Explain::over_budget));
     Ok(ExplainedContext {
         pack: Pack {
             items,
@@ -1202,7 +1334,7 @@ pub fn context_entity_explained(
             semantic: None,
             semantic_candidates: None,
         },
-        explain: detail,
+        explain: detail_out,
     })
 }
 
@@ -1290,6 +1422,38 @@ pub fn context_with_semantic_explained(
     embedder: &dyn Embedder,
     explain: bool,
 ) -> Result<ExplainedContext, CtxError> {
+    context_with_semantic_explained_detail(
+        store,
+        question,
+        budget,
+        as_of,
+        prefer_harness,
+        candidate_cap,
+        require_facets,
+        require_tags,
+        embedder,
+        explain,
+        true,
+    )
+}
+
+/// Like [`context_with_semantic_explained`], with the packing mode explicit
+/// (issue #270): `detail` packs each stored body itself, the default packs
+/// the deterministic summary of it. The BM25 fallback honours the mode too.
+#[allow(clippy::too_many_arguments)]
+pub fn context_with_semantic_explained_detail(
+    store: &Store,
+    question: &str,
+    budget: usize,
+    as_of: Option<i64>,
+    prefer_harness: Option<&str>,
+    candidate_cap: usize,
+    require_facets: &[String],
+    require_tags: &[String],
+    embedder: &dyn Embedder,
+    explain: bool,
+    detail: bool,
+) -> Result<ExplainedContext, CtxError> {
     if budget == 0 {
         return Err(CtxError::Abstain("budget must be > 0".to_string()));
     }
@@ -1365,7 +1529,7 @@ pub fn context_with_semantic_explained(
             // did not run, so the breakdown carries no semantic arm. The
             // filters travel with the fallback: the flags must hold on
             // both arms (#260).
-            let mut fallback = context_with_filter_explained(
+            let mut fallback = context_with_filter_fused_detail(
                 store,
                 question,
                 budget,
@@ -1374,6 +1538,8 @@ pub fn context_with_semantic_explained(
                 require_facets,
                 require_tags,
                 explain,
+                None,
+                detail,
             )?;
             fallback.pack.semantic = Some("fallback");
             return Ok(fallback);
@@ -1456,20 +1622,19 @@ pub fn context_with_semantic_explained(
     }
     let mut items = Vec::new();
     let mut item_detail: Vec<Option<Terms>> = Vec::new();
+    let mut item_displaced: Vec<Option<usize>> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     for row in scored {
-        let len: usize = row.memory.body.chars().count();
+        let (item, displaced) = pack_item(&row.memory, row.score, detail);
+        let len: usize = item.memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
             if explain {
                 item_detail.push(row.detail);
             }
-            items.push(Item {
-                section: section_of(&row.memory),
-                memory: row.memory,
-                score: row.score,
-            });
+            items.push(item);
+            item_displaced.push(displaced);
         } else if explain {
             skipped.push(row.memory.id);
         }
@@ -1481,15 +1646,19 @@ pub fn context_with_semantic_explained(
         let mut out: Vec<Explain> = items
             .iter()
             .zip(item_detail)
-            .map(|(item, detail)| match detail {
-                Some(t) => Explain::scored(
-                    item.memory.id.clone(),
-                    &t.arms,
-                    &t.terms,
-                    &notes,
-                    Some(true),
-                ),
-                None => Explain::scored(item.memory.id.clone(), &[], &[], &[], Some(true)),
+            .zip(item_displaced)
+            .map(|((item, detail), displaced)| {
+                let e = match detail {
+                    Some(t) => Explain::scored(
+                        item.memory.id.clone(),
+                        &t.arms,
+                        &t.terms,
+                        &notes,
+                        Some(true),
+                    ),
+                    None => Explain::scored(item.memory.id.clone(), &[], &[], &[], Some(true)),
+                };
+                e.with_summary_displaced(displaced)
             })
             .collect();
         out.extend(skipped.into_iter().map(Explain::over_budget));

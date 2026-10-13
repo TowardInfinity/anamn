@@ -444,6 +444,18 @@ enum Cmd {
         /// unchanged (#258).
         #[arg(long)]
         explain: bool,
+        /// Pack the stored body in full. Without it, each packed item
+        /// carries a deterministic summary of its body — computed at pack
+        /// time, no model call, no network — of at most 160 characters
+        /// *including* its trailing `…`: a body over that keeps its first
+        /// 159 characters, cut back to the last whitespace there, so the
+        /// cut never lands mid-word (with no whitespace in those 159 it is
+        /// a hard cut), and a body of 160 or fewer packs unchanged.
+        /// `--explain` reports `summary_displaced`, how many body
+        /// characters each summary left out; it is absent when nothing was
+        /// displaced, which includes `--detail` (#270).
+        #[arg(long)]
+        detail: bool,
         /// Named ranking fusion: `weighted` (default) or `rrf` (reciprocal
         /// rank fusion over the signals that can discriminate). Refused with
         /// `--semantic` and `--entity`, which do not rank by the named
@@ -1551,6 +1563,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             explain,
             fusion,
             weight,
+            detail,
         } => {
             commands::context::run(
                 &mut store,
@@ -1569,6 +1582,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     explain,
                     fusion,
                     weight,
+                    detail,
                 },
                 json,
             )?;
@@ -2201,8 +2215,15 @@ pub(crate) fn explain_line(explain: &recommend::Explain) -> String {
         }
         None => String::new(),
     };
+    // The body scalars the pack's summary left out (#270): absent on the
+    // `--detail` path and when the summary packed the body unchanged, so a
+    // short memory's line is exactly the pre-#270 one.
+    let summary = match explain.summary_displaced {
+        Some(n) => format!(" summary-packed={n}"),
+        None => String::new(),
+    };
     format!(
-        "  explain: total={} arms={} terms={} notes={notes}{fusion}",
+        "  explain: total={} arms={} terms={} notes={notes}{fusion}{summary}",
         render(explain.total.unwrap_or(0.0)),
         pairs(&arms),
         pairs(&terms),
