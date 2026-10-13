@@ -1,0 +1,26 @@
+# anamn LLM bench baseline (#262). Do not hand-edit: the fixture digest and
+# every number below are compared against a fresh stub-driven run, so a value
+# the run does not reproduce fails the test. Re-record (local only, refused
+# under CI) with
+#   BENCH_RECORD=1 cargo test -p anamn --test bench_llm
+# and review the diff in the same PR. The stub answers are deliberately
+# partial, so every quality is < 1.0: the scorer is exercised, not the stub.
+# Latency is report-only and is not recorded here.
+fixture_digest = 48213bd7d934feb7
+extraction.cases = 2
+extraction.attempts = 4
+extraction.ok = 4
+extraction.quality = 0.7500
+dedup.cases = 2
+dedup.attempts = 4
+dedup.ok = 4
+dedup.quality = 0.5000
+reflection.cases = 2
+reflection.attempts = 4
+reflection.ok = 4
+reflection.quality = 0.5000
+rerank.cases = 2
+rerank.attempts = 4
+rerank.ok = 4
+rerank.quality = 0.6667
+failures_total = 0

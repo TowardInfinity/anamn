@@ -44,6 +44,7 @@ anamn entity [<name> <id>] [--drop] [--json]
 anamn init [--sync URL|invite] [--json]
 anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--json]
 anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--evidence] [--skip-served] [--consolidate] [--json]
+anamn bench --model M [--base-url U] [--provider p] [--protocol chat|responses] [--task KIND]... [--attempts N] [--timeout-secs N] [--json]
 anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
 anamn completions <bash|zsh|fish>
@@ -602,13 +603,20 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   `ANAMN_EXTRACT_PROTOCOL`, or `protocol` in `[extract]`), defaulting to
   the preset's own protocol. It is never inferred from the model name,
   which used to route anything matching `muse-spark` to `/responses`
-  (#158). `--dry-run` resolves the settings and prints the endpoint that
-  would be called (`protocol`, `endpoint`, `api_key: set|unset`) without
-  sending anything — useful for checking a config before spending a call
-  (#173).
+  (#158). `--dry-run` resolves the settings and prints the transport class
+  and the endpoint that would be called (`protocol`, `endpoint`,
+  `transport`, `api_key: set|unset`) without sending anything — useful for
+  checking a config before spending a call (#173).
   Non-loopback `http://` is refused with **or without** a key: the memory
   text and the prompt must not travel in the clear (`extract-error` /
   `reflect-error`, exit 1). POST times out at 30s.
+  The preview runs that same transport guard, so it cannot promise a call
+  the real path refuses (#262): the class it reports is `loopback`
+  (cleartext `http://` to `127.0.0.1`, `localhost` or `::1`) or `public-tls`
+  (`https://`), and a `refused` base exits 1 with the *same* code and
+  message the real call produces (`refused` is named in the message). The
+  human line is
+  `dry run: POST <endpoint> (<protocol>) model <m> (key set|unset) transport=<class>`.
 - `reflect [<question>...]` (or `--ids ID,...`) reads the current context pack
   (or the named memories) and, **only when a provider is explicitly configured**
   (flag / `ANAMN_EXTRACT_PROVIDER` / config; never a default cloud call), writes
@@ -630,6 +638,71 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   is never rewritten, so repeated reflection cannot drift the text; a
   verdict that matches nothing is stored as today.
 - `config-path` prints the resolved config.toml path (no secrets).
+- `bench` measures one provider × model over the LLM bench fixture, so a
+  model choice is a measurement rather than an opinion (#262). It drives the
+  **same** choke point as every other LLM call (`extract::complete_classified`:
+  one transport guard, one POST, one parse), on the four task kinds
+  ADR-memory-0009 routes on — `extraction`, `dedup`, `reflection`, `rerank` —
+  and reports per task: `ok`/`attempts`, `quality`, `cold_ms` (the first
+  attempt of each fixture case, so it includes connection and prompt
+  warm-up), `warm_ms` (the repeats), and the failure classes that occurred.
+  `--json` carries `provider`, `model`, `protocol`, `base_url`, `endpoint`,
+  `transport`, `timeout_secs`, `attempts`, `fixture_digest` and one entry per
+  task under `tasks`, each with `cases`, `attempts`, `ok`, `quality`,
+  `cold_ms`, `warm_ms`, `failures` (only the classes that occurred) and
+  `failures_total`.
+  Extraction, dedup and reflection use the product's own system prompts,
+  request bodies and parses (`judge::parse_verdict` for a verdict, and the
+  verdict's `temperature: 0.0` from the same shared const `judge_pair` sends)
+  so the numbers describe the call the product makes; rerank has no routed
+  path yet, so its prompt and temperature are the bench's own and are what
+  the column would mean if that path existed.
+  `quality` is the mean score over every attempt, failures scoring zero.
+  A fact task scores each labeled fact present when at least half of its
+  content words (4+ characters) appear in the answer, so a faithful
+  paraphrase counts — measured live, `qwen3:8b` answered the ciphertext case
+  with "stores ciphertext exclusively and the encryption key remains
+  securely within the device" and a verbatim rule scored that 0.0, while a
+  fact the answer drops entirely still scores absent. A verdict task scores
+  the parsed boolean against the label, and rerank scores the fraction of
+  positions that hold the labeled order. `--provider apple-fm` resolves
+  through the same probe `maintain --with-llm --provider apple-fm` uses
+  (`ANAMN_APPLE_FM_BASE_URL` or the `fm serve` default, model literal
+  `system`), because that rung is judge-only in the extract presets;
+  passing `--base-url` with it is therefore refused rather than ignored, and
+  `--base-url` is required for every other provider.
+  Only 2xx-with-usable-text counts as `ok`: an empty or absent `content` is
+  `empty-response` (never a slow success), a non-JSON envelope is
+  `bad-json`, an answer the task's parser rejects is `parse-failure`, a 404
+  is `wrong-path-404` when its body does not name a model (Ollama serves
+  `{base}/chat/completions`, OpenAI `{base}/v1/chat/completions`, so a base
+  on the wrong side of that split is the usual cause) and `missing-model`
+  when it does (`{"error":{"message":"model 'x' not found",
+  "type":"not_found_error"}}` — Ollama answers that on both base shapes, so
+  it means the model is misspelled or not pulled, not that the URL is
+  wrong), any other non-2xx is `http-error`, a request that hits the timeout
+  is `timeout`, and any other transport failure is `transport-error`.
+  The numbers stay internal (never published). It is opt-in and local: the
+  command runs only when asked, opens no store, and its base URL goes
+  through the shared guard, so `http://` is loopback-only and a remote host
+  needs `https://`. Live runs:
+  `anamn bench --provider ollama --model gemma3:4b --base-url http://127.0.0.1:11434/v1`
+  or, for the local Apple rung, `anamn bench --provider apple-fm --model system`
+  (add `--task extraction --attempts 1 --timeout-secs 10` to keep a slow
+  model from costing 30s per case).
+  CI runs the deterministic, stub-driven half:
+  `cargo test -p anamn --test bench_llm` drives the command against loopback
+  stubs (no network, nothing but loopback) and compares the report against
+  the committed baseline `crates/anamn/tests/bench-baseline.txt`. That
+  baseline is digest-gated: it stores an FNV-1a digest of the whole fixture
+  (task ids, prompts, temperatures, case inputs and labels), the digest must
+  equal the one the run computes, and every recorded number must equal a
+  freshly computed one, so a hand-edited number fails rather than passing.
+  Fixture or code changes therefore re-record it, locally only:
+  `BENCH_RECORD=1 cargo test -p anamn --test bench_llm` (it refuses to run
+  under `CI`, exactly like `EVAL_RECORD=1` for the retrieval baseline), and
+  the diff is reviewed in the same pull request. Latency is deliberately not
+  recorded: it is report-only, so a slow CI box cannot flake the gate.
 - `completions <bash|zsh|fish>` prints a completion script for the whole
   command tree to stdout (generated from the clap definition, so it never
   drifts from the CLI). Needs neither the store nor the key (#89).

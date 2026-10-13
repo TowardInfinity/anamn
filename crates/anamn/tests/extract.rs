@@ -249,7 +249,13 @@ fn extract_note_file_against_stub_remembers() {
 /// P1a (#182): an LLM call to a cleartext non-loopback base is refused
 /// before any request — with or without a key configured. The payload
 /// (memory text, user prompt) must not leave the machine in the clear.
-fn extract_to(db: &std::path::Path, base_url: &str, key: Option<&str>) -> std::process::Output {
+fn extract_to(
+    db: &std::path::Path,
+    base_url: &str,
+    key: Option<&str>,
+    dry_run: bool,
+    text: &str,
+) -> std::process::Output {
     let mut cmd = Command::new(bin());
     cmd.args([
         "extract",
@@ -267,22 +273,28 @@ fn extract_to(db: &std::path::Path, base_url: &str, key: Option<&str>) -> std::p
         "--base-url",
         base_url,
         "--text",
-        "we should use uv not pip",
+        text,
     ])
     .env("ANAMN_DB", db)
     .env("ANAMN_TEST_KEY", "wp-extract-key")
     .env_remove("ANAMN_KEY")
     .env_remove("ANAMN_LLM_API_KEY");
+    if dry_run {
+        cmd.arg("--dry-run");
+    }
     if let Some(k) = key {
         cmd.env("ANAMN_LLM_API_KEY", k);
     }
     cmd.output().expect("extract")
 }
 
+/// The input every non-empty case uses.
+const EXTRACT_TEXT: &str = "we should use uv not pip";
+
 fn assert_refused_cleartext(base_url: &str, key: Option<&str>) {
     let db = tmp_db();
     let started = std::time::Instant::now();
-    let out = extract_to(&db, base_url, key);
+    let out = extract_to(&db, base_url, key, false, EXTRACT_TEXT);
     let elapsed = started.elapsed();
     assert!(
         !out.status.success(),
@@ -323,4 +335,151 @@ fn refuses_non_loopback_http_keyless() {
 #[test]
 fn refuses_non_loopback_http_with_key() {
     assert_refused_cleartext("http://198.51.100.7", Some("stub-key"));
+}
+
+/// #262: the `--dry-run` preview runs the same transport guard as the real
+/// call. Before the fix the preview printed a POST that the call then
+/// refused (`extract.rs:48` previewed, `:38` guarded), so a preview of a
+/// refused transport promised a payload that must never leave the machine.
+/// The parity is asserted on the failure *code and message*, so the preview
+/// can only pass by refusing exactly where the call refuses.
+#[test]
+fn dry_run_refuses_the_transport_the_call_refuses() {
+    let db = tmp_db();
+    let started = std::time::Instant::now();
+    let preview = extract_to(&db, "http://198.51.100.7:11434", None, true, EXTRACT_TEXT);
+    let preview_elapsed = started.elapsed();
+    assert!(
+        !preview.status.success(),
+        "a preview of a refused transport must exit non-zero: {}",
+        String::from_utf8_lossy(&preview.stdout)
+    );
+    let preview_env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&preview.stdout)).expect("error envelope");
+    assert_eq!(preview_env["error"]["code"], "extract-error");
+    let preview_msg = preview_env["error"]["message"].as_str().expect("message");
+    assert!(
+        preview_msg.contains("refused"),
+        "the refusal names the transport class: {preview_msg}"
+    );
+
+    let call = extract_to(&db, "http://198.51.100.7:11434", None, false, EXTRACT_TEXT);
+    assert!(!call.status.success(), "the call refuses this transport");
+    let call_env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&call.stdout)).expect("error envelope");
+    // Parity, not similarity: same code, same message.
+    assert_eq!(
+        preview_env["error"]["code"], call_env["error"]["code"],
+        "preview and call must report the same code"
+    );
+    assert_eq!(
+        preview_env["error"]["message"], call_env["error"]["message"],
+        "preview and call must report the same refusal"
+    );
+    // The preview must refuse before dialling TEST-NET-2 (a real attempt
+    // would sit on the 30s request timeout).
+    assert!(
+        preview_elapsed < std::time::Duration::from_secs(5),
+        "preview must refuse before any request, took {preview_elapsed:?}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #262: the preview names the transport class it would use. `http://`
+/// loopback and public `https://` are the two classes the guard accepts;
+/// the loopback case must not dial (port 9 is closed, and a call would
+/// fail there while the preview succeeds).
+#[test]
+fn dry_run_reports_the_transport_class_of_an_accepted_base() {
+    let db = tmp_db();
+    for (base_url, class) in [
+        ("http://127.0.0.1:9/v1", "loopback"),
+        ("https://api.example.com/v1", "public-tls"),
+    ] {
+        let out = extract_to(&db, base_url, None, true, EXTRACT_TEXT);
+        assert!(
+            out.status.success(),
+            "{base_url}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let env: serde_json::Value =
+            serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("envelope");
+        assert_eq!(env["data"]["dry_run"], true);
+        assert_eq!(
+            env["data"]["transport"], class,
+            "{base_url} must report its transport class"
+        );
+        assert_eq!(env["data"]["base_url"], base_url);
+    }
+
+    // The human line carries the same class, so a reader sees why the POST
+    // is allowed without `--json`.
+    let human = Command::new(bin())
+        .args([
+            "extract",
+            "--dry-run",
+            "--provider",
+            "ollama",
+            "--model",
+            "stub-fast",
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+            "--text",
+            "we should use uv not pip",
+        ])
+        .env("ANAMN_DB", &db)
+        .env("ANAMN_TEST_KEY", "wp-extract-key")
+        .env_remove("ANAMN_KEY")
+        .env_remove("ANAMN_LLM_API_KEY")
+        .output()
+        .expect("extract preview");
+    assert!(human.status.success());
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        stdout.contains("transport=loopback"),
+        "human preview names the class: {stdout}"
+    );
+    assert!(
+        stdout.contains("nothing sent"),
+        "human preview still promises nothing is sent: {stdout}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #262 review: an empty input is refused on both paths. The preview used to
+/// print `input_chars: 0` and exit 0 ("nothing sent") while the same command
+/// without `--dry-run` exited 1 — a second preview that promised work the call
+/// never does. The base is a closed loopback port, so this also pins that the
+/// emptiness check precedes any request.
+#[test]
+fn dry_run_refuses_an_empty_input_like_the_call() {
+    let db = tmp_db();
+    let preview = extract_to(&db, "http://127.0.0.1:9/v1", None, true, "   ");
+    assert!(
+        !preview.status.success(),
+        "the preview must refuse an empty input: {}",
+        String::from_utf8_lossy(&preview.stdout)
+    );
+    let preview_env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&preview.stdout)).expect("error envelope");
+
+    let call = extract_to(&db, "http://127.0.0.1:9/v1", None, false, "   ");
+    assert!(!call.status.success(), "the call refuses an empty input");
+    let call_env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&call.stdout)).expect("error envelope");
+
+    assert_eq!(
+        preview_env["error"]["code"], call_env["error"]["code"],
+        "preview and call must report the same code"
+    );
+    assert_eq!(
+        preview_env["error"]["message"], call_env["error"]["message"],
+        "preview and call must report the same refusal"
+    );
+    let message = preview_env["error"]["message"].as_str().expect("message");
+    assert!(
+        message.contains("must not be empty"),
+        "the refusal names the rule: {message}"
+    );
+    let _ = std::fs::remove_file(&db);
 }
