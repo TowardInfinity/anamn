@@ -456,6 +456,13 @@ fn context_entity_matches_in_sql_not_by_scanning_the_bank() {
 /// `--detail` pack must carry the body itself.
 const SUMMARY_LONG: &str = "kestrel merlin harrier kite sparrowhawk and the long survey line that crosses them both near the winter boundary marks every drumlin and hollow in the ledger, and the ledger's keeper keeps the copy that the survey hands back at the end of every season";
 
+/// The exact text a default pack must produce for `SUMMARY_LONG`: the
+/// window is its first 159 scalars and the last whitespace in it sits at
+/// index 158, so the cut keeps the 158 scalars before that and the marker
+/// follows. Written out rather than recomputed, so the test pins the cut
+/// itself: a pack and a `summarize` that agree on a *wrong* cut still fail.
+const SUMMARY_LONG_PACKED: &str = "kestrel merlin harrier kite sparrowhawk and the long survey line that crosses them both near the winter boundary marks every drumlin and hollow in the ledger,…";
+
 #[test]
 fn summarize_is_deterministic_and_cut_at_the_cap() {
     let once = recommend::summarize(SUMMARY_LONG);
@@ -514,9 +521,13 @@ fn context_detail_packs_the_body_and_default_packs_the_summary() {
     let summary = &default.pack.items[0].memory.body;
     assert_ne!(*summary, SUMMARY_LONG, "the default pack is the summary");
     assert_eq!(
-        summary,
-        &recommend::summarize(SUMMARY_LONG),
-        "the summary is the documented one"
+        summary, SUMMARY_LONG_PACKED,
+        "the default pack is the pinned cut, marker included"
+    );
+    assert_eq!(
+        SUMMARY_LONG_PACKED.chars().count(),
+        recommend::SUMMARY_MAX_CHARS - 1,
+        "fixture: the cut lands on the window's last scalar, a space"
     );
     // ... and the packed text's own shape, independent of `summarize`, so a
     // wrong cut fails here even if the function drifts with it.
@@ -625,12 +636,44 @@ fn summarize_fits_the_cap_with_the_marker_inside() {
     // ... and so does a body at the cap ending in a space.
     let exact_space = format!("{} ", "k".repeat(cap - 1));
     assert_eq!(recommend::summarize(&exact_space), exact_space);
+}
 
-    // The whitespace cut keeps its shape with one scalar reserved.
+/// The cut is the *last* whitespace in the window, not the first, and the
+/// kept text is a valid slice boundary even when a kept whitespace is
+/// multi-byte. The expectation is written out, so the cut index is pinned:
+/// a first-whitespace cut fails it.
+#[test]
+fn summarize_cuts_at_the_last_whitespace_in_the_window() {
+    // Two whitespaces in the window, the multi-byte one first. The cut is
+    // the second (index 121); a first-whitespace cut would keep 100 scalars
+    // and drop the no-break space the correct cut keeps.
+    let two = format!(
+        "{}\u{a0}{} {}",
+        "x".repeat(100),
+        "y".repeat(20),
+        "z".repeat(60)
+    );
+    assert_eq!(
+        recommend::summarize(&two),
+        format!("{}\u{a0}{}…", "x".repeat(100), "y".repeat(20)),
+        "the cut is the last whitespace in the window, not the first"
+    );
+}
+
+/// Uniform words: six whole repeats of the 23-scalar phrase plus
+/// `kestrel merlin`, cut at index 152. Pinned, so a first-whitespace cut —
+/// `kestrel…` — fails even though the cap, the marker and the prefix would
+/// all still hold.
+#[test]
+fn summarize_cuts_the_repeated_fixture_at_index_152() {
     let words = "kestrel merlin harrier ".repeat(20);
     let summary = recommend::summarize(&words);
-    assert!(summary.chars().count() <= cap, "{summary:?}");
-    assert!(summary.ends_with('…'));
+    assert_eq!(
+        summary,
+        "kestrel merlin harrier kestrel merlin harrier kestrel merlin harrier kestrel merlin harrier kestrel merlin harrier kestrel merlin harrier kestrel merlin…",
+        "the cut is the last whitespace in the window (index 152)"
+    );
+    assert!(summary.chars().count() <= recommend::SUMMARY_MAX_CHARS);
     assert!(words.starts_with(&summary[..summary.len() - '…'.len_utf8()]));
     assert_eq!(
         recommend::summarize(&words),
