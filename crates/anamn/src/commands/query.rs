@@ -88,6 +88,7 @@ pub struct SearchOptions {
     pub facet: Vec<String>,
     pub tag: Vec<String>,
     pub sketch: bool,
+    pub explain: bool,
 }
 
 /// `anamn search`: BM25 (optionally recency-blended), trust-partitioned,
@@ -103,6 +104,7 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
         facet,
         tag,
         sketch,
+        explain,
     } = opts;
 
     // The sketch arm ranks current rows by Hamming distance: history has no
@@ -119,8 +121,11 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
         )));
     }
     let prefer = caller_harness(prefer_harness);
-    let page = if sketch {
-        store.search_sketch_page(
+    // `--explain` rides the same ranking path (#258): the breakdown is
+    // captured, never recomputed, so the two cannot drift. Without the flag
+    // nothing extra is built.
+    let explained = if sketch {
+        store.search_sketch_explained(
             &query,
             prefer.as_deref(),
             limit,
@@ -130,13 +135,19 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
                 require_tags: tag,
                 ..Default::default()
             },
+            explain,
         )
     } else {
         match as_of {
-            Some(ts) => {
-                store.search_ranked_as_of_page(&query, ts, prefer.as_deref(), limit, offset)
-            }
-            None => store.search_ranked_preferring_page_with(
+            Some(ts) => store.search_ranked_as_of_explained(
+                &query,
+                ts,
+                prefer.as_deref(),
+                limit,
+                offset,
+                explain,
+            ),
+            None => store.search_ranked_preferring_page_with_explained(
                 &query,
                 prefer.as_deref(),
                 limit,
@@ -146,15 +157,23 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
                     require_facets: facet,
                     require_tags: tag,
                 },
+                explain,
             ),
         }
     }
     .map_err(Failure::new)?;
+    let page = explained.page;
     let total = page.total;
     let truncated = page.truncated(offset);
     let hits: Vec<store::Memory> = page.hits.into_iter().map(|(m, _)| m).collect();
+    let detail = explained.detail;
     if json {
-        print_search_json(&hits, total, truncated);
+        print_search_json(
+            &hits,
+            total,
+            truncated,
+            explain.then_some(detail.as_slice()),
+        );
     } else if hits.is_empty() {
         println!("no matches");
         if offset > 0 && total > 0 {
@@ -164,7 +183,7 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
             );
         }
     } else {
-        for m in &hits {
+        for (i, m) in hits.iter().enumerate() {
             // Facets and tags are part of what a row is: `get` shows them,
             // so search does too (P6g, #205).
             print!("{} (v{}", m.id, m.version);
@@ -175,6 +194,9 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
                 print!(", tags: {}", m.tags.join(", "));
             }
             println!("): {}", m.body);
+            if let Some(entry) = detail.get(i) {
+                println!("{}", crate::explain_line(entry));
+            }
         }
         if truncated {
             println!(

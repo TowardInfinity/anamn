@@ -4,7 +4,9 @@
 use anamn_core::recommend::{self, CtxError};
 use anamn_core::store::{Error, Store, now_secs};
 
-use crate::{ABSTAIN_CODE, Failure, caller_harness, emit, semantic};
+use crate::{
+    ABSTAIN_CODE, Failure, caller_harness, explain_line, print_json, print_json_explained, semantic,
+};
 
 /// The `context` flags.
 pub struct ContextOptions {
@@ -19,6 +21,7 @@ pub struct ContextOptions {
     pub facet: Vec<String>,
     pub tag: Vec<String>,
     pub record: bool,
+    pub explain: bool,
 }
 
 /// `context` output: the pack, plus the serve-log count when `--record`
@@ -45,6 +48,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
         facet,
         tag,
         record,
+        explain,
     } = opts;
 
     if budget == 0 {
@@ -76,8 +80,11 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
         }
     }
     let prefer = caller_harness(prefer_harness);
+    // `--explain` rides the same scoring path (#258): the breakdown is
+    // captured, never recomputed, so the two cannot drift. Without the flag
+    // nothing extra is built.
     let packed = if let Some(name) = entity.as_deref() {
-        recommend::context_entity(store, name, budget)
+        recommend::context_entity_explained(store, name, budget, explain)
     } else if let Some(url) = semantic.as_deref() {
         // Opt-in HTTP embeddings arm; core stays network-free.
         let embedder = semantic::HttpEmbedder {
@@ -87,7 +94,7 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
                 .ok()
                 .filter(|k| !k.is_empty()),
         };
-        recommend::context_with_semantic(
+        recommend::context_with_semantic_explained(
             store,
             &question.join(" "),
             budget,
@@ -95,11 +102,12 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
             prefer.as_deref(),
             semantic_candidates,
             &embedder,
+            explain,
         )
     } else {
         // Facet/tag filters narrow the eligible rows; with none
         // set this is exactly `context_with` (P6g, #205).
-        recommend::context_with_filter(
+        recommend::context_with_filter_explained(
             store,
             &question.join(" "),
             budget,
@@ -107,10 +115,14 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
             prefer.as_deref(),
             &facet,
             &tag,
+            explain,
         )
     };
     match packed {
-        Ok(pack) => {
+        Ok(recommend::ExplainedContext {
+            pack,
+            explain: detail,
+        }) => {
             // Opt-in local serve log (#201 item 2): remember which bodies
             // this pack handed out, so a later `import --skip-served` can
             // refuse to re-ingest them. Never synced.
@@ -132,28 +144,42 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
                 pack: &pack,
                 recorded,
             };
-            emit(json, &report, |r| {
-                if r.pack.items.is_empty() {
-                    return format!("no memories fit within {budget} chars");
+            if json {
+                // The `explain` array sits beside `data`, parallel to its
+                // items (`--explain` only, issue #258).
+                if explain {
+                    print_json_explained(&report, &detail);
+                } else {
+                    print_json(true, &report);
                 }
-                let mut out: Vec<String> =
-                    r.pack.items.iter().map(|i| i.memory.body.clone()).collect();
-                let note = match r.pack.semantic {
-                    Some(s) => format!(" ({s})"),
-                    None => String::new(),
-                };
+                return Ok(());
+            }
+            if pack.items.is_empty() {
+                println!("no memories fit within {budget} chars");
+                return Ok(());
+            }
+            let mut out: Vec<String> = Vec::new();
+            for (i, item) in pack.items.iter().enumerate() {
+                out.push(item.memory.body.clone());
+                if let Some(entry) = detail.get(i) {
+                    out.push(explain_line(entry));
+                }
+            }
+            let note = match pack.semantic {
+                Some(s) => format!(" ({s})"),
+                None => String::new(),
+            };
+            out.push(format!(
+                "---\n{}/{} chars{note}",
+                pack.used_chars, pack.budget
+            ));
+            if let Some(n) = recorded {
                 out.push(format!(
-                    "---\n{}/{} chars{note}",
-                    r.pack.used_chars, r.pack.budget
+                    "recorded {n} served bod{}",
+                    if n == 1 { "y" } else { "ies" }
                 ));
-                if let Some(n) = r.recorded {
-                    out.push(format!(
-                        "recorded {n} served bod{}",
-                        if n == 1 { "y" } else { "ies" }
-                    ));
-                }
-                out.join("\n")
-            });
+            }
+            println!("{}", out.join("\n"));
         }
         Err(CtxError::Abstain(reason)) => {
             // Bare reason: the human line already prints

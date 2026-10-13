@@ -123,6 +123,186 @@ pub struct Pack {
 /// plus the user's token bill (P3a, #136). Callers can raise it.
 pub const SEMANTIC_CANDIDATE_CAP: usize = 200;
 
+/// The `--explain` output order for arms: a closed, fixed list, so the
+/// human line and the JSON array cannot drift (issue #258).
+const ARM_ORDER: [&str; 3] = ["bm25", "sketch", "semantic"];
+/// The `--explain` output order for score terms.
+const TERM_ORDER: [&str; 10] = [
+    "relevance",
+    "recency",
+    "facet",
+    "link",
+    "entity",
+    "harness",
+    "feedback",
+    "penalty-imported",
+    "penalty-foreign",
+    "validity",
+];
+/// The `--explain` output order for non-additive notes.
+const NOTE_ORDER: [&str; 6] = [
+    "trust-partition",
+    "harness-preference",
+    "facet-filter",
+    "tag-filter",
+    "sketch-arm",
+    "semantic-arm",
+];
+
+/// One retrieval arm's contribution to a hit (`--explain`, issue #258).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Arm {
+    pub name: &'static str,
+    pub value: f64,
+}
+
+/// One additive score term (`--explain`, issue #258). `Explain::total` is
+/// the sum of these, so a consumer can add them up and get the ordering
+/// score back.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Term {
+    pub name: &'static str,
+    pub value: f64,
+}
+
+/// Why one row ranked where it did (`--explain`, issue #258): the arms that
+/// produced it, the score terms that ranked it, the non-additive effects
+/// applied to its result set (`notes`), and `total`, the score it was
+/// ordered by.
+///
+/// `packed` is `context` only; `search` omits it. A row that was scored but
+/// did not fit the budget is reported as `{id, packed: false, reason}`
+/// alone — nothing ranked it against the packed rows.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Explain {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arms: Option<Vec<Arm>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terms: Option<Vec<Term>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<&'static str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+/// The names that are in the closed set, in the canonical output order.
+/// A name outside the set is dropped (and asserted in debug): a typo'd
+/// producer must never ship a name the closed set does not define, and it
+/// must not be sorted as if it were the last one either.
+///
+/// `drop_zero` is for `terms`; `arms` keep a zero contribution when that
+/// arm is the one that retrieved the row (an exact sketch match), and a
+/// computed `-0.0` is reported as `0.0`.
+fn canon(
+    order: &[&str],
+    values: &[(&'static str, f64)],
+    drop_zero: bool,
+) -> Vec<(&'static str, f64)> {
+    let mut kept: Vec<(usize, &'static str, f64)> = Vec::with_capacity(values.len());
+    for (name, value) in values {
+        let Some(idx) = order.iter().position(|o| o == name) else {
+            debug_assert!(false, "explain name {name} is not in the closed set");
+            continue;
+        };
+        if drop_zero && *value == 0.0 {
+            continue;
+        }
+        // Normalize the negative zero a subtraction can produce.
+        kept.push((idx, name, if *value == 0.0 { 0.0 } else { *value }));
+    }
+    kept.sort_by_key(|(idx, _, _)| *idx);
+    kept.into_iter()
+        .map(|(_, name, value)| (name, value))
+        .collect()
+}
+
+/// The notes, deduplicated, in the canonical output order.
+fn canon_notes(notes: &[&'static str]) -> Vec<&'static str> {
+    let mut kept: Vec<&'static str> = Vec::with_capacity(notes.len());
+    for note in notes {
+        if !kept.contains(note) {
+            kept.push(note);
+        }
+    }
+    let mut kept: Vec<(usize, &'static str)> = kept
+        .into_iter()
+        .filter_map(|name| match NOTE_ORDER.iter().position(|o| *o == name) {
+            Some(idx) => Some((idx, name)),
+            None => {
+                debug_assert!(false, "explain note {name} is not in the closed set");
+                None
+            }
+        })
+        .collect();
+    kept.sort_by_key(|(idx, _)| *idx);
+    kept.into_iter().map(|(_, name)| name).collect()
+}
+
+impl Explain {
+    /// A scored row. `arms` are the retrieval arms that produced it, in the
+    /// canonical order — reported even at a zero contribution, because that
+    /// is still why the row is here; only the producer knows which arms
+    /// those are, so callers pass just those. `terms` drop their zero
+    /// contributions. Both serialize in the canonical order, so two runs
+    /// (and the two commands) agree byte for byte. `total` is the sum of
+    /// the kept terms — the score the row was ordered by.
+    pub fn scored(
+        id: String,
+        arms: &[(&'static str, f64)],
+        terms: &[(&'static str, f64)],
+        notes: &[&'static str],
+        packed: Option<bool>,
+    ) -> Explain {
+        let arms = canon(&ARM_ORDER, arms, false);
+        let terms = canon(&TERM_ORDER, terms, true);
+        // Summed by hand: `Iterator::sum` folds from `-0.0`, so a row with
+        // no contributions at all (an explicit `*` request, a curated
+        // entity pack) would report `-0.00` — a negative ordering score
+        // the ranking never had.
+        let mut total = 0.0f64;
+        for (_, value) in &terms {
+            total += value;
+        }
+        Explain {
+            id,
+            arms: Some(
+                arms.into_iter()
+                    .map(|(name, value)| Arm { name, value })
+                    .collect(),
+            ),
+            terms: Some(
+                terms
+                    .into_iter()
+                    .map(|(name, value)| Term { name, value })
+                    .collect(),
+            ),
+            total: Some(total),
+            notes: Some(canon_notes(notes)),
+            packed,
+            reason: None,
+        }
+    }
+
+    /// A row that was scored but did not fit the budget: it has no ordering
+    /// score of its own, so it reports only why it is absent.
+    pub fn over_budget(id: String) -> Explain {
+        Explain {
+            id,
+            arms: None,
+            terms: None,
+            total: None,
+            notes: None,
+            packed: Some(false),
+            reason: Some("over-budget"),
+        }
+    }
+}
+
 /// Failure modes: abstention (empty pack, caller reports code `abstain`)
 /// or a storage error.
 #[derive(Debug)]
@@ -207,6 +387,33 @@ fn entity_boost(
     }
 }
 
+/// A context pack plus the per-hit `--explain` breakdown (issue #258): one
+/// entry per packed item, in item order, then one entry per scored row that
+/// did not fit the budget (score order).
+#[derive(Debug, Clone)]
+pub struct ExplainedContext {
+    pub pack: Pack,
+    pub explain: Vec<Explain>,
+}
+
+/// One scored candidate: the row, the relevance its arm produced, the final
+/// ordering score, and — only when `--explain` asked for it — the arms and
+/// terms that produced that score. `None` keeps the default path free of
+/// per-row allocations.
+struct Scored {
+    memory: Memory,
+    relevance: f64,
+    score: f64,
+    detail: Option<Terms>,
+}
+
+/// The `--explain` contributions for one scored row.
+#[derive(Debug, Clone)]
+struct Terms {
+    arms: Vec<(&'static str, f64)>,
+    terms: Vec<(&'static str, f64)>,
+}
+
 /// One FTS query, no extra DB opens, no network.
 pub fn context(store: &Store, question: &str, budget: usize) -> Result<Pack, CtxError> {
     context_with(store, question, budget, None, None)
@@ -238,6 +445,33 @@ pub fn context_with_filter(
     require_facets: &[String],
     require_tags: &[String],
 ) -> Result<Pack, CtxError> {
+    Ok(context_with_filter_explained(
+        store,
+        question,
+        budget,
+        as_of,
+        prefer_harness,
+        require_facets,
+        require_tags,
+        false,
+    )?
+    .pack)
+}
+
+/// Like [`context_with_filter`], plus the `--explain` breakdown (issue
+/// #258): the terms are captured from the same scoring path that ranks the
+/// pack, never recomputed. `explain` picks whether the breakdown is built.
+#[allow(clippy::too_many_arguments)]
+pub fn context_with_filter_explained(
+    store: &Store,
+    question: &str,
+    budget: usize,
+    as_of: Option<i64>,
+    prefer_harness: Option<&str>,
+    require_facets: &[String],
+    require_tags: &[String],
+    explain: bool,
+) -> Result<ExplainedContext, CtxError> {
     let Some(match_query) = match_query(question) else {
         return Err(CtxError::Abstain("no searchable terms".to_string()));
     };
@@ -253,6 +487,23 @@ pub fn context_with_filter(
     let mentioned = query_entities(store, question);
     let aliased = aliased_ids(store, &mentioned);
     let feedback = store.feedback_scores()?;
+    // Set-level, non-additive effects. The candidate list itself is the
+    // tier-partitioned, harness-preferred top 50 of the ranked matches, so
+    // tier order decides which rows are offered; it is still not a note,
+    // because the pack re-scores every offered row and the score (not the
+    // tier) decides where each one lands. The harness note is added below,
+    // and only when the preference actually took hold on a row here — the
+    // same rule the search notes use.
+    let mut notes: Vec<&'static str> = Vec::new();
+    if !require_facets.is_empty() {
+        notes.push("facet-filter");
+    }
+    if !require_tags.is_empty() {
+        notes.push("tag-filter");
+    }
+    // Rows that only the alias expansion pulled in: the lexical arm never
+    // matched them, so `--explain` must not credit it (issue #258).
+    let mut alias_only: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Aliases live outside the FTS index, so a row carrying only the alias
     // would never be a BM25 candidate: add those rows back (relevance 0)
     // so the entity boost can rank them. This happens *before* the
@@ -270,6 +521,9 @@ pub fn context_with_filter(
                 && !mem.tombstone
                 && mem.created_at <= now
             {
+                if explain {
+                    alias_only.insert(id.clone());
+                }
                 ranked.push((mem, 0.0));
             }
         }
@@ -283,14 +537,20 @@ pub fn context_with_filter(
     if ranked.is_empty() {
         return Err(CtxError::Abstain("no matches".to_string()));
     }
-    let mut scored: Vec<(Memory, f64, f64)> = ranked
+    let mut scored: Vec<Scored> = ranked
         .into_iter()
         .map(|(memory, rank)| {
             let relevance = (-rank).max(0.0);
-            let penalty = match store.trust_tier(&memory) {
-                Ok(store::TrustTier::Imported) => PENALTY_IMPORTED,
-                Ok(store::TrustTier::Foreign) => PENALTY_FOREIGN,
-                _ => 0.0,
+            // The penalty is the magnitude; its term is the signed
+            // contribution, named for the tier that applied it.
+            let (penalty, penalty_term) = match store.trust_tier(&memory) {
+                Ok(store::TrustTier::Imported) => {
+                    (PENALTY_IMPORTED, ("penalty-imported", -PENALTY_IMPORTED))
+                }
+                Ok(store::TrustTier::Foreign) => {
+                    (PENALTY_FOREIGN, ("penalty-foreign", -PENALTY_FOREIGN))
+                }
+                _ => (0.0, ("penalty-imported", 0.0)),
             };
             let boost = if linked.contains(memory.id.as_str()) {
                 LINK_BOOST
@@ -304,21 +564,66 @@ pub fn context_with_filter(
                 (Some(w), Some(h)) if w == h => HARNESS_BOOST,
                 _ => 0.0,
             };
-            let score = W_BM25 * relevance
-                + W_RECENCY * recency(now, memory.updated_at)
-                + facet_boost(&memory.facets)
-                - penalty
+            let entity = entity_boost(&memory, &mentioned, &aliased);
+            let facet = facet_boost(&memory.facets);
+            let recency_term = W_RECENCY * recency(now, memory.updated_at);
+            let feedback_term =
+                FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64;
+            let validity = validity_penalty(&memory, now);
+            let score = W_BM25 * relevance + recency_term + facet - penalty
                 + boost
                 + mine
-                + entity_boost(&memory, &mentioned, &aliased)
-                + FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64
-                - validity_penalty(&memory, now);
-            (memory, relevance, score)
+                + entity
+                + feedback_term
+                - validity;
+            let detail = explain.then(|| {
+                let relevance_term = W_BM25 * relevance;
+                // The lexical arm retrieved this row unless an alias
+                // pulled it in; then it reports no arm at all.
+                let arms = if alias_only.contains(&memory.id) {
+                    Vec::new()
+                } else {
+                    vec![("bm25", relevance_term)]
+                };
+                Terms {
+                    arms,
+                    terms: vec![
+                        ("relevance", relevance_term),
+                        ("recency", recency_term),
+                        ("facet", facet),
+                        ("link", boost),
+                        ("entity", entity),
+                        ("harness", mine),
+                        ("feedback", feedback_term),
+                        penalty_term,
+                        ("validity", -validity),
+                    ],
+                }
+            });
+            Scored {
+                memory,
+                relevance,
+                score,
+                detail,
+            }
         })
         .collect();
+    if explain
+        && want.is_some_and(|w| {
+            scored
+                .iter()
+                .any(|row| store::provenance_harness(row.memory.provenance.as_deref()) == Some(w))
+        })
+    {
+        notes.push("harness-preference");
+    }
     // Score ties break by id, so packing is deterministic even for rows
     // that only entered through an alias (relevance 0).
-    scored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.id.cmp(&b.0.id)));
+    scored.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.memory.id.cmp(&b.memory.id))
+    });
 
     // Field-strength guard on relevance, not score order: trust penalties
     // reorder scores by design, so measuring the gap in score order would
@@ -326,28 +631,36 @@ pub fn context_with_filter(
     // applies when something matched lexically: an entity-named query whose
     // candidates came from an alias is curated by that alias, not by BM25,
     // and must not abstain just because every relevance is zero.
-    if scored.len() >= 2 && scored.iter().any(|(_, r, _)| *r > 0.0) {
-        let mut rels: Vec<f64> = scored.iter().map(|(_, r, _)| *r).collect();
+    if scored.len() >= 2 && scored.iter().any(|row| row.relevance > 0.0) {
+        let mut rels: Vec<f64> = scored.iter().map(|row| row.relevance).collect();
         rels.sort_by(|a, b| b.total_cmp(a));
         if rels[0] <= 0.0 || (rels[0] - rels[1]) / rels[0].max(f64::EPSILON) < MIN_REL_GAP {
             return Err(CtxError::Abstain("weak score gap".to_string()));
         }
     }
 
-    // First-fit in score order: take what fits, skip what doesn't.
-    let mut items = Vec::new();
+    // First-fit in score order: take what fits, skip what doesn't. The
+    // skipped rows keep their id so `--explain` can report them.
+    let mut items: Vec<Item> = Vec::new();
+    let mut item_detail: Vec<Option<Terms>> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     let mut packed: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (memory, _, score) in scored {
-        let len: usize = memory.body.chars().count();
+    for row in scored {
+        let len: usize = row.memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
-            packed.insert(memory.id.clone());
+            packed.insert(row.memory.id.clone());
+            if explain {
+                item_detail.push(row.detail);
+            }
             items.push(Item {
-                section: section_of(&memory),
-                memory,
-                score,
+                section: section_of(&row.memory),
+                memory: row.memory,
+                score: row.score,
             });
+        } else if explain {
+            skipped.push(row.memory.id);
         }
     }
     // One-hop expansion: neighbors of packed winners fill leftover
@@ -370,6 +683,10 @@ pub fn context_with_filter(
                 if used_chars + len <= budget {
                     used_chars += len;
                     packed.insert(mem.id.clone());
+                    if explain {
+                        // Filled leftover budget: no arms, no terms, score 0.
+                        item_detail.push(None);
+                    }
                     items.push(Item {
                         section: section_of(&mem),
                         memory: mem,
@@ -382,12 +699,35 @@ pub fn context_with_filter(
             }
         }
     }
-    Ok(Pack {
-        items,
-        budget,
-        used_chars,
-        semantic: None,
-        semantic_candidates: None,
+    let explain = if explain {
+        let mut out: Vec<Explain> = items
+            .iter()
+            .zip(item_detail)
+            .map(|(item, detail)| match detail {
+                Some(t) => Explain::scored(
+                    item.memory.id.clone(),
+                    &t.arms,
+                    &t.terms,
+                    &notes,
+                    Some(true),
+                ),
+                None => Explain::scored(item.memory.id.clone(), &[], &[], &[], Some(true)),
+            })
+            .collect();
+        out.extend(skipped.into_iter().map(Explain::over_budget));
+        out
+    } else {
+        Vec::new()
+    };
+    Ok(ExplainedContext {
+        pack: Pack {
+            items,
+            budget,
+            used_chars,
+            semantic: None,
+            semantic_candidates: None,
+        },
+        explain,
     })
 }
 
@@ -395,6 +735,18 @@ pub fn context_with_filter(
 /// tag) within `budget` body characters. Abstains when none match. This is
 /// a curated set, not a query: deterministic id order, no BM25.
 pub fn context_entity(store: &Store, entity: &str, budget: usize) -> Result<Pack, CtxError> {
+    Ok(context_entity_explained(store, entity, budget, false)?.pack)
+}
+
+/// Like [`context_entity`], plus the `--explain` breakdown (issue #258)
+/// when `explain` is set: a curated row was never scored, so its entry
+/// carries no arms, no terms and `total` 0.0.
+pub fn context_entity_explained(
+    store: &Store,
+    entity: &str,
+    budget: usize,
+    explain: bool,
+) -> Result<ExplainedContext, CtxError> {
     let name = entity.trim();
     if name.is_empty() {
         return Err(CtxError::Abstain("empty entity".to_string()));
@@ -403,27 +755,48 @@ pub fn context_entity(store: &Store, entity: &str, budget: usize) -> Result<Pack
     // `entity:<name>` tag are read, in id order, so the pack does not
     // materialize the whole bank to find a handful of rows.
     let mut items = Vec::new();
+    let mut detail: Vec<Explain> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     for memory in store.memories_for_entity(name)? {
         let len: usize = memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
+            if explain {
+                detail.push(Explain::scored(
+                    memory.id.clone(),
+                    &[],
+                    &[],
+                    &[],
+                    Some(true),
+                ));
+            }
             items.push(Item {
                 section: section_of(&memory),
                 memory,
                 score: 0.0,
             });
+        } else if explain {
+            // Collected, not emitted here: `explain[i]` must describe
+            // `items[i]`, so packed entries lead the array.
+            skipped.push(memory.id);
         }
     }
     if items.is_empty() {
         return Err(CtxError::Abstain("no memories for entity".to_string()));
     }
-    Ok(Pack {
-        items,
-        budget,
-        used_chars,
-        semantic: None,
-        semantic_candidates: None,
+    // One entry per packed item, in item order, then the rows that did not
+    // fit — the same layout as the ranked pack.
+    detail.extend(skipped.into_iter().map(Explain::over_budget));
+    Ok(ExplainedContext {
+        pack: Pack {
+            items,
+            budget,
+            used_chars,
+            semantic: None,
+            semantic_candidates: None,
+        },
+        explain: detail,
     })
 }
 
@@ -469,6 +842,34 @@ pub fn context_with_semantic(
     candidate_cap: usize,
     embedder: &dyn Embedder,
 ) -> Result<Pack, CtxError> {
+    Ok(context_with_semantic_explained(
+        store,
+        question,
+        budget,
+        as_of,
+        prefer_harness,
+        candidate_cap,
+        embedder,
+        false,
+    )?
+    .pack)
+}
+
+/// Like [`context_with_semantic`], plus the `--explain` breakdown (issue
+/// #258) when `explain` is set. The lexical and semantic arms report their
+/// own contribution, and the `relevance` term is their sum — the same value
+/// the score carries.
+#[allow(clippy::too_many_arguments)]
+pub fn context_with_semantic_explained(
+    store: &Store,
+    question: &str,
+    budget: usize,
+    as_of: Option<i64>,
+    prefer_harness: Option<&str>,
+    candidate_cap: usize,
+    embedder: &dyn Embedder,
+    explain: bool,
+) -> Result<ExplainedContext, CtxError> {
     if budget == 0 {
         return Err(CtxError::Abstain("budget must be > 0".to_string()));
     }
@@ -522,58 +923,144 @@ pub fn context_with_semantic(
     let vectors = match embedder.embed(&texts) {
         Ok(v) if v.len() == texts.len() => v,
         _ => {
-            // Endpoint down or a bad payload: BM25 only, flagged.
-            let mut pack = context_with(store, question, budget, as_of, prefer_harness)?;
-            pack.semantic = Some("fallback");
-            return Ok(pack);
+            // Endpoint down or a bad payload: BM25 only, flagged. The arm
+            // did not run, so the breakdown carries no semantic arm.
+            let mut fallback = context_with_filter_explained(
+                store,
+                question,
+                budget,
+                as_of,
+                prefer_harness,
+                &[],
+                &[],
+                explain,
+            )?;
+            fallback.pack.semantic = Some("fallback");
+            return Ok(fallback);
         }
     };
     let qv = &vectors[0];
-    let mut scored: Vec<(Memory, f64)> = Vec::new();
+    let mut notes: Vec<&'static str> = vec!["semantic-arm"];
+    let now = as_of.unwrap_or_else(store::now_secs);
+    let mut scored: Vec<Scored> = Vec::new();
     for (i, memory) in candidates.into_iter().enumerate() {
         // Same tier rule as `context_with`: quarantined and foreign rows are
         // down-ranked, never hidden.
-        let penalty = match store.trust_tier(memory) {
-            Ok(store::TrustTier::Imported) => PENALTY_IMPORTED,
-            Ok(store::TrustTier::Foreign) => PENALTY_FOREIGN,
-            _ => 0.0,
+        let (penalty, penalty_term) = match store.trust_tier(memory) {
+            Ok(store::TrustTier::Imported) => {
+                (PENALTY_IMPORTED, ("penalty-imported", -PENALTY_IMPORTED))
+            }
+            Ok(store::TrustTier::Foreign) => {
+                (PENALTY_FOREIGN, ("penalty-foreign", -PENALTY_FOREIGN))
+            }
+            _ => (0.0, ("penalty-imported", 0.0)),
         };
         let rel = bm25.get(&memory.id).copied().unwrap_or(0.0);
         let sim = cosine(qv, &vectors[i + 1]);
-        scored.push((
-            memory.clone(),
-            W_BM25 * rel + W_SEMANTIC * sim - penalty
-                + entity_boost(memory, &mentioned, &aliased)
-                + FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64
-                - validity_penalty(memory, as_of.unwrap_or_else(store::now_secs)),
-        ));
+        let entity = entity_boost(memory, &mentioned, &aliased);
+        let feedback_term = FEEDBACK_WEIGHT * feedback.get(&memory.id).copied().unwrap_or(0) as f64;
+        let validity = validity_penalty(memory, now);
+        let lexical = W_BM25 * rel;
+        let semantic = W_SEMANTIC * sim;
+        let score = lexical + semantic - penalty + entity + feedback_term - validity;
+        let detail = explain.then(|| {
+            // Every candidate was embedded, so the semantic arm produced
+            // each of them; the lexical arm only those it matched.
+            let mut arms = vec![("semantic", semantic)];
+            if lexical != 0.0 {
+                arms.push(("bm25", lexical));
+            }
+            Terms {
+                arms,
+                terms: vec![
+                    ("relevance", lexical + semantic),
+                    ("entity", entity),
+                    ("feedback", feedback_term),
+                    penalty_term,
+                    ("validity", -validity),
+                ],
+            }
+        });
+        scored.push(Scored {
+            memory: memory.clone(),
+            relevance: lexical + semantic,
+            score,
+            detail,
+        });
     }
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
-    if scored.is_empty() || scored[0].1 <= 0.0 {
+    // The same rule as the lexical path: the note reports a preference that
+    // actually took hold on a candidate here.
+    if explain
+        && prefer_harness
+            .filter(|h| !h.trim().is_empty())
+            .is_some_and(|w| {
+                scored.iter().any(|row| {
+                    store::provenance_harness(row.memory.provenance.as_deref()) == Some(w)
+                })
+            })
+    {
+        notes.push("harness-preference");
+    }
+    scored.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.memory.id.cmp(&b.memory.id))
+    });
+    if scored.is_empty() || scored[0].score <= 0.0 {
         return Err(CtxError::Abstain("no matches".to_string()));
     }
     let mut items = Vec::new();
+    let mut item_detail: Vec<Option<Terms>> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
-    for (memory, score) in scored {
-        let len: usize = memory.body.chars().count();
+    for row in scored {
+        let len: usize = row.memory.body.chars().count();
         if used_chars + len <= budget {
             used_chars += len;
+            if explain {
+                item_detail.push(row.detail);
+            }
             items.push(Item {
-                section: section_of(&memory),
-                memory,
-                score,
+                section: section_of(&row.memory),
+                memory: row.memory,
+                score: row.score,
             });
+        } else if explain {
+            skipped.push(row.memory.id);
         }
     }
     if items.is_empty() {
         return Err(CtxError::Abstain("nothing fits the budget".to_string()));
     }
-    Ok(Pack {
-        items,
-        budget,
-        used_chars,
-        semantic: Some("ran"),
-        semantic_candidates: Some(embedded),
+    let explain = if explain {
+        let mut out: Vec<Explain> = items
+            .iter()
+            .zip(item_detail)
+            .map(|(item, detail)| match detail {
+                Some(t) => Explain::scored(
+                    item.memory.id.clone(),
+                    &t.arms,
+                    &t.terms,
+                    &notes,
+                    Some(true),
+                ),
+                None => Explain::scored(item.memory.id.clone(), &[], &[], &[], Some(true)),
+            })
+            .collect();
+        out.extend(skipped.into_iter().map(Explain::over_budget));
+        out
+    } else {
+        Vec::new()
+    };
+    Ok(ExplainedContext {
+        pack: Pack {
+            items,
+            budget,
+            used_chars,
+            semantic: Some("ran"),
+            semantic_candidates: Some(embedded),
+        },
+        explain,
     })
 }
 

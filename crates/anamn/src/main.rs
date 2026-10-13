@@ -236,6 +236,12 @@ enum Cmd {
         /// `--recency-half-life` (#201 item 10).
         #[arg(long)]
         sketch: bool,
+        /// Report, per hit, which retrieval arms produced it and which score
+        /// terms moved it. `--json` gains a top-level `explain` array
+        /// parallel to `data`; the human output gains one indented
+        /// `explain:` line per hit. Ranking is unchanged (#258).
+        #[arg(long)]
+        explain: bool,
     },
     /// All versions of a memory, oldest first, plus open conflicts.
     History {
@@ -408,6 +414,14 @@ enum Cmd {
         /// only (never synced) and off by default (#201).
         #[arg(long)]
         record: bool,
+        /// Report, per packed item, which retrieval arms produced it and
+        /// which score terms moved it, plus a `{"packed": false, "reason":
+        /// "over-budget"}` entry for every scored row that did not fit.
+        /// `--json` gains a top-level `explain` array; the human output
+        /// gains one indented `explain:` line per packed item. Ranking is
+        /// unchanged (#258).
+        #[arg(long)]
+        explain: bool,
     },
     /// List canonical entity names, or map a memory to one:
     /// `entity <name> <id>` adds an explicit alias (`--drop` removes it).
@@ -1071,6 +1085,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             facet,
             tag,
             sketch,
+            explain,
         } => {
             commands::query::search(
                 &mut store,
@@ -1084,6 +1099,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     facet,
                     tag,
                     sketch,
+                    explain,
                 },
                 json,
             )?;
@@ -1413,6 +1429,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             facet,
             tag,
             record,
+            explain,
         } => {
             commands::context::run(
                 &mut store,
@@ -1428,6 +1445,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     facet,
                     tag,
                     record,
+                    explain,
                 },
                 json,
             )?;
@@ -1973,21 +1991,73 @@ fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> Str
 /// `search --json`: the standard envelope plus `total`/`truncated`, so a
 /// caller can distinguish "50 matches" from "50 of 72" and page with
 /// `--offset`/`--limit` (issue #65). `data` stays the memory array.
-fn print_search_json(hits: &[store::Memory], total: usize, truncated: bool) {
-    let envelope = serde_json::json!({
+/// `--explain` adds the parallel `explain` array beside `data`.
+fn print_search_json(
+    hits: &[store::Memory],
+    total: usize,
+    truncated: bool,
+    explain: Option<&[recommend::Explain]>,
+) {
+    let mut envelope = serde_json::json!({
         "ok": true,
         "schema": store::SCHEMA_VERSION,
         "data": hits,
         "total": total,
         "truncated": truncated,
     });
-    match serde_json::to_string(&envelope) {
-        Ok(s) => println!("{s}"),
-        Err(_) => println!(
-            "{{\"ok\":false,\"schema\":{},\"error\":{{\"code\":\"internal\",\"message\":\"internal: failed to serialize response\"}}}}",
-            store::SCHEMA_VERSION
-        ),
+    if let Some(explain) = explain {
+        envelope["explain"] = serde_json::json!(explain);
     }
+    print_envelope(&envelope);
+}
+
+/// `context --json --explain`: the standard envelope with the parallel
+/// `explain` array beside `data` (issue #258).
+fn print_json_explained<T: serde::Serialize>(data: &T, explain: &[recommend::Explain]) {
+    print_envelope(&serde_json::json!({
+        "ok": true,
+        "schema": store::SCHEMA_VERSION,
+        "data": data,
+        "explain": explain,
+    }));
+}
+
+/// One human `explain:` line for a scored hit (issue #258):
+/// `  explain: total=0.94 arms=bm25:0.83 terms=relevance:0.83,recency:0.11
+/// notes=trust-partition`. Fixed order (the canonical arm/term/note lists),
+/// comma-separated `name:value`, values at two decimals.
+pub(crate) fn explain_line(explain: &recommend::Explain) -> String {
+    // A hair below zero must not print as `-0.00`: the JSON keeps the exact
+    // value, the human line reports the two-decimal score.
+    let two_decimals = |value: f64| -> f64 { if value.abs() < 0.005 { 0.0 } else { value } };
+    let pairs = |values: &[(String, f64)]| -> String {
+        values
+            .iter()
+            .map(|(name, value)| format!("{name}:{:.2}", two_decimals(*value)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let arms: Vec<(String, f64)> = explain
+        .arms
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|a| (a.name.to_string(), a.value))
+        .collect();
+    let terms: Vec<(String, f64)> = explain
+        .terms
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|t| (t.name.to_string(), t.value))
+        .collect();
+    let notes = explain.notes.as_deref().unwrap_or_default().join(",");
+    format!(
+        "  explain: total={:.2} arms={} terms={} notes={notes}",
+        two_decimals(explain.total.unwrap_or(0.0)),
+        pairs(&arms),
+        pairs(&terms),
+    )
 }
 
 fn print_json<T: serde::Serialize>(ok: bool, data: &T) {
@@ -2151,5 +2221,22 @@ mod tests {
         ] {
             assert!(parse_when(spec).is_err(), "{spec:?} must be refused");
         }
+    }
+
+    /// A hair below zero must not print as `-0.00`, and a `-0.0` arm value
+    /// (an exact sketch match) prints as `0.00` (issue #258).
+    #[test]
+    fn explain_line_never_prints_negative_zero() {
+        let entry = recommend::Explain::scored(
+            "01TEST".to_string(),
+            &[("sketch", -0.0)],
+            &[("validity", -0.0001)],
+            &[],
+            None,
+        );
+        assert_eq!(
+            explain_line(&entry),
+            "  explain: total=0.00 arms=sketch:0.00 terms=validity:0.00 notes="
+        );
     }
 }

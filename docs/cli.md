@@ -25,11 +25,11 @@ anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [-
 anamn link <from> <to> [--as follows|relates|duplicates|extends|derives] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--explain] [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
-anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--json]
+anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--explain] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
 anamn export-md [--out PATH] [--scrub[=MODE]] [--json]
 anamn import <path> [--scrub[=MODE]] [--scrub-noise[=MODE]] [--skip-served] [--json]
@@ -223,6 +223,55 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   and the JSON gains `recorded` with the count. It is how a later
   `import --skip-served` knows what this device already handed out
   (#201 item 2).
+  `--explain` reports, per packed item, the arms and terms behind its
+  score, and why every scored row that missed the budget was dropped
+  (#258). Ranking is unchanged. The scored rows are the candidate set the
+  pack saw: without `--semantic`, the top 50 of the ranked,
+  tier-partitioned, harness-preferred matches — tier order decides which
+  rows are *offered*, while the score decides where each offered row lands
+  (which is why `trust-partition` is not a `context` note). With
+  `--semantic`, the lexical matches the arm saw — the same tier-partitioned
+  top 50 — re-ordered by BM25 and capped at `--semantic-candidates`
+  (default 200; the cap is not tier-aware), or, when the
+  lexical arm matched nothing, the newest `--semantic-candidates` live
+  rows. The human output gains one indented
+  `explain:` line after each packed body (`  explain: total=4.28
+  arms=bm25:2.76 terms=relevance:2.76,recency:1.00,facet:0.50
+  notes=` — zero terms omitted, fixed order, two decimals); `--json` adds
+  a top-level `explain` array beside `data`, with one entry per packed
+  item in `data.items` order followed by one entry per scored row that did
+  not fit. A packed entry carries the same keys as `search --explain` plus
+  `packed: true`; the terms are the ones the score was summed from
+  (`relevance`, `recency`, `facet`, `link`, `entity`, `harness`,
+  `feedback`, `penalty-imported`, `penalty-foreign`, `validity`, zero
+  values omitted). `notes` reports `facet-filter` / `tag-filter` on the
+  lexical path when that filter was **requested** (they narrow the candidate
+  set, but nothing in the computation says a row was dropped by them; the
+  `--semantic` path does not take the filters at all, so it never reports
+  them — see [#260](https://github.com/TowardInfinity/anamn/issues/260)),
+  `harness-preference`
+  when a same-harness preference actually took hold on a row here (with
+  `--prefer-harness`: some scored row carries that harness — the additive
+  `harness` term is that provenance match, whereas the same-named note in
+  `search --explain` means the within-tier order really did change), and
+  `semantic-arm` when the arm ran — under `--semantic` the `semantic`
+  arm is reported for **every embedded candidate**, which is why an
+  alias-only row can show `arms=[semantic:0.00]` while the lexical path
+  reports no arm for it at all.
+  **Packed entries always lead the array**, one per item in `data.items`
+  order; the rows that did not fit follow. A row that was scored but not
+  packed is only `{"id", "packed": false, "reason": "over-budget"}` — it
+  has no ordering score of its own. A neighbor that filled leftover budget
+  was never scored, so its entry carries no arms, terms or notes and
+  `total` 0.0. `--entity` packs a curated set: packed entries report
+  `packed: true` with `total` 0.0 and no arms or terms, and curated rows
+  that did not fit the budget are reported after them as
+  `{"packed": false, "reason": "over-budget"}`. A row pulled in only by an
+  `entity:` alias lists no lexical arm — the index never matched it. The
+  semantic arm reports two arms (`bm25`, `semantic`) whose sum is the
+  `relevance` term (the `bm25` arm is absent for a row the lexical query
+  never matched); on `semantic: "fallback"` the arm did not run and no
+  `semantic-arm` note is reported. The abstain path is unchanged (exit 3).
 - `link` records a typed edge between two memories (both must exist;
   self-links rejected). Relations: `follows` (temporal chain), `relates`
   (default), `duplicates` (explicit pair: `maintain` proposes it even
@@ -270,6 +319,44 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   sketch until `doctor --rebuild-sketches`; rows without one are skipped.
   It is refused with `--as-of` (history has no sketches) and with
   `--recency-half-life` (a second ranking would contradict it).
+- `search --explain` reports, for every hit, which retrieval arms produced
+  it and which score terms ranked it (#258). The ranking itself is
+  unchanged: the breakdown is captured from the values the ranker already
+  computes, never recomputed. The human output gains one indented
+  `explain:` line after each hit:
+  `  explain: total=0.53 arms=bm25:0.53 terms=relevance:0.53 notes=`
+  — fixed field order, comma-separated `name:value`, values at two
+  decimals. `--json` adds a top-level `explain` array beside `data`, one
+  entry per hit **in the same order as `data`**, each with:
+  `id` (the hit's id), `arms` (`{name, value}` — the retrieval arm that
+  produced the hit and its contribution to `total`; `bm25` for the lexical
+  arm, which under `--as-of` is term overlap rather than BM25, `sketch`
+  under `--sketch`), `terms` (`{name, value}` — the additive contributions
+  that make up `total`; `relevance` is the negated BM25 rank, so a term
+  appearing in over half the corpus can push it negative), `total` (the
+  score the hit was ordered by — the sum of `terms`), and `notes` (the
+  non-additive effects that applied to the result set:
+  `trust-partition`, `harness-preference`, `facet-filter`, `tag-filter`,
+  `sketch-arm`). `terms` omit zero contributions; an `arm` is reported even
+  at a zero contribution when it is the arm that retrieved the row (a
+  `--sketch` query typed verbatim, whose Hamming distance is 0), because
+  that is still why the row is here. Both lists print in a fixed order
+  (`bm25`, `sketch`, `semantic`; `relevance`, `recency`, `facet`, `link`,
+  `entity`, `harness`, `feedback`, `penalty-imported`, `penalty-foreign`,
+  `validity`), and a name outside those sets is never emitted.
+  `trust-partition` and `harness-preference` mean a reorder actually
+  happened — a result set that is one tier, or whose same-harness rows
+  already lead, reports no note. Under `--recency-half-life`, `total` is
+  the blend's own ordering key (`bm25` normalized to the best match, minus
+  `0.25 * 0.5^(age_days / half_life)`) multiplied by a positive constant,
+  so within the blend's own ordering the page and `total` agree by
+  construction; the tier and harness reorders are what move rows
+  afterwards (their notes say so). The `recency` term is therefore
+  reported in units of `0.25 × max|bm25|`, the same normalization the
+  blend uses. `search "*"` reports an empty breakdown
+  against every hit: no arm retrieved those rows, the explicit request did.
+  Deterministic: repeated identical invocations produce byte-identical
+  output.
   `history --as-of TS` shows versions created at or before then.
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_EXPORT_PASSPHRASE` when set, else the DB-key environment
@@ -635,7 +722,9 @@ to it (#135, #177).
 
 `{ "ok", "schema": 1, "data" | "error": { "code", "message" } }`.
 Documented top-level extras: `search --json` adds `total` and
-`truncated` (see `search` above); `remember --scrub --json` adds
+`truncated`, plus `explain` under `--explain` (see `search` above);
+`context --json --explain` adds `explain` beside `data`;
+`remember --scrub --json` adds
 `scrubbed` (matched pattern labels, never secrets). Every other
 command's envelope is exactly the base keys. Extras that live *inside*
 `data` are named with their command: `get --linked` nests `linked`, and

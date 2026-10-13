@@ -2,6 +2,66 @@
 //! out of `store.rs` as a pure move.
 
 use super::*;
+use crate::recommend::Explain;
+
+/// What a ranked hit's `--explain` breakdown is captured from while the
+/// ranking path runs (issue #258).
+#[derive(Debug, Clone, Copy, Default)]
+struct HitTerms {
+    /// The arm that produced the row (`bm25`, `sketch`) with its
+    /// contribution to `total`. `None` for the explicit whole-set `*`
+    /// request, which no arm retrieved.
+    arm: Option<(&'static str, f64)>,
+    /// The relevance contribution (`-bm25(...)`, or the negated Hamming
+    /// distance under `--sketch`).
+    relevance: f64,
+    /// The opt-in recency blend's contribution, 0.0 when the blend is off.
+    recency: f64,
+}
+
+impl HitTerms {
+    /// The `--explain` entry for one hit: the arm and terms in the canonical
+    /// order, zero contributions dropped, `total` = Σ terms.
+    fn explain(&self, id: &str, notes: &[&'static str], packed: Option<bool>) -> Explain {
+        let arms: Vec<(&'static str, f64)> = self.arm.into_iter().collect();
+        let terms = [("relevance", self.relevance), ("recency", self.recency)];
+        Explain::scored(id.to_string(), &arms, &terms, notes, packed)
+    }
+}
+
+/// A ranked page plus the per-hit breakdown `--explain` prints (issue #258).
+#[derive(Debug, Clone)]
+pub struct ExplainedPage {
+    pub page: SearchPage,
+    /// Same order and length as `page.hits`. Empty unless the caller asked
+    /// for the breakdown, so the default search path stays allocation-free.
+    pub detail: Vec<Explain>,
+}
+
+/// The tail every ranked search path shares: the window, the match count
+/// before it, and the `--explain` notes the trust/harness reorders produced.
+struct RankedWindow {
+    total: usize,
+    hits: Vec<(Memory, f64)>,
+    notes: Vec<&'static str>,
+}
+
+/// The `--explain` breakdown for a page, from the terms captured while
+/// ranking. `map` is empty when the caller did not ask for detail.
+fn detail_of(
+    hits: &[(Memory, f64)],
+    map: &std::collections::HashMap<String, HitTerms>,
+    notes: &[&'static str],
+) -> Vec<Explain> {
+    hits.iter()
+        .map(|(m, _)| {
+            map.get(&m.id)
+                .copied()
+                .unwrap_or_default()
+                .explain(&m.id, notes, None)
+        })
+        .collect()
+}
 
 impl Store {
     /// Fetch the current version of a memory.
@@ -188,6 +248,41 @@ impl Store {
         offset: usize,
         opts: RankingOptions,
     ) -> Result<SearchPage, Error> {
+        Ok(self
+            .ranked_text_page(query, prefer_harness, limit, offset, opts, false)?
+            .page)
+    }
+
+    /// Like [`Store::search_ranked_preferring_page_with`], plus the per-hit
+    /// breakdown `--explain` prints (issue #258): which arm produced the hit
+    /// and which score terms moved it. One ranking path — the detail is
+    /// captured from the values the ranking already computes, never
+    /// recomputed, and the ranking itself is untouched. `explain` picks
+    /// whether the breakdown is built at all (the plain call does not).
+    pub fn search_ranked_preferring_page_with_explained(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        opts: RankingOptions,
+        explain: bool,
+    ) -> Result<ExplainedPage, Error> {
+        self.ranked_text_page(query, prefer_harness, limit, offset, opts, explain)
+    }
+
+    /// The text/`*` ranking path, with `want_detail` capturing the
+    /// `--explain` breakdown (off by default: the hot path allocates
+    /// nothing extra).
+    fn ranked_text_page(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        opts: RankingOptions,
+        want_detail: bool,
+    ) -> Result<ExplainedPage, Error> {
         let trimmed = query.trim();
         // An empty query is a typo or an unquoted variable, not "everything":
         // dumping the bank is a surprise and an information-leak class (P4d,
@@ -197,17 +292,30 @@ impl Store {
                 "search: empty query; use \"*\" for the whole live set".to_string(),
             ));
         }
+        // Applied to the whole result set, so they are set-level notes.
+        let mut notes: Vec<&'static str> = Vec::new();
+        if want_detail {
+            if !opts.require_facets.is_empty() {
+                notes.push("facet-filter");
+            }
+            if !opts.require_tags.is_empty() {
+                notes.push("tag-filter");
+            }
+        }
         if trimmed == "*" {
             let live: Vec<Memory> = self
                 .list_live()?
                 .into_iter()
                 .filter(|m| opts.admits(m))
                 .collect();
-            let total = live.len();
             let hits: Vec<(Memory, f64)> = live.into_iter().map(|m| (m, 0.0)).collect();
-            let hits = self.partition_by_trust(hits)?;
-            let hits = self.apply_harness_prefer(hits, prefer_harness)?;
-            return Ok(SearchPage { hits, total });
+            // No arm retrieved these rows — the explicit request did, so
+            // every hit reports an empty breakdown (total 0.0, id order).
+            // `*` ignores `--limit`/`--offset` by contract (#127): the whole
+            // live set is the request.
+            let window =
+                self.finish_page(hits, prefer_harness, usize::MAX, 0, want_detail, notes)?;
+            return Ok(self.explained_page(window, &std::collections::HashMap::new(), want_detail));
         }
         const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
                     m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
@@ -248,15 +356,55 @@ impl Store {
         // Recency blend (P3d, #178), opt-in: reorders the BM25 list before
         // the tier partition, so tiers still dominate and ties fall back
         // to id order.
-        let all = match opts.recency_half_life_days.filter(|h| *h > 0.0) {
-            Some(half_life) => blend_recency(all, half_life),
-            None => all,
+        let half_life = opts.recency_half_life_days.filter(|h| *h > 0.0);
+        // The blend normalizes by the best BM25 magnitude; `--explain`
+        // reports the recency term in that same unit, which keeps `total`
+        // an exact, order-preserving rescale of the blended key.
+        let blend_scale = half_life.map(|_| {
+            all.iter()
+                .map(|(_, s)| s.abs())
+                .fold(0.0f64, f64::max)
+                .max(f64::EPSILON)
+        });
+        // One clock reading, shared by the blend and the reported recency
+        // term: `total` has to be exactly the key the page was ordered by,
+        // not a second look at a clock that may have ticked on. Read only
+        // when the blend runs — with no blend there is no recency term to
+        // report, so the default search path never pays for a clock.
+        let blend_now = half_life.map(|_| now_secs());
+        let all = match (half_life, blend_now) {
+            (Some(half_life), Some(now)) => blend_recency(all, half_life, now),
+            _ => all,
         };
-        let total = all.len();
-        let hits = self.partition_by_trust(all)?;
-        let hits = self.apply_harness_prefer(hits, prefer_harness)?;
-        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
-        Ok(SearchPage { hits, total })
+        let mut terms: std::collections::HashMap<String, HitTerms> =
+            std::collections::HashMap::new();
+        if want_detail {
+            for (memory, rank) in &all {
+                // The exact ordering value, negated so larger is better: the
+                // page is ordered by `bm25()` ascending, which is `-rank`
+                // descending. Not clamped at zero — when a term appears in
+                // over half the corpus its IDF is negative, and zeroing that
+                // would report a score the ranking never used.
+                let relevance = -rank;
+                let recency = match (half_life, blend_scale, blend_now) {
+                    (Some(half_life), Some(scale), Some(now)) => {
+                        let age_days = (now - memory.updated_at).max(0) as f64 / 86_400.0;
+                        RECENCY_WEIGHT * scale * 0.5f64.powf(age_days / half_life)
+                    }
+                    _ => 0.0,
+                };
+                terms.insert(
+                    memory.id.clone(),
+                    HitTerms {
+                        arm: Some(("bm25", relevance)),
+                        relevance,
+                        recency,
+                    },
+                );
+            }
+        }
+        let window = self.finish_page(all, prefer_harness, limit, offset, want_detail, notes)?;
+        Ok(self.explained_page(window, &terms, want_detail))
     }
 
     /// Offline sketch search (#201 item 10): rank the live rows by Hamming
@@ -272,6 +420,36 @@ impl Store {
         offset: usize,
         opts: &RankingOptions,
     ) -> Result<SearchPage, Error> {
+        Ok(self
+            .sketch_page(query, prefer_harness, limit, offset, opts, false)?
+            .page)
+    }
+
+    /// Like [`Store::search_sketch_page`], plus the per-hit `--explain`
+    /// breakdown (issue #258) when `explain` is set.
+    pub fn search_sketch_explained(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        opts: &RankingOptions,
+        explain: bool,
+    ) -> Result<ExplainedPage, Error> {
+        self.sketch_page(query, prefer_harness, limit, offset, opts, explain)
+    }
+
+    /// The sketch ranking path, with `want_detail` capturing the
+    /// `--explain` breakdown.
+    fn sketch_page(
+        &self,
+        query: &str,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        opts: &RankingOptions,
+        want_detail: bool,
+    ) -> Result<ExplainedPage, Error> {
         // The same contract as text search: an empty query is a typo or an
         // unquoted variable, never "everything" (#127).
         let trimmed = query.trim();
@@ -283,9 +461,12 @@ impl Store {
         let want = crate::sketch::sketch(trimmed);
         if crate::sketch::is_empty(&want) {
             // No usable token: there is nothing to be similar to.
-            return Ok(SearchPage {
-                hits: Vec::new(),
-                total: 0,
+            return Ok(ExplainedPage {
+                page: SearchPage {
+                    hits: Vec::new(),
+                    total: 0,
+                },
+                detail: Vec::new(),
             });
         }
         let sketches = self.all_sketches()?;
@@ -305,11 +486,32 @@ impl Store {
             hits.push((m, -(crate::sketch::hamming(&want, sk) as f64)));
         }
         hits.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
-        let total = hits.len();
-        let hits = self.partition_by_trust(hits)?;
-        let hits = self.apply_harness_prefer(hits, prefer_harness)?;
-        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
-        Ok(SearchPage { hits, total })
+        // The arm is per hit here (`--sketch` is the arm that ranked them),
+        // so the note is set-level and the value is the arm's contribution.
+        let mut notes: Vec<&'static str> = Vec::new();
+        let mut terms: std::collections::HashMap<String, HitTerms> =
+            std::collections::HashMap::new();
+        if want_detail {
+            notes.push("sketch-arm");
+            if !opts.require_facets.is_empty() {
+                notes.push("facet-filter");
+            }
+            if !opts.require_tags.is_empty() {
+                notes.push("tag-filter");
+            }
+            for (memory, score) in &hits {
+                terms.insert(
+                    memory.id.clone(),
+                    HitTerms {
+                        arm: Some(("sketch", *score)),
+                        relevance: *score,
+                        recency: 0.0,
+                    },
+                );
+            }
+        }
+        let window = self.finish_page(hits, prefer_harness, limit, offset, want_detail, notes)?;
+        Ok(self.explained_page(window, &terms, want_detail))
     }
 
     /// Full-text search over the live set as of `as_of` (unix seconds).
@@ -347,15 +549,51 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<SearchPage, Error> {
-        let terms: Vec<String> = query
+        Ok(self
+            .as_of_page(query, as_of, prefer_harness, limit, offset, false)?
+            .page)
+    }
+
+    /// Like [`Store::search_ranked_as_of_page`], plus the per-hit
+    /// `--explain` breakdown (issue #258) when `explain` is set. The
+    /// lexical arm reports the matched-term count as its relevance: under
+    /// `--as-of` the FTS index holds live rows only, so ranking is term
+    /// overlap, not BM25.
+    pub fn search_ranked_as_of_explained(
+        &self,
+        query: &str,
+        as_of: i64,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        explain: bool,
+    ) -> Result<ExplainedPage, Error> {
+        self.as_of_page(query, as_of, prefer_harness, limit, offset, explain)
+    }
+
+    /// The as-of ranking path, with `want_detail` capturing the `--explain`
+    /// breakdown.
+    fn as_of_page(
+        &self,
+        query: &str,
+        as_of: i64,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        want_detail: bool,
+    ) -> Result<ExplainedPage, Error> {
+        let query_terms: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
             .map(|t| t.to_lowercase())
             .filter(|t| t.chars().count() >= 3)
             .collect();
-        if terms.is_empty() {
-            return Ok(SearchPage {
-                hits: Vec::new(),
-                total: 0,
+        if query_terms.is_empty() {
+            return Ok(ExplainedPage {
+                page: SearchPage {
+                    hits: Vec::new(),
+                    total: 0,
+                },
+                detail: Vec::new(),
             });
         }
         let live = self.list_live_as_of(as_of)?;
@@ -363,7 +601,10 @@ impl Store {
             .into_iter()
             .filter_map(|m| {
                 let body = m.body.to_lowercase();
-                let matched = terms.iter().filter(|t| body.contains(t.as_str())).count();
+                let matched = query_terms
+                    .iter()
+                    .filter(|t| body.contains(t.as_str()))
+                    .count();
                 if matched == 0 {
                     None
                 } else {
@@ -374,13 +615,28 @@ impl Store {
             .collect();
         // Most overlap first; id order breaks ties deterministically.
         hits.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.id.cmp(&b.0.id)));
-        let total = hits.len();
+        let mut terms: std::collections::HashMap<String, HitTerms> =
+            std::collections::HashMap::new();
+        if want_detail {
+            for (memory, rank) in &hits {
+                // Negated like the live path: larger is better, and the
+                // ordering (most matched terms first) is exactly this.
+                let relevance = -rank;
+                terms.insert(
+                    memory.id.clone(),
+                    HitTerms {
+                        arm: Some(("bm25", relevance)),
+                        relevance,
+                        recency: 0.0,
+                    },
+                );
+            }
+        }
         // Same order as the live path: score -> tier partition -> harness
         // prefer -> window (issue #185).
-        let hits = self.partition_by_trust(hits)?;
-        let hits = self.apply_harness_prefer(hits, prefer_harness)?;
-        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
-        Ok(SearchPage { hits, total })
+        let notes: Vec<&'static str> = Vec::new();
+        let window = self.finish_page(hits, prefer_harness, limit, offset, want_detail, notes)?;
+        Ok(self.explained_page(window, &terms, want_detail))
     }
 
     /// Live set as of `as_of`: newest version per id whose row existed
@@ -404,15 +660,65 @@ impl Store {
         rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
     }
 
+    /// The tail every ranked search path shares: the tier partition, then
+    /// the same-harness within-tier prefer, then the page window. Reports
+    /// whether each reorder actually moved rows — that is exactly what the
+    /// `--explain` notes say (issue #258), so the flags are only folded
+    /// into `notes` when the caller asked for the breakdown.
+    fn finish_page(
+        &self,
+        all: Vec<(Memory, f64)>,
+        prefer_harness: Option<&str>,
+        limit: usize,
+        offset: usize,
+        want_detail: bool,
+        mut notes: Vec<&'static str>,
+    ) -> Result<RankedWindow, Error> {
+        let total = all.len();
+        let (hits, partitioned) = self.partition_by_trust(all)?;
+        let (hits, preferred) = self.apply_harness_prefer(hits, prefer_harness)?;
+        if want_detail {
+            if partitioned {
+                notes.push("trust-partition");
+            }
+            if preferred {
+                notes.push("harness-preference");
+            }
+        }
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+        Ok(RankedWindow { total, hits, notes })
+    }
+
+    /// Package a window and the terms captured while ranking into the page
+    /// plus its `--explain` detail (empty unless asked for).
+    fn explained_page(
+        &self,
+        window: RankedWindow,
+        map: &std::collections::HashMap<String, HitTerms>,
+        want_detail: bool,
+    ) -> ExplainedPage {
+        let RankedWindow { total, hits, notes } = window;
+        let detail = if want_detail {
+            detail_of(&hits, map, &notes)
+        } else {
+            Vec::new()
+        };
+        ExplainedPage {
+            page: SearchPage { hits, total },
+            detail,
+        }
+    }
+
     /// Stable within-tier same-harness prefer shared by live and as-of
-    /// search. Tiers never mix.
+    /// search. Tiers never mix. The flag reports whether the prefer moved
+    /// any row (the `--explain` note).
     fn apply_harness_prefer(
         &self,
-        mut hits: Vec<(Memory, f64)>,
+        hits: Vec<(Memory, f64)>,
         prefer_harness: Option<&str>,
-    ) -> Result<Vec<(Memory, f64)>, Error> {
+    ) -> Result<(Vec<(Memory, f64)>, bool), Error> {
         let Some(want) = prefer_harness.filter(|h| !h.trim().is_empty()) else {
-            return Ok(hits);
+            return Ok((hits, false));
         };
         let own = self.device_id()?;
         let mut promoted = std::collections::HashSet::new();
@@ -448,16 +754,27 @@ impl Store {
             out.extend(rest);
             idx = j;
         }
-        hits = out;
-        Ok(hits)
+        // A row moved only if it ended up somewhere else: a tier whose
+        // matches already led is untouched, and the note must not appear for
+        // a page identical to one without the preference.
+        let moved = out
+            .iter()
+            .zip(&hits)
+            .any(|(after, before)| after.0.id != before.0.id);
+        Ok((out, moved))
     }
 
     /// Stable partition of BM25-ordered hits by effective trust tier
     /// (user, agent, imported, foreign). BM25 order is preserved within
-    /// each tier; lower tiers are never hidden, only ranked below.
-    fn partition_by_trust(&self, hits: Vec<(Memory, f64)>) -> Result<Vec<(Memory, f64)>, Error> {
+    /// each tier; lower tiers are never hidden, only ranked below. The
+    /// flag reports whether the partition moved any row (the `--explain`
+    /// trust-partition note).
+    fn partition_by_trust(
+        &self,
+        hits: Vec<(Memory, f64)>,
+    ) -> Result<(Vec<(Memory, f64)>, bool), Error> {
         if hits.is_empty() {
-            return Ok(hits);
+            return Ok((hits, false));
         }
         let own = self.device_id()?;
         let mut promoted = std::collections::HashSet::new();
@@ -483,14 +800,20 @@ impl Store {
             })
             .collect();
         ranked.sort();
+        // A row moved unless the tiers were already in order.
+        let moved = ranked
+            .iter()
+            .enumerate()
+            .any(|(position, (_, source))| position != *source);
         // Move each row once instead of cloning the whole match set:
         // this partition runs on every search/context call, and search
         // now ranks the full match list before the window (P1e).
         let mut slots: Vec<Option<(Memory, f64)>> = hits.into_iter().map(Some).collect();
-        Ok(ranked
+        let out = ranked
             .into_iter()
             .map(|(_, i)| slots[i].take().expect("ranked holds each index once"))
-            .collect())
+            .collect();
+        Ok((out, moved))
     }
 
     /// All versions of a memory, oldest first (tombstoned rows included).
