@@ -575,6 +575,197 @@ fn weighted_with_all_ones_is_the_default_including_ties() {
     let _ = std::fs::remove_file(&db);
 }
 
+/// The decisive rule, invocation by invocation: a config file with **only** a
+/// weights table must never refuse an invocation that cannot use those
+/// weights, while the same file plus `fusion = "rrf"` must refuse all five and
+/// name the config file as the source. Weights are policy a run may have no
+/// ranking to apply; a mode is an instruction about how to rank.
+#[test]
+fn weights_alone_never_refuse_an_unranked_invocation() {
+    let db = tmp_db();
+    // One weights-only config, and the same weights plus a configured mode.
+    let weights_only = tmp_cfg("rule-weights");
+    write_cfg(
+        &weights_only,
+        "[search.weights]\nrecency = 5.0\n\n[context.weights]\nrecency = 5.0\n",
+    );
+    let mode = tmp_cfg("rule-mode");
+    write_cfg(
+        &mode,
+        "[search.weights]\nrecency = 5.0\n\n[search]\nfusion = \"rrf\"\n\n\
+         [context.weights]\nrecency = 5.0\n\n[context]\nfusion = \"rrf\"\n",
+    );
+
+    // A fixture every one of the five paths can serve: lexical matches, an
+    // entity to pack, and sketches (written at insert time).
+    for (i, body) in [
+        "basalt filler one",
+        "basalt filler two",
+        "basalt filler three",
+        "basalt filler four",
+        "basalt filler five",
+        "basalt filler six",
+    ]
+    .iter()
+    .enumerate()
+    {
+        ok(
+            &db,
+            &weights_only,
+            &[
+                "remember",
+                "--json",
+                "--id",
+                &format!("fx-f{i}"),
+                "--text",
+                body,
+            ],
+        );
+    }
+    for (id, body) in [
+        ("fx-a", "quartz kestrel alpha"),
+        ("fx-b", "quartz kestrel alpha alpha"),
+        ("fx-c", "quartz kestrel"),
+    ] {
+        ok(
+            &db,
+            &weights_only,
+            &["remember", "--json", "--id", id, "--text", body],
+        );
+    }
+    ok(
+        &db,
+        &weights_only,
+        &[
+            "remember",
+            "--json",
+            "--id",
+            "fx-e",
+            "--tag",
+            "entity:solstice",
+            "--text",
+            "quartz kestrel solstice ledger",
+        ],
+    );
+
+    // The five invocations the rule is about, with a dead loopback endpoint
+    // for the semantic arm (it falls back to BM25, which still packs).
+    let cases: [Vec<&str>; 5] = [
+        vec!["search", "--json", "*"],
+        vec![
+            "search",
+            "--json",
+            "--as-of",
+            "4102444800",
+            "quartz kestrel",
+        ],
+        vec!["search", "--json", "--sketch", "quartz kestrel"],
+        vec![
+            "context",
+            "--json",
+            "--budget",
+            "2000",
+            "--semantic",
+            "http://127.0.0.1:9/v1",
+            "quartz kestrel",
+        ],
+        vec![
+            "context", "--json", "--budget", "2000", "--entity", "solstice",
+        ],
+    ];
+
+    for args in &cases {
+        // Weights alone: the invocation runs, and nothing mentions a fusion.
+        let (code, out, err) = run_in(&db, &weights_only, args);
+        assert_eq!(
+            code, 0,
+            "a weights-only config must not fail {args:?} (out: {out} stderr: {err})"
+        );
+        assert!(
+            !out.contains("config.toml") && !err.contains("config.toml"),
+            "{args:?} must not mention the file at all: {out} {err}"
+        );
+        assert!(
+            !out.contains("cannot apply") && !err.contains("cannot apply"),
+            "{args:?} must not refuse: {out} {err}"
+        );
+
+        // A configured mode: refused, and the file is named as the source.
+        let (code, out, err) = run_in(&db, &mode, args);
+        assert_eq!(
+            code, 1,
+            "a configured mode must refuse {args:?} (out: {out} stderr: {err})"
+        );
+        let env = envelope(&out);
+        assert_eq!(env["error"]["code"], "invalid", "{args:?}: {out}");
+        let msg = env["error"]["message"]
+            .as_str()
+            .expect("message")
+            .to_string();
+        assert!(
+            msg.contains("config.toml"),
+            "{args:?} must name the file: {msg}"
+        );
+        assert!(
+            !msg.contains("--fusion/--weight"),
+            "{args:?}: the user typed no flag: {msg}"
+        );
+    }
+
+    let _ = std::fs::remove_file(&db);
+}
+
+/// An unknown weight name is refused for the *name*, not for being unarmed:
+/// the message must not advise `--recency-half-life` for a signal the command
+/// does not have at all.
+#[test]
+fn an_unknown_weight_name_is_not_reported_as_unarmed() {
+    let db = tmp_db();
+    let cfg = tmp_cfg("name-order");
+    seed(&db, &cfg);
+
+    for weight in ["bogus=1", "facet=1"] {
+        let (code, out, _err) = run_in(
+            &db,
+            &cfg,
+            &["search", "--json", "--weight", weight, "quartz"],
+        );
+        assert_eq!(code, 1, "{weight}: {out}");
+        let env = envelope(&out);
+        assert_eq!(env["error"]["code"], "invalid", "{weight}: {out}");
+        let msg = env["error"]["message"]
+            .as_str()
+            .expect("message")
+            .to_string();
+        assert!(
+            msg.contains("unknown ranking weight"),
+            "{weight} must be refused for its name: {msg}"
+        );
+        assert!(
+            !msg.contains("recency-half-life"),
+            "{weight} must not get arming advice: {msg}"
+        );
+    }
+
+    // A known-but-unarmed name keeps the arming message, which is where that
+    // advice belongs.
+    let (code, out, _err) = run_in(
+        &db,
+        &cfg,
+        &["search", "--json", "--weight", "recency=3", "quartz"],
+    );
+    assert_eq!(code, 1, "{out}");
+    let msg = envelope(&out)["error"]["message"]
+        .as_str()
+        .expect("message")
+        .to_string();
+    assert!(
+        msg.contains("not in play") && msg.contains("bm25"),
+        "an unarmed known signal keeps its own message: {msg}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
 /// The clock's own tolerance on a `context` score: the recency term moves
 /// about `2.7e-7` per second between two runs, so a difference below this is
 /// the clock. The score differences these fixtures rely on are orders of
