@@ -325,6 +325,16 @@ fn http_post_with(url_path: &str, addr: &str, body: &str, extra: &str) -> (u16, 
 }
 
 fn spawn_dash(db: &std::path::Path, extra: &[&str]) -> (std::process::Child, String) {
+    let (child, url, env) = spawn_console(db, extra);
+    assert_eq!(env["data"]["auth"], "token");
+    (child, url)
+}
+
+/// Start a console and read its listen line, whatever its auth mode.
+fn spawn_console(
+    db: &std::path::Path,
+    extra: &[&str],
+) -> (std::process::Child, String, serde_json::Value) {
     let mut args = vec!["dash", "--json", "--port", "0"];
     args.extend_from_slice(extra);
     let mut child = Command::new(bin())
@@ -343,8 +353,80 @@ fn spawn_dash(db: &std::path::Path, extra: &[&str]) -> (std::process::Child, Str
         .read_line(&mut line)
         .expect("listen json");
     let env: serde_json::Value = serde_json::from_str(&line).expect("json");
-    assert_eq!(env["data"]["auth"], "token");
-    (child, env["data"]["url"].as_str().expect("url").to_string())
+    let url = env["data"]["url"].as_str().expect("url").to_string();
+    (child, url, env)
+}
+
+/// A console that kills itself when the test ends, however it ends: a panicking
+/// assertion would otherwise skip the explicit kill and leave a listener behind.
+struct Console(std::process::Child);
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// #273 round-2 review, finding 1: a console with no configured credential
+/// must not *validate* one the browser happens to carry. Cookies are keyed by
+/// host, not port (RFC 6265 s8.5), so an `anamn_dash_token` cookie set by an
+/// earlier `dash --token` run is replayed to the next run on 127.0.0.1, and a
+/// bookmarked `?token=` link outlives the console that minted it; validating
+/// either turned the documented "every route allowed" console into 401s for
+/// that browser until its cookies were cleared.
+#[test]
+fn dash_without_a_token_ignores_a_carried_credential() {
+    let db = tmp_db();
+    let (child, url, env) = spawn_console(&db, &[]);
+    let _console = Console(child);
+    assert_eq!(env["data"]["auth"], "none");
+    let addr = addr_of(&url);
+    let stale = "anamn_dash_token=stale-junk-value";
+
+    // No credential.
+    let (st, _) = http_get("/api/memories", &addr);
+    assert_eq!(st, 200);
+    // A cookie from an earlier token-protected run on the same host.
+    let (st, body) = http_get_cookie("/api/memories", &addr, stale);
+    assert_eq!(st, 200, "a stale cookie must be ignored: {body}");
+    // A bookmarked link, each way.
+    let (st, body) = http_get("/?token=stale-junk-value", &addr);
+    assert_eq!(st, 200, "a stale ?token= link must be ignored: {body}");
+    let (st, body) = http_get_cookie("/?token=stale-junk-value", &addr, stale);
+    assert_eq!(st, 200, "both at once: {body}");
+    // An empty `?token=` is not a credential either.
+    let (st, body) = http_get("/?token=", &addr);
+    assert_eq!(st, 200, "{body}");
+    // The page itself renders.
+    let (st, body) = http_get_cookie("/", &addr, stale);
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("anamn dash"), "{body}");
+
+    let _ = std::fs::remove_file(&db);
+}
+
+/// The other half of the same rule: a console that *is* protected still
+/// refuses every credential that is not the one it registered.
+#[test]
+fn dash_with_a_token_still_refuses_a_stale_credential() {
+    let db = tmp_db();
+    let (child, url) = spawn_dash(&db, &["--token=s3cret"]);
+    let _console = Console(child);
+    let addr = addr_of(&url);
+
+    let (st, _) = http_get("/api/memories", &addr);
+    assert_eq!(st, 401, "no credential");
+    let (st, _) = http_get_authed("/api/memories", &addr, "wrong");
+    assert_eq!(st, 401, "a wrong bearer");
+    let (st, body) = http_get_cookie("/api/memories", &addr, "anamn_dash_token=stale-junk-value");
+    assert_eq!(st, 401, "a stale cookie: {body}");
+    let (st, body) = http_get("/?token=stale-junk-value", &addr);
+    assert_eq!(st, 401, "a stale ?token=: {body}");
+    let (st, _) = http_get("/api/memories?token=s3cret", &addr);
+    assert_eq!(st, 200, "the registered credential still works");
+
+    let _ = std::fs::remove_file(&db);
 }
 
 /// W4 (#80): with a token configured, every route needs it — the printed

@@ -272,14 +272,26 @@ fn token_crud_and_no_plaintext_stored() {
     assert_eq!(res["data"]["harness"], "test-harness");
     assert!(res["data"]["expires_at"].as_i64().is_some());
 
-    // 1. Verify plaintext token does NOT appear in raw database file bytes
-    let raw_bytes = std::fs::read(&db).expect("read db file");
-    assert!(
-        !raw_bytes
-            .windows(plaintext_token.len())
-            .any(|w| w == plaintext_token.as_bytes()),
-        "plaintext token must NOT appear in raw store file bytes!"
-    );
+    // 1. The store file and its sidecars carry no plaintext *bytes*. They are
+    //    SQLCipher-encrypted, so a value stored in a column can never appear
+    //    here — this can only catch a plaintext copy written beside the store
+    //    (a file at the same path), never a column value. It stays because it
+    //    is cheap and it does pin that the token leaks into no file next to
+    //    the store; the row-level scan below is what pins that what is stored
+    //    is the hash, not the secret.
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut sidecar = db.as_os_str().to_owned();
+        sidecar.push(suffix);
+        let Ok(bytes) = std::fs::read(std::path::PathBuf::from(sidecar)) else {
+            continue;
+        };
+        assert!(
+            !bytes
+                .windows(plaintext_token.len())
+                .any(|w| w == plaintext_token.as_bytes()),
+            "the plaintext token must not appear in the store file or its sidecars!"
+        );
+    }
 
     // 2. Verify plaintext token does NOT appear in queried rows of SQLite tables
     let raw_conn = raw(&db);
@@ -716,28 +728,51 @@ fn read_token_cannot_mutate_or_soft_delete() {
         "no sketch may have been written"
     );
 
-    // (e) context --record writes the local serve log.
+    // (e) context --record writes the local serve log. (d) emptied the index
+    // it packs from, so put it back first with a credential that may: on a
+    // store where the pack abstains, the refusal below would hold whether or
+    // not the write is permitted and would pin nothing (#273 round-2 review,
+    // finding 2).
+    let admin = create_token(&db, "a-tok", "admin");
+    let a = tok_flag(&admin);
+    for flag_name in ["--rebuild-fts", "--rebuild-sketches"] {
+        let (code, res) = run_json(&db, &["doctor", flag_name, &a]);
+        assert_eq!(code, 0, "an admin token may rebuild: {res}");
+    }
+    assert!(
+        count(&conn, "SELECT count(*) FROM memories_fts") > 0,
+        "the index the pack reads must be back"
+    );
     let (code, res) = run_json(&db, &["context", "--record", "alpha drop probe", &flag]);
     assert_ne!(code, 0, "context --record must refuse a read token: {res}");
+    assert!(
+        res["error"]["message"].as_str().unwrap().contains("write"),
+        "the refusal must name the scope: {res}"
+    );
+    assert_ne!(
+        res["error"]["code"], "abstained",
+        "the refusal must be the scope, not a weak pack: {res}"
+    );
     assert_eq!(
         count(&conn, "SELECT count(*) FROM serve_log"),
         0,
         "the serve log must be untouched"
     );
+    // The pack the refusal pre-empted is real: the same call with the admin
+    // credential records it, so the assertion above is about the scope.
+    let (code, res) = run_json(&db, &["context", "--record", "alpha drop probe", &a]);
+    assert_eq!(code, 0, "an admin token may record: {res}");
+    assert!(
+        count(&conn, "SELECT count(*) FROM serve_log") >= 1,
+        "the same call must record for an admin token: {res}"
+    );
 
     // The refusal is about the scope, not about the commands: the same
     // flags do write with an admin credential.
-    let admin = create_token(&db, "a-tok", "admin");
-    let a = tok_flag(&admin);
     let (code, res) = run_json(&db, &["review", "--drop", &drop_id, &a]);
     assert_eq!(code, 0, "an admin token may drop: {res}");
     let (code, res) = run_json(&db, &["entity", "ScopeAliasProbe", &alias_id, &a]);
     assert_eq!(code, 0, "an admin token may alias: {res}");
-    assert_eq!(
-        count(&conn, "SELECT count(*) FROM serve_log"),
-        0,
-        "no refused call may have recorded anything"
-    );
 }
 
 /// Finding 5: `/api/shutdown` was scope-unchecked, so a `read` credential
@@ -948,6 +983,42 @@ fn dash_token_alias_is_registered_bounded_and_labelled() {
             .iter()
             .any(|e| e["action"] == "create" && e["name"] == alias["name"]),
         "the registration must be audited: {log}"
+    );
+}
+
+/// #273 round-2 review, finding 5: the ALIAS label must not collide with a
+/// name the user created. The old counter counted every `dash-token*` row, so
+/// a user's own `dash-token`/`dash-token-3` made the next registration fail on
+/// the UNIQUE name and the console never served.
+#[test]
+fn dash_alias_label_steps_over_a_taken_name() {
+    let db = tmp_db("dash-label");
+    assert_eq!(run_json(&db, &["init"]).0, 0);
+    for name in ["dash-token", "dash-token-3"] {
+        let (code, res) = run_json(&db, &["token", "create", "--name", name, "--scope", "read"]);
+        assert_eq!(code, 0, "seeding {name}: {res}");
+    }
+
+    // A console with a fresh supplied secret registers and serves.
+    let secret = "fresh-console-secret-1";
+    let (mut child, url) = spawn_dash(&db, &[&tok_flag(secret)]);
+    let addr = addr_of(&url);
+    let (st, _) = http_get_authed("/health", &addr, secret);
+    assert_eq!(st, 200, "the console must serve");
+    let _ = child.kill();
+    let _ = child.wait();
+
+    // It took the first label that was actually free.
+    let (_, list) = run_json(&db, &["token", "list"]);
+    let names: Vec<String> = list["data"]
+        .as_array()
+        .expect("token list")
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        names.iter().any(|n| n == "dash-token-2"),
+        "the registration takes the first free label: {names:?}"
     );
 }
 

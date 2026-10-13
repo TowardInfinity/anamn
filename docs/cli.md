@@ -588,9 +588,12 @@ anamn forget <id> [--hard] [--json]
   and refuses it. `context` takes `question`, `budget`, `entity`, and
   `detail` — the last of these is the CLI's `--detail`, so a caller that
   needs the stored body rather than the 160-character summary asks for it
-  explicitly (#270). When invoked with `--token <token>` (or `ANAMN_TOKEN`),
-  the token is validated per-call (checking expiry, revocation, and UTC
-  daily window). Scopes hide write tools from `tools/list` under a read
+  explicitly (#270). Give it the credential as `ANAMN_TOKEN` in its environment
+  (never on the command line: the flag requires `=`, so `--token <token>`
+  aborts, and `--token=<token>` would sit in the server's own argv for as long
+  as it runs). The token is validated per-call (checking expiry, revocation,
+  and UTC daily window); `--token=<token>` remains the equals-form
+  alternative. Scopes hide write tools from `tools/list` under a read
   scope and refuse write tools at dispatch (`tools/call`), while write/admin
   scopes expose and permit `remember`. Each tool runs this same binary
   with `--json` and returns that envelope as text, so there is no second
@@ -877,8 +880,11 @@ anamn forget <id> [--hard] [--json]
   from now (`30d`, `12h`, `3600s`) or an absolute unix timestamp, the same
   convention as `remember --valid-until` (a bare integer is a timestamp, never
   a count of seconds). `--window` specifies an allowed daily UTC window
-  (`HH:MM-HH:MM`, e.g. `09:00-19:00`). `--harness` pins provenance to a
-  specific host harness.
+  (`HH:MM-HH:MM`, e.g. `09:00-19:00`). `--harness` records what the credential
+  *claims*: it is listed and echoed, and it is never enforced — authorization
+  reads `scope` only, and a `remember` under that token takes its provenance
+  from that command's own `--harness`/`ANAMN_HARNESS`, not from the
+  credential.
   `token list` lists stored tokens (metadata and status; never plaintext or hashes).
   `token revoke <name>` revokes a token immediately by name or id, taking effect on
   the next call in Dash, MCP, and CLI. Each create and revoke writes its audit

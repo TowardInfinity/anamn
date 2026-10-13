@@ -337,20 +337,33 @@ impl Store {
     }
 
     /// A label for the next flag-registered credential: `dash-token`, then
-    /// `dash-token-2`, … Unique, human-recognizable, and derived from nothing
-    /// about the secret.
+    /// `dash-token-2`, … Human-recognizable and derived from nothing about the
+    /// secret. The first candidate that is actually *absent* wins: a count of
+    /// the `dash-token*` rows would collide with the user's own rows
+    /// (`dash-token-3`, say) and `name` is UNIQUE, so counting rows made
+    /// `dash --token=<secret>` exit 1 and never serve (#273 round-2 review,
+    /// finding 5).
     fn next_alias_name(&self) -> Result<String, Error> {
-        let n: i64 = self.conn.query_row(
-            "SELECT count(*) FROM auth_tokens
-             WHERE name = 'dash-token' OR name LIKE 'dash-token-%'",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(if n == 0 {
-            "dash-token".to_string()
-        } else {
-            format!("dash-token-{}", n + 1)
-        })
+        let mut n: u64 = 1;
+        loop {
+            let candidate = if n == 1 {
+                "dash-token".to_string()
+            } else {
+                format!("dash-token-{n}")
+            };
+            let taken: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM auth_tokens WHERE name = ?1",
+                    [&candidate],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if taken.is_none() {
+                return Ok(candidate);
+            }
+            n += 1;
+        }
     }
 
     /// The row for a token hash, if any. No plaintext is involved: the

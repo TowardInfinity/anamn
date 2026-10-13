@@ -151,12 +151,21 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
     };
     // Every route — including `/api/shutdown` — needs the token when one
     // is configured: the point is that other local users cannot read or
-    // stop the store (W4, #80).
+    // stop the store (W4, #80). With no token configured nothing below is
+    // consulted at all.
     let presented = bearer_token(&headers)
         .or_else(|| query_param(&target, "token"))
         .or_else(|| cookie_token(&headers));
 
-    let auth_record = if let Some(ref pres) = presented {
+    // Precedence: a console with no configured credential checks none, and a
+    // credential the browser merely *carries* there is ignored rather than
+    // validated — a stale `anamn_dash_token` cookie (cookies are keyed by
+    // host, not port) or a bookmarked `?token=` link outlives the console
+    // that minted it, and validating it turned a token-less console into 401s
+    // for that browser (#273 round-2 review, finding 1).
+    let auth_record = if token.is_none() {
+        None
+    } else if let Some(pres) = &presented {
         match store.token_validate(pres) {
             Ok(tok) => Some(tok),
             Err(e) => {
@@ -170,7 +179,7 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
                 return Ok(());
             }
         }
-    } else if token.is_some() {
+    } else {
         let _ = write_res(
             stream,
             "401 Unauthorized",
@@ -178,8 +187,6 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
             b"unauthorized: dash token required (?token= or Authorization: Bearer)",
         );
         return Ok(());
-    } else {
-        None
     };
 
     // A page load that carried the token in its URL gets a cookie, so
@@ -187,8 +194,9 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
     // 401ing one click later (W4 review). `/api/*` keeps accepting
     // `?token=` directly, which is the documented script form.
     let is_api = target.split('?').next().unwrap_or("/").starts_with("/api/");
-    if !is_api
-        && let Some(ref pres) = presented
+    if token.is_some()
+        && !is_api
+        && let Some(pres) = &presented
         && cookie_token(&headers).as_deref() != Some(pres)
         && bearer_token(&headers).is_none()
     {

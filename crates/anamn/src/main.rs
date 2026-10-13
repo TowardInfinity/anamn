@@ -1098,7 +1098,9 @@ fn command_gate(name: &str) -> Option<Gate> {
         | "import" | "import-md" | "import-hermes" | "import-git" | "capture-turn" | "extract"
         | "forget" => Gate::Store(Access::Write),
         // Admin: they own the store's key, its credentials, its sync state,
-        // or its irreversible maintenance.
+        // or its irreversible maintenance. `key` is the *name-level* default
+        // for its actions; `key_gate` splits it, because three of the four
+        // never open the store.
         "key" | "token" | "sync" => Gate::Store(Access::Admin),
         // Gated per request by the command itself.
         "dash" | "mcp" => Gate::SelfGated,
@@ -1189,11 +1191,31 @@ impl Cmd {
     /// checked here (`Gate::PreStore` / `Gate::SelfGated`). Default-deny: an
     /// unclassified name is treated as admin.
     fn required_access(&self) -> Option<Access> {
-        match command_gate(self.name()) {
-            Some(Gate::Store(base)) => Some(base.max(self.flagged_access())),
-            Some(Gate::PreStore | Gate::SelfGated) => None,
-            None => Some(Access::Admin),
+        let gate = match self {
+            // `key` is the one command that splits by action: `rekey` runs
+            // against the open store, the other three run before it is opened.
+            Cmd::Key { action } => key_gate(action),
+            _ => match command_gate(self.name()) {
+                Some(gate) => gate,
+                None => Gate::Store(Access::Admin),
+            },
+        };
+        match gate {
+            Gate::Store(base) => Some(base.max(self.flagged_access())),
+            Gate::PreStore | Gate::SelfGated => None,
         }
+    }
+}
+
+/// `anamn key` splits by action. `rekey` rewrites the store's key, so it needs
+/// the open store and an admin credential; `set`, `status` and
+/// `export-recovery` run *before* the store is opened — a store that will not
+/// open is exactly why `key set` exists — so there is nothing to validate a
+/// credential against and none is checked (documented in `docs/cli.md`).
+fn key_gate(action: &KeyAction) -> Gate {
+    match action {
+        KeyAction::Rekey => Gate::Store(Access::Admin),
+        KeyAction::Set | KeyAction::Status | KeyAction::ExportRecovery => Gate::PreStore,
     }
 }
 
@@ -2806,7 +2828,11 @@ mod tests {
             (vec!["remember", "--text", "x"], Some(Access::Write)),
             (vec!["extract", "--text", "x"], Some(Access::Write)),
             (vec!["key", "rekey"], Some(Access::Admin)),
-            (vec!["key", "status"], Some(Access::Admin)),
+            // The other three actions return before the store is opened, so
+            // no credential can be checked for them (`key_gate`).
+            (vec!["key", "set"], None),
+            (vec!["key", "status"], None),
+            (vec!["key", "export-recovery"], None),
             (vec!["token", "list"], Some(Access::Admin)),
             (vec!["sync", "status"], Some(Access::Admin)),
             // No store is opened, so no credential can be checked.
@@ -2839,6 +2865,9 @@ mod tests {
             }
         }
         assert_eq!(command_gate("a-command-added-later"), None);
+        // The per-name default for `key` stays admin, so a `KeyAction` added
+        // later is gated unless `key_gate` says otherwise.
+        assert_eq!(command_gate("key"), Some(Gate::Store(Access::Admin)));
     }
 
     /// A non-ASCII time value must be an error, not a panic on a byte index
