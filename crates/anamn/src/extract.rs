@@ -14,13 +14,21 @@ pub fn distill(
     text: &str,
     system_prompt: Option<&str>,
 ) -> Result<String, Error> {
+    check_input(text)?;
+    let sys = system_prompt.unwrap_or(SYSTEM_DEFAULT);
+    complete(settings, sys, text, "extract-error", "extract", None)
+}
+
+/// The input rule every path shares: an empty (or whitespace-only) input is
+/// refused before anything is resolved or sent. `--dry-run` calls this too, so
+/// a preview cannot exit 0 on work the call refuses (#262 review).
+pub(crate) fn check_input(text: &str) -> Result<(), Error> {
     if text.trim().is_empty() {
         return Err(Error::Invalid(
             "extract: text must not be empty".to_string(),
         ));
     }
-    let sys = system_prompt.unwrap_or(SYSTEM_DEFAULT);
-    complete(settings, sys, text, "extract-error", "extract", None)
+    Ok(())
 }
 
 pub fn note_system_prompt() -> &'static str {
@@ -83,9 +91,15 @@ pub(crate) enum CallClass {
     ParseFailure,
     /// 2xx with a body that is not the protocol's JSON envelope.
     BadJson,
-    /// HTTP 404: the path prefix is not served (Ollama answers
-    /// `{base}/chat/completions`, OpenAI `{base}/v1/chat/completions`).
+    /// HTTP 404 whose body does not identify a model: the path prefix is not
+    /// served (Ollama answers `{base}/chat/completions`, OpenAI
+    /// `{base}/v1/chat/completions`).
     WrongPath404,
+    /// HTTP 404 whose body names a missing model (Ollama:
+    /// `{"error":{"message":"model 'x' not found","type":"not_found_error"}}`).
+    /// The path is right; the model is not pulled or is misspelled, and
+    /// reading this as `wrong-path-404` would send the reader to fix the URL.
+    MissingModel,
     /// Any other non-2xx status.
     HttpError,
     /// The request hit the configured timeout.
@@ -98,12 +112,13 @@ pub(crate) enum CallClass {
 
 impl CallClass {
     /// Every class, in report order. `Ok` first; the rest are failures.
-    pub(crate) const ALL: [CallClass; 9] = [
+    pub(crate) const ALL: [CallClass; 10] = [
         CallClass::Ok,
         CallClass::EmptyResponse,
         CallClass::ParseFailure,
         CallClass::BadJson,
         CallClass::WrongPath404,
+        CallClass::MissingModel,
         CallClass::HttpError,
         CallClass::Timeout,
         CallClass::TransportError,
@@ -118,6 +133,7 @@ impl CallClass {
             CallClass::ParseFailure => "parse-failure",
             CallClass::BadJson => "bad-json",
             CallClass::WrongPath404 => "wrong-path-404",
+            CallClass::MissingModel => "missing-model",
             CallClass::HttpError => "http-error",
             CallClass::Timeout => "timeout",
             CallClass::TransportError => "transport-error",
@@ -183,8 +199,10 @@ pub fn endpoint(settings: &ExtractSettings) -> String {
 }
 
 /// One model turn over either protocol, classified. `complete` is this with
-/// the class dropped, so the two cannot drift; the message on failure is
-/// exactly what `complete` returned before the classes existed.
+/// the class dropped, so the two cannot drift. The messages are the ones
+/// `complete` has always returned, with one addition: a guard refusal now ends
+/// with `(transport: refused)`, so every caller that prints it names the class
+/// (a superset; no caller compares the old string).
 /// `timeout` is the single global request timeout: `LLM_TIMEOUT` for every
 /// product call, a caller's own where a short one is the point (the bench
 /// measures a hanging provider without waiting 30s per case).
@@ -350,17 +368,25 @@ fn post_json_classified(
     })?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
-        let body: String = body.chars().take(512).collect();
-        // A 404 on a chat/responses endpoint is the path prefix, not the
-        // model: Ollama serves `{base}/chat/completions` where OpenAI serves
-        // `{base}/v1/chat/completions`, so the class tells a caller which
-        // side of that split the base URL is on.
+        // Classify on the whole body, then truncate for the message: a
+        // truncated JSON error is exactly the case that would misread a
+        // missing model as a wrong path.
+        let raw = resp.body_mut().read_to_string().unwrap_or_default();
         let class = if status == 404 {
-            CallClass::WrongPath404
+            // A 404 is the path prefix unless the body says otherwise. Ollama
+            // answers a missing model with `404 {"error":{"message":"model 'x'
+            // not found","type":"not_found_error"}}` on *both* base shapes, so
+            // a status-only rule sent an operator to fix the URL when the
+            // model was the problem.
+            if missing_model_404(&raw) {
+                CallClass::MissingModel
+            } else {
+                CallClass::WrongPath404
+            }
         } else {
             CallClass::HttpError
         };
+        let body: String = raw.chars().take(512).collect();
         return Err(CallFailure::new(
             class,
             ns,
@@ -370,6 +396,31 @@ fn post_json_classified(
     resp.body_mut()
         .read_json()
         .map_err(|e| CallFailure::new(CallClass::BadJson, ns, format!("bad json: {e}")))
+}
+
+/// Does this 404 body identify a missing model? Ollama's shape is
+/// `{"error":{"message":"model 'x' not found, try pulling it first",
+/// "type":"not_found_error"}}`; OpenAI-compatible servers say a model "does
+/// not exist". A body that is not JSON, or that does not name a model, is left
+/// to the wrong-path class.
+fn missing_model_404(body: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let error = value.get("error").unwrap_or(&value);
+    if error.get("type").and_then(|t| t.as_str()) == Some("not_found_error") {
+        return true;
+    }
+    let message = error
+        .get("message")
+        .or_else(|| value.get("message"))
+        .and_then(|m| m.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    message.contains("model")
+        && (message.contains("not found")
+            || message.contains("does not exist")
+            || message.contains("no such model"))
 }
 
 /// The POST the embedder uses: a message, no class.
@@ -485,6 +536,7 @@ mod tests {
                 "parse-failure",
                 "bad-json",
                 "wrong-path-404",
+                "missing-model",
                 "http-error",
                 "timeout",
                 "transport-error",
@@ -499,5 +551,37 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![CallClass::Ok]
         );
+    }
+
+    /// The 404 split, both directions: Ollama's missing-model body is its own
+    /// class, and anything that does not name a model stays the wrong path.
+    /// A status-only rule would send the reader to fix the URL (#262 review).
+    #[test]
+    fn a_404_body_identifies_a_missing_model_only_when_it_names_one() {
+        // Ollama, verbatim (live shape on 2.0.68).
+        assert!(missing_model_404(
+            r#"{"error":{"message":"model 'definitely-not-pulled-xyz' not found, try pulling it first","type":"not_found_error"}}"#
+        ));
+        // Same identification without the type field, and the OpenAI wording.
+        assert!(missing_model_404(
+            r#"{"error":{"message":"model 'x' not found"}}"#
+        ));
+        assert!(missing_model_404(
+            r#"{"error":{"message":"The model `x` does not exist"}}"#
+        ));
+        // A wrong path: Go's plain page, an empty body, HTML, and JSON that
+        // names something else.
+        assert!(!missing_model_404("404 page not found\n"));
+        assert!(!missing_model_404(""));
+        assert!(!missing_model_404("<html><body>not found</body></html>"));
+        assert!(!missing_model_404(r#"{"error":"not found"}"#));
+        assert!(!missing_model_404(
+            r#"{"error":{"message":"invalid api key","type":"invalid_request_error"}}"#
+        ));
+        // "model" without a missing-model phrase is not an identification: a
+        // server complaining about a *parameter* must not read as one.
+        assert!(!missing_model_404(
+            r#"{"error":{"message":"model is required"}}"#
+        ));
     }
 }

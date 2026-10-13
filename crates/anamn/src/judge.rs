@@ -135,6 +135,12 @@ enum AppleProbe {
 /// the prompt the product sends.
 pub(crate) const JUDGE_SYSTEM: &str = "You judge whether two memories are true duplicates (same fact, same meaning — not merely related). Reply ONLY with JSON: {\"duplicate\": true|false, \"reason\": \"<10 words\"}. No other text.";
 
+/// The verdict temperature. One const, not a literal at the call site: the
+/// bench fixture uses the same value, so a measured verdict describes the call
+/// `judge_pair` makes (a bench that sampled at the server's default would
+/// report a parse-failure for a model that only emits the strict verdict here).
+pub(crate) const JUDGE_TEMPERATURE: f64 = 0.0;
+
 /// Ask for a verdict on one duplicate pair. Pure HTTP; no store access.
 /// Runs over whichever protocol the settings carry (chat or responses).
 pub fn judge_pair(settings: &ExtractSettings, a: &str, b: &str) -> Result<Verdict, Error> {
@@ -144,7 +150,7 @@ pub fn judge_pair(settings: &ExtractSettings, a: &str, b: &str) -> Result<Verdic
         &format!("A:\n{a}\n\nB:\n{b}"),
         "judge",
         "judge",
-        Some(0.0),
+        Some(JUDGE_TEMPERATURE),
     )?;
     parse_verdict(&content)
 }

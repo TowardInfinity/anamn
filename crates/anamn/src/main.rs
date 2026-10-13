@@ -459,8 +459,10 @@ enum Cmd {
         /// inferred from the model name.
         #[arg(long)]
         protocol: Option<String>,
-        /// Print the resolved settings and the endpoint that would be
-        /// called, then exit without sending anything.
+        /// Print the resolved settings, the transport class
+        /// (`loopback`/`public-tls`) and the endpoint that would be called,
+        /// then exit without sending anything. A base the guard refuses
+        /// (`refused`) exits 1 with the same error the real call gives.
         #[arg(long)]
         dry_run: bool,
         /// Add an opt-in `evidence` block to `--json`: the source ids,
@@ -546,8 +548,10 @@ enum Cmd {
         /// inferred from the model name.
         #[arg(long)]
         protocol: Option<String>,
-        /// Print the resolved settings and the endpoint that would be
-        /// called, then exit without sending anything.
+        /// Print the resolved settings, the transport class
+        /// (`loopback`/`public-tls`) and the endpoint that would be called,
+        /// then exit without sending anything. A base the guard refuses
+        /// (`refused`) exits 1 with the same error the real call gives.
         #[arg(long)]
         dry_run: bool,
     },

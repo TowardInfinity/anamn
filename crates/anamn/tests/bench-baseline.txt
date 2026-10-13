@@ -6,7 +6,7 @@
 # and review the diff in the same PR. The stub answers are deliberately
 # partial, so every quality is < 1.0: the scorer is exercised, not the stub.
 # Latency is report-only and is not recorded here.
-fixture_digest = 95285d78dafe825f
+fixture_digest = 48213bd7d934feb7
 extraction.cases = 2
 extraction.attempts = 4
 extraction.ok = 4

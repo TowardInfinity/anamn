@@ -642,10 +642,12 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   task under `tasks`, each with `cases`, `attempts`, `ok`, `quality`,
   `cold_ms`, `warm_ms`, `failures` (only the classes that occurred) and
   `failures_total`.
-  Extraction, dedup and reflection use the product's own system prompts and
-  parses (`judge::parse_verdict` for a verdict) so the numbers describe the
-  call the product makes; rerank has no routed path yet, so its prompt is
-  the bench's own and is what the column would mean if that path existed.
+  Extraction, dedup and reflection use the product's own system prompts,
+  request bodies and parses (`judge::parse_verdict` for a verdict, and the
+  verdict's `temperature: 0.0` from the same shared const `judge_pair` sends)
+  so the numbers describe the call the product makes; rerank has no routed
+  path yet, so its prompt and temperature are the bench's own and are what
+  the column would mean if that path existed.
   `quality` is the mean score over every attempt, failures scoring zero.
   A fact task scores each labeled fact present when at least half of its
   content words (4+ characters) appear in the answer, so a faithful
@@ -663,11 +665,14 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   Only 2xx-with-usable-text counts as `ok`: an empty or absent `content` is
   `empty-response` (never a slow success), a non-JSON envelope is
   `bad-json`, an answer the task's parser rejects is `parse-failure`, a 404
-  on the chat/responses path is `wrong-path-404` (Ollama serves
-  `{base}/chat/completions`, OpenAI `{base}/v1/chat/completions` — the class
-  is the prefix, not the model), any other non-2xx is `http-error`, a
-  request that hits the timeout is `timeout`, and any other transport
-  failure is `transport-error`.
+  is `wrong-path-404` when its body does not name a model (Ollama serves
+  `{base}/chat/completions`, OpenAI `{base}/v1/chat/completions`, so a base
+  on the wrong side of that split is the usual cause) and `missing-model`
+  when it does (`{"error":{"message":"model 'x' not found",
+  "type":"not_found_error"}}` — Ollama answers that on both base shapes, so
+  it means the model is misspelled or not pulled, not that the URL is
+  wrong), any other non-2xx is `http-error`, a request that hits the timeout
+  is `timeout`, and any other transport failure is `transport-error`.
   The numbers stay internal (never published). It is opt-in and local: the
   command runs only when asked, opens no store, and its base URL goes
   through the shared guard, so `http://` is loopback-only and a remote host

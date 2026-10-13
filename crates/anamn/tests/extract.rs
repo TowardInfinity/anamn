@@ -254,6 +254,7 @@ fn extract_to(
     base_url: &str,
     key: Option<&str>,
     dry_run: bool,
+    text: &str,
 ) -> std::process::Output {
     let mut cmd = Command::new(bin());
     cmd.args([
@@ -272,7 +273,7 @@ fn extract_to(
         "--base-url",
         base_url,
         "--text",
-        "we should use uv not pip",
+        text,
     ])
     .env("ANAMN_DB", db)
     .env("ANAMN_TEST_KEY", "wp-extract-key")
@@ -287,10 +288,13 @@ fn extract_to(
     cmd.output().expect("extract")
 }
 
+/// The input every non-empty case uses.
+const EXTRACT_TEXT: &str = "we should use uv not pip";
+
 fn assert_refused_cleartext(base_url: &str, key: Option<&str>) {
     let db = tmp_db();
     let started = std::time::Instant::now();
-    let out = extract_to(&db, base_url, key, false);
+    let out = extract_to(&db, base_url, key, false, EXTRACT_TEXT);
     let elapsed = started.elapsed();
     assert!(
         !out.status.success(),
@@ -343,7 +347,7 @@ fn refuses_non_loopback_http_with_key() {
 fn dry_run_refuses_the_transport_the_call_refuses() {
     let db = tmp_db();
     let started = std::time::Instant::now();
-    let preview = extract_to(&db, "http://198.51.100.7:11434", None, true);
+    let preview = extract_to(&db, "http://198.51.100.7:11434", None, true, EXTRACT_TEXT);
     let preview_elapsed = started.elapsed();
     assert!(
         !preview.status.success(),
@@ -359,7 +363,7 @@ fn dry_run_refuses_the_transport_the_call_refuses() {
         "the refusal names the transport class: {preview_msg}"
     );
 
-    let call = extract_to(&db, "http://198.51.100.7:11434", None, false);
+    let call = extract_to(&db, "http://198.51.100.7:11434", None, false, EXTRACT_TEXT);
     assert!(!call.status.success(), "the call refuses this transport");
     let call_env: serde_json::Value =
         serde_json::from_str(&String::from_utf8_lossy(&call.stdout)).expect("error envelope");
@@ -392,7 +396,7 @@ fn dry_run_reports_the_transport_class_of_an_accepted_base() {
         ("http://127.0.0.1:9/v1", "loopback"),
         ("https://api.example.com/v1", "public-tls"),
     ] {
-        let out = extract_to(&db, base_url, None, true);
+        let out = extract_to(&db, base_url, None, true, EXTRACT_TEXT);
         assert!(
             out.status.success(),
             "{base_url}: {}",
@@ -438,6 +442,44 @@ fn dry_run_reports_the_transport_class_of_an_accepted_base() {
     assert!(
         stdout.contains("nothing sent"),
         "human preview still promises nothing is sent: {stdout}"
+    );
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #262 review: an empty input is refused on both paths. The preview used to
+/// print `input_chars: 0` and exit 0 ("nothing sent") while the same command
+/// without `--dry-run` exited 1 — a second preview that promised work the call
+/// never does. The base is a closed loopback port, so this also pins that the
+/// emptiness check precedes any request.
+#[test]
+fn dry_run_refuses_an_empty_input_like_the_call() {
+    let db = tmp_db();
+    let preview = extract_to(&db, "http://127.0.0.1:9/v1", None, true, "   ");
+    assert!(
+        !preview.status.success(),
+        "the preview must refuse an empty input: {}",
+        String::from_utf8_lossy(&preview.stdout)
+    );
+    let preview_env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&preview.stdout)).expect("error envelope");
+
+    let call = extract_to(&db, "http://127.0.0.1:9/v1", None, false, "   ");
+    assert!(!call.status.success(), "the call refuses an empty input");
+    let call_env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&call.stdout)).expect("error envelope");
+
+    assert_eq!(
+        preview_env["error"]["code"], call_env["error"]["code"],
+        "preview and call must report the same code"
+    );
+    assert_eq!(
+        preview_env["error"]["message"], call_env["error"]["message"],
+        "preview and call must report the same refusal"
+    );
+    let message = preview_env["error"]["message"].as_str().expect("message");
+    assert!(
+        message.contains("must not be empty"),
+        "the refusal names the rule: {message}"
     );
     let _ = std::fs::remove_file(&db);
 }

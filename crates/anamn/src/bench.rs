@@ -36,6 +36,10 @@ const TASK_IDS: [&str; 4] = ["extraction", "dedup", "reflection", "rerank"];
 /// exists so ADR-memory-0009 has numbers before it routes anything here.
 const RERANK_SYSTEM: &str = "You rerank candidate memories for a query. Reply ONLY with a JSON array of the candidate numbers, best first, for example [2,1,3]. No other text.";
 
+/// Rerank's temperature, for the same reason: there is no product call to
+/// match, so the bench pins its own.
+const RERANK_TEMPERATURE: f64 = 0.0;
+
 /// One labeled fixture case: the user turn the bench sends, and what a
 /// correct answer must satisfy.
 struct Case<'a> {
@@ -62,6 +66,11 @@ enum Label<'a> {
 struct Task<'a> {
     id: &'static str,
     system: &'static str,
+    /// What the product sends for this task, and nothing more: the verdict call
+    /// is `judge::judge_pair` → `complete(…, Some(0.0))`, and
+    /// `complete_classified` writes the field only when it is given, so a task
+    /// without a temperature posts the body the product posts.
+    temperature: Option<f64>,
     cases: &'a [Case<'a>],
 }
 
@@ -115,21 +124,29 @@ const TASKS: &[Task<'static>] = &[
     Task {
         id: "extraction",
         system: extract::SYSTEM_DEFAULT,
+        // `distill` passes no temperature.
+        temperature: None,
         cases: EXTRACTION_CASES,
     },
     Task {
         id: "dedup",
         system: crate::judge::JUDGE_SYSTEM,
+        // `judge_pair` asks for a deterministic verdict.
+        temperature: Some(crate::judge::JUDGE_TEMPERATURE),
         cases: DEDUP_CASES,
     },
     Task {
         id: "reflection",
         system: crate::commands::reflect::REFLECT_SYSTEM,
+        // `reflect` passes no temperature.
+        temperature: None,
         cases: REFLECTION_CASES,
     },
     Task {
         id: "rerank",
         system: RERANK_SYSTEM,
+        // No product path yet; the prompt and the temperature are the bench's.
+        temperature: Some(RERANK_TEMPERATURE),
         cases: RERANK_CASES,
     },
 ];
@@ -332,7 +349,7 @@ fn run_task(
                 case.input,
                 "bench",
                 "bench",
-                None,
+                task.temperature,
                 timeout,
             );
             let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -497,14 +514,18 @@ fn fnv1a_field(hash: &mut u64, field: &str) {
     fnv1a_bytes(hash, b"\n");
 }
 
-/// FNV-1a over every fixture field: task id, system prompt, each case input
-/// and each label. The committed baseline stores this digest, so a fixture
-/// edit fails the stub test until the baseline is re-recorded.
+/// FNV-1a over every fixture field: task id, system prompt, temperature, each
+/// case input and each label. The committed baseline stores this digest, so a
+/// fixture edit fails the stub test until the baseline is re-recorded.
 fn fixture_digest(tasks: &[Task<'_>]) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for task in tasks {
         fnv1a_field(&mut hash, task.id);
         fnv1a_field(&mut hash, task.system);
+        match task.temperature {
+            Some(temperature) => fnv1a_field(&mut hash, &format!("temperature:{temperature}")),
+            None => fnv1a_field(&mut hash, "temperature:none"),
+        }
         for case in task.cases {
             fnv1a_field(&mut hash, case.input);
             match case.label {
@@ -544,9 +565,19 @@ mod tests {
     /// field: a digest that covered only, say, the case inputs would let a
     /// label edit through.
     fn digest_of<'a>(system: &'static str, cases: &'a [Case<'a>]) -> String {
+        digest_of_task("t", system, None, cases)
+    }
+
+    fn digest_of_task<'a>(
+        id: &'static str,
+        system: &'static str,
+        temperature: Option<f64>,
+        cases: &'a [Case<'a>],
+    ) -> String {
         fixture_digest(&[Task {
-            id: "t",
+            id,
             system,
+            temperature,
             cases,
         }])
     }
@@ -595,16 +626,20 @@ mod tests {
         }];
         let a = digest_of("sys", &one);
         assert_ne!(a, digest_of("other", &one), "system prompt");
+        assert_ne!(a, digest_of_task("u", "sys", None, &one), "task id");
+        assert_ne!(a, digest_of("sys", &flipped), "duplicate label");
+        // The temperature is part of the fixture: a task that posts a different
+        // body is a different measurement.
         assert_ne!(
             a,
-            fixture_digest(&[Task {
-                id: "u",
-                system: "sys",
-                cases: &one,
-            }]),
-            "task id"
+            digest_of_task("t", "sys", Some(0.0), &one),
+            "temperature"
         );
-        assert_ne!(a, digest_of("sys", &flipped), "duplicate label");
+        assert_ne!(
+            digest_of_task("t", "sys", Some(0.0), &one),
+            digest_of_task("t", "sys", Some(0.7), &one),
+            "temperature value"
+        );
 
         let ordered = [Case {
             input: "i",
@@ -750,5 +785,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Each task posts what the product posts. The verdict call is the one with
+    /// a temperature (`judge_pair` sends `JUDGE_TEMPERATURE`) and the fixture
+    /// reads that same const, so this test can only fail if a task stops using
+    /// the product's value; the value itself is pinned on the wire by
+    /// `bench_llm.rs::dedup_posts_the_products_temperature`.
+    #[test]
+    fn fixture_temperatures_match_the_product_calls() {
+        let temperatures: Vec<(&str, Option<f64>)> =
+            TASKS.iter().map(|t| (t.id, t.temperature)).collect();
+        assert_eq!(
+            temperatures,
+            vec![
+                ("extraction", None),
+                ("dedup", Some(crate::judge::JUDGE_TEMPERATURE)),
+                ("reflection", None),
+                ("rerank", Some(RERANK_TEMPERATURE)),
+            ]
+        );
     }
 }

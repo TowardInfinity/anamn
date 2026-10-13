@@ -39,10 +39,12 @@ fn tmp_dir(tag: &str) -> PathBuf {
     path
 }
 
-/// `anamn bench --json` with the flags every scenario shares.
-fn bench_output(base_url: &str, extra: &[&str]) -> std::process::Output {
+/// The bench command every scenario shares, with the environment scrubbed so a
+/// developer's exported `ANAMN_EXTRACT_*` / harness vars cannot change what the
+/// flags resolve to. Callers add `--json` when they want the envelope.
+fn bench_cmd(base_url: &str, extra: &[&str]) -> Command {
     let mut cmd = Command::new(bin());
-    cmd.args(["bench", "--json", "--model", "stub-model"]);
+    cmd.args(["bench", "--model", "stub-model"]);
     // A scenario may pick its own provider (the Apple rung does).
     if !extra.contains(&"--provider") {
         cmd.args(["--provider", "ollama"]);
@@ -65,7 +67,15 @@ fn bench_output(base_url: &str, extra: &[&str]) -> std::process::Output {
     if !extra.contains(&"--timeout-secs") {
         cmd.args(["--timeout-secs", "5"]);
     }
-    cmd.output().expect("run anamn bench")
+    cmd
+}
+
+/// `anamn bench --json` with the flags every scenario shares.
+fn bench_output(base_url: &str, extra: &[&str]) -> std::process::Output {
+    bench_cmd(base_url, extra)
+        .arg("--json")
+        .output()
+        .expect("run anamn bench")
 }
 
 fn bench_data(base_url: &str, extra: &[&str]) -> serde_json::Value {
@@ -103,6 +113,8 @@ enum Reply {
     /// This exact body for any served path (an envelope with no `content`,
     /// a body that is not JSON at all).
     Raw(String),
+    /// A non-2xx answer: `{code}` is the whole status line, `body` the body.
+    Status { code: &'static str, body: String },
     /// Read the request and never answer, so the client's own timeout fires.
     Hang,
 }
@@ -112,11 +124,24 @@ struct Stub {
     /// Request-body needle → requests carrying it (`""` counts requests that
     /// fell through to `default`).
     hits: Arc<Mutex<HashMap<String, usize>>>,
+    /// Every request body in arrival order: what the bench actually posted.
+    bodies: Arc<Mutex<Vec<String>>>,
 }
 
 impl Stub {
     fn hits_for(&self, needle: &str) -> usize {
         *self.hits.lock().expect("hits").get(needle).unwrap_or(&0)
+    }
+
+    /// Requests whose body contains `marker`.
+    fn bodies_containing(&self, marker: &str) -> Vec<String> {
+        self.bodies
+            .lock()
+            .expect("bodies")
+            .iter()
+            .filter(|body| body.contains(marker))
+            .cloned()
+            .collect()
     }
 }
 
@@ -194,13 +219,16 @@ fn serve(routes: Vec<(&'static str, Reply)>) -> Stub {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
     let addr = listener.local_addr().expect("stub addr");
     let hits: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&hits);
+    let posted = Arc::clone(&bodies);
     thread::spawn(move || {
         for incoming in listener.incoming() {
             let Ok(mut s) = incoming else { continue };
             let Some((path, body)) = read_request(&mut s) else {
                 continue;
             };
+            posted.lock().expect("bodies").push(body.clone());
             let Some((_, reply)) = routes.iter().find(|(route, _)| *route == path) else {
                 reply_raw(&mut s, "404 Not Found", "");
                 continue;
@@ -216,6 +244,7 @@ fn serve(routes: Vec<(&'static str, Reply)>) -> Stub {
                     });
                 }
                 Reply::Raw(text) => reply_raw(&mut s, "200 OK", text),
+                Reply::Status { code, body } => reply_raw(&mut s, code, body),
                 Reply::Scripted { answers, default } => {
                     let hit = answers.iter().find(|(needle, _)| body.contains(needle));
                     let key = hit.map(|(needle, _)| *needle).unwrap_or("");
@@ -233,6 +262,7 @@ fn serve(routes: Vec<(&'static str, Reply)>) -> Stub {
     Stub {
         base_url: format!("http://{addr}"),
         hits,
+        bodies,
     }
 }
 
@@ -301,6 +331,12 @@ fn render_baseline(lines: &[(String, String)]) -> String {
 }
 
 // --- the fixture answers ----------------------------------------------------
+
+/// The JSON body of a captured request (the capture includes the headers).
+fn request_json(raw: &str) -> serde_json::Value {
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(raw);
+    serde_json::from_str(body.trim()).expect("request body is JSON")
+}
 
 /// The eight fixture cases, with the needle that routes each one and the
 /// deliberately partial answer the stub gives. Four answers drop one of their
@@ -535,30 +571,18 @@ fn human_run_prints_the_matrix_and_the_digest() {
             default: "",
         },
     )]);
-    let mut cmd = Command::new(bin());
-    let out = cmd
-        .args([
-            "bench",
-            "--provider",
-            "ollama",
-            "--model",
-            "stub-model",
-            "--base-url",
-            &stub.base_url,
+    let mut cmd = bench_cmd(
+        &stub.base_url,
+        &[
             "--task",
             "extraction",
             "--task",
             "rerank",
             "--attempts",
             "1",
-            "--timeout-secs",
-            "5",
-        ])
-        .env("XDG_CONFIG_HOME", tmp_dir("cfg-human"))
-        .env_remove("ANAMN_EXTRACT_BASE_URL")
-        .env_remove("ANAMN_LLM_API_KEY")
-        .output()
-        .expect("run anamn bench");
+        ],
+    );
+    let out = cmd.output().expect("run anamn bench");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "{stdout}");
     assert!(
@@ -660,5 +684,105 @@ fn apple_fm_refuses_an_explicit_base_url() {
     assert!(
         message.contains("apple-fm") && message.contains("--base-url"),
         "{message}"
+    );
+}
+
+/// The dedup row must post the product's own call, temperature included:
+/// `judge::judge_pair` sends `temperature: 0.0` (`judge.rs`), and
+/// `complete_classified` writes the field only when it is given. A verdict that
+/// only parses at 0.0 would otherwise be recorded here as a failure while
+/// `anamn maintain --with-llm` passes in production — and dedup is the task the
+/// routing table exists for. Extraction and reflection keep the product's own
+/// bodies, which send no temperature at all.
+#[test]
+fn dedup_posts_the_products_temperature() {
+    let stub = serve(vec![(
+        "/chat/completions",
+        Reply::Scripted {
+            answers: OK_ANSWERS.to_vec(),
+            default: "",
+        },
+    )]);
+    let data = bench_data(&stub.base_url, &["--attempts", "1"]);
+    let row = task(&data, "dedup");
+    assert_eq!(row["ok"], row["attempts"], "{row}");
+
+    const JUDGE: &str = "judge whether two memories are true duplicates";
+    const EXTRACT: &str = "Extract durable facts worth remembering";
+    const REFLECT: &str = "several stored memories";
+    let judge_bodies = stub.bodies_containing(JUDGE);
+    assert_eq!(judge_bodies.len(), 2, "the dedup fixture has two cases");
+    for body in &judge_bodies {
+        assert_eq!(
+            request_json(body)["temperature"].as_f64(),
+            Some(0.0),
+            "the dedup call must carry the judge's temperature: {body}"
+        );
+    }
+    // The other tasks' bodies must not: a temperature the product does not
+    // send would make the measurement describe a different call.
+    for (task, marker) in [("extraction", EXTRACT), ("reflection", REFLECT)] {
+        let bodies = stub.bodies_containing(marker);
+        assert_eq!(bodies.len(), 2, "{task}");
+        for body in &bodies {
+            assert!(
+                request_json(body).get("temperature").is_none(),
+                "{task} must not send a temperature: {body}"
+            );
+        }
+    }
+}
+
+/// A 404 that names a missing model is not a wrong path. Ollama answers
+/// `{"error":{"message":"model 'x' not found","type":"not_found_error"}}` on
+/// both base shapes, so classifying by status alone told an operator to fix the
+/// URL when the model was the problem.
+#[test]
+fn a_404_that_names_a_missing_model_is_its_own_class() {
+    let stub = serve(vec![(
+        "/v1/chat/completions",
+        Reply::Status {
+            code: "404 Not Found",
+            body: r#"{"error":{"message":"model 'definitely-not-pulled-xyz' not found, try pulling it first","type":"not_found_error"}}"#
+                .to_string(),
+        },
+    )]);
+    // The correct preset base: the path is served, only the model is missing.
+    let data = bench_data(&format!("{}/v1", stub.base_url), &["--task", "extraction"]);
+    let row = task(&data, "extraction");
+    assert_eq!(row["ok"], 0, "{row}");
+    assert_eq!(
+        row["failures"]["missing-model"], row["attempts"],
+        "a named missing model is its own class: {row}"
+    );
+    assert_eq!(
+        row["failures"]["wrong-path-404"].as_u64().unwrap_or(0),
+        0,
+        "the path was served: {row}"
+    );
+}
+
+/// The other branch keeps its class: a 404 whose body does not identify a model
+/// is the path prefix (Go's plain `404 page not found`).
+#[test]
+fn a_plain_404_stays_the_wrong_path_class() {
+    let stub = serve(vec![(
+        "/v1/chat/completions",
+        Reply::Status {
+            code: "404 Not Found",
+            body: "404 page not found\n".to_string(),
+        },
+    )]);
+    // Base without `/v1`: the bench posts `/chat/completions`, which 404s.
+    let data = bench_data(&stub.base_url, &["--task", "extraction"]);
+    let row = task(&data, "extraction");
+    assert_eq!(
+        row["failures"]["wrong-path-404"], row["attempts"],
+        "a bare 404 stays the wrong-path class: {row}"
+    );
+    assert_eq!(
+        row["failures"]["missing-model"].as_u64().unwrap_or(0),
+        0,
+        "{row}"
     );
 }
