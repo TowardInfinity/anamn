@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `anamn search --explain` and `anamn context --explain` report, per result, the
+  retrieval arms that produced it, the additive score terms behind its rank, the
+  non-additive effects that applied (`trust-partition`, `harness-preference`,
+  `facet-filter`/`tag-filter`, the sketch and semantic arms), and — for `context` —
+  why every scored row that missed the budget was left out. The breakdown is
+  captured from the values the ranker already computes, never recomputed, so it
+  cannot drift from the score; without the flag both the human and `--json` output
+  stay byte-identical (#258, #259).
+- `anamn search` and `anamn context` accept `--fusion weighted|rrf` and repeatable
+  `--weight NAME=VALUE`, with `[search.weights]`/`[context.weights]` tables in
+  `config.toml` as policy (precedence: built-in → file → flag). `weighted` is the
+  default and reproduces the previous ordering exactly — without a half-life a
+  positive `bm25` weight cannot reorder anything, ties included — while `rrf` fuses
+  the named arms by reciprocal rank and drops any signal that cannot discriminate
+  across the candidate set (one that takes a single value ranks nothing, so it
+  contributes nothing rather than imposing an id order). `--explain` reports the
+  mode and the weights in force; refusals cover unknown modes or names, negative or
+  non-finite weights, and the invocations where fusion cannot apply (`*`,
+  `--as-of`, `--sketch`, `--semantic`, `--entity`). A flag is never silently
+  dropped, and a weights-only config never fails an invocation it cannot apply to
+  (#261, #266).
+- `anamn bench` measures the LLM call the product actually makes — the same guard,
+  POST and parse path — over a labeled fixture of four task kinds (extraction,
+  dedup/verdict, reflection, rerank), reporting per task × provider × model:
+  quality, cold and warm latency, and a closed failure vocabulary
+  (`empty-response`, `parse-failure`, `bad-json`, `wrong-path-404`, `missing-model`,
+  `http-error`, `timeout`, `transport-error`, `transport-refused`). The stub-driven
+  half runs in CI; the live measurement is opt-in and local; the committed baseline
+  is digest-gated, so a hand-edited number fails rather than passing quietly.
+  Numbers stay internal (#262, #264).
+
+### Changed
+
+- `anamn context --facet`/`--tag` now apply on the `--semantic` path too, filtering
+  the candidate set **before** the bodies are embedded: a filtered-out row is never
+  a scored candidate and never sent to the embedder, so it is also never billed.
+  `--explain` reports the filters. The combination was previously refused at the
+  argument layer; it is now supported, and the BM25 *fallback* carries the filters
+  as well, which it previously dropped (#260, #263).
+- `anamn extract --dry-run` (and `reflect`) report the resolved transport class —
+  `loopback`, `public-tls` or `refused` — and refuse exactly what the real call
+  refuses, with the same error code; previously the preview printed a POST that the
+  call then rejected. An empty input is refused by both paths with the same message
+  (#262, #264).
+
+### Fixed
+
+- A cleartext `--semantic` embeddings base on a non-loopback host is refused before
+  any request is built, using the same predicate and message as the LLM path, so
+  the question and the candidate bodies no longer leave in the clear (#265, #268).
+- The `responses` protocol arm now carries the caller's `temperature`, so the
+  judge's deliberate `0.0` survives there and verdicts are as deterministic as they
+  already were on `chat`; callers that pass none still send no key, so their
+  request bodies are byte-identical (#267, #269).
+
 ## [0.7.0] — 2026-10-13
 
 ### Security
