@@ -26,8 +26,9 @@ pub struct ContextOptions {
     pub fusion: Option<String>,
     /// `--weight NAME=VALUE`, repeatable (issue #261).
     pub weight: Vec<String>,
-    /// `--detail`: pack the full body instead of the deterministic
-    /// summary (issue #270). Off by default.
+    /// `--detail`: pack every stored body instead of the tier's detail
+    /// (issue #270). Off by default, and the flag beats `[lifecycle]
+    /// packing` in `config.toml`.
     pub detail: bool,
 }
 
@@ -75,6 +76,11 @@ pub fn run(store: &mut Store, opts: ContextOptions, json: bool) -> Result<(), Fa
         &recommend::WEIGHT_ORDER,
     )
     .map_err(Failure::new)?;
+    // Packet 4 (#280): the recorded lifecycle tier decides how much of each
+    // memory the pack carries. `--detail` still wins (every stored body),
+    // and `[lifecycle] packing = "summary"` restores the pre-packet
+    // behaviour exactly (every item's deterministic summary).
+    let detail = crate::config::resolve_packing(&file.lifecycle, detail).map_err(Failure::new)?;
     // The two unranked paths take no fusion. clap refuses `--fusion` and
     // `--weight` together with `--semantic`/`--entity`, so in practice the
     // flag arm below is unreachable and only a *mode* the file configured

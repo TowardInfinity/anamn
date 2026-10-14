@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::recommend::Explain;
+use crate::store::lifecycle::LifecycleTransition;
 
 /// What a ranked hit's `--explain` breakdown is captured from while the
 /// ranking path runs (issue #258).
@@ -86,7 +87,7 @@ impl Store {
     pub fn get(&self, id: &str) -> Result<Memory, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, body, facets, tags, provenance, version, tombstone,
-                    valid_from, valid_to, origin, created_at, updated_at
+                    valid_from, valid_to, origin, created_at, updated_at, lifecycle
              FROM memories WHERE id = ?1 ORDER BY version DESC LIMIT 1",
         )?;
         stmt.query_row([id], memory_from_row).map_err(|e| match e {
@@ -100,7 +101,8 @@ impl Store {
     pub fn list_live(&self) -> Result<Vec<Memory>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
-                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
+                    m.lifecycle
              FROM memories m
              WHERE m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
                AND m.tombstone = 0
@@ -158,7 +160,8 @@ impl Store {
         let ids = self.entity_memory_ids(entity)?;
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
-                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
+                    m.lifecycle
              FROM memories m
              WHERE m.id = ?1
                AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
@@ -352,7 +355,7 @@ impl Store {
         }
         const SQL: &str = "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
                     m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
-                    bm25(memories_fts)
+                    m.lifecycle, bm25(memories_fts)
              FROM memories m JOIN memories_fts f ON f.rowid = m.fts_rowid
              WHERE memories_fts MATCH ?1
                AND m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
@@ -365,7 +368,7 @@ impl Store {
         let run = |q: &str| -> Result<Vec<(Memory, f64)>, Error> {
             let mut stmt = self.conn.prepare_cached(SQL)?;
             let rows = stmt.query_map([q], |row| {
-                Ok((memory_from_row(row)?, row.get::<_, f64>(12)?))
+                Ok((memory_from_row(row)?, row.get::<_, f64>(13)?))
             })?;
             Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
         };
@@ -772,7 +775,8 @@ impl Store {
     pub fn list_live_as_of(&self, as_of: i64) -> Result<Vec<Memory>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
-                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
+                    m.lifecycle
              FROM memories m
              WHERE m.created_at <= ?1
                AND m.version = (SELECT MAX(version) FROM memories m2
@@ -782,7 +786,48 @@ impl Store {
              ORDER BY m.id ASC",
         )?;
         let rows = stmt.query_map([as_of], memory_from_row)?;
-        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
+        let mut out = rows.collect::<SqliteResult<Vec<_>>>()?;
+        self.lifecycle_as_of(&mut out, as_of)?;
+        Ok(out)
+    }
+
+    /// Rewrite each row's recorded tier to the tier in force at `as_of`,
+    /// from the recorded transition timeline (packet 4, #280). A version
+    /// with no recorded move keeps the tier it was written with; a query
+    /// before a version's first move answers that move's `from` tier. This
+    /// is *replay*, not recomputation: the rules are never run again for a
+    /// past instant, so `--as-of` cannot report today's tier for it.
+    ///
+    /// One read of the timeline per call — it is append-only, one row per
+    /// recorded move, and every as-of reader needs it.
+    fn lifecycle_as_of(&self, rows: &mut [Memory], as_of: i64) -> Result<(), Error> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        // id -> version -> moves, oldest first.
+        let mut timeline: std::collections::HashMap<(String, i64), Vec<LifecycleTransition>> =
+            std::collections::HashMap::new();
+        for t in self.all_lifecycle_transitions()? {
+            timeline
+                .entry((t.id.clone(), t.version))
+                .or_default()
+                .push(t);
+        }
+        for row in rows.iter_mut() {
+            let Some(moves) = timeline.get(&(row.id.clone(), row.version)) else {
+                continue;
+            };
+            // The last move at or before the instant (`rfind` walks from
+            // the back of the at-ordered timeline).
+            let at_or_before = moves.iter().rfind(|t| t.at <= as_of);
+            row.lifecycle = match at_or_before {
+                Some(t) => t.to,
+                // Every move is after `as_of`: the tier then is the one the
+                // first move left behind.
+                None => moves[0].from,
+            };
+        }
+        Ok(())
     }
 
     /// The tail every ranked search path shares: the tier partition, then
@@ -954,7 +999,7 @@ impl Store {
     pub fn history(&self, id: &str) -> Result<Vec<Memory>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, body, facets, tags, provenance, version, tombstone,
-                    valid_from, valid_to, origin, created_at, updated_at
+                    valid_from, valid_to, origin, created_at, updated_at, lifecycle
              FROM memories WHERE id = ?1 ORDER BY version ASC",
         )?;
         let rows = stmt.query_map([id], memory_from_row)?;
@@ -988,14 +1033,15 @@ impl Store {
     pub fn history_as_of(&self, id: &str, as_of: i64) -> Result<Vec<Memory>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, body, facets, tags, provenance, version, tombstone,
-                    valid_from, valid_to, origin, created_at, updated_at
+                    valid_from, valid_to, origin, created_at, updated_at, lifecycle
              FROM memories WHERE id = ?1 AND created_at <= ?2 ORDER BY version ASC",
         )?;
         let rows = stmt.query_map(rusqlite::params![id, as_of], memory_from_row)?;
-        let out = rows.collect::<SqliteResult<Vec<_>>>()?;
+        let mut out = rows.collect::<SqliteResult<Vec<_>>>()?;
         if out.is_empty() {
             return Err(Error::NotFound(id.to_string()));
         }
+        self.lifecycle_as_of(&mut out, as_of)?;
         Ok(out)
     }
 

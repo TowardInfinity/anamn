@@ -1,5 +1,11 @@
 //! WP2 CLI context tests: relevance packing, budget, abstention exit codes.
 //!
+//! The `#270`/`#280` block below also covers how much of each memory the
+//! pack carries: the tier-aware default, `--detail`, and the
+//! `[lifecycle] packing = "summary"` config knob that restores the #271
+//! default. Those fixtures seed the recorded tier through `Store`, so they
+//! open the CLI's own store (same path, same `ANAMN_TEST_KEY`).
+//!
 //! NOTE: `context_flow` mutates process env, so it is the only test here
 //! that touches `ANAMN_DB` / `ANAMN_TEST_KEY`.
 
@@ -7,10 +13,14 @@ mod common;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+use anamn_core::recommend::{SUMMARY_MAX_CHARS, summarize};
+use anamn_core::store::lifecycle::LifecycleRule;
+use anamn_core::store::{Lifecycle, Store, now_secs};
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
@@ -20,12 +30,24 @@ fn tmp_db() -> common::TempPath {
     common::file("anamn-ctx")
 }
 
-fn run(db: &std::path::Path, args: &[&str]) -> (i32, String) {
+/// The key every `run` here hands the CLI, so a test can open the same
+/// store itself (packet 4 seeds a lifecycle tier the CLI has no flag for).
+const CLI_KEY: &str = "wp2-cli-key";
+
+fn run(db: &Path, args: &[&str]) -> (i32, String) {
+    run_in_cfg(db, &db.with_extension("cfg"), args)
+}
+
+/// [`run`] with `XDG_CONFIG_HOME` pointed at a directory the caller filled
+/// in, so the CLI resolves a `[lifecycle]` policy from
+/// `<cfg>/anamn/config.toml`. The plain [`run`] passes a path that never
+/// exists, which is "no config.toml", the default resolution.
+fn run_in_cfg(db: &Path, cfg: &Path, args: &[&str]) -> (i32, String) {
     let out = Command::new(bin())
         .args(args)
         .env("ANAMN_DB", db)
-        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
-        .env("ANAMN_TEST_KEY", "wp2-cli-key")
+        .env("XDG_CONFIG_HOME", cfg)
+        .env("ANAMN_TEST_KEY", CLI_KEY)
         .env_remove("ANAMN_KEY")
         // A leaked harness must not reach the pack: `prefer-harness`
         // reorders rows and adds a note (#260).
@@ -129,13 +151,22 @@ fn context_help_works() {
     assert!(text.contains("--budget"));
 }
 
-// --- #270: a deterministic summary by default, the full body with --detail ---
+// --- #270 / #280: the tier-aware default, `--detail`, and the config knob ---
 //
-// A few long bodies used to swallow the whole budget and crowd out the
-// rest. By default each packed item now carries a deterministic summary of
-// the stored body — no model call, same body same summary — and that
-// summary is what counts against `--budget`. `--detail` packs the body
-// itself, byte for byte what the pre-#270 CLI packed.
+// #270 made every packed item carry a deterministic summary of the stored
+// body. Packet 4 (#280) replaced that default with a *tier-aware* one: the
+// recorded lifecycle tier picks the detail, so `working` packs its body,
+// `long-term` its summary, and `episodic` its body while the budget allows
+// and its summary once it does not. A freshly written memory is `working`,
+// so the CLI default now packs the body — a long body is no longer cut.
+//
+// Two escapes keep the old behaviour reachable, and both are pinned below:
+//
+// * `--detail` packs every stored body, byte for byte, whatever the tier;
+// * `[lifecycle] packing = "summary"` in `config.toml` restores the #271
+//   default exactly — every item its deterministic summary. The tests that
+//   pinned the summary default now run under that knob, so their assertions
+//   survive verbatim.
 
 /// Over the 160-character summary cap, with a searchable marker the summary
 /// keeps and trailing text the summary must leave unpacked.
@@ -145,22 +176,65 @@ fn envelope_of(out: &str) -> serde_json::Value {
     envelope(out)["data"].clone()
 }
 
+/// A config dir holding `anamn/config.toml`, so a run resolves the policy
+/// there (`XDG_CONFIG_HOME`). The directory is a guarded scratch path: it is
+/// cleared before use and removed on drop.
+fn config_dir(tag: &str, body: &str) -> common::TempPath {
+    let dir = common::dir(&format!("anamn-ctx-cfg-{tag}"));
+    std::fs::create_dir_all(dir.join("anamn")).expect("mkdir anamn");
+    std::fs::write(dir.join("anamn").join("config.toml"), body).expect("write config");
+    dir
+}
+
+/// Record a lifecycle tier through the product API — the same store the CLI
+/// opens, same path, same key. `remember` writes `working`; this is how a
+/// fixture reaches the other two tiers before the CLI can move a memory
+/// itself. The rule is recorded with the move, exactly as a `maintain` pass
+/// records it.
+fn seed_tier(db: &Path, id: &str, to: Lifecycle, rule: LifecycleRule) {
+    let mut store = Store::open(db, CLI_KEY).expect("open the CLI's store");
+    store
+        .set_lifecycle(id, to, rule, now_secs())
+        .unwrap_or_else(|e| panic!("set_lifecycle {id} -> {}: {e}", to.name()));
+}
+
+/// The `lifecycle` field of a `--json` item, or a panic naming the item.
+fn lifecycle_of(item: &serde_json::Value) -> String {
+    item["lifecycle"]
+        .as_str()
+        .unwrap_or_else(|| panic!("every packed item carries its recorded tier: {item}"))
+        .to_string()
+}
+
+/// The plan's L3 safe stop, end to end: `[lifecycle] packing = "summary"`
+/// in `config.toml` restores the pre-packet (#271) default **byte for
+/// byte** — every item carries its deterministic summary — while `--detail`
+/// still packs the stored body. These are the assertions the old
+/// `context_packs_a_summary_by_default_and_the_body_with_detail` made about
+/// the default; the default itself is the tier-aware one now, pinned by
+/// `context_default_packs_a_working_body_verbatim` below.
 #[test]
-fn context_packs_a_summary_by_default_and_the_body_with_detail() {
+fn context_summary_config_restores_the_pre_packet_summary_default() {
     let db = tmp_db();
+    let cfg = config_dir("summary", "[lifecycle]\npacking = \"summary\"\n");
     remember(&db, SUMMARY_LONG, &[]);
 
-    let env = envelope_of(&run(&db, &["context", "--json", "bramblewick"]).1);
+    let env = envelope_of(&run_in_cfg(&db, &cfg, &["context", "--json", "bramblewick"]).1);
     let items = env["items"].as_array().expect("items");
     assert_eq!(items.len(), 1, "one matching row: {env}");
     let packed = items[0]["body"].as_str().expect("body");
     assert_ne!(
         packed, SUMMARY_LONG,
-        "the default pack must not be the full body"
+        "the summary default must not be the full body"
     );
     assert!(
         packed.chars().count() < SUMMARY_LONG.chars().count(),
         "the summary must be shorter than the body"
+    );
+    assert_eq!(
+        packed,
+        summarize(SUMMARY_LONG).as_str(),
+        "#271's deterministic summary, restored byte for byte"
     );
     // The summary, not the body, is what the budget measured.
     let used = env["used_chars"].as_u64().expect("used_chars");
@@ -171,12 +245,18 @@ fn context_packs_a_summary_by_default_and_the_body_with_detail() {
     );
 
     // Deterministic: the same body packs the same text on a second run.
-    let env2 = envelope_of(&run(&db, &["context", "--json", "bramblewick"]).1);
+    let env2 = envelope_of(&run_in_cfg(&db, &cfg, &["context", "--json", "bramblewick"]).1);
     let packed2 = env2["items"][0]["body"].as_str().expect("body");
     assert_eq!(packed, packed2, "same body must yield the same summary");
 
-    // `--detail` packs the body itself, byte for byte.
-    let env = envelope_of(&run(&db, &["context", "--json", "--detail", "bramblewick"]).1);
+    // The knob is a *packing* policy, not a tier: the row is still
+    // `working`, and reading the tier never moved it.
+    assert_eq!(lifecycle_of(&items[0]), "working", "{env}");
+
+    // `--detail` packs the body itself, byte for byte — the flag beats the
+    // file.
+    let env =
+        envelope_of(&run_in_cfg(&db, &cfg, &["context", "--json", "--detail", "bramblewick"]).1);
     let items = env["items"].as_array().expect("items");
     assert_eq!(
         items[0]["body"], SUMMARY_LONG,
@@ -184,14 +264,72 @@ fn context_packs_a_summary_by_default_and_the_body_with_detail() {
     );
 }
 
+/// The new default, on the ranked path: a freshly written memory is
+/// `working`, so the pack carries its **body** — not the #271 summary — and
+/// a body over the summary cap is no longer cut.
 #[test]
-fn context_explain_records_what_the_summary_displaced() {
+fn context_default_packs_a_working_body_verbatim() {
     let db = tmp_db();
+    remember(&db, SUMMARY_LONG, &[]);
+    assert!(
+        SUMMARY_LONG.chars().count() > SUMMARY_MAX_CHARS,
+        "fixture: the body is over the summary cap"
+    );
+
+    let env = envelope_of(&run(&db, &["context", "--json", "bramblewick"]).1);
+    let items = env["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "one matching row: {env}");
+    assert_eq!(lifecycle_of(&items[0]), "working", "a fresh write: {env}");
+    assert_eq!(
+        items[0]["body"], SUMMARY_LONG,
+        "the default packs a working memory's body, not its summary"
+    );
+    // The body itself is what the budget measured.
+    let used = env["used_chars"].as_u64().expect("used_chars");
+    assert_eq!(
+        used,
+        SUMMARY_LONG.chars().count() as u64,
+        "the body counts against the budget: {env}"
+    );
+    assert!(
+        used <= env["budget"].as_u64().expect("budget"),
+        "used_chars never runs past the budget: {env}"
+    );
+
+    // A body packed whole displaces nothing: no note on the JSON entry.
+    let (code, out) = run(&db, &["context", "--json", "--explain", "bramblewick"]);
+    assert_eq!(code, 0, "context --explain: {out}");
+    let env = envelope(&out);
+    let entry = &env["explain"][0];
+    assert!(
+        entry.get("summary_displaced").is_none(),
+        "a working body is packed whole, so nothing stood in for it: {entry}"
+    );
+
+    // `--detail` is the same answer here — every stored body.
+    let env = envelope_of(&run(&db, &["context", "--json", "--detail", "bramblewick"]).1);
+    assert_eq!(
+        env["items"][0]["body"], SUMMARY_LONG,
+        "--detail packs the full body"
+    );
+}
+
+/// The summary path's displacement accounting, under the knob that still
+/// packs summaries: `summary_displaced` is exactly the body scalars the
+/// summary left out, the `…` marker excluded.
+#[test]
+fn context_summary_config_records_what_the_summary_displaced() {
+    let db = tmp_db();
+    let cfg = config_dir("summary-explain", "[lifecycle]\npacking = \"summary\"\n");
     remember(&db, SUMMARY_LONG, &[]);
 
     // Summary path: the displacement is recorded, per packed hit, and it
     // is exactly the body characters the summary left out.
-    let (code, out) = run(&db, &["context", "--json", "--explain", "bramblewick"]);
+    let (code, out) = run_in_cfg(
+        &db,
+        &cfg,
+        &["context", "--json", "--explain", "bramblewick"],
+    );
     assert_eq!(code, 0, "context --explain: {out}");
     let env: serde_json::Value = envelope(&out);
     let items = env["data"]["items"].as_array().expect("items");
@@ -206,7 +344,7 @@ fn context_explain_records_what_the_summary_displaced() {
         "displacement is the omitted body scalars, the marker excluded: {entry}"
     );
     assert!(
-        packed.chars().count() <= 160,
+        packed.chars().count() <= SUMMARY_MAX_CHARS,
         "the summary never runs past the cap, marker included: {packed:?}"
     );
     assert!(
@@ -215,8 +353,9 @@ fn context_explain_records_what_the_summary_displaced() {
     );
 
     // `--detail` packs the body: nothing was displaced and no note exists.
-    let (code, out) = run(
+    let (code, out) = run_in_cfg(
         &db,
+        &cfg,
         &["context", "--json", "--explain", "--detail", "bramblewick"],
     );
     assert_eq!(code, 0, "context --detail --explain: {out}");
@@ -228,12 +367,271 @@ fn context_explain_records_what_the_summary_displaced() {
     );
 }
 
+/// The tier the default now decides: a `long-term` memory packs its
+/// **summary** — the tier, not a packing mode, is what left the body out —
+/// and `--detail` still returns that body byte for byte. Nothing about the
+/// row's existence changes (the never-delete rule).
 #[test]
-fn context_human_explain_line_reports_the_summary_displacement() {
+fn context_default_packs_a_long_term_summary() {
     let db = tmp_db();
+    let id = remember(&db, SUMMARY_LONG, &[]);
+    seed_tier(&db, &id, Lifecycle::LongTerm, LifecycleRule::ReuseEvidence);
+
+    let (code, out) = run(&db, &["context", "--json", "--explain", "bramblewick"]);
+    assert_eq!(code, 0, "context --explain: {out}");
+    let env = envelope(&out);
+    let items = env["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "one matching row: {env}");
+    assert_eq!(lifecycle_of(&items[0]), "long-term", "{env}");
+    let packed = items[0]["body"].as_str().expect("body");
+    assert_eq!(
+        packed,
+        summarize(SUMMARY_LONG).as_str(),
+        "a long-term memory packs its deterministic summary"
+    );
+    assert!(
+        packed.chars().count() < SUMMARY_LONG.chars().count(),
+        "the summary is shorter than the stored body"
+    );
+    // The summary path's accounting is the same here: what the summary left
+    // out is reported, even though the tier rather than the mode chose it.
+    assert_eq!(
+        env["explain"][0]["summary_displaced"],
+        (SUMMARY_LONG.chars().count() - (packed.chars().count() - 1)) as u64,
+        "the omitted body scalars are reported: {out}"
+    );
+    // The text that was packed is what the budget measured.
+    assert_eq!(
+        env["data"]["used_chars"].as_u64().expect("used_chars"),
+        packed.chars().count() as u64,
+        "{env}"
+    );
+
+    // The body is not lost to the tier: `--detail` returns it verbatim.
+    let env = envelope_of(&run(&db, &["context", "--json", "--detail", "bramblewick"]).1);
+    assert_eq!(
+        env["items"][0]["body"], SUMMARY_LONG,
+        "--detail returns the stored body of a long-term memory"
+    );
+}
+
+/// Three long bodies over the summary cap, one per tier. The fixtures below
+/// pack them on the `--entity` path, which is a curated, id-ordered set: a
+/// ranked pack abstains when the top two relevance values sit within 5%
+/// (`weak score gap`), and the question here is the tier policy, not
+/// ranking.
+const TIER_WORKING: &str = "the bramblewick lantern ledger sits under the cartographic atlas and every entry in it names a drumlin, a hollow, and the long survey line that crosses both near the winter boundary, and the keeper walks that line twice a season";
+const TIER_EPISODIC: &str = "the cartographic atlas keeps a marginal note on the drumlin hollow where the winter boundary crosses the long survey line, written in a hand the keeper recognizes from the ledger of the season before the lantern was hung";
+const TIER_LONG: &str = "the long survey line that the keeper walked in the winter season runs from the drumlin hollow to the lantern, and the ledger records every season it was checked against the ground and against the boundary stones";
+
+/// One pack, three tiers, each at its own detail: `working` carries its
+/// body, `long-term` its summary, and `episodic` its body while the budget
+/// allows. Every item reports the recorded tier that decided it.
+#[test]
+fn context_packs_each_tier_at_its_own_detail() {
+    let db = tmp_db();
+    let working = remember(&db, TIER_WORKING, &["--tag", "entity:shelf"]);
+    let episodic = remember(&db, TIER_EPISODIC, &["--tag", "entity:shelf"]);
+    let long = remember(&db, TIER_LONG, &["--tag", "entity:shelf"]);
+    seed_tier(
+        &db,
+        &episodic,
+        Lifecycle::Episodic,
+        LifecycleRule::QuietSession,
+    );
+    seed_tier(
+        &db,
+        &long,
+        Lifecycle::LongTerm,
+        LifecycleRule::ReuseEvidence,
+    );
+
+    let (code, out) = run(&db, &["context", "--json", "--entity", "shelf"]);
+    assert_eq!(code, 0, "context --entity: {out}");
+    let env = envelope(&out);
+    let items = env["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 3, "all three rows are curated in: {env}");
+    let mut seen: std::collections::BTreeMap<String, (String, String)> = Default::default();
+    for item in items {
+        seen.insert(
+            item["id"].as_str().expect("id").to_string(),
+            (
+                lifecycle_of(item),
+                item["body"].as_str().expect("body").to_string(),
+            ),
+        );
+    }
+    let (working_tier, working_text) = &seen[&working];
+    assert_eq!(working_tier, "working", "{env}");
+    assert_eq!(
+        working_text, TIER_WORKING,
+        "a working memory packs its body"
+    );
+    let (episodic_tier, episodic_text) = &seen[&episodic];
+    assert_eq!(episodic_tier, "episodic", "{env}");
+    assert_eq!(
+        episodic_text, TIER_EPISODIC,
+        "an episodic memory packs its body while the budget allows"
+    );
+    let (long_tier, long_text) = &seen[&long];
+    assert_eq!(long_tier, "long-term", "{env}");
+    assert_eq!(
+        long_text,
+        &summarize(TIER_LONG),
+        "a long-term memory packs its summary"
+    );
+
+    // The budget still bounds the pack, and it is the packed text — not the
+    // stored bodies — that was measured.
+    let used = env["data"]["used_chars"].as_u64().expect("used_chars");
+    let budget = env["data"]["budget"].as_u64().expect("budget");
+    assert!(used <= budget, "used {used} over budget {budget}");
+    let packed: u64 = items
+        .iter()
+        .map(|i| i["body"].as_str().unwrap().chars().count() as u64)
+        .sum();
+    assert!(
+        packed <= used,
+        "packed text {packed} over used_chars {used}: {env}"
+    );
+}
+
+/// `episodic` is the budget-aware tier: a body too long for what is left is
+/// not dropped, it is packed as its summary. One row's pack leaves the
+/// whole budget free, so "the remaining budget" is the budget here.
+#[test]
+fn context_episodic_body_over_budget_packs_its_summary() {
+    let db = tmp_db();
+    let id = remember(&db, SUMMARY_LONG, &[]);
+    seed_tier(&db, &id, Lifecycle::Episodic, LifecycleRule::QuietSession);
+
+    let body = SUMMARY_LONG.chars().count();
+    let summary = summarize(SUMMARY_LONG).chars().count();
+    let budget = summary + 1;
+    assert!(
+        summary < body,
+        "fixture: the summary must be shorter than the body (summary {summary}, body {body})"
+    );
+    assert!(
+        body > budget && summary <= budget,
+        "fixture: the body must not fit and the summary must (body {body}, summary {summary}, budget {budget})"
+    );
+    let budget = budget.to_string();
+
+    let (code, out) = run(
+        &db,
+        &["context", "--json", "--budget", &budget, "bramblewick"],
+    );
+    assert_eq!(code, 0, "context: {out}");
+    let env = envelope(&out);
+    let items = env["data"]["items"].as_array().expect("items");
+    assert_eq!(
+        items.len(),
+        1,
+        "the over-budget episodic row is packed as its summary, not dropped: {env}"
+    );
+    assert_eq!(lifecycle_of(&items[0]), "episodic", "{env}");
+    assert_eq!(
+        items[0]["body"],
+        summarize(SUMMARY_LONG),
+        "the body does not fit, so the summary stands in: {env}"
+    );
+    let used = env["data"]["used_chars"].as_u64().expect("used_chars");
+    assert_eq!(used, summary as u64, "{env}");
+    assert!(
+        used <= budget.parse::<u64>().unwrap(),
+        "used_chars never runs past the budget: {env}"
+    );
+
+    // `--detail` has no smaller form to fall back on, so the same row is
+    // dropped exactly as any over-budget body: the tier saved it, the
+    // budget did not change.
+    let (code, out) = run(
+        &db,
+        &[
+            "context",
+            "--json",
+            "--detail",
+            "--budget",
+            &budget,
+            "bramblewick",
+        ],
+    );
+    assert_eq!(code, 0, "context --detail: {out}");
+    let env = envelope(&out);
+    assert!(
+        env["data"]["items"].as_array().expect("items").is_empty(),
+        "the stored body does not fit, so --detail packs nothing: {env}"
+    );
+    assert_eq!(
+        env["data"]["used_chars"], 0,
+        "an empty pack measured nothing: {env}"
+    );
+}
+
+/// `--detail` packs every stored body, whatever the recorded tier — it is a
+/// packing mode, not a tier filter, and the recorded tiers are still
+/// reported beside the bodies they no longer shorten.
+#[test]
+fn context_detail_packs_every_body_regardless_of_tier() {
+    let db = tmp_db();
+    let working = remember(&db, TIER_WORKING, &["--tag", "entity:shelf"]);
+    let episodic = remember(&db, TIER_EPISODIC, &["--tag", "entity:shelf"]);
+    let long = remember(&db, TIER_LONG, &["--tag", "entity:shelf"]);
+    seed_tier(
+        &db,
+        &episodic,
+        Lifecycle::Episodic,
+        LifecycleRule::QuietSession,
+    );
+    seed_tier(
+        &db,
+        &long,
+        Lifecycle::LongTerm,
+        LifecycleRule::ReuseEvidence,
+    );
+
+    let (code, out) = run(&db, &["context", "--json", "--detail", "--entity", "shelf"]);
+    assert_eq!(code, 0, "context --detail --entity: {out}");
+    let env = envelope(&out);
+    let items = env["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 3, "{env}");
+    for (id, body, tier) in [
+        (&working, TIER_WORKING, "working"),
+        (&episodic, TIER_EPISODIC, "episodic"),
+        (&long, TIER_LONG, "long-term"),
+    ] {
+        let item = items
+            .iter()
+            .find(|i| i["id"] == id.as_str())
+            .unwrap_or_else(|| panic!("{id} is packed: {env}"));
+        assert_eq!(
+            item["body"], body,
+            "--detail packs the stored body of a {tier} memory"
+        );
+        assert_eq!(lifecycle_of(item), tier, "{env}");
+    }
+    let used: u64 = items
+        .iter()
+        .map(|i| i["body"].as_str().unwrap().chars().count() as u64)
+        .sum();
+    assert_eq!(
+        env["data"]["used_chars"].as_u64().expect("used_chars"),
+        used,
+        "every stored body was packed and measured: {env}"
+    );
+    assert!(used <= env["data"]["budget"].as_u64().expect("budget"));
+}
+
+/// The human line reports the same displacement under the knob, and prints
+/// the summary rather than the body.
+#[test]
+fn context_summary_config_human_explain_line_reports_the_displacement() {
+    let db = tmp_db();
+    let cfg = config_dir("summary-human", "[lifecycle]\npacking = \"summary\"\n");
     remember(&db, SUMMARY_LONG, &[]);
 
-    let (code, out) = run(&db, &["context", "--explain", "bramblewick"]);
+    let (code, out) = run_in_cfg(&db, &cfg, &["context", "--explain", "bramblewick"]);
     assert_eq!(code, 0, "context --explain: {out}");
     let line = out
         .lines()
@@ -253,8 +651,9 @@ fn context_human_explain_line_reports_the_summary_displacement() {
 /// (marker included) and `summary_displaced` counts the dropped body
 /// scalars, not the length delta.
 #[test]
-fn context_caps_the_summary_with_the_marker_inside() {
+fn context_summary_config_caps_the_summary_with_the_marker_inside() {
     let db = tmp_db();
+    let cfg = config_dir("summary-cap", "[lifecycle]\npacking = \"summary\"\n");
     // A searchable token, then 149 spaceless scalars: 161 in all, one over
     // the cap, with no whitespace to cut back to. The old pack emitted 161
     // scalars — the body's own length — and reported a displacement of 0.
@@ -262,7 +661,11 @@ fn context_caps_the_summary_with_the_marker_inside() {
     assert_eq!(body.chars().count(), 161, "fixture: cap + 1 scalars");
     remember(&db, &body, &[]);
 
-    let (code, out) = run(&db, &["context", "--json", "--explain", "bramblewick"]);
+    let (code, out) = run_in_cfg(
+        &db,
+        &cfg,
+        &["context", "--json", "--explain", "bramblewick"],
+    );
     assert_eq!(code, 0, "context --explain: {out}");
     let env = envelope(&out);
     let packed = env["data"]["items"][0]["body"]
@@ -270,7 +673,7 @@ fn context_caps_the_summary_with_the_marker_inside() {
         .expect("packed body");
     assert_eq!(
         packed.chars().count(),
-        160,
+        SUMMARY_MAX_CHARS,
         "the marker is inside the cap: {packed:?}"
     );
     assert!(packed.ends_with('…'), "capped text carries the marker");
@@ -283,7 +686,7 @@ fn context_caps_the_summary_with_the_marker_inside() {
         "the two dropped body scalars: {out}"
     );
     // The human line states the same count.
-    let (code, out) = run(&db, &["context", "--explain", "bramblewick"]);
+    let (code, out) = run_in_cfg(&db, &cfg, &["context", "--explain", "bramblewick"]);
     assert_eq!(code, 0, "context --explain: {out}");
     assert!(
         out.contains("summary-packed=2"),
@@ -292,12 +695,13 @@ fn context_caps_the_summary_with_the_marker_inside() {
 }
 
 /// A memory the summary packs unchanged reports nothing: `--explain` on a
-/// short body is exactly the pre-#270 output, JSON and human alike.
+/// short body is exactly the pre-#270 output, JSON and human alike — true
+/// under both packing modes, since a short body *is* its own summary.
 #[test]
 fn context_short_body_displaces_nothing() {
     let db = tmp_db();
     let short = "bramblewick lantern ledger";
-    assert!(short.chars().count() <= 160);
+    assert!(short.chars().count() <= SUMMARY_MAX_CHARS);
     remember(&db, short, &[]);
 
     let (code, out) = run(&db, &["context", "--json", "--explain", "bramblewick"]);

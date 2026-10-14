@@ -73,17 +73,28 @@ pub enum ProposalKind {
     /// The near-duplicate scan hit its pair budget and stopped early;
     /// apply does nothing. Not an error, but never silent (P3e, #167).
     Truncated,
+    /// A memory's recorded lifecycle tier is not the tier the deterministic
+    /// rules put it in (packet 4, #280). `apply` records the move; nothing
+    /// is tombstoned, hidden or re-versioned, and the same move is what the
+    /// `profile`/`doctor` gauge reports.
+    Lifecycle,
 }
 
 /// One maintenance proposal. `apply` tombstones `drop_id` for
-/// Duplicate/Expired kinds and skips ConflictNudge rows.
+/// Duplicate/Expired kinds, records the move for Lifecycle kinds, and
+/// skips ConflictNudge rows.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Proposal {
     pub kind: ProposalKind,
     pub ids: Vec<String>,
-    /// Id tombstoned on apply (`None` for nudges).
+    /// Id tombstoned on apply (`None` for nudges and lifecycle moves).
     pub drop_id: Option<String>,
     pub detail: String,
+    /// The move to record, on [`ProposalKind::Lifecycle`] only: carried as
+    /// data (not re-parsed from `detail`) so apply and the gauge act on
+    /// exactly the same move.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<crate::store::lifecycle::LifecycleMove>,
 }
 
 /// Review surface: stale live memories, expired validity windows, and
@@ -174,6 +185,7 @@ pub fn maintain_proposals_with(
                 ids: vec![m.id.clone()],
                 drop_id: Some(m.id.clone()),
                 detail: format!("valid_to {} is past", to),
+                lifecycle: None,
             });
         }
     }
@@ -204,6 +216,7 @@ pub fn maintain_proposals_with(
             ids: vec![keep, drop.clone()],
             drop_id: Some(drop),
             detail: "user-linked duplicates".to_string(),
+            lifecycle: None,
         });
     }
     // Blocking: a Jaccard at or above the threshold requires a shared
@@ -266,6 +279,7 @@ pub fn maintain_proposals_with(
                     ids: vec![keep, drop.clone()],
                     drop_id: Some(drop),
                     detail: format!("near-duplicate pair (Jaccard >= {DUP_JACCARD_THRESHOLD})"),
+                    lifecycle: None,
                 });
             }
         }
@@ -279,6 +293,7 @@ pub fn maintain_proposals_with(
                 "near-duplicate scan stopped after {} candidate pairs; resolve the proposals above and re-run",
                 pair_budget.max(1)
             ),
+            lifecycle: None,
         });
     }
     for c in store.all_open_conflicts()? {
@@ -288,8 +303,22 @@ pub fn maintain_proposals_with(
                 ids: vec![c.memory_id.clone(), c.id.clone()],
                 drop_id: None,
                 detail: format!("open conflict {} needs an explicit resolve", c.id),
+                lifecycle: None,
             });
         }
+    }
+    // Lifecycle moves last (packet 4, #280), in id order, and taken from the
+    // gauge the `profile`/`doctor` report reads — one computation, so the dry
+    // run and the gauge cannot disagree. `drop_id` stays `None`: a tier move
+    // is not a deletion, and `--apply` records it instead of tombstoning.
+    for m in store.lifecycle_gauge(now)?.moves {
+        out.push(Proposal {
+            ids: vec![m.id.clone()],
+            detail: format!("{} -> {} ({})", m.from.name(), m.to.name(), m.rule),
+            kind: ProposalKind::Lifecycle,
+            drop_id: None,
+            lifecycle: Some(m),
+        });
     }
     Ok(out)
 }

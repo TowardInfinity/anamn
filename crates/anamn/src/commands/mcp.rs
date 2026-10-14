@@ -299,9 +299,11 @@ fn tool_argv(name: &str, args: &Value, read_only: bool) -> Result<Vec<String>, S
             if let Some(e) = text("entity") {
                 flag(&mut v, "--entity", &e);
             }
-            // Without it the pack carries each body's 160-character
-            // summary; a caller that needs the stored body asks for it
-            // here, as `--detail` does on the CLI (#270).
+            // Without it the pack follows the recorded lifecycle tier
+            // (packet 4, #280): bodies for a working or episodic memory
+            // while the budget allows, the 160-character summary for a
+            // consolidated one. A caller that needs every stored body asks
+            // for it here, as `--detail` does on the CLI (#270).
             if obj.get("detail").and_then(Value::as_bool).unwrap_or(false) {
                 v.push("--detail".to_string());
             }
@@ -373,14 +375,14 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         }),
         json!({
             "name": "context",
-            "description": "Build a budgeted context pack for a question. Bodies are packed as deterministic summaries unless `detail` is true.",
+            "description": "Build a budgeted context pack for a question. How much of each body is packed follows its recorded lifecycle tier (working/episodic bodies, long-term summaries) unless `detail` is true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "question": { "type": "string" },
                     "budget": { "type": "integer", "minimum": 1, "description": "Body-character budget (default 4000)." },
                     "entity": { "type": "string", "description": "Focus on one entity." },
-                    "detail": { "type": "boolean", "description": "Pack each stored body in full instead of its 160-character summary." }
+                    "detail": { "type": "boolean", "description": "Pack each stored body in full instead of the tier's detail (body or 160-character summary)." }
                 },
                 "required": ["question"],
                 "additionalProperties": false

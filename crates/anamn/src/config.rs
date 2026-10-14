@@ -16,6 +16,39 @@ pub struct FileConfig {
     pub search: RankingFile,
     /// Ranking policy for `context` (issue #261).
     pub context: RankingFile,
+    /// Packing policy for `context` (packet 4, #280).
+    pub lifecycle: LifecycleFile,
+}
+
+/// `[lifecycle]`: how much of a memory `context` packs. The tier itself is
+/// always recorded and always reported by `profile`/`doctor` — this is only
+/// the packing policy, and it is the switch the plan's L3 safe stop names:
+/// `summary` restores the pre-packet behaviour byte for byte (every item
+/// carries its deterministic summary unless `--detail` asked for bodies).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LifecycleFile {
+    /// `tiered` (default) or `summary`. A closed vocabulary: an unknown
+    /// value is refused, never ignored.
+    pub packing: Option<String>,
+}
+
+/// Resolve the packing mode in force: `--detail` first (a flag always beats
+/// the file), then `[lifecycle] packing`, then the default.
+pub fn resolve_packing(
+    file: &LifecycleFile,
+    detail_flag: bool,
+) -> Result<recommend::PackDetail, Error> {
+    if detail_flag {
+        return Ok(recommend::PackDetail::Full);
+    }
+    match file.packing.as_deref() {
+        None | Some("tiered") => Ok(recommend::PackDetail::Tiered),
+        Some("summary") => Ok(recommend::PackDetail::Summary),
+        Some(other) => Err(Error::Invalid(format!(
+            "config.toml: unknown [lifecycle] packing {other:?}; expected tiered or summary"
+        ))),
+    }
 }
 
 /// `[search]` / `[context]`: non-secret ranking policy (issue #261) — the
