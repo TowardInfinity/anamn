@@ -632,6 +632,203 @@ fn an_as_of_query_inside_a_validity_window_answers_the_tier_recorded_then() {
     assert_eq!(store.get("w1").unwrap().lifecycle, Lifecycle::LongTerm);
 }
 
+/// A pack at a past instant carries the tier of *that* instant for every row
+/// it packs, not only for the ranked candidates it starts from: the
+/// one-hop neighbour expansion and the alias re-add fill leftover budget
+/// from outside that list, and taking those rows through the live reader put
+/// today's tier into an otherwise replayed pack.
+#[test]
+fn an_as_of_pack_carries_the_then_tier_outside_the_candidate_list() {
+    let (_path, mut store) = open("asof-neighbour");
+    let t0 = remember(&mut store, "m1", "the catenary davit post minutes").created_at;
+    let long = long_body("lighthouse");
+    remember(&mut store, "m2", &long);
+    remember(&mut store, "m3", "the argosy tannin vault");
+    // m2 only ever reaches the pack as m1's neighbour; m3 only through its
+    // alias (its body never carries the query term).
+    store.link("m1", "m2", LinkRelation::Relates).expect("link");
+    store.alias_add("obsidian", "m3").expect("alias");
+    // Both consolidate *after* the instant we ask about, so the tier then
+    // was `working` for both.
+    let later = t0 + 1_000;
+    store
+        .set_lifecycle(
+            "m2",
+            Lifecycle::LongTerm,
+            LifecycleRule::ReuseEvidence,
+            later,
+        )
+        .expect("m2 move");
+    store
+        .set_lifecycle(
+            "m3",
+            Lifecycle::LongTerm,
+            LifecycleRule::ReuseEvidence,
+            later,
+        )
+        .expect("m3 move");
+    assert_eq!(store.get("m2").unwrap().lifecycle, Lifecycle::LongTerm);
+    assert_eq!(store.get("m3").unwrap().lifecycle, Lifecycle::LongTerm);
+
+    let as_of = t0 + 10;
+    // What the pack's own candidate reader answers for the same instant.
+    let then: Vec<(String, Lifecycle)> = store
+        .list_live_as_of(as_of)
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.id, m.lifecycle))
+        .collect();
+    assert_eq!(
+        then,
+        vec![
+            ("m1".to_string(), Lifecycle::Working),
+            ("m2".to_string(), Lifecycle::Working),
+            ("m3".to_string(), Lifecycle::Working),
+        ]
+    );
+
+    let packed = |store: &Store, question: &str| -> Vec<(String, Lifecycle, String)> {
+        recommend::context_with_filter_fused_detail(
+            store,
+            question,
+            4_000,
+            Some(as_of),
+            None,
+            &[],
+            &[],
+            false,
+            None,
+            PackDetail::Tiered,
+        )
+        .expect("as-of pack")
+        .pack
+        .items
+        .into_iter()
+        .map(|i| (i.memory.id, i.memory.lifecycle, i.memory.body))
+        .collect()
+    };
+
+    // The neighbour arm: m1 is the ranked candidate, m2 fills leftover
+    // budget one hop out, and both must carry the then-tier — which also
+    // means m2's body, not the summary its *later* tier would choose.
+    let neighbour = packed(&store, "catenary");
+    assert_eq!(
+        neighbour
+            .iter()
+            .map(|(id, _, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m1", "m2"],
+        "m2 reaches the pack as m1's neighbour"
+    );
+    assert_eq!(neighbour[0].1, Lifecycle::Working, "m1 at the instant");
+    assert_eq!(
+        neighbour[1].1,
+        Lifecycle::Working,
+        "a neighbour packed into an as-of pack must carry the tier of then"
+    );
+    assert_eq!(
+        neighbour[1].2, long,
+        "the then-tier is `working`, so its body is the honest text"
+    );
+
+    // The alias arm: m3 is pulled in by the alias the question names, so the
+    // FTS arm never matched it and it is not in the ranked list either.
+    let alias = packed(&store, "obsidian");
+    assert_eq!(
+        alias
+            .iter()
+            .map(|(id, _, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m3"],
+        "m3 reaches the pack through its alias"
+    );
+    assert_eq!(
+        alias[0].1,
+        Lifecycle::Working,
+        "an alias-only row must carry the tier of the instant too"
+    );
+    assert_eq!(alias[0].2, "the argosy tannin vault");
+}
+
+/// The other half of the same reader: a row that did not exist at the
+/// instant must not enter an as-of pack either, even as a one-hop neighbour.
+/// (The candidate list has always excluded it; the neighbour expansion now
+/// goes through the same as-of reader, so it does too.)
+#[test]
+fn a_neighbour_created_after_the_instant_is_not_packed_into_an_as_of_pack() {
+    let (path, mut store) = open("asof-neighbour-late");
+    let t0 = remember(&mut store, "m1", "the catenary davit post minutes").created_at;
+    remember(&mut store, "m2", "a late companion note");
+    store.link("m1", "m2", LinkRelation::Relates).expect("link");
+    // Move m2's write clock past the instant the pack asks about. The store
+    // is closed first: this is a clock fixture, not a product path (nothing
+    // in the CLI takes `--at`).
+    drop(store);
+    let as_of = t0 + 10;
+    {
+        let conn = rusqlite::Connection::open(path.as_path()).expect("raw open");
+        conn.pragma_update(None, "key", KEY).expect("key");
+        let n = conn
+            .execute(
+                "UPDATE memories SET created_at = ?1, updated_at = ?1 WHERE id = 'm2'",
+                rusqlite::params![as_of + 3_600],
+            )
+            .expect("shift m2");
+        assert_eq!(n, 1, "one row moved");
+    }
+    let store = Store::open(path.as_path(), KEY).expect("reopen");
+
+    // It is not in the set the pack starts from...
+    assert_eq!(
+        store
+            .list_live_as_of(as_of)
+            .unwrap()
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m1"]
+    );
+    // ... and the neighbour expansion does not smuggle it in.
+    assert_eq!(store.live_as_of("m2", as_of).unwrap(), None);
+    let pack = recommend::context_with_filter_fused_detail(
+        &store,
+        "catenary",
+        4_000,
+        Some(as_of),
+        None,
+        &[],
+        &[],
+        false,
+        None,
+        PackDetail::Tiered,
+    )
+    .expect("as-of pack");
+    assert_eq!(
+        pack.pack
+            .items
+            .iter()
+            .map(|i| i.memory.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m1"],
+        "a memory written after the instant is not in a pack about it"
+    );
+    // The live pack still carries it: this is about the instant, not hiding.
+    let live = recommend::context_with_filter_fused_detail(
+        &store,
+        "catenary",
+        4_000,
+        None,
+        None,
+        &[],
+        &[],
+        false,
+        None,
+        PackDetail::Tiered,
+    )
+    .expect("live pack");
+    assert!(live.pack.items.iter().any(|i| i.memory.id == "m2"));
+}
+
 // --- the never-delete property ------------------------------------------
 
 #[test]
@@ -874,6 +1071,90 @@ fn an_existing_store_is_backfilled_with_a_derived_tier_for_every_row() {
     // The migration is not re-run into a second tier derivation: the column
     // is what the first open derived.
     assert_eq!(reopened.get("a1").unwrap().lifecycle, Lifecycle::Episodic);
+}
+
+/// The `--as-of` boundary, pinned as it behaves (packet 4, #280).
+///
+/// A pre-packet bank has no *recorded transitions*: the migration derives a
+/// tier from the facts each row then carried, and there is no timeline to
+/// replay because none was ever written. So a tier reported for an instant
+/// before the store's first open under this schema is that derivation — the
+/// honest best answer — and `docs/cli.md` states exactly that instead of
+/// pretending to a replay. `doctor` reports the instant, so the boundary is
+/// visible without reading docs. A recorded move from that instant on
+/// replays exactly, as the rest of this file shows.
+#[test]
+fn a_migrated_store_answers_the_derived_tier_before_its_first_open_and_says_so() {
+    let path = common::file("anamn-lifecycle-boundary");
+    let now = now_secs();
+    let written = now - 40 * DAY;
+    write_pre_lifecycle_store(path.as_path(), &[("b1", "quiet for a month", written)], &[]);
+    let opened_at = now_secs();
+    let mut store = Store::open(path.as_path(), KEY).expect("open and migrate");
+
+    // A store that had the column from its first open was never derived: it
+    // records tiers, so every instant in it replays.
+    let (_fresh_path, fresh) = open("boundary-fresh");
+    assert_eq!(fresh.lifecycle_backfilled_at().unwrap(), None);
+
+    // The migration records the instant it derived the tiers.
+    let backfilled = store
+        .lifecycle_backfilled_at()
+        .expect("read the instant")
+        .expect("the additive migration derived this store's tiers");
+    assert!(
+        backfilled >= opened_at && backfilled <= now_secs(),
+        "the instant is this open: {backfilled} vs {opened_at}"
+    );
+
+    // Nothing to replay for the pre-packet bank...
+    assert!(store.lifecycle_history("b1").unwrap().is_empty());
+    // ... so an instant before the first open is answered with the derived
+    // tier (a month-old row nothing reused is `episodic`), which is the
+    // documented boundary rather than a replay.
+    assert_eq!(
+        store.get_as_of("b1", written + 3_600).unwrap().lifecycle,
+        Lifecycle::Episodic,
+        "the migration's derivation is the honest answer before the boundary"
+    );
+    assert_eq!(
+        store.history_as_of("b1", written + 3_600).unwrap()[0].lifecycle,
+        Lifecycle::Episodic
+    );
+
+    // A move recorded after the boundary replays exactly, like every other:
+    // before it the boundary answer stands, at and after it the move does.
+    let moved_at = now + DAY;
+    store
+        .set_lifecycle(
+            "b1",
+            Lifecycle::LongTerm,
+            LifecycleRule::ReuseEvidence,
+            moved_at,
+        )
+        .expect("recorded move");
+    assert_eq!(
+        store.get_as_of("b1", written + 3_600).unwrap().lifecycle,
+        Lifecycle::Episodic,
+        "the pre-boundary instant is still the derivation"
+    );
+    assert_eq!(
+        store.get_as_of("b1", moved_at - 1).unwrap().lifecycle,
+        Lifecycle::Episodic
+    );
+    assert_eq!(
+        store.get_as_of("b1", moved_at + 1).unwrap().lifecycle,
+        Lifecycle::LongTerm,
+        "a recorded move replays from its instant on"
+    );
+    // The boundary is reported once and does not move with later opens.
+    drop(store);
+    let reopened = Store::open(path.as_path(), KEY).expect("reopen");
+    assert_eq!(
+        reopened.lifecycle_backfilled_at().unwrap(),
+        Some(backfilled),
+        "the instant is written once, by the open that derived the tiers"
+    );
 }
 
 #[test]

@@ -242,6 +242,31 @@ impl Store {
         rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
     }
 
+    /// When this store's tier column was derived by the additive migration
+    /// (`None` when the store had the column from its first open, so every
+    /// tier in it was recorded rather than derived).
+    ///
+    /// This is the boundary `docs/cli.md` states for `--as-of`: a tier in
+    /// force at an instant *before* this one is the migration's derivation
+    /// from the facts the row then carried, not a replay of a transition —
+    /// because for the pre-packet bank no transition was ever recorded. Every
+    /// instant at or after it replays exactly.
+    pub fn lifecycle_backfilled_at(&self) -> Result<Option<i64>, Error> {
+        let raw: Option<String> = match self.conn.query_row(
+            "SELECT v FROM sync_meta WHERE k = 'lifecycle_backfilled_at'",
+            [],
+            |r| r.get(0),
+        ) {
+            Ok(v) => Some(v),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(Error::Sqlite(e)),
+        };
+        let Some(raw) = raw else { return Ok(None) };
+        raw.trim().parse::<i64>().map(Some).map_err(|_| {
+            Error::Invalid(format!("bad lifecycle_backfilled_at in sync_meta: {raw:?}"))
+        })
+    }
+
     /// Record one move on the current version of a memory: the column holds
     /// the tier in force now, the timeline row is what lets `--as-of`
     /// answer the tier that was in force then. Refuses a no-op (the caller

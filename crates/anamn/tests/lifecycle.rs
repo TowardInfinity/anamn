@@ -800,3 +800,72 @@ fn unknown_packing_mode_is_refused() {
         "and the vocabulary it accepts: {message}"
     );
 }
+
+// --- the `--as-of` boundary (packet 4, #280) --------------------------------
+
+/// A bank that predates the tier column has no recorded transitions, so a
+/// tier reported for an instant before the store's first open under this
+/// schema is the migration's derivation, not a replay. `doctor` says which,
+/// so the boundary is visible without reading docs — and a store that always
+/// had the column records every tier it reports, so it has no boundary and
+/// prints nothing.
+#[test]
+fn doctor_reports_the_migration_instant_on_a_pre_packet_bank_and_only_there() {
+    let db = tmp_db("backfilled");
+    let now = now_secs();
+    let written = now - 40 * DAY;
+    {
+        // The shape a store written before this packet has: the v7 schema
+        // without `memories.lifecycle`, stamped v7, so opening it runs the
+        // additive migration and nothing else.
+        let conn = raw(&db);
+        conn.execute_batch(&format!(
+            "CREATE TABLE memories(
+                 id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL,
+                 facets TEXT NOT NULL DEFAULT '[]', tags TEXT NOT NULL DEFAULT '[]',
+                 provenance TEXT, tombstone INTEGER NOT NULL DEFAULT 0,
+                 valid_from INTEGER, valid_to INTEGER, origin TEXT NOT NULL DEFAULT '',
+                 fts_rowid INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                 PRIMARY KEY (id, version));
+             INSERT INTO memories(id, version, body, created_at, updated_at)
+                 VALUES ('legacy-1', 1, 'quiet for a month', {written}, {written});"
+        ))
+        .expect("pre-packet schema");
+        conn.pragma_update(None, "user_version", 7i64)
+            .expect("stamp v7");
+    }
+
+    let report = doctor(&db);
+    let at = report["lifecycle"]["backfilled_at"]
+        .as_i64()
+        .expect("a migrated bank reports the instant its tiers were derived");
+    assert!(at >= now && at <= now_secs(), "derived by this open: {at}");
+    assert_eq!(
+        report["lifecycle"]["episodic"],
+        json!(1),
+        "the derived tier of a month-old row: {report}"
+    );
+
+    let (code, out, err) = run(&db, &["doctor"]);
+    assert_eq!(code, 0, "{err}{out}");
+    assert!(
+        out.contains(&format!("lifecycle backfilled: {at}")),
+        "the human line carries the instant: {out}"
+    );
+
+    // A store written by this binary records every tier it reports: no
+    // boundary, no line, and the field is absent from the JSON.
+    let fresh = tmp_db("backfilled-fresh");
+    remember(&fresh, FRESH_BODY);
+    let fresh_report = doctor(&fresh);
+    assert!(
+        fresh_report["lifecycle"].get("backfilled_at").is_none(),
+        "nothing was derived here: {fresh_report}"
+    );
+    let (code, out, err) = run(&fresh, &["doctor"]);
+    assert_eq!(code, 0, "{err}{out}");
+    assert!(
+        !out.contains("lifecycle backfilled:"),
+        "no boundary to report: {out}"
+    );
+}

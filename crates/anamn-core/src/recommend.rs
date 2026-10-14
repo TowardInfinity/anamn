@@ -394,6 +394,23 @@ pub enum PackDetail {
 /// A form that does not fit is not packed: the caller records the row as
 /// over budget exactly as before, so a tier never hides a memory (it is
 /// still in `search`, in `history`, and behind `--detail`).
+/// The row a pack at this instant is allowed to carry, for a row that enters
+/// outside the ranked candidate list (a one-hop neighbour, an alias-only
+/// row).
+///
+/// A live pack reads the current version and skips a tombstoned one; an
+/// `--as-of` pack reads the version in play then, tier replayed from the
+/// recorded timeline ([`Store::live_as_of`], the same rule the candidate list
+/// came from). Without this, an as-of pack took today's tier — and today's
+/// text — for exactly those rows, which would make the pack a function of the
+/// clock rather than of the instant (packet 4, #280).
+fn row_in_play(store: &Store, id: &str, as_of: Option<i64>, now: i64) -> Option<Memory> {
+    match as_of {
+        Some(_) => store.live_as_of(id, now).ok().flatten(),
+        None => store.get(id).ok().filter(|m| !m.tombstone),
+    }
+}
+
 fn pack_item(
     memory: &Memory,
     score: f64,
@@ -1094,8 +1111,7 @@ pub fn context_with_filter_fused_detail(
             if present.contains(id) {
                 continue;
             }
-            if let Ok(mem) = store.get(id)
-                && !mem.tombstone
+            if let Some(mem) = row_in_play(store, id, as_of, now)
                 && mem.created_at <= now
             {
                 if explain {
@@ -1273,12 +1289,14 @@ pub fn context_with_filter_fused_detail(
                 if packed.contains(&n.id) {
                     continue;
                 }
-                let Ok(mem) = store.get(&n.id) else {
+                // A row entering the pack outside the candidate list still
+                // has to be judged at the pack's instant: `row_in_play` is
+                // the as-of reader when the pack is one, so the item carries
+                // the tier of then (packet 4, #280), and a neighbour that did
+                // not exist yet is left out rather than packed as now.
+                let Some(mem) = row_in_play(store, &n.id, as_of, now) else {
                     continue;
                 };
-                if mem.tombstone {
-                    continue;
-                }
                 if let Some((item, displaced)) = pack_item(&mem, 0.0, detail, budget - used_chars) {
                     used_chars += item.memory.body.chars().count();
                     packed.insert(mem.id.clone());

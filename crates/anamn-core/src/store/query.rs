@@ -830,6 +830,36 @@ impl Store {
         Ok(())
     }
 
+    /// The row in play at `as_of` for one id, exactly as
+    /// [`Store::list_live_as_of`] would offer it: the newest version written
+    /// by then, excluded only when that version was since dropped (a
+    /// tombstoned maximum). `None` when nothing existed yet, or when the row
+    /// in play is gone. Same rule as `list_live_as_of`, one id at a time — and
+    /// the same `lifecycle_as_of` replay, so a caller that packs a row *out*
+    /// of the candidate list (a neighbour, an alias-only row) carries the
+    /// tier of the instant rather than the tier in force now (packet 4, #280).
+    pub fn live_as_of(&self, id: &str, as_of: i64) -> Result<Option<Memory>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
+                    m.lifecycle
+             FROM memories m
+             WHERE m.id = ?1
+               AND m.created_at <= ?2
+               AND m.version = (SELECT MAX(version) FROM memories m2
+                                WHERE m2.id = m.id AND m2.created_at <= ?2)
+               AND (m.tombstone = 0
+                    OR m.version < (SELECT MAX(version) FROM memories m3 WHERE m3.id = m.id))",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![id, as_of], memory_from_row)?;
+        let mut out = rows.collect::<SqliteResult<Vec<_>>>()?;
+        if out.is_empty() {
+            return Ok(None);
+        }
+        self.lifecycle_as_of(&mut out, as_of)?;
+        Ok(out.pop())
+    }
+
     /// The tail every ranked search path shares: the tier partition, then
     /// the same-harness within-tier prefer, then the page window. Reports
     /// whether each reorder actually moved rows — that is exactly what the

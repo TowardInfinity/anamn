@@ -276,13 +276,21 @@ anamn forget <id> [--hard] [--json]
   hides a memory**: `search` membership is unchanged, `history` still lists
   every version, `--detail` still returns the body, and `forget` remains
   the only deletion path. `--as-of TS` answers the tier recorded then,
-  replayed from the recorded transitions. The rules are named and
-  deterministic — `quiet-session` (untouched for 7 days), `reuse-evidence`
-  (reused inside 30 days: served by a later pack, rated useful, linked, or
-  curated as an alias) and `reuse-stale` (decay once that evidence ages
-  out) — read from facts the store already holds, never a model; `maintain`
-  proposes them (dry run by default, `--apply` records the moves) and
-  `profile`/`doctor` report the same census.
+  replayed from the recorded transitions — for every row the pack carries,
+  including the ones it takes from outside its ranked candidates (a one-hop
+  neighbour, an alias-only row). One boundary is named rather than hidden: a
+  bank that predates this schema has no recorded transitions, so for an
+  instant **before the store's first open under it** the answer is the tier
+  the additive migration derived from the facts each row then carried, not a
+  replay. `doctor` prints that instant as `lifecycle backfilled: <unix>`
+  (absent on a store that always had the column, whose every instant
+  replays), so a caller can tell which answer they are reading. The rules
+  are named and deterministic — `quiet-session` (untouched for 7 days),
+  `reuse-evidence` (reused inside 30 days: served by a later pack, rated
+  useful, linked, or curated as an alias) and `reuse-stale` (decay once that
+  evidence ages out) — read from facts the store already holds, never a
+  model; `maintain` proposes them (dry run by default, `--apply` records the
+  moves) and `profile`/`doctor` report the same census.
   The summary is a deterministic cut computed at pack time from the text
   the store already holds — no model call, no network, no stored column,
   so the same body always yields the same text. The summary is at most 160
@@ -450,7 +458,10 @@ anamn forget <id> [--hard] [--json]
   Deterministic: repeated identical invocations produce byte-identical
   output. When a fusion is in play every entry also carries the `fusion`
   block described under **Named fusion**.
-  `history --as-of TS` shows versions created at or before then.
+  `history --as-of TS` shows versions created at or before then, each with
+  the tier recorded for it as of then (before the instant the store's first
+  open under this schema derived the tiers, that derived tier is the answer:
+  see the `context` bullet).
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_EXPORT_PASSPHRASE` when set, else the DB-key environment
   (`ANAMN_KEY`, else `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to
@@ -590,7 +601,10 @@ anamn forget <id> [--hard] [--json]
   memories the next `maintain` pass would move), so growth is visible
   before pruning. The lifecycle line is the one `profile` prints:
   `lifecycle: working N episodic N long-term N (N would move on the next
-  maintain pass)`.
+  maintain pass)`. A store whose tier column was added by the migration
+  also prints `lifecycle backfilled: <unix>` (JSON `lifecycle.backfilled_at`)
+  — the instant the tiers were derived, and the boundary `--as-of` state
+  above; a store that always had the column omits the line.
   `doctor --vault DIR` adds read-only vault-side note checks (dangling
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
   `doctor --rebuild-fts` drops and rebuilds the full-text index from the
@@ -1148,6 +1162,12 @@ command's envelope is exactly the base keys. Extras that live *inside*
 under `data` when the matching flag is given, `context --json --record`
 adds `recorded`, and `reflect --json` adds `proof` (and `consolidated`
 when it refined a belief) there too.
+Every memory row any command prints — `remember`, `search`, `get`,
+`history`, and `context` items — carries `lifecycle`
+(`working`|`episodic`|`long-term`) beside `id`/`body`: the tier recorded for
+that version (packet 4, #280), reported as data rather than as a detail of
+one command.
+
 Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
 Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
 `unsupported` is `sync on` on Windows. `keystore-error` is a

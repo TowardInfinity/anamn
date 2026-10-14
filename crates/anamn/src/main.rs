@@ -2036,6 +2036,13 @@ struct LifecycleCensus {
     /// How many memories the next `maintain` pass would move; the moves
     /// themselves are what `maintain` (dry run) lists.
     would_move: usize,
+    /// Unix seconds at which the additive migration derived the tier of a
+    /// store that predates the column (packet 4, #280). Absent when the store
+    /// had the column from its first open. It is the boundary `--as-of`
+    /// states: a tier reported for an instant before it is that derivation,
+    /// not a replay, because the pre-packet bank recorded no transitions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backfilled_at: Option<i64>,
 }
 
 impl LifecycleCensus {
@@ -2046,6 +2053,7 @@ impl LifecycleCensus {
             episodic: gauge.episodic,
             long_term: gauge.long_term,
             would_move: gauge.moves.len(),
+            backfilled_at: store.lifecycle_backfilled_at()?,
         })
     }
 }

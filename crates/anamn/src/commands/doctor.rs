@@ -49,6 +49,14 @@ pub fn run(
             "\nlifecycle: working {}, episodic {}, long-term {} ({} would move on the next maintain pass)",
             r.lifecycle.working, r.lifecycle.episodic, r.lifecycle.long_term, r.lifecycle.would_move
         ));
+        if let Some(at) = r.lifecycle.backfilled_at {
+            // The `--as-of` boundary, visible without reading docs: this
+            // store's tiers were derived at migration, so an instant before
+            // it is answered by that derivation, not by a replay.
+            out.push_str(&format!(
+                "\nlifecycle backfilled: {at} (tiers derived at migration; --as-of before that instant answers the derived tier, not a replayed one)"
+            ));
+        }
         if let Some(n) = r.sketches_rebuilt {
             out.push_str(&format!("\nsketches_rebuilt: {n}"));
         }

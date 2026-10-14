@@ -1875,6 +1875,17 @@ fn backfill_lifecycle(conn: &Connection) -> Result<usize, Error> {
             rusqlite::params![tier.name(), id, version],
         )?;
     }
+    // Record the instant the tier was derived, in the same transaction as
+    // the derivations. The pre-packet bank has no *recorded transitions*, so
+    // a tier reported for an instant before this one is this derivation, not
+    // a replay: `doctor` prints it and `docs/cli.md` states the boundary
+    // rather than pretending to a timeline that was never written. First
+    // instant wins (the migration runs on exactly one open).
+    tx.execute(
+        "INSERT INTO sync_meta(k, v) VALUES ('lifecycle_backfilled_at', ?1)
+         ON CONFLICT(k) DO NOTHING",
+        [now.to_string()],
+    )?;
     tx.commit()?;
     Ok(n)
 }
