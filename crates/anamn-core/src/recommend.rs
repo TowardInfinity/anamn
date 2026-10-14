@@ -14,7 +14,7 @@
 //! 4. Pack winners in score order with first-fit under `budget` characters of
 //!    body text. The budget is never exceeded.
 
-use crate::store::{self, Memory, Store};
+use crate::store::{self, Lifecycle, Memory, Store};
 
 /// FTS5 `bm25()` weight (more negative rank = more relevant).
 const W_BM25: f64 = 2.0;
@@ -354,22 +354,111 @@ fn summarize_displaced(body: &str) -> (String, usize) {
     (format!("{text}…"), total - text.chars().count())
 }
 
+/// How much of an item a pack carries (packet 4, #280).
+///
+/// A **policy**, not a per-item flag: the recorded lifecycle tier picks the
+/// detail under [`PackDetail::Tiered`], which is the default the CLI takes.
+/// Nothing here changes *which* memories are eligible — ranking, `search`
+/// membership, `history`, and `forget` are untouched by a tier — only how
+/// much text an eligible memory contributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackDetail {
+    /// Every item carries its stored body, byte for byte (`--detail`, and
+    /// every core caller before the summary default).
+    Full,
+    /// Every item carries its deterministic summary (#271's default).
+    Summary,
+    /// The recorded tier decides: `working` bodies, `long-term` summaries,
+    /// `episodic` per the budget (see [`pack_item`]).
+    Tiered,
+}
+
 /// One packed item plus its displacement (issue #270): the stored row with
-/// `memory.body` replaced by the text the pack carries, and — on the summary
+/// `memory.body` replaced by the text the pack carries, and — on a summary
 /// path — how many body scalars that text left out. `None` when nothing
 /// stood in for the body: `--detail`, and a body the summary packs
 /// unchanged, so `--explain` on a short memory is exactly the pre-#270
 /// output.
-fn pack_item(memory: &Memory, score: f64, detail: bool) -> (Item, Option<usize>) {
+///
+/// `remaining` is the budget still free, and the tier decides what to try:
+///
+/// - `working` packs its **body** — it is the memory of a session in
+///   flight, and a summary of it would misreport what the session wrote.
+/// - `long-term` packs its **summary** — a consolidated memory is recalled
+///   by gist, and `--detail` still returns the body.
+/// - `episodic` packs its **body while the budget allows**, and its summary
+///   once it does not (plan L3's "per the budget"): a week-old memory is
+///   still worth its detail while there is room, and is not dropped merely
+///   because its body grew.
+///
+/// A form that does not fit is not packed: the caller records the row as
+/// over budget exactly as before, so a tier never hides a memory (it is
+/// still in `search`, in `history`, and behind `--detail`).
+/// The row a pack at this instant is allowed to carry, for a row that enters
+/// outside the ranked candidate list (a one-hop neighbour, an alias-only
+/// row).
+///
+/// A live pack reads the current version and skips a tombstoned one; an
+/// `--as-of` pack reads the version in play then, tier replayed from the
+/// recorded timeline ([`Store::live_as_of`], the same rule the candidate list
+/// came from). Without this, an as-of pack took today's tier — and today's
+/// text — for exactly those rows, which would make the pack a function of the
+/// clock rather than of the instant (packet 4, #280).
+fn row_in_play(store: &Store, id: &str, as_of: Option<i64>, now: i64) -> Option<Memory> {
+    match as_of {
+        Some(_) => store.live_as_of(id, now).ok().flatten(),
+        None => store.get(id).ok().filter(|m| !m.tombstone),
+    }
+}
+
+fn pack_item(
+    memory: &Memory,
+    score: f64,
+    detail: PackDetail,
+    remaining: usize,
+) -> Option<(Item, Option<usize>)> {
     let stored_body = memory.body.clone();
-    let (text, omitted) = if detail {
-        (stored_body.clone(), 0)
-    } else {
-        summarize_displaced(&stored_body)
+    let fits = |text: &str| text.chars().count() <= remaining;
+    let (text, omitted) = match detail {
+        PackDetail::Full => {
+            if !fits(&stored_body) {
+                return None;
+            }
+            (stored_body.clone(), 0)
+        }
+        PackDetail::Summary => {
+            let (text, omitted) = summarize_displaced(&stored_body);
+            if !fits(&text) {
+                return None;
+            }
+            (text, omitted)
+        }
+        PackDetail::Tiered => {
+            let (text, omitted) = match memory.lifecycle {
+                Lifecycle::Working => {
+                    if !fits(&stored_body) {
+                        return None;
+                    }
+                    (stored_body.clone(), 0)
+                }
+                Lifecycle::LongTerm => summarize_displaced(&stored_body),
+                Lifecycle::Episodic => {
+                    if fits(&stored_body) {
+                        (stored_body.clone(), 0)
+                    } else {
+                        summarize_displaced(&stored_body)
+                    }
+                }
+            };
+            if !fits(&text) {
+                return None;
+            }
+            (text, omitted)
+        }
     };
     let mut memory = memory.clone();
     memory.body = text;
-    (
+    Some((
         Item {
             section: section_of(&memory),
             memory,
@@ -377,7 +466,7 @@ fn pack_item(memory: &Memory, score: f64, detail: bool) -> (Item, Option<usize>)
             stored_body,
         },
         (omitted > 0).then_some(omitted),
-    )
+    ))
 }
 
 /// Section label for a packed row (P3f, #124).
@@ -928,7 +1017,8 @@ pub fn context_with_filter_explained(
 
 /// Default packing (issue #270): the full body, byte for byte, as every
 /// caller before the summary default — reflect, hook, the eval floors —
-/// packs it.
+/// packs it. Callers that *are* the pack the user reads (`context` on the
+/// CLI) choose [`PackDetail::Tiered`] instead.
 #[allow(clippy::too_many_arguments)]
 pub fn context_with_filter_fused(
     store: &Store,
@@ -951,7 +1041,7 @@ pub fn context_with_filter_fused(
         require_tags,
         explain,
         fusion,
-        true,
+        PackDetail::Full,
     )
 }
 
@@ -959,8 +1049,10 @@ pub fn context_with_filter_fused(
 /// (issue #261). `None` is exactly the default: `weighted` with every weight
 /// `1.0`, whose score is the pre-fusion expression bit for bit. `Some` is
 /// the caller opting in — the mode it names orders the pack and `--explain`
-/// reports it. With `detail`, each packed item carries the stored body
-/// itself (issue #270); without it, a deterministic summary of it.
+/// reports it. `detail` is the packing policy (issue #270, packet 4):
+/// [`PackDetail::Full`] carries every stored body, [`PackDetail::Summary`]
+/// every deterministic summary, [`PackDetail::Tiered`] lets the recorded
+/// lifecycle tier decide per item.
 #[allow(clippy::too_many_arguments)]
 pub fn context_with_filter_fused_detail(
     store: &Store,
@@ -972,7 +1064,7 @@ pub fn context_with_filter_fused_detail(
     require_tags: &[String],
     explain: bool,
     fusion: Option<&FusionChoice>,
-    detail: bool,
+    detail: PackDetail,
 ) -> Result<ExplainedContext, CtxError> {
     let Some(match_query) = match_query(question) else {
         return Err(CtxError::Abstain("no searchable terms".to_string()));
@@ -1019,8 +1111,7 @@ pub fn context_with_filter_fused_detail(
             if present.contains(id) {
                 continue;
             }
-            if let Ok(mem) = store.get(id)
-                && !mem.tombstone
+            if let Some(mem) = row_in_play(store, id, as_of, now)
                 && mem.created_at <= now
             {
                 if explain {
@@ -1172,18 +1263,20 @@ pub fn context_with_filter_fused_detail(
     let mut used_chars = 0usize;
     let mut packed: std::collections::HashSet<String> = std::collections::HashSet::new();
     for row in scored {
-        let (item, displaced) = pack_item(&row.memory, row.score, detail);
-        let len: usize = item.memory.body.chars().count();
-        if used_chars + len <= budget {
-            used_chars += len;
-            packed.insert(row.memory.id.clone());
-            if explain {
-                item_detail.push(row.detail);
+        match pack_item(&row.memory, row.score, detail, budget - used_chars) {
+            Some((item, displaced)) => {
+                used_chars += item.memory.body.chars().count();
+                packed.insert(row.memory.id.clone());
+                if explain {
+                    item_detail.push(row.detail);
+                }
+                items.push(item);
+                item_displaced.push(displaced);
             }
-            items.push(item);
-            item_displaced.push(displaced);
-        } else if explain {
-            skipped.push(row.memory.id);
+            // Nothing of this row fits what is left: the pre-#270 outcome,
+            // and what `--explain` still reports as over budget.
+            None if explain => skipped.push(row.memory.id),
+            None => {}
         }
     }
     // One-hop expansion: neighbors of packed winners fill leftover
@@ -1196,16 +1289,16 @@ pub fn context_with_filter_fused_detail(
                 if packed.contains(&n.id) {
                     continue;
                 }
-                let Ok(mem) = store.get(&n.id) else {
+                // A row entering the pack outside the candidate list still
+                // has to be judged at the pack's instant: `row_in_play` is
+                // the as-of reader when the pack is one, so the item carries
+                // the tier of then (packet 4, #280), and a neighbour that did
+                // not exist yet is left out rather than packed as now.
+                let Some(mem) = row_in_play(store, &n.id, as_of, now) else {
                     continue;
                 };
-                if mem.tombstone {
-                    continue;
-                }
-                let (item, displaced) = pack_item(&mem, 0.0, detail);
-                let len: usize = item.memory.body.chars().count();
-                if used_chars + len <= budget {
-                    used_chars += len;
+                if let Some((item, displaced)) = pack_item(&mem, 0.0, detail, budget - used_chars) {
+                    used_chars += item.memory.body.chars().count();
                     packed.insert(mem.id.clone());
                     if explain {
                         // Filled leftover budget: no arms, no terms, score 0.
@@ -1278,18 +1371,19 @@ pub fn context_entity_explained(
     budget: usize,
     explain: bool,
 ) -> Result<ExplainedContext, CtxError> {
-    context_entity_explained_detail(store, entity, budget, explain, true)
+    context_entity_explained_detail(store, entity, budget, explain, PackDetail::Full)
 }
 
-/// Like [`context_entity_explained`], with the packing mode explicit (issue
-/// #270): `detail` packs each stored body itself, the default packs the
-/// deterministic summary of it.
+/// Like [`context_entity_explained`], with the packing policy explicit
+/// (issue #270, packet 4): [`PackDetail::Full`] packs each stored body
+/// itself, [`PackDetail::Summary`] the deterministic summary of it, and
+/// [`PackDetail::Tiered`] the detail its recorded tier asks for.
 pub fn context_entity_explained_detail(
     store: &Store,
     entity: &str,
     budget: usize,
     explain: bool,
-    detail: bool,
+    detail: PackDetail,
 ) -> Result<ExplainedContext, CtxError> {
     let name = entity.trim();
     if name.is_empty() {
@@ -1303,21 +1397,21 @@ pub fn context_entity_explained_detail(
     let mut skipped: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     for memory in store.memories_for_entity(name)? {
-        let (item, displaced) = pack_item(&memory, 0.0, detail);
-        let len: usize = item.memory.body.chars().count();
-        if used_chars + len <= budget {
-            used_chars += len;
-            if explain {
-                detail_out.push(
-                    Explain::scored(memory.id.clone(), &[], &[], &[], Some(true))
-                        .with_summary_displaced(displaced),
-                );
+        match pack_item(&memory, 0.0, detail, budget - used_chars) {
+            Some((item, displaced)) => {
+                used_chars += item.memory.body.chars().count();
+                if explain {
+                    detail_out.push(
+                        Explain::scored(memory.id.clone(), &[], &[], &[], Some(true))
+                            .with_summary_displaced(displaced),
+                    );
+                }
+                items.push(item);
             }
-            items.push(item);
-        } else if explain {
             // Collected, not emitted here: `explain[i]` must describe
             // `items[i]`, so packed entries lead the array.
-            skipped.push(memory.id);
+            None if explain => skipped.push(memory.id),
+            None => {}
         }
     }
     if items.is_empty() {
@@ -1433,13 +1527,15 @@ pub fn context_with_semantic_explained(
         require_tags,
         embedder,
         explain,
-        true,
+        PackDetail::Full,
     )
 }
 
-/// Like [`context_with_semantic_explained`], with the packing mode explicit
-/// (issue #270): `detail` packs each stored body itself, the default packs
-/// the deterministic summary of it. The BM25 fallback honours the mode too.
+/// Like [`context_with_semantic_explained`], with the packing policy
+/// explicit (issue #270, packet 4): [`PackDetail::Full`] packs each stored
+/// body itself, [`PackDetail::Summary`] the deterministic summary of it, and
+/// [`PackDetail::Tiered`] the detail its recorded tier asks for. The BM25
+/// fallback honours the policy too.
 #[allow(clippy::too_many_arguments)]
 pub fn context_with_semantic_explained_detail(
     store: &Store,
@@ -1452,7 +1548,7 @@ pub fn context_with_semantic_explained_detail(
     require_tags: &[String],
     embedder: &dyn Embedder,
     explain: bool,
-    detail: bool,
+    detail: PackDetail,
 ) -> Result<ExplainedContext, CtxError> {
     if budget == 0 {
         return Err(CtxError::Abstain("budget must be > 0".to_string()));
@@ -1626,17 +1722,17 @@ pub fn context_with_semantic_explained_detail(
     let mut skipped: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     for row in scored {
-        let (item, displaced) = pack_item(&row.memory, row.score, detail);
-        let len: usize = item.memory.body.chars().count();
-        if used_chars + len <= budget {
-            used_chars += len;
-            if explain {
-                item_detail.push(row.detail);
+        match pack_item(&row.memory, row.score, detail, budget - used_chars) {
+            Some((item, displaced)) => {
+                used_chars += item.memory.body.chars().count();
+                if explain {
+                    item_detail.push(row.detail);
+                }
+                items.push(item);
+                item_displaced.push(displaced);
             }
-            items.push(item);
-            item_displaced.push(displaced);
-        } else if explain {
-            skipped.push(row.memory.id);
+            None if explain => skipped.push(row.memory.id),
+            None => {}
         }
     }
     if items.is_empty() {

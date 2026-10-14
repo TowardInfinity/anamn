@@ -113,10 +113,14 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
     }
     let mut applied: Vec<String> = Vec::new();
     let mut skipped_nudge = 0usize;
+    let mut retiered: Vec<store::lifecycle::LifecycleTransition> = Vec::new();
     if apply {
         for p in &props {
             match (&p.kind, &p.drop_id) {
                 (maintain::ProposalKind::ConflictNudge, _) => skipped_nudge += 1,
+                // Lifecycle moves are applied in the second pass below:
+                // they are not drops, so they must not be reported as one.
+                (maintain::ProposalKind::Lifecycle, _) => {}
                 (_, Some(id)) if !applied.contains(id) && !rejected.contains(id) => {
                     store.tombstone(id).map_err(Failure::new)?;
                     applied.push(id.clone());
@@ -124,12 +128,26 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
                 _ => {}
             }
         }
+        // Lifecycle moves (packet 4, #280), after the tombstones so a memory
+        // that was just dropped is not re-tiered. A move writes the recorded
+        // tier and its timeline row: it deletes, hides and re-versions
+        // nothing, so this is safe to re-run and safe to run alongside drops.
+        let moves: Vec<store::lifecycle::LifecycleMove> = props
+            .iter()
+            .filter(|p| p.kind == maintain::ProposalKind::Lifecycle)
+            .filter_map(|p| p.lifecycle.clone())
+            .filter(|m| !applied.contains(&m.id) && !rejected.contains(&m.id))
+            .collect();
+        retiered = store
+            .apply_lifecycle_moves(&moves, now)
+            .map_err(Failure::new)?;
     }
     let report = serde_json::json!({
         "proposals": props,
         "verdicts": verdicts,
         "rejected": rejected,
         "applied": applied,
+        "retiered": retiered,
         "skipped_nudges": skipped_nudge,
         "dry_run": !apply,
     });
@@ -176,6 +194,14 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
                         .join(","))
                     .unwrap_or_default(),
                 v["reason"].as_str().unwrap_or("")
+            ));
+        }
+        for t in r["retiered"].as_array().cloned().unwrap_or_default() {
+            lines.push(format!(
+                "retiered {} -> {} ({})",
+                t["from"].as_str().unwrap_or("?"),
+                t["to"].as_str().unwrap_or("?"),
+                t["rule"].as_str().unwrap_or("?")
             ));
         }
         lines.join("\n")

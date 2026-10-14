@@ -2016,10 +2016,46 @@ fn doctor_report(
         memories_live: store.list_live()?.len(),
         db_bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
         rows: store.row_counts()?,
+        lifecycle: LifecycleCensus::of(store)?,
         vault: vault_report,
         fts_rebuilt,
         sketches_rebuilt,
     })
+}
+
+/// Per-tier census for `doctor` (packet 4, #280): what the store records,
+/// plus the dry run of the next `maintain` pass. The counts and the moves
+/// come from the one `Store::lifecycle_gauge` call that `profile` and
+/// `maintain` also use, so the three cannot disagree.
+#[derive(serde::Serialize)]
+struct LifecycleCensus {
+    working: usize,
+    episodic: usize,
+    #[serde(rename = "long-term")]
+    long_term: usize,
+    /// How many memories the next `maintain` pass would move; the moves
+    /// themselves are what `maintain` (dry run) lists.
+    would_move: usize,
+    /// Unix seconds at which the additive migration derived the tier of a
+    /// store that predates the column (packet 4, #280). Absent when the store
+    /// had the column from its first open. It is the boundary `--as-of`
+    /// states: a tier reported for an instant before it is that derivation,
+    /// not a replay, because the pre-packet bank recorded no transitions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backfilled_at: Option<i64>,
+}
+
+impl LifecycleCensus {
+    fn of(store: &Store) -> Result<Self, Error> {
+        let gauge = store.lifecycle_gauge(anamn_core::store::now_secs())?;
+        Ok(LifecycleCensus {
+            working: gauge.working,
+            episodic: gauge.episodic,
+            long_term: gauge.long_term,
+            would_move: gauge.moves.len(),
+            backfilled_at: store.lifecycle_backfilled_at()?,
+        })
+    }
 }
 
 /// `doctor` report. The key source is resolved at open time: either the
@@ -2036,6 +2072,9 @@ struct DoctorReport {
     db_bytes: u64,
     /// Row census: versions, live rows, conflicts by state, sync_applied.
     rows: anamn_core::store::RowCounts,
+    /// Per-tier census and the moves the next `maintain` pass would make
+    /// (packet 4, #280).
+    lifecycle: LifecycleCensus,
     #[serde(skip_serializing_if = "Option::is_none")]
     vault: Option<notes::VaultReport>,
     /// Present only when `--rebuild-fts` ran: rows now in the index.

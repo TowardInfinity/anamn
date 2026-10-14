@@ -1,16 +1,21 @@
 //! `anamn profile` (item 4, #201): a deterministic, offline summary of the
-//! bank — trust-tier mix, repeated entities, and facet counts. Cheap to
-//! compute and stable in order, so it can prefix a context pack by hand.
+//! bank — trust-tier mix, lifecycle-tier mix, repeated entities, and facet
+//! counts. Cheap to compute and stable in order, so it can prefix a context
+//! pack by hand.
 
 use std::collections::BTreeMap;
 
-use anamn_core::store::Store;
+use anamn_core::store::{Store, now_secs};
 
 use crate::{Failure, emit};
 
 /// Compute and print the profile.
 pub fn run(store: &Store, json: bool) -> Result<(), Failure> {
     let live = store.list_live().map_err(Failure::new)?;
+    // Packet 4 (#280): the lifecycle census and every move the next
+    // `maintain` pass would make. `maintain`'s proposals come from this same
+    // call, so the gauge and the dry run cannot disagree.
+    let gauge = store.lifecycle_gauge(now_secs()).map_err(Failure::new)?;
 
     // Static: entities already seen on two or more live memories, most
     // frequent first (ties by name). Truncated so the object stays small.
@@ -39,6 +44,12 @@ pub fn run(store: &Store, json: bool) -> Result<(), Failure> {
     let report = serde_json::json!({
         "live": live.len(),
         "by_tier": by_tier,
+        "lifecycle": {
+            "working": gauge.working,
+            "episodic": gauge.episodic,
+            "long-term": gauge.long_term,
+            "moves": gauge.moves,
+        },
         "repeated_entities": repeated
             .iter()
             .map(|(name, count)| serde_json::json!({"name": name, "count": count}))
@@ -59,6 +70,15 @@ pub fn run(store: &Store, json: bool) -> Result<(), Failure> {
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push_str(&format!("\nby tier: {list}"));
+        }
+        if let Some(lc) = r["lifecycle"].as_object() {
+            // The move count is the dry run of the next `maintain` pass, so a
+            // reader sees what would change without applying it.
+            let moves = lc["moves"].as_array().map(|m| m.len()).unwrap_or(0);
+            out.push_str(&format!(
+                "\nlifecycle: working {}, episodic {}, long-term {} ({} would move on the next maintain pass)",
+                lc["working"], lc["episodic"], lc["long-term"], moves
+            ));
         }
         if let Some(ents) = r["repeated_entities"].as_array()
             && !ents.is_empty()

@@ -1,10 +1,21 @@
-# anamn keyless retrieval eval baseline (P0c). Do not hand-edit: re-record with
+# anamn keyless retrieval eval baseline (P0c + packet 4, #280). Do not hand-edit:
+# re-record with
 #   EVAL_RECORD=1 cargo test -p anamn-core --test eval_retrieval
 # (local only, refused under CI) and review the diff in the same PR.
 # Thresholds: recall@5 >= baseline - 0.02; abstention == 1.0 exactly.
-fixture_digest = 9906cbf18053538c
+# pack_chars_full / pack_chars_tiered = sum of pack `used_chars` over the
+# fixed query set at `pack_budget` (large enough that no pack is truncated),
+# under `PackDetail::Full` (every stored body) and `PackDetail::Tiered`
+# (the recorded lifecycle tier picks body or summary). `pack_queries` is how
+# many of the queries packed at all; the tiered total must stay below the
+# full one, on the same members, which is what the test asserts.
+fixture_digest = 7c8d1fc6516fc39e
 recall_queries = 32
 abstain_queries = 10
 recall_at_1 = 1.0000
 recall_at_5 = 1.0000
 abstention = 1.0000
+pack_budget = 20000
+pack_queries = 32
+pack_chars_full = 38792
+pack_chars_tiered = 29648

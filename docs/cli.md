@@ -140,10 +140,12 @@ anamn forget <id> [--hard] [--json]
   recoverable via history + supersede, never deleted. Unknown ids are
   `not-found`.
 - `maintain` proposes deterministic upkeep (near-duplicate Jaccard >= 0.85
-  pairs with the higher id dropped, expired validity, conflict nudges).
-  Dry-run prints by default; `--apply` tombstones (nudges stay
-  surface-only: resolve explicitly). Drops are local-only tombstones,
-  like review.
+  pairs with the higher id dropped, expired validity, conflict nudges,
+  lifecycle moves — one id each, detailed `<from> -> <to> (<rule>)`).
+  Dry-run prints by default; `--apply` tombstones the drops and records the
+  tier moves (`retiered <from> -> <to> (<rule>)` per line, `retiered` in
+  `--json`), while nudges stay surface-only: resolve explicitly. Drops are
+  local-only tombstones, like review; a tier move tombstones nothing.
 - Near-duplicate detection is **blocked** by shared tokens (a Jaccard
   above the threshold needs one), so unrelated rows are never compared;
   a pathological bank is stopped by a pair budget (`DUP_PAIR_BUDGET`,
@@ -248,19 +250,59 @@ anamn forget <id> [--hard] [--json]
   and the JSON gains `recorded` with the count. It is how a later
   `import --skip-served` knows what this device already handed out
   (#201 item 2).
-  Each packed item carries a **summary** of its body by default: a
-  deterministic cut computed at pack time from the text the store already
-  holds — no model call, no network, no stored column, so the same body
-  always yields the same text. The summary is at most 160 characters
-  *including* its trailing `…`: a body over that keeps its first 159
-  characters, cut back to the last whitespace among them so the cut never
-  lands mid-word — and hard-cut at 159 when there is no whitespace there —
-  while a body of 160 characters or fewer packs in full with no marker, so
-  short memories are unchanged. The summary is what `--budget` measures,
+  Each packed item carries the detail its recorded **lifecycle tier**
+  decides (packet 4, #280): a `working` memory packs its **body**, a
+  `long-term` one its **summary**, and an `episodic` one its body while the
+  budget still allows and its summary once it does not. `--budget` bounds
+  the pack either way (`used_chars <= budget` always), and a row no form of
+  which fits is reported over budget as before — the tier decides how much
+  text an eligible row contributes, never whether it is packed. `--detail`
+  is unaffected by the tier: it packs every stored body byte for byte, the
+  pre-#270 behaviour (#270). `[lifecycle] packing = "summary"` in
+  `config.toml` restores the pre-packet behaviour exactly — every item's
+  deterministic summary unless `--detail`, which still wins — and an
+  unknown value is refused, naming the file, never ignored. `--json` items
+  carry `lifecycle` (`working`|`episodic`|`long-term`) beside the packed
+  text, so a consumer can see which detail it got.
+  The tiers are the **lifecycle** vocabulary (fixed by anamn#257):
+  `working` is the write default while the session that wrote it is still
+  open; `episodic` means the session is over — nothing has touched the
+  memory for a week; `long-term` means something *reused* it inside 30 days
+  (a later pack served it, it was rated useful, it is linked, or it was
+  curated as an entity alias). They are distinct from the trust tiers
+  (`user`/`agent`/`imported`/`foreign`, who vouches for a row), recorded
+  per version, and decide only how much of a memory a pack carries — never
+  whether the memory exists. **A tier change never deletes, tombstones, or
+  hides a memory**: `search` membership is unchanged, `history` still lists
+  every version, `--detail` still returns the body, and `forget` remains
+  the only deletion path. `--as-of TS` answers the tier recorded then,
+  replayed from the recorded transitions — for every row the pack carries,
+  including the ones it takes from outside its ranked candidates (a one-hop
+  neighbour, an alias-only row). One boundary is named rather than hidden: a
+  bank that predates this schema has no recorded transitions, so for an
+  instant **before the store's first open under it** the answer is the tier
+  the additive migration derived from the facts each row then carried, not a
+  replay. `doctor` prints that instant as `lifecycle backfilled: <unix>`
+  (absent on a store that always had the column, whose every instant
+  replays), so a caller can tell which answer they are reading. The rules
+  are named and deterministic — `quiet-session` (untouched for 7 days),
+  `reuse-evidence` (reused inside 30 days: served by a later pack, rated
+  useful, linked, or curated as an alias) and `reuse-stale` (decay once that
+  evidence ages out) — read from facts the store already holds, never a
+  model; `maintain` proposes them (dry run by default, `--apply` records the
+  moves) and `profile`/`doctor` report the same census.
+  The summary is a deterministic cut computed at pack time from the text
+  the store already holds — no model call, no network, no stored column,
+  so the same body always yields the same text. The summary is at most 160
+  characters *including* its trailing `…`: a body over that keeps its first
+  159 characters, cut back to the last whitespace among them so the cut
+  never lands mid-word — and hard-cut at 159 when there is no whitespace
+  there — while a body of 160 characters or fewer packs in full with no
+  marker, so short memories are unchanged. The packed text — the summary,
+  or the body on the paths that carry one — is what `--budget` measures,
   what the JSON `items[].body` prints, and what the human output shows —
   never a column rewritten, so `search`, ranking, and stored data are
-  untouched. `--detail` packs the stored body byte for byte instead, the
-  pre-#270 behaviour (#270).
+  untouched.
   The marker says a cut happened; it is not a unique tag. Two bodies that
   share the kept prefix pack as the same text, and a stored body that itself
   ends in `…` looks like a cut. The JSON keeps every item's `id` and
@@ -416,7 +458,10 @@ anamn forget <id> [--hard] [--json]
   Deterministic: repeated identical invocations produce byte-identical
   output. When a fusion is in play every entry also carries the `fusion`
   block described under **Named fusion**.
-  `history --as-of TS` shows versions created at or before then.
+  `history --as-of TS` shows versions created at or before then, each with
+  the tier recorded for it as of then (before the instant the store's first
+  open under this schema derived the tiers, that derived tier is the answer:
+  see the `context` bullet).
 - `export` writes live memories as an age-encrypted archive (scrypt key
   from `ANAMN_EXPORT_PASSPHRASE` when set, else the DB-key environment
   (`ANAMN_KEY`, else `ANAMN_TEST_KEY`; pure Rust, no age binary needed) to
@@ -540,14 +585,26 @@ anamn forget <id> [--hard] [--json]
   are local to this device (not synced).
 
 - `profile` summarizes the bank deterministically and offline: live count,
-  `by_tier` (user/agent/imported/foreign), the top repeated entities (seen
-  on two or more live memories), and facet counts. Order is stable, so the
+  `by_tier` (user/agent/imported/foreign), `lifecycle` (the per-tier census
+  `working`/`episodic`/`long-term` plus every move the next `maintain` pass
+  would make, `moves` as `[{id, version, from, to, rule}]`), the top
+  repeated entities (seen on two or more live memories), and facet counts.
+  The human line reads `lifecycle: working N, episodic N, long-term N
+  (N would move on the next maintain pass)`. Order is stable, so the
   object can prefix a context pack by hand (#201).
 
 - `doctor` reports db path, WAL, 0600 mode, key **source name** (never the key),
   install method (`brew`, `cargo`, `script`, `unknown`), the store file size
-  (`db_bytes`) and a row census (`rows`: versions, live, conflicts by state,
-  sync_applied) so growth is visible before pruning.
+  (`db_bytes`), a row census (`rows`: versions, live, conflicts by state,
+  sync_applied) and the lifecycle census (`lifecycle`: the same
+  `working`/`episodic`/`long-term` counts plus `would_move`, how many
+  memories the next `maintain` pass would move), so growth is visible
+  before pruning. The lifecycle line is the one `profile` prints:
+  `lifecycle: working N episodic N long-term N (N would move on the next
+  maintain pass)`. A store whose tier column was added by the migration
+  also prints `lifecycle backfilled: <unix>` (JSON `lifecycle.backfilled_at`)
+  — the instant the tiers were derived, and the boundary `--as-of` state
+  above; a store that always had the column omits the line.
   `doctor --vault DIR` adds read-only vault-side note checks (dangling
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
   `doctor --rebuild-fts` drops and rebuilds the full-text index from the
@@ -587,7 +644,7 @@ anamn forget <id> [--hard] [--json]
   `history`, `context`, and `remember`; `--read-only` drops `remember`
   and refuses it. `context` takes `question`, `budget`, `entity`, and
   `detail` — the last of these is the CLI's `--detail`, so a caller that
-  needs the stored body rather than the 160-character summary asks for it
+  needs the stored body rather than the packed summary asks for it
   explicitly (#270). Give it the credential as `ANAMN_TOKEN` in its environment
   (never on the command line: the flag requires `=`, so `--token <token>`
   aborts, and `--token=<token>` would sit in the server's own argv for as long
@@ -955,6 +1012,22 @@ then the flags (flags win). This section is the only place that lists the
 modes, the signals and the defaults; the `search` and `context` bullets
 above only point here.
 
+How much of each memory `context` packs is policy too, and lives in its own
+section (packet 4, #280):
+
+```toml
+[lifecycle]
+packing = "tiered"              # or "summary"; the default is tiered
+```
+
+`tiered` packs by the recorded lifecycle tier (`working`/`episodic` bodies,
+`long-term` summaries); `summary` restores the pre-packet behaviour exactly
+(every item's deterministic summary) and is the switch to reach for if the
+tiering is ever suspected of hurting a pack. An unknown value is refused,
+naming the file. `--detail` (every stored body) beats the file either way,
+and the `[lifecycle]` section changes nothing about what the store records
+or what `profile`/`doctor` report.
+
 **Modes.** `weighted` (the default) sums `weight × the signal's documented
 base amount` — the expression these commands always ranked by — over every
 signal, constant or not: a signal that takes one value on every candidate
@@ -1089,6 +1162,12 @@ command's envelope is exactly the base keys. Extras that live *inside*
 under `data` when the matching flag is given, `context --json --record`
 adds `recorded`, and `reflect --json` adds `proof` (and `consolidated`
 when it refined a belief) there too.
+Every memory row any command prints — `remember`, `search`, `get`,
+`history`, and `context` items — carries `lifecycle`
+(`working`|`episodic`|`long-term`) beside `id`/`body`: the tier recorded for
+that version (packet 4, #280), reported as data rather than as a detail of
+one command.
+
 Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
 Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
 `unsupported` is `sync on` on Windows. `keystore-error` is a

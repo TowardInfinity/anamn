@@ -8,7 +8,9 @@
 
 mod common;
 
-use anamn_core::recommend::{self, CtxError, context, context_entity, context_with_filter};
+use anamn_core::recommend::{
+    self, CtxError, PackDetail, context, context_entity, context_with_filter,
+};
 use anamn_core::store::{LinkRelation, Memory, NewMemory, Store, WriteResult};
 use std::path::{Path, PathBuf};
 
@@ -543,7 +545,7 @@ fn context_detail_packs_the_body_and_default_packs_the_summary() {
         &[],
         true,
         None,
-        false,
+        PackDetail::Summary,
     )
     .expect("summary pack");
     let summary = &default.pack.items[0].memory.body;
@@ -594,7 +596,7 @@ fn context_detail_packs_the_body_and_default_packs_the_summary() {
         &[],
         true,
         None,
-        true,
+        PackDetail::Full,
     )
     .expect("detail pack");
     assert_eq!(
@@ -733,7 +735,7 @@ fn pack_reports_the_scalars_the_summary_dropped() {
         &[],
         true,
         None,
-        false,
+        PackDetail::Summary,
     )
     .expect("summary pack");
     let text = &packed.pack.items[0].memory.body;
@@ -778,7 +780,7 @@ fn a_body_that_fits_carries_no_displacement() {
         &[],
         true,
         None,
-        false,
+        PackDetail::Summary,
     )
     .expect("summary pack");
     assert_eq!(
@@ -821,7 +823,7 @@ fn neighbour_rows_report_their_own_displacement() {
         &[],
         true,
         None,
-        false,
+        PackDetail::Summary,
     )
     .expect("summary pack");
     assert_eq!(
@@ -884,7 +886,7 @@ fn over_budget_rows_report_no_displacement() {
         &[],
         true,
         None,
-        false,
+        PackDetail::Summary,
     )
     .expect("summary pack");
     assert_eq!(

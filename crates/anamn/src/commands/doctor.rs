@@ -42,6 +42,21 @@ pub fn run(
             r.rows.sync_applied,
             r.rows.fts_rows
         );
+        // Packet 4 (#280): the lifecycle census, and how many memories the
+        // next `maintain` pass would move (the dry run lists them). The line
+        // is byte-identical to `profile`'s, so a reader can compare them.
+        out.push_str(&format!(
+            "\nlifecycle: working {}, episodic {}, long-term {} ({} would move on the next maintain pass)",
+            r.lifecycle.working, r.lifecycle.episodic, r.lifecycle.long_term, r.lifecycle.would_move
+        ));
+        if let Some(at) = r.lifecycle.backfilled_at {
+            // The `--as-of` boundary, visible without reading docs: this
+            // store's tiers were derived at migration, so an instant before
+            // it is answered by that derivation, not by a replay.
+            out.push_str(&format!(
+                "\nlifecycle backfilled: {at} (tiers derived at migration; --as-of before that instant answers the derived tier, not a replayed one)"
+            ));
+        }
         if let Some(n) = r.sketches_rebuilt {
             out.push_str(&format!("\nsketches_rebuilt: {n}"));
         }

@@ -274,12 +274,12 @@ fn remember_writes_and_history_and_context_read_it_back() {
 }
 
 #[test]
-fn the_context_tool_advertises_detail_and_serves_the_full_body() {
+fn the_context_tool_advertises_detail_and_packs_by_lifecycle_tier() {
     let dir = tmp("ctx-detail");
     let db = dir.join("m.db");
     init(&db);
-    // Over the 160-character summary cap, so the default pack is cut and
-    // `detail: true` must return the stored body itself.
+    // Over the 160-character summary cap, so a summary really displaces text
+    // and the paths are distinguishable.
     let body = "the bramblewick lantern ledger sits under the cartographic atlas and every entry in it names a drumlin, a hollow, and the long survey line that crosses them both near the winter boundary, and the keeper walks it twice a season";
     assert!(body.chars().count() > 160, "fixture is over the cap");
     let out = serve(
@@ -293,7 +293,7 @@ fn the_context_tool_advertises_detail_and_serves_the_full_body() {
         ],
     );
     assert_eq!(out[0]["result"]["isError"], false, "{:?}", out[0]);
-    // The schema says a caller may ask for the old body.
+    // The schema says a caller may ask for the stored body.
     let context = out[1]["result"]["tools"]
         .as_array()
         .expect("tools")
@@ -305,6 +305,39 @@ fn the_context_tool_advertises_detail_and_serves_the_full_body() {
         "the context schema advertises detail: {context}"
     );
 
+    // A freshly written memory is `working`, so the default pack carries its
+    // body (packet 4, #280) and the tool advertises that tier.
+    let working = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"context","arguments":{"question":"bramblewick","budget":4000}}}"#,
+        ],
+    );
+    let env: Value = serde_json::from_str(content_text(&working[0])).expect("envelope");
+    let item = &env["data"]["items"][0];
+    assert_eq!(item["body"], body, "working packs its body: {item}");
+    assert_eq!(item["lifecycle"], "working", "{item}");
+
+    // Consolidate it: the default pack now carries the summary, while
+    // `detail: true` still returns every stored body.
+    let id = env["data"]["items"][0]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    {
+        let mut store = anamn_core::store::Store::open(&db, "test-key-wp1a")
+            .expect("open the store the server uses");
+        store
+            .set_lifecycle(
+                &id,
+                anamn_core::store::Lifecycle::LongTerm,
+                anamn_core::store::lifecycle::LifecycleRule::ReuseEvidence,
+                anamn_core::store::now_secs(),
+            )
+            .expect("consolidate");
+    }
+
     let summary = serve(
         &db,
         false,
@@ -313,7 +346,9 @@ fn the_context_tool_advertises_detail_and_serves_the_full_body() {
         ],
     );
     let env: Value = serde_json::from_str(content_text(&summary[0])).expect("envelope");
-    let packed = env["data"]["items"][0]["body"].as_str().expect("body");
+    let item = &env["data"]["items"][0];
+    let packed = item["body"].as_str().expect("body");
+    assert_eq!(item["lifecycle"], "long-term", "{item}");
     assert!(packed.chars().count() <= 160, "summary pack: {packed:?}");
     assert!(packed.ends_with('…'));
 

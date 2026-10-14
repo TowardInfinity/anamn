@@ -12,6 +12,16 @@
 //! `abstention == 1.0` is exact on purpose — a garbage query that packs junk
 //! is a credibility bug, and the bar only moves with a documented reason.
 //!
+//! LIFECYCLE PACK COST (packet 4, #280): the second half of the same oracle
+//! is character cost. `pack_chars_full` is the packed-character total over
+//! the fixed query set under `PackDetail::Full` (every stored body, the
+//! pre-lifecycle baseline), `pack_chars_tiered` the total under
+//! `PackDetail::Tiered` (the CLI default: the recorded tier picks the text),
+//! both at one fixed budget large enough that no pack is budget-truncated.
+//! The tiered run must cost strictly less while packing the same memories
+//! for the same queries; the labels that guarantee the quality half are the
+//! unchanged recall/abstention/exclusion ones below.
+//!
 //! RE-RECORDING THE BASELINE (local only, never in CI):
 //!   EVAL_RECORD=1 cargo test -p anamn-core --test eval_retrieval
 //! then review the `git diff` of `eval-baseline.txt` in the same PR.
@@ -23,14 +33,20 @@
 
 mod common;
 
-use anamn_core::recommend::{CtxError, context, context_entity};
-use anamn_core::store::{LinkRelation, NewMemory, Store, WriteResult};
+use anamn_core::recommend::{
+    CtxError, PackDetail, context, context_entity, context_with_filter_fused_detail,
+};
+use anamn_core::store::{Lifecycle, LinkRelation, NewMemory, Store, WriteResult};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// Allowed recall@5 dip below the committed baseline (index noise guard).
 const EPS: f64 = 0.02;
+/// One fixed budget for the pack-cost oracle (packet 4, #280): far above
+/// anything this fixture packs, so neither arm is truncated and the two
+/// character totals compare the packing policy alone.
+const PACK_BUDGET: usize = 20_000;
 /// Eval wall-clock is report-only (never gates CI): slow hardware must not flake.
 const BASELINE_FILE: &str = "eval-baseline.txt";
 
@@ -1048,6 +1064,41 @@ const FILLER_ROWS: &[Row] = &[
     },
 ];
 
+// --- fixture: lifecycle rows (packet 4, #280) ---------------------------------
+// Bodies longer than `recommend::SUMMARY_MAX_CHARS` (160 scalars), so a
+// summary really displaces text, and worded from the shared topic words the
+// filler rows already use — no rare-word pair, no entity name, no term a
+// recall/exclusion/abstain query carries on its own — so their arrival moves
+// no ranking and no label. They exist to be moved to `long-term`, where the
+// tiered pack packs each one's summary instead of its body.
+
+const LIFECYCLE_ROWS: &[Row] = &[
+    Row {
+        id: "L01",
+        body: "The atlas deploy checklist ran twice during the morning sync window and the second run printed a clean summary for the release captain. The rollback runbook stayed attached to the same release note, and the dashboard link was shared after the deploy so the team could review the latency numbers pasted into the sync notes. The weekly harbor import queue was drained before the evening sync, and the export template was checked against the release checklist one more time.",
+        facets: &["project"],
+        tags: &["project:atlas"],
+    },
+    Row {
+        id: "L02",
+        body: "The beacon mailbox allowlist was reviewed during the weekly sync call, and the retry policy was noted in the team sync minutes. The timeout window carried into the next sync cycle without a rollback, so the release checklist stayed attached to the deploy notes through the morning review. The harbor import queue drained on the evening run and the export template was checked once more against the release checklist before the beacon mailbox lag showed up on the sync status page.",
+        facets: &["tech"],
+        tags: &["project:beacon"],
+    },
+    Row {
+        id: "L03",
+        body: "The harbor import queue drained during the morning sync, and the runbook for the release checklist was attached to the deploy notes after the rollback window closed. The beacon mailbox allowlist was reviewed in the weekly sync call, the retry policy was noted in the team minutes, and the dashboard link was shared for the latency numbers and the export template review. The harbor summary lines were reviewed against the same release checklist so the next sync cycle could start from the updated status page.",
+        facets: &["project"],
+        tags: &["project:harbor"],
+    },
+    Row {
+        id: "L04",
+        body: "The morning sync window opened with the deploy checklist and the release runbook beside the team minutes, and the sync notes carried the latency numbers into the next cycle. The dashboard link was shared after the weekly review, the mailbox allowlist and the retry policy stayed attached to the release checklist, and the harbor import queue was drained before the evening sync run so the export template and the watermark lag could be reviewed on the status page.",
+        facets: &["global"],
+        tags: &[],
+    },
+];
+
 // --- queries: (FTS MATCH string, expected ids, primary first) ------------------
 
 const RECALL_QUERIES: &[(&str, &[&str])] = &[
@@ -1166,6 +1217,7 @@ fn fixture_digest_input() -> String {
         .chain(SUPERSEDED_OLD)
         .chain(DROPPED_ROWS)
         .chain(FILLER_ROWS)
+        .chain(LIFECYCLE_ROWS)
     {
         s.push_str(row.id);
         s.push('\0');
@@ -1226,6 +1278,7 @@ fn build_store(path: &Path) -> Store {
         .chain(SUPERSEDED_OLD)
         .chain(DROPPED_ROWS)
         .chain(FILLER_ROWS)
+        .chain(LIFECYCLE_ROWS)
     {
         remember_row(&mut store, row);
     }
@@ -1276,14 +1329,44 @@ fn build_store(path: &Path) -> Store {
     store
         .link("p001", "p002", LinkRelation::Relates)
         .expect("link fixture rows");
+
+    // Seed the lifecycle rows' tier through product paths (packet 4, #280):
+    // a later pack referenced them (the recorded reuse evidence), and one
+    // pass eight days on consolidates every reused row past its quiet
+    // window. `t0` is taken once, after every row is written, so the pass
+    // sees ages relative to this run and nothing here depends on the wall
+    // clock: the same fixture yields the same tiers on every run.
+    let t0 = anamn_core::store::now_secs();
+    store
+        .record_served(
+            &LIFECYCLE_ROWS
+                .iter()
+                .map(|row| (row.id.to_string(), row.body.to_string()))
+                .collect::<Vec<_>>(),
+            t0,
+        )
+        .expect("record the lifecycle rows as served");
+    let now = t0 + 8 * 86_400;
+    let moves = store.lifecycle_gauge(now).expect("lifecycle gauge").moves;
+    store
+        .apply_lifecycle_moves(&moves, now)
+        .expect("apply the lifecycle pass");
     store
 }
 
+/// The recorded eval baseline (P0c + packet 4, #280). The four pack fields
+/// are the character-cost half of the oracle: the budget the packs ran at,
+/// how many of the fixed queries packed at all, and the packed-character
+/// totals for the full-detail and the tiered policies.
 struct Baseline {
     digest: String,
     recall_at_1: f64,
     recall_at_5: f64,
     abstention: f64,
+    pack_budget: usize,
+    pack_queries: usize,
+    pack_chars_full: usize,
+    pack_chars_tiered: usize,
 }
 
 fn baseline_path() -> PathBuf {
@@ -1299,6 +1382,10 @@ fn read_baseline() -> Result<Baseline, String> {
     let mut recall_at_1 = None;
     let mut recall_at_5 = None;
     let mut abstention = None;
+    let mut pack_budget = None;
+    let mut pack_queries = None;
+    let mut pack_chars_full = None;
+    let mut pack_chars_tiered = None;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -1307,6 +1394,11 @@ fn read_baseline() -> Result<Baseline, String> {
         let (k, v) = line
             .split_once('=')
             .ok_or_else(|| format!("bad baseline line: {line}"))?;
+        let int = || -> Result<usize, String> {
+            v.trim()
+                .parse::<usize>()
+                .map_err(|e| format!("bad baseline {}: {e}", k.trim()))
+        };
         match k.trim() {
             "fixture_digest" => digest = Some(v.trim().to_string()),
             "recall_at_1" => {
@@ -1318,6 +1410,10 @@ fn read_baseline() -> Result<Baseline, String> {
             "abstention" => {
                 abstention = Some(v.trim().parse::<f64>().map_err(|e| e.to_string())?);
             }
+            "pack_budget" => pack_budget = Some(int()?),
+            "pack_queries" => pack_queries = Some(int()?),
+            "pack_chars_full" => pack_chars_full = Some(int()?),
+            "pack_chars_tiered" => pack_chars_tiered = Some(int()?),
             _ => {}
         }
     }
@@ -1326,21 +1422,49 @@ fn read_baseline() -> Result<Baseline, String> {
         recall_at_1: recall_at_1.ok_or("baseline missing recall_at_1")?,
         recall_at_5: recall_at_5.ok_or("baseline missing recall_at_5")?,
         abstention: abstention.ok_or("baseline missing abstention")?,
+        pack_budget: pack_budget.ok_or("baseline missing pack_budget")?,
+        pack_queries: pack_queries.ok_or("baseline missing pack_queries")?,
+        pack_chars_full: pack_chars_full.ok_or("baseline missing pack_chars_full")?,
+        pack_chars_tiered: pack_chars_tiered.ok_or("baseline missing pack_chars_tiered")?,
     })
 }
 
-fn write_baseline(digest: &str, r1: f64, r5: f64, abst: f64) {
+/// Record the baseline (`EVAL_RECORD=1` only). The header states what the
+/// two character counts are, because they are the cost half of the oracle
+/// and the only way they move is a re-record through this function.
+fn write_baseline(b: &Baseline) {
+    let Baseline {
+        digest,
+        recall_at_1,
+        recall_at_5,
+        abstention,
+        pack_budget,
+        pack_queries,
+        pack_chars_full,
+        pack_chars_tiered,
+    } = b;
     let content = format!(
-        "# anamn keyless retrieval eval baseline (P0c). Do not hand-edit: re-record with\n\
+        "# anamn keyless retrieval eval baseline (P0c + packet 4, #280). Do not hand-edit:\n\
+         # re-record with\n\
          #   EVAL_RECORD=1 cargo test -p anamn-core --test eval_retrieval\n\
          # (local only, refused under CI) and review the diff in the same PR.\n\
          # Thresholds: recall@5 >= baseline - {EPS}; abstention == 1.0 exactly.\n\
+         # pack_chars_full / pack_chars_tiered = sum of pack `used_chars` over the\n\
+         # fixed query set at `pack_budget` (large enough that no pack is truncated),\n\
+         # under `PackDetail::Full` (every stored body) and `PackDetail::Tiered`\n\
+         # (the recorded lifecycle tier picks body or summary). `pack_queries` is how\n\
+         # many of the queries packed at all; the tiered total must stay below the\n\
+         # full one, on the same members, which is what the test asserts.\n\
          fixture_digest = {digest}\n\
          recall_queries = {}\n\
          abstain_queries = {}\n\
-         recall_at_1 = {r1:.4}\n\
-         recall_at_5 = {r5:.4}\n\
-         abstention = {abst:.4}\n",
+         recall_at_1 = {recall_at_1:.4}\n\
+         recall_at_5 = {recall_at_5:.4}\n\
+         abstention = {abstention:.4}\n\
+         pack_budget = {pack_budget}\n\
+         pack_queries = {pack_queries}\n\
+         pack_chars_full = {pack_chars_full}\n\
+         pack_chars_tiered = {pack_chars_tiered}\n",
         RECALL_QUERIES.len(),
         ABSTAIN_QUERIES.len(),
     );
@@ -1420,6 +1544,98 @@ fn keyless_retrieval_eval() {
         "e001 should carry a link edge"
     );
 
+    // The tier the seeded pass above recorded: recorded reuse plus eight days
+    // of age put every lifecycle row in `long-term`, which is what makes the
+    // tiered arm pack their summaries. Asserted so the cost drop is
+    // attributable to the tier and not merely to longer fixture rows.
+    for row in LIFECYCLE_ROWS {
+        assert_eq!(
+            store.get(row.id).expect("lifecycle row").lifecycle,
+            Lifecycle::LongTerm,
+            "{} should be long-term after the seeded pass",
+            row.id
+        );
+    }
+
+    // Character cost of the same fixed query set (packet 4, #280): one
+    // recorded budget, two packing policies. `Full` carries every stored body
+    // — the pre-lifecycle baseline; `Tiered` is the CLI default, where the
+    // recorded tier picks the text. The budget exceeds any pack this fixture
+    // produces, so neither arm is truncated: the two totals differ only in
+    // how much text each packed memory contributes, never in which ones are
+    // packed. The quality half of the oracle is asserted live (the id lists
+    // and the expected primary below) and by the unchanged recall label set
+    // above; the recorded totals are the magnitude the drop is reviewed at.
+    let mut pack_queries = 0usize;
+    let mut pack_chars_full = 0usize;
+    let mut pack_chars_tiered = 0usize;
+    let mut strictly_fewer: Vec<(&str, usize, usize)> = Vec::new();
+    for (query, expected) in RECALL_QUERIES {
+        let pack = |detail: PackDetail| {
+            context_with_filter_fused_detail(
+                &store,
+                query,
+                PACK_BUDGET,
+                None,
+                None,
+                &[],
+                &[],
+                false,
+                None,
+                detail,
+            )
+        };
+        match (pack(PackDetail::Full), pack(PackDetail::Tiered)) {
+            // Both arms abstained: the query packs nothing either way.
+            (Err(CtxError::Abstain(_)), Err(CtxError::Abstain(_))) => {}
+            (Err(CtxError::Store(e)), _) | (_, Err(CtxError::Store(e))) => {
+                panic!("pack cost: store error on {query:?}: {e}")
+            }
+            (Err(CtxError::Abstain(_)), Ok(t)) => panic!(
+                "pack cost: {query:?} abstains under Full but packs {} items under Tiered",
+                t.pack.items.len()
+            ),
+            (Ok(f), Err(CtxError::Abstain(_))) => panic!(
+                "pack cost: {query:?} packs {} items under Full but abstains under Tiered",
+                f.pack.items.len()
+            ),
+            (Ok(f), Ok(t)) => {
+                let full_ids: Vec<String> =
+                    f.pack.items.iter().map(|i| i.memory.id.clone()).collect();
+                let tiered_ids: Vec<String> =
+                    t.pack.items.iter().map(|i| i.memory.id.clone()).collect();
+                assert_eq!(
+                    full_ids, tiered_ids,
+                    "pack cost: {query:?} packs different memories under Tiered"
+                );
+                assert!(
+                    f.pack.items.iter().all(|i| !i.memory.body.is_empty())
+                        && t.pack.items.iter().all(|i| !i.memory.body.is_empty()),
+                    "pack cost: {query:?} packed an empty text"
+                );
+                assert!(
+                    tiered_ids.iter().any(|id| id.as_str() == expected[0]),
+                    "pack cost: {query:?} packed without its expected primary {}",
+                    expected[0]
+                );
+                pack_queries += 1;
+                pack_chars_full += f.pack.used_chars;
+                pack_chars_tiered += t.pack.used_chars;
+                if t.pack.used_chars < f.pack.used_chars {
+                    strictly_fewer.push((query, f.pack.used_chars, t.pack.used_chars));
+                }
+            }
+        }
+    }
+    assert!(
+        !strictly_fewer.is_empty(),
+        "no fixed query packed strictly fewer characters under Tiered"
+    );
+    assert!(
+        pack_chars_tiered < pack_chars_full,
+        "tiered packing cost {pack_chars_tiered} is not below the full-detail cost {pack_chars_full}"
+    );
+
     let n_recall = RECALL_QUERIES.len() as f64;
     let n_abstain = ABSTAIN_QUERIES.len() as f64;
     let recall_at_1 = hits_at_1 as f64 / n_recall;
@@ -1432,6 +1648,12 @@ fn keyless_retrieval_eval() {
         RECALL_QUERIES.len(),
         ABSTAIN_QUERIES.len(),
         elapsed.as_secs_f64()
+    );
+    println!(
+        "eval: pack chars full={pack_chars_full} tiered={pack_chars_tiered} (drop {}) over {pack_queries}/{} packed queries at budget {PACK_BUDGET} (strictly fewer on {})",
+        pack_chars_full - pack_chars_tiered,
+        RECALL_QUERIES.len(),
+        strictly_fewer.len()
     );
 
     assert!(
@@ -1449,7 +1671,16 @@ fn keyless_retrieval_eval() {
 
     let digest = fnv1a_hex(&fixture_digest_input());
     if record {
-        write_baseline(&digest, recall_at_1, recall_at_5, abstention);
+        write_baseline(&Baseline {
+            digest: digest.clone(),
+            recall_at_1,
+            recall_at_5,
+            abstention,
+            pack_budget: PACK_BUDGET,
+            pack_queries,
+            pack_chars_full,
+            pack_chars_tiered,
+        });
         println!("eval: baseline re-recorded (digest {digest})");
     } else {
         let base = read_baseline().expect("valid eval baseline");
@@ -1470,9 +1701,27 @@ fn keyless_retrieval_eval() {
             (base.abstention - 1.0).abs() < f64::EPSILON,
             "baseline abstention must be 1.0"
         );
+        // The cost half of the oracle must be measured at the recorded budget
+        // and over the same packing queries; the drop itself is asserted live
+        // above, so a config change cannot quietly move what is compared.
+        assert_eq!(
+            base.pack_budget, PACK_BUDGET,
+            "baseline was recorded at budget {}, not {PACK_BUDGET}",
+            base.pack_budget
+        );
+        assert_eq!(
+            pack_queries, base.pack_queries,
+            "packed-query count moved: {pack_queries} vs baseline {}",
+            base.pack_queries
+        );
         println!(
-            "eval: baseline ok (digest {digest} recall@1 baseline {:.4} recall@5 baseline {:.4})",
-            base.recall_at_1, base.recall_at_5
+            "eval: baseline ok (digest {digest} recall@1 baseline {:.4} recall@5 baseline {:.4} pack baseline {} -> {} chars, live {} -> {} chars)",
+            base.recall_at_1,
+            base.recall_at_5,
+            base.pack_chars_full,
+            base.pack_chars_tiered,
+            pack_chars_full,
+            pack_chars_tiered
         );
     }
 

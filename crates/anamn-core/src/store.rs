@@ -28,6 +28,7 @@ use std::path::Path;
 use crate::fs::write_private_file;
 use rusqlite::{Connection, Result as SqliteResult, Transaction};
 
+pub mod lifecycle;
 mod query;
 mod sync;
 pub mod token;
@@ -369,6 +370,55 @@ impl TrustTier {
     }
 }
 
+/// Lifecycle tier for packing detail: how much of a memory a pack carries,
+/// never whether the memory exists. Distinct from [`TrustTier`] (who
+/// vouches for a row): this one is *age-shaped importance*, decided by the
+/// deterministic rules in [`store::lifecycle`] over facts the store already
+/// records, and **recorded per version** (`memories.lifecycle`) so
+/// `--as-of` answers the tier that was in force then.
+///
+/// The vocabulary is fixed by anamn#257 §1.2 — `working`, `episodic`,
+/// `long-term` — and matches the field-adoption plan for packet 4.
+/// Nothing here deletes, tombstones, or hides a memory: `forget` remains
+/// the only deletion path, and a `long-term` memory is still found by
+/// `search`, still listed by `history`, and still returns its body under
+/// `--detail`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Lifecycle {
+    /// Written in a session that is still open, or too fresh to leave it.
+    /// Packs its body.
+    Working,
+    /// The session that wrote it is over (nothing has touched it for
+    /// [`store::lifecycle::QUIET_AFTER_SECS`]). Packs its body while the
+    /// budget allows, its summary once it does not.
+    Episodic,
+    /// Evidence of reuse (a later pack served it, it was rated useful, it
+    /// is linked, or it was curated as an entity alias). Packs its summary.
+    LongTerm,
+}
+
+impl Lifecycle {
+    /// The stored/documented spelling (kebab-case, as #257 wrote it).
+    pub fn name(self) -> &'static str {
+        match self {
+            Lifecycle::Working => "working",
+            Lifecycle::Episodic => "episodic",
+            Lifecycle::LongTerm => "long-term",
+        }
+    }
+
+    /// Closed vocabulary: unknown strings are refused, never guessed.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "working" => Some(Lifecycle::Working),
+            "episodic" => Some(Lifecycle::Episodic),
+            "long-term" => Some(Lifecycle::LongTerm),
+            _ => None,
+        }
+    }
+}
+
 /// Derive the tier for one row. Pure function (no DB): `own_device` is
 /// this store's [`Store::device_id`]. Empty origins are legacy rows and
 /// read as local. Promotion overrides are applied by
@@ -494,6 +544,11 @@ pub struct Memory {
     pub origin: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Recorded lifecycle tier of this version (packet 4): what the store
+    /// knew at write time, moved only by a recorded [`Store::set_lifecycle`]
+    /// transition, never derived again on read. `--as-of` readers answer the
+    /// tier that was in force then from the transition timeline.
+    pub lifecycle: Lifecycle,
 }
 
 /// A recorded write conflict: a write for an existing id that was kept out
@@ -1595,6 +1650,7 @@ CREATE TABLE IF NOT EXISTS memories(
     fts_rowid INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
+    lifecycle TEXT NOT NULL DEFAULT 'working',
     PRIMARY KEY (id, version)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(body, tags, facets);
@@ -1701,6 +1757,23 @@ CREATE TABLE IF NOT EXISTS token_audit_log(
     scope TEXT NOT NULL,
     timestamp INTEGER NOT NULL
 );
+-- Lifecycle transitions (packet 4, #280): the tier timeline, one row per
+-- recorded move. Append-only and local-only (never synced, like trust
+-- promotions): the tier is age-shaped importance on *this* device's clock.
+-- `memories.lifecycle` holds the tier in force now; this table is what makes
+-- `--as-of` answer the tier that was in force then. A row here records a
+-- move; it never deletes, hides or tombstones the memory itself.
+CREATE TABLE IF NOT EXISTS lifecycle_transitions(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    from_tier TEXT NOT NULL,
+    to_tier TEXT NOT NULL,
+    rule TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lifecycle_transitions_memory
+    ON lifecycle_transitions(id, version, at);
 ";
 
 /// Add `sync_outbox.op` to pre-WP6b databases.
@@ -1753,6 +1826,70 @@ fn ensure_memories_origin_column(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Add `memories.lifecycle` to stores written before packet 4 (#280), and
+/// report whether this open is the one that added it.
+///
+/// Deliberately **not** a `user_version` step: the column is additive with a
+/// derived default, so a store carrying it still opens under an older binary
+/// (every reader names its columns, and the old ones never name this one),
+/// and rollback needs no schema downgrade. The one-time backfill that turns
+/// the default into a derived tier rides on the same signal: this function
+/// returns true only on the open that performed the `ALTER`.
+fn ensure_memories_lifecycle_column(conn: &Connection) -> Result<bool, Error> {
+    let mut stmt = conn.prepare("PRAGMA table_info(memories)")?;
+    let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for col in cols {
+        if col? == "lifecycle" {
+            return Ok(false);
+        }
+    }
+    conn.execute(
+        "ALTER TABLE memories ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'working'",
+        [],
+    )?;
+    Ok(true)
+}
+
+/// Backfill the lifecycle tier of every row of a store that had no column,
+/// from the facts that row already carries (see [`lifecycle::target_tier`]).
+/// One transaction, one pass, the same rule the `maintain` pass and the
+/// gauge use — so a migrated store and a store that was tiered from the
+/// start agree on where every row stands today.
+fn backfill_lifecycle(conn: &Connection) -> Result<usize, Error> {
+    let now = now_secs();
+    let reuse = lifecycle::ReuseIndex::load(conn)?;
+    let rows: Vec<(String, i64, String, i64)> = {
+        let mut stmt = conn.prepare("SELECT id, version, body, created_at FROM memories")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?))
+        })?;
+        rows.collect::<SqliteResult<Vec<_>>>()?
+    };
+    let tx = conn.unchecked_transaction()?;
+    let mut n = 0usize;
+    for (id, version, body, created_at) in rows {
+        let tier =
+            lifecycle::target_tier(reuse.last_reuse_at(&id, &body_hash(&body)), created_at, now).0;
+        n += tx.execute(
+            "UPDATE memories SET lifecycle = ?1 WHERE id = ?2 AND version = ?3",
+            rusqlite::params![tier.name(), id, version],
+        )?;
+    }
+    // Record the instant the tier was derived, in the same transaction as
+    // the derivations. The pre-packet bank has no *recorded transitions*, so
+    // a tier reported for an instant before this one is this derivation, not
+    // a replay: `doctor` prints it and `docs/cli.md` states the boundary
+    // rather than pretending to a timeline that was never written. First
+    // instant wins (the migration runs on exactly one open).
+    tx.execute(
+        "INSERT INTO sync_meta(k, v) VALUES ('lifecycle_backfilled_at', ?1)
+         ON CONFLICT(k) DO NOTHING",
+        [now.to_string()],
+    )?;
+    tx.commit()?;
+    Ok(n)
+}
+
 /// Bring a file to `DB_SCHEMA_VERSION`, in one recorded place.
 ///
 /// Version 0 is every store created before versioning existed (and every
@@ -1773,6 +1910,13 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
         migrate_spike_schema(conn)?;
     }
     conn.execute_batch(SCHEMA)?;
+    // Packet 4 (#280): the lifecycle tier is additive with a derived
+    // default, so it is *not* a `user_version` step — an older binary still
+    // opens the store. The first open that finds the column missing adds it
+    // and backfills every row from facts the row already carries.
+    if ensure_memories_lifecycle_column(conn)? {
+        backfill_lifecycle(conn)?;
+    }
     if from < 1 {
         ensure_memories_origin_column(conn)?;
         ensure_outbox_op_column(conn)?;
@@ -1956,7 +2100,8 @@ struct Current {
 fn current_version(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, Error> {
     let mut stmt = tx.prepare_cached(
         "SELECT body, facets, tags, provenance, version, tombstone,
-                valid_from, valid_to, origin, fts_rowid, created_at, updated_at
+                valid_from, valid_to, origin, fts_rowid, created_at, updated_at,
+                lifecycle
          FROM memories WHERE id = ?1 ORDER BY version DESC LIMIT 1",
     )?;
     let mut rows = stmt.query([id])?;
@@ -1967,6 +2112,7 @@ fn current_version(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, Er
         .map_err(|e| Error::Invalid(format!("bad facets json: {e}")))?;
     let tags: Vec<String> = serde_json::from_str(&row.get::<_, String>(2)?)
         .map_err(|e| Error::Invalid(format!("bad tags json: {e}")))?;
+    let lifecycle: String = row.get(12)?;
     Ok(Some(Current {
         memory: Memory {
             id: id.to_string(),
@@ -1981,6 +2127,8 @@ fn current_version(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, Er
             origin: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
             created_at: row.get(10)?,
             updated_at: row.get(11)?,
+            lifecycle: Lifecycle::parse(&lifecycle)
+                .ok_or_else(|| Error::Invalid(format!("unknown lifecycle tier {lifecycle:?}")))?,
         },
         fts_rowid: row.get(9)?,
     }))
@@ -2011,8 +2159,9 @@ fn insert_version(
     let tags_json = encode_json_col(tags, "tags")?;
     tx.execute(
         "INSERT INTO memories(id, version, body, facets, tags, provenance,
-                              tombstone, valid_from, valid_to, origin, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?10)",
+                              tombstone, valid_from, valid_to, origin, created_at, updated_at,
+                              lifecycle)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?10, ?11)",
         rusqlite::params![
             id,
             version,
@@ -2024,6 +2173,7 @@ fn insert_version(
             valid_to,
             origin,
             now,
+            Lifecycle::Working.name(),
         ],
     )?;
     tx.execute(
@@ -2058,6 +2208,8 @@ fn insert_version(
         origin: origin.to_string(),
         created_at: now,
         updated_at: now,
+        // A written version starts in the session that wrote it (plan L1).
+        lifecycle: Lifecycle::Working,
     })
 }
 
@@ -2191,6 +2343,7 @@ fn parse_json_col(s: &str) -> SqliteResult<Vec<String>> {
 fn memory_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<Memory> {
     let facets_json: String = row.get(2)?;
     let tags_json: String = row.get(3)?;
+    let lifecycle: String = row.get(12)?;
     Ok(Memory {
         id: row.get(0)?,
         body: row.get(1)?,
@@ -2204,6 +2357,19 @@ fn memory_from_row(row: &rusqlite::Row<'_>) -> SqliteResult<Memory> {
         origin: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
+        // A stored tier outside the closed vocabulary is on-disk
+        // corruption, not a default: surface it as a conversion failure
+        // (the envelope turns that into `storage-error`).
+        lifecycle: Lifecycle::parse(&lifecycle).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                12,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("unknown lifecycle tier {lifecycle:?}"),
+                )),
+            )
+        })?,
     })
 }
 
