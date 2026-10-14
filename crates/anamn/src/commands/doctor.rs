@@ -74,7 +74,39 @@ pub fn run(
                 v.unreadable.len()
             ));
         }
+        out.push_str(&format!("\nwiring: {}", wiring_line(&r.wiring)));
         out
     });
     Ok(())
+}
+
+/// One human line for the wiring report (#256): `pi wired`, `omp not-wired`,
+/// `hermes foreign (…/config.yaml)`. Anything a user has to look at is named.
+fn wiring_line(wiring: &serde_json::Value) -> String {
+    let Some(harnesses) = wiring["harnesses"].as_array() else {
+        return "unknown".to_string();
+    };
+    let mut parts = Vec::new();
+    for h in harnesses {
+        let name = h["name"].as_str().unwrap_or("?");
+        let state = h["config_state"].as_str().unwrap_or("unknown");
+        let mut part = format!("{name} {state}");
+        if let Some(path) = h["config"].as_str()
+            && state != "not-wired"
+            && state != "absent"
+        {
+            part.push_str(&format!(" ({path})"));
+        }
+        if state == "wired"
+            && let Some(c) = h["companion_state"].as_str()
+            && c != "ours"
+        {
+            part.push_str(&format!(", companion {c}"));
+        }
+        parts.push(part);
+    }
+    if !wiring["record_readable"].as_bool().unwrap_or(true) {
+        parts.push("record unreadable".to_string());
+    }
+    parts.join(", ")
 }

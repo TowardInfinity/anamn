@@ -1,0 +1,12 @@
+model:
+  default: deepseek/deepseek-v4.1-flash
+  provider: commandcode
+agent:
+  max_turns: 500
+  verbose: false
+hooks:
+  post_tool_call:
+    - command: "~/bin/notify.sh"
+memory:
+  memory_enabled: true
+_config_version: 50

@@ -1,0 +1,3 @@
+hooks:
+  pre_llm_call:
+    - command: "@@HOME@@/.hermes/agent-hooks/anamn-recall.py"
