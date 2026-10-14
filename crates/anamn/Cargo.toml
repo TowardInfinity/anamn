@@ -29,3 +29,8 @@ ed25519-dalek = "3"
 sha2 = "0.11"
 ctrlc = { version = "3.4", features = ["termination"] }
 clap_complete = { version = "4", default-features = false }
+
+[dev-dependencies]
+# The integration tests open the store raw to inspect state a command must
+# not have changed; the core crate keeps this out of its public API.
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }

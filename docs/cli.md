@@ -16,7 +16,8 @@ generic error).
 ```text
 anamn --version
 anamn --help
-anamn --json <command>   # versioned envelope instead of human output
+anamn --json <command>          # versioned envelope instead of human output
+anamn --token=<token> <command> # authenticate CLI call with scoped token (or ANAMN_TOKEN)
 ```
 
 ## Commands (WP1)
@@ -46,7 +47,7 @@ anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url 
 anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--evidence] [--skip-served] [--consolidate] [--json]
 anamn bench --model M [--base-url U] [--provider p] [--protocol chat|responses] [--task KIND]... [--attempts N] [--timeout-secs N] [--json]
 anamn config-path [--json]
-anamn dash [--bind 127.0.0.1] [--port 7431] [--token [TOKEN]] [--json]
+anamn dash [--bind 127.0.0.1] [--port 7431] [--token[=TOKEN]] [--json]
 anamn completions <bash|zsh|fish>
 anamn profile [--json]
 anamn doctor [--vault DIR] [--rebuild-fts] [--rebuild-sketches] [--json]
@@ -75,6 +76,11 @@ anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
 anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
 anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
+anamn token create --name <n> --scope read|write|admin [--ttl 30d] [--window 09:00-19:00] [--harness H] [--json]
+anamn token list [--json]
+anamn token revoke <name> [--json]
+anamn token log [--json]
+anamn forget <id> [--hard] [--json]
 
 - `remember` with a fresh id stores version 1 and prints its id. Reusing an
   existing id never overwrites: it records a conflict and prints how to
@@ -582,10 +588,19 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   and refuses it. `context` takes `question`, `budget`, `entity`, and
   `detail` — the last of these is the CLI's `--detail`, so a caller that
   needs the stored body rather than the 160-character summary asks for it
-  explicitly (#270). Each tool runs this same binary with `--json` and returns
-  that envelope as text, so there is no second code path to drift. Stdio
-  only: no listener, no network, and the server inherits the same store,
-  key, and permissions as the CLI.
+  explicitly (#270). Give it the credential as `ANAMN_TOKEN` in its environment
+  (never on the command line: the flag requires `=`, so `--token <token>`
+  aborts, and `--token=<token>` would sit in the server's own argv for as long
+  as it runs). The token is validated per-call (checking expiry, revocation,
+  and UTC daily window); `--token=<token>` remains the equals-form
+  alternative. Scopes hide write tools from `tools/list` under a read
+  scope and refuse write tools at dispatch (`tools/call`), while write/admin
+  scopes expose and permit `remember`. Each tool runs this same binary
+  with `--json` and returns that envelope as text, so there is no second
+  code path to drift; the credential reaches that child through
+  `ANAMN_TOKEN` in its environment, never as an argument, because argv is
+  world-readable in the process table. Stdio only: no listener, no network,
+  and the server inherits the same store, key, and permissions as the CLI.
 - `sync status` reports the device id, whether sync is enabled, the
   mailbox URL, pending outbox events, and `mailbox_creds`
   (`stored`/`partial`/`missing`; a `file://` mailbox reports
@@ -775,17 +790,31 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
 - `dash` serves a UI + `/api/*` on loopback only (default
   `127.0.0.1:7431`). `--bind 0.0.0.0` is refused. Same `ANAMN_TEST_KEY` as CLI.
   **Without `--token` every local user can read the served store** (loopback
-  is not an access control on a shared host). `--token [TOKEN]` (or
-  `ANAMN_DASH_TOKEN`) requires the token on every route, including
-  `/api/shutdown`, accepted as `?token=` or an `Authorization: Bearer`
-  header; with no value the flag mints a random token and prints the URL
-  that carries it.
+  is not an access control on a shared host). `--token[=TOKEN]` (or
+  `ANAMN_DASH_TOKEN`) requires the token on every route, accepted as
+  `?token=`, a cookie, or an `Authorization: Bearer` header; with no value the
+  flag mints a random one and prints the URL that carries it.
+  A supplied value is **registered**, not merely validated: while `dash` runs
+  it needs a row to authenticate against, so the value is stored hashed, given
+  the plain `dash-token` label, scoped `write` (the console's own actions —
+  never CLI admin), and an expiry 24 hours out; `token list`/`token log` show
+  it, and the listen line names the label to revoke. Reusing a value against
+  its own row keeps that row: an expired registration is refreshed, a
+  **revoked** one makes `dash` refuse to start with `token revoked` instead of
+  printing a URL whose own credential then 401s.
+  Every route is validated per call against the token store (expiry,
+  revocation, and the UTC daily window), so revoking a credential takes effect
+  on the next request — and a `read`-scoped token gets 403 Forbidden from both
+  write routes, `POST /api/action` and `/api/shutdown`, the latter leaving the
+  listener running (a console started without a token is loopback-only and
+  needs no scope).
   Index shows live memories with link neighbors, the review queue, and
   conflict counts. APIs: `/api/memories`, `/api/search?q=`,
   `/api/memory/<id>`, `/api/history/<id>`, `/api/conflicts`,
   `/api/review?older_than=90`, `/api/maintain?older_than=90`,
-  `/api/graph?id=<id>` (1-hop nodes + edges). Read routes are GET; the one
-  write route is `POST /api/action` (token-gated like everything else): a
+  `/api/graph?id=<id>` (1-hop nodes + edges). Read routes are GET; the
+  write routes are `POST /api/action` and `/api/shutdown` (both need `write`
+  or better): a
   form body with `action=resolve-promote|resolve-keep|promote|unpromote|drop`
   and `id=...` runs the same store method as the matching CLI verb. Add
   `?json` for a small JSON result, otherwise it 303-redirects back to the
@@ -844,6 +873,61 @@ anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] 
   or an exact-loopback `http://` URL (anything else is refused with
   `invalid` before any request), and the bearer is only ever attached to
   canonical GitHub hosts — a user-supplied mirror never receives it.
+- `token create --name <n> --scope read|write|admin [--ttl 30d] [--window 09:00-19:00] [--harness H]`
+  mints a cryptographically secure token and prints the plaintext once. Only the
+  SHA-256 hash and metadata are saved in the encrypted store — plaintext tokens
+  are never stored in the database or config files. `--ttl` takes a duration
+  from now (`30d`, `12h`, `3600s`) or an absolute unix timestamp, the same
+  convention as `remember --valid-until` (a bare integer is a timestamp, never
+  a count of seconds). `--window` specifies an allowed daily UTC window
+  (`HH:MM-HH:MM`, e.g. `09:00-19:00`). `--harness` records what the credential
+  *claims*: it is listed and echoed, and it is never enforced — authorization
+  reads `scope` only, and a `remember` under that token takes its provenance
+  from that command's own `--harness`/`ANAMN_HARNESS`, not from the
+  credential.
+  `token list` lists stored tokens (metadata and status; never plaintext or hashes).
+  `token revoke <name>` revokes a token immediately by name or id, taking effect on
+  the next call in Dash, MCP, and CLI. Each create and revoke writes its audit
+  row in the same transaction as the change, so no credential exists without a
+  record.
+  `token log` displays an immutable audit trail of token creation, refresh, and
+  revocation events.
+  All `token` subcommands require `admin` scope if a token is supplied.
+- Privilege scopes and admin commands. Authorization is a **per-scope
+  allowlist, default deny**: a command is reachable only by the scopes it is
+  classified for, so a command nobody classified needs `admin`.
+  - `read`: read-only queries and tools (`search`, `get`, `history`,
+    `context`, `profile`, `export`, `export-md`, and the read Dash routes).
+    Write tools are hidden from `tools/list` and rejected at dispatch.
+  - `write`: read capabilities plus anything that adds to or tombstones the
+    store (`remember`, `supersede`, `resolve`, `promote`, `feedback`, `link`,
+    `unlink`, `import*`, `capture-turn`, `extract`, soft `forget`, the Dash
+    write routes). Flags turn a reader into a writer: `context --record`,
+    `review --drop`, `entity <name> <id>`, `reflect --provider`,
+    `doctor --rebuild-fts|--rebuild-sketches`.
+  - `admin`: the store key (`key`), credentials (`token`), sync (`sync`),
+    `maintain --apply`, and `forget --hard`. `key rekey` is admin-only: a
+    `read` credential must never be able to take ownership of the at-rest key.
+- Commands that run **before** the store is opened are not credential-gated,
+  because there is no store to validate a credential against: `init`,
+  `key set|status|export-recovery`, `setup`, `update`, `bench`, `config-path`,
+  `notes`, `hook`, and `completions`. A token passed there is ignored (never
+  accepted, never refused) — `hook` and `completions` run on every turn and on
+  shell startup, and must not break on an ambient `ANAMN_TOKEN`. Keep these
+  commands off any credential you export. `dash` and `mcp` are separate again:
+  each validates the credential itself on every call (per request, per
+  JSON-RPC message).
+- `--token=<value>` requires the `=`: the value is optional (bare `--token` on
+  `dash` mints one), so a space-separated form would swallow the next
+  positional (`anamn --token get mem_1` would read `get` as the credential).
+- Failed authentication is not logged anywhere: no CLI, `dash`, or `mcp` path
+  records a 401 or an `invalid token`, so revocations, expiry, and guessing
+  attempts are invisible in any log.
+- `forget <id> [--hard]` removes a memory. By default it applies a local
+  tombstone (reversible via history + supersede, like review/maintain drops;
+  requires write scope). `--hard` permanently deletes the memory and purges all
+  its historical versions, link edges, local feedback, and conflict records from
+  the database (requires admin scope).
 
 ## Named fusion
 

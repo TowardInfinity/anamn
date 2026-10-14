@@ -30,7 +30,10 @@ use rusqlite::{Connection, Result as SqliteResult, Transaction};
 
 mod query;
 mod sync;
+pub mod token;
 mod trust;
+
+pub use token::{AuthToken, Scope, TokenAuditLogEntry};
 
 /// SQLCipher key for tests and this VM. Never a default, never a file.
 pub const TEST_KEY_ENV: &str = "ANAMN_TEST_KEY";
@@ -57,7 +60,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// On-disk schema version, stored in SQLite's `PRAGMA user_version`.
 /// Bump this whenever `SCHEMA` changes and add the matching step in
 /// `bring_to_current`; version 0 means "created before versioning".
-pub const DB_SCHEMA_VERSION: u32 = 6;
+pub const DB_SCHEMA_VERSION: u32 = 7;
 
 /// Absolute cap on a memory's local feedback score. Small on purpose: the
 /// ranking weight is a nudge, never a second source of truth for trust.
@@ -1676,6 +1679,28 @@ CREATE TABLE IF NOT EXISTS memory_sketches(
     sketch BLOB NOT NULL,
     updated_at INTEGER NOT NULL
 );
+-- Scoped auth tokens (#273): only token_hash is stored.
+CREATE TABLE IF NOT EXISTS auth_tokens(
+    id TEXT PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
+    scope TEXT NOT NULL,
+    expires_at INTEGER,
+    window TEXT,
+    harness TEXT,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    revoked_at INTEGER
+);
+-- Local token audit log (#273): create and revoke records.
+CREATE TABLE IF NOT EXISTS token_audit_log(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    timestamp INTEGER NOT NULL
+);
 ";
 
 /// Add `sync_outbox.op` to pre-WP6b databases.
@@ -1789,6 +1814,29 @@ fn bring_to_current(conn: &Connection, from: u32) -> Result<(), Error> {
                  memory_id TEXT PRIMARY KEY,
                  sketch BLOB NOT NULL,
                  updated_at INTEGER NOT NULL);",
+        )?;
+    }
+    if from < 7 {
+        // v7 adds scoped auth tokens and token audit log (#273).
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS auth_tokens(
+                 id TEXT PRIMARY KEY,
+                 name TEXT UNIQUE NOT NULL,
+                 token_hash TEXT UNIQUE NOT NULL,
+                 scope TEXT NOT NULL,
+                 expires_at INTEGER,
+                 window TEXT,
+                 harness TEXT,
+                 created_at INTEGER NOT NULL,
+                 last_used_at INTEGER,
+                 revoked_at INTEGER);
+             CREATE TABLE IF NOT EXISTS token_audit_log(
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 token_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 action TEXT NOT NULL,
+                 scope TEXT NOT NULL,
+                 timestamp INTEGER NOT NULL);",
         )?;
     }
     if from != DB_SCHEMA_VERSION {

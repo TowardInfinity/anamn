@@ -29,6 +29,25 @@ pub struct Options {
     /// Expose read tools only: `remember` is refused and absent from
     /// `tools/list`.
     pub read_only: bool,
+    /// Optional scoped token for per-call authentication and privilege checks.
+    pub token: Option<String>,
+}
+
+fn validate_token(opts: &Options) -> Result<Option<anamn_core::store::AuthToken>, (i64, String)> {
+    let Some(ref tok) = opts.token else {
+        return Ok(None);
+    };
+    if tok.is_empty() {
+        return Err((-32603, "refusing empty token".to_string()));
+    }
+    let path = anamn_core::store::Store::default_path()
+        .map_err(|e| (-32603, format!("store path: {e}")))?;
+    let (mut store, _) = anamn_core::store::Store::open_with_resolved_key(&path)
+        .map_err(|e| (-32603, format!("store open: {e}")))?;
+    let auth = store
+        .token_validate(tok)
+        .map_err(|e| (-32603, format!("unauthorized: {e}")))?;
+    Ok(Some(auth))
 }
 
 /// Serve MCP until stdin closes.
@@ -88,8 +107,12 @@ fn handle_line(line: &str, opts: &Options) -> Option<Value> {
     }
     let result = match method {
         "initialize" => Ok(initialize_result(&msg)),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tool_defs(opts.read_only) })),
+        "ping" => validate_token(opts).map(|_| json!({})),
+        "tools/list" => validate_token(opts).map(|auth| {
+            let is_read_only =
+                opts.read_only || auth.as_ref().map(|a| !a.scope.can_write()).unwrap_or(false);
+            json!({ "tools": tool_defs(is_read_only) })
+        }),
         "tools/call" => call_tool(&msg, opts),
         other => Err((-32601, format!("method not found: {other}"))),
     };
@@ -134,16 +157,27 @@ fn call_tool(msg: &Value, opts: &Options) -> Result<Value, (i64, String)> {
         .pointer("/params/arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+
+    // If a token was configured, validate it per-call.
+    let auth = match validate_token(opts) {
+        Ok(a) => a,
+        Err((_code, msg)) => {
+            return Ok(tool_result(&msg, true));
+        }
+    };
+    let is_read_only =
+        opts.read_only || auth.as_ref().map(|a| !a.scope.can_write()).unwrap_or(false);
+
     // A tool this server refuses (read-only) is a tool result, so the model
     // reads the reason; a tool it does not know is a request error.
-    if name == "remember" && opts.read_only {
+    if name == "remember" && is_read_only {
         return Ok(tool_result(
             "this server is read-only: remember is not exposed",
             true,
         ));
     }
-    let argv = tool_argv(name, &args, opts.read_only).map_err(|e| (-32602, e))?;
-    let (text, is_error) = run_tool(&argv).map_err(|e| (-32603, e))?;
+    let argv = tool_argv(name, &args, is_read_only).map_err(|e| (-32602, e))?;
+    let (text, is_error) = run_tool(&argv, opts.token.as_deref()).map_err(|e| (-32603, e))?;
     Ok(tool_result(&text, is_error))
 }
 
@@ -154,14 +188,32 @@ fn tool_result(text: &str, is_error: bool) -> Value {
     })
 }
 
-/// Run the mapped command as a child and return its stdout envelope plus
-/// whether it should count as an error result.
-fn run_tool(argv: &[String]) -> Result<(String, bool), String> {
+/// The child process for one tool call. The caller's credential is handed
+/// over in the environment, never in argv: argv is world-readable in the
+/// process table (`ps -Ao command=`), which would defeat the point of a
+/// token store (#273 finding 3). `ANAMN_TOKEN` *is* the documented form, so
+/// the child reads it exactly as a user-exported one.
+///
+/// The environment is set from this server's own resolved credential, and
+/// cleared when it has none, so the child can never pick up an ambient
+/// `ANAMN_TOKEN` this server did not validate.
+fn tool_child(argv: &[String], token: Option<&str>) -> Result<Command, String> {
     let exe =
         std::env::current_exe().map_err(|e| format!("cannot resolve the anamn binary: {e}"))?;
-    let out = Command::new(exe)
-        .arg("--json")
-        .args(argv)
+    let mut cmd = Command::new(exe);
+    cmd.env_remove("ANAMN_TOKEN");
+    if let Some(t) = token {
+        cmd.env("ANAMN_TOKEN", t);
+    }
+    cmd.arg("--json");
+    cmd.args(argv);
+    Ok(cmd)
+}
+
+/// Run the mapped command as a child and return its stdout envelope plus
+/// whether it should count as an error result.
+fn run_tool(argv: &[String], token: Option<&str>) -> Result<(String, bool), String> {
+    let out = tool_child(argv, token)?
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -353,4 +405,69 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         }));
     }
     tools
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(name: &str) -> Vec<String> {
+        vec![name.to_string(), "--".to_string(), "query".to_string()]
+    }
+
+    /// Issue #273 finding 3: the re-exec'd CLI must never receive the
+    /// credential in argv, where every local account can read it from the
+    /// process table. This asserts the built `Command` exactly, rather than
+    /// racing a `ps` sample against a short-lived child.
+    #[test]
+    fn tool_child_never_puts_the_token_in_argv() {
+        let secret = "tok_0123456789abcdefghijklmnopqrstuvwxyz012345";
+        let cmd = tool_child(&argv("search"), Some(secret)).expect("child");
+        for arg in cmd.get_args() {
+            let arg = arg.to_string_lossy().into_owned();
+            assert!(
+                !arg.contains(secret),
+                "the credential must not be an argument: {arg:?}"
+            );
+            assert!(
+                !arg.starts_with("--token"),
+                "no --token argv at all: {arg:?}"
+            );
+        }
+        let env: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            env,
+            vec![("ANAMN_TOKEN".to_string(), Some(secret.to_string()))],
+            "the credential rides in the environment"
+        );
+    }
+
+    /// With no credential of its own the child gets no ambient one either:
+    /// it can only be authorized by what this server validated.
+    #[test]
+    fn tool_child_clears_an_ambient_token_when_it_has_none() {
+        let cmd = tool_child(&argv("search"), None).expect("child");
+        let env: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(env, vec![("ANAMN_TOKEN".to_string(), None)], "{env:?}");
+        assert!(
+            cmd.get_args()
+                .all(|a| !a.to_string_lossy().contains("token"))
+        );
+    }
 }
