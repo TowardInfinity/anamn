@@ -455,12 +455,13 @@ pub fn yaml_insert(
                             ));
                         }
                     }
-                    let at =
-                        insert_after(text, &lines, children.last().copied().unwrap_or(line), nl);
-                    Ok(Insert {
-                        at,
-                        text: format!("{}- {item}{nl}", pad(child_indent)),
-                    })
+                    Ok(place(
+                        text,
+                        &lines,
+                        children.last().copied().unwrap_or(line),
+                        nl,
+                        format!("{}- {item}", pad(child_indent)),
+                    ))
                 }
                 Entry::NestedList { nested, .. } => {
                     for &c in &children {
@@ -475,20 +476,17 @@ pub fn yaml_insert(
                         .copied()
                         .find(|&c| lines[c].key.as_deref() == Some(nested));
                     let Some(nline) = nested_line else {
-                        let at = insert_after(
+                        return Ok(place(
                             text,
                             &lines,
                             children.last().copied().unwrap_or(line),
                             nl,
-                        );
-                        return Ok(Insert {
-                            at,
-                            text: format!(
-                                "{}{nested}:{nl}{}- {item}{nl}",
+                            format!(
+                                "{}{nested}:{nl}{}- {item}",
                                 pad(child_indent),
                                 pad(child_indent + 2)
                             ),
-                        });
+                        ));
                     };
                     if !lines[nline].inline_value() {
                         return Err(format!(
@@ -512,11 +510,13 @@ pub fn yaml_insert(
                             ));
                         }
                     }
-                    let at = insert_after(text, &lines, items.last().copied().unwrap_or(nline), nl);
-                    Ok(Insert {
-                        at,
-                        text: format!("{}- {item}{nl}", pad(item_indent)),
-                    })
+                    Ok(place(
+                        text,
+                        &lines,
+                        items.last().copied().unwrap_or(nline),
+                        nl,
+                        format!("{}- {item}", pad(item_indent)),
+                    ))
                 }
             }
         }
@@ -577,15 +577,34 @@ fn block_child_indent(lines: &[Line], line: usize, end: usize) -> usize {
         .max(1)
 }
 
-/// Where a new line for a block goes: right after the last non-blank line of
-/// `line`'s own block, so the new line reads as part of it.
-fn insert_after(text: &str, lines: &[Line], line: usize, nl: &str) -> usize {
+/// Insert `body` (one or more lines, without a final newline) as new lines
+/// right after the last non-blank line of `line`'s own block, so they read as
+/// part of it.
+///
+/// After a terminated line the body goes in front of the next line and carries
+/// its own trailing newline. After the file's last line when it has no
+/// newline, the body goes at the end with the newline *in front* instead, so
+/// it is never glued onto that line and the file still ends as it did.
+/// Either way the inserted text is one contiguous run, which is what makes
+/// uninstall's removal exact.
+fn place(text: &str, lines: &[Line], line: usize, nl: &str, body: String) -> Insert {
     let end = block_end(lines, line);
     let mut last = if end > line + 1 { end - 1 } else { line };
     while last > line && lines[last].blank {
         last -= 1;
     }
-    lines[last].after_newline(text, nl)
+    let anchor = &lines[last];
+    if anchor.term == 0 {
+        Insert {
+            at: text.len(),
+            text: format!("{nl}{body}"),
+        }
+    } else {
+        Insert {
+            at: anchor.end + anchor.term,
+            text: format!("{body}{nl}"),
+        }
+    }
 }
 
 fn pad(indent: usize) -> String {
@@ -611,8 +630,12 @@ fn block_end(lines: &[Line], line: usize) -> usize {
 
 /// One line of a block-style YAML file.
 struct Line {
-    /// The line's byte length, excluding its newline.
+    /// The byte offset where the line's content ends: before its `\n`, and
+    /// before the `\r` of a `\r\n`.
     end: usize,
+    /// The length of the line's terminator: 2 for `\r\n`, 1 for `\n`, and 0
+    /// for a last line with no newline.
+    term: usize,
     indent: usize,
     /// The line's text after its indent, with trailing whitespace trimmed.
     raw: String,
@@ -632,16 +655,6 @@ impl Line {
     fn inline_value(&self) -> bool {
         self.key.is_some() && self.value.is_empty()
     }
-
-    /// The offset just after this line's newline (or the file's end).
-    fn after_newline(&self, text: &str, nl: &str) -> usize {
-        let after = self.end;
-        if text[after..].starts_with(nl) {
-            after + nl.len()
-        } else {
-            after
-        }
-    }
 }
 
 /// Classify every line, refusing anything the splicer cannot read.
@@ -655,7 +668,11 @@ fn yaml_lines(text: &str) -> Result<Vec<Line>, Refuse> {
             .map(|i| start + i)
             .unwrap_or(bytes.len());
         let raw = &text[start..end];
-        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        let (raw, content_end, term) = match raw.strip_suffix('\r') {
+            Some(raw) if end < bytes.len() => (raw, end - 1, 2),
+            _ if end < bytes.len() => (raw, end, 1),
+            _ => (raw.strip_suffix('\r').unwrap_or(raw), end, 0),
+        };
         let indent_run = raw.len() - raw.trim_start_matches([' ', '\t']).len();
         let leading = &raw[..indent_run];
         if leading.contains('\t') {
@@ -691,7 +708,8 @@ fn yaml_lines(text: &str) -> Result<Vec<Line>, Refuse> {
             }
         };
         out.push(Line {
-            end,
+            end: content_end,
+            term,
             indent: indent_run,
             raw: trimmed.to_string(),
             key,
@@ -946,5 +964,63 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("block list of scalars"), "{err}");
+    }
+
+    /// The last line of a file with no final newline: the item goes on its own
+    /// line (never glued onto the previous item), the file still ends without a
+    /// newline, and removing the inserted text restores the original bytes.
+    #[test]
+    fn yaml_appends_after_a_last_line_with_no_newline() {
+        let before = "setupVersion: 2\nextensions:\n  - a.ts";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(
+            after,
+            "setupVersion: 2\nextensions:\n  - a.ts\n  - \"b.ts\""
+        );
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_adds_a_nested_key_after_a_last_line_with_no_newline() {
+        let before = "hooks:\n  post_tool_call:\n    - command: \"/n\"";
+        let insert = yaml(
+            before,
+            Entry::NestedList {
+                key: "hooks",
+                nested: "pre_llm_call",
+            },
+            "command: \"/new\"",
+        )
+        .unwrap();
+        let after = insert.apply(before);
+        assert_eq!(
+            after,
+            "hooks:\n  post_tool_call:\n    - command: \"/n\"\n  pre_llm_call:\n    - command: \"/new\""
+        );
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    /// CRLF: the item goes after the whole `\r\n`, never between its two bytes,
+    /// and uses the file's own line ending.
+    #[test]
+    fn yaml_appends_to_a_crlf_list() {
+        let before = "setupVersion: 2\r\nextensions:\r\n  - a.ts\r\nmodel: x\r\n";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(
+            after,
+            "setupVersion: 2\r\nextensions:\r\n  - a.ts\r\n  - \"b.ts\"\r\nmodel: x\r\n"
+        );
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_appends_to_a_crlf_list_with_no_final_newline() {
+        let before = "extensions:\r\n  - a.ts";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(after, "extensions:\r\n  - a.ts\r\n  - \"b.ts\"");
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
     }
 }

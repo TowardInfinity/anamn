@@ -413,16 +413,22 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
             }
         }
     };
-    // Every directory that does not exist yet, so uninstall can take back the
-    // ones it made and only those.
+    // Every directory that does not exist yet — the parents `create_dir_all`
+    // will make as well as the leaves — so uninstall can take back the ones it
+    // made and only those.
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for path in [config.parent(), companion.parent()]
+    for leaf in [config.parent(), companion.parent()]
         .into_iter()
         .flatten()
         .chain(record_path().map_err(Failure::new)?.parent())
     {
-        if !path.exists() && !dirs.iter().any(|d| d == path) {
-            dirs.push(path.to_path_buf());
+        for path in leaf.ancestors() {
+            if path.exists() {
+                break;
+            }
+            if !dirs.iter().any(|d| d == path) {
+                dirs.push(path.to_path_buf());
+            }
         }
     }
     // Deepest first, so a parent is only removed once its children are gone.
@@ -459,6 +465,9 @@ fn wiring_key(h: &Harness) -> &str {
 enum Recorded {
     /// Still exactly what install left.
     Ours,
+    /// Our entry is there once, but the file's bytes are not the ones install
+    /// left: it was edited elsewhere, or rewritten with our text in it.
+    Edited,
     /// Present but not what we wrote — someone edited it.
     Changed,
     /// Our entry is in there more than once.
@@ -477,7 +486,8 @@ fn recorded_state(text: &str, file: &InstalledFile) -> Recorded {
         };
     }
     match occurrences(text, &file.added) {
-        1 => Recorded::Ours,
+        1 if sha256_hex(text.as_bytes()) == file.sha => Recorded::Ours,
+        1 => Recorded::Edited,
         0 => Recorded::Changed,
         _ => Recorded::Duplicated,
     }
@@ -505,7 +515,10 @@ fn drift(done: &Installed) -> Result<Option<String>, Failure> {
             }
             FileKind::Config => {
                 let text = String::from_utf8_lossy(&text);
-                if !matches!(recorded_state(&text, file), Recorded::Ours) {
+                if !matches!(
+                    recorded_state(&text, file),
+                    Recorded::Ours | Recorded::Edited
+                ) {
                     return Ok(Some(format!(
                         "our entry in {} changed since install; unwire or restore it first",
                         path.display()
@@ -515,6 +528,17 @@ fn drift(done: &Installed) -> Result<Option<String>, Failure> {
         }
     }
     Ok(None)
+}
+
+/// Whether `text` still names the companion file install wrote, by its file
+/// name — so an entry rewritten in another spelling (`~/…`, other quoting)
+/// still counts as pointing at it.
+fn names_companion(text: &str, done: &Installed) -> bool {
+    done.files
+        .iter()
+        .filter(|f| f.kind == FileKind::Companion)
+        .filter_map(|f| Path::new(&f.path).file_name())
+        .any(|name| text.contains(name.to_string_lossy().as_ref()))
 }
 
 fn occurrences(text: &str, needle: &str) -> usize {
@@ -850,37 +874,55 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                         }
                         undos.push(Undo::RemoveFile(path));
                     } else {
-                        match occurrences(text, &file.added) {
-                            1 => undos.push(Undo::Rewrite {
+                        match recorded_state(text, file) {
+                            // The record, not a text match, decides: only the
+                            // bytes install left are rewritten.
+                            Recorded::Ours => undos.push(Undo::Rewrite {
                                 path,
                                 before: text.clone(),
                                 added: file.added.clone(),
                             }),
-                            _ if sha256_hex(text.as_bytes()) == file.before_sha => {
-                                // Back to its pre-install bytes: our entry was
-                                // removed by hand, and there is nothing left to
-                                // take back.
+                            Recorded::Edited => {
+                                return Err(refused(
+                                    h,
+                                    &format!(
+                                        "{} changed since install; anamn will not rewrite a \
+                                         file it did not leave. Remove `{}` from it by hand, \
+                                         then run --uninstall again",
+                                        path.display(),
+                                        file.added.trim()
+                                    ),
+                                ));
+                            }
+                            Recorded::Changed if names_companion(text, done) => {
+                                // Our text is gone but the config still names
+                                // our file: an edited entry the harness still
+                                // loads, so removing that file would break it.
+                                return Err(refused(
+                                    h,
+                                    &format!(
+                                        "our entry in {} changed since install and still names \
+                                         anamn's file; anamn will not touch it",
+                                        path.display()
+                                    ),
+                                ));
+                            }
+                            Recorded::Changed => {
+                                // Nothing in the file is ours any more (removed
+                                // or renamed by hand), so there is nothing to
+                                // take back, and the file is not touched.
                                 left.push(format!(
                                     "{} (our entry was already removed)",
                                     path.display()
                                 ));
                             }
-                            0 => {
+                            Recorded::Duplicated => {
                                 return Err(refused(
                                     h,
                                     &format!(
-                                        "our entry is not in {} and the file changed since \
-                                         install; anamn will not touch it",
-                                        path.display()
-                                    ),
-                                ));
-                            }
-                            n => {
-                                return Err(refused(
-                                    h,
-                                    &format!(
-                                        "our entry appears {n} times in {}; remove the extras \
+                                        "our entry appears {} times in {}; remove the extras \
                                          by hand",
+                                        occurrences(text, &file.added),
                                         path.display()
                                     ),
                                 ));
@@ -942,13 +984,20 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
     record.harnesses.remove(h.name);
     if record.harnesses.is_empty() {
         record.discard().map_err(Failure::new)?;
+        remove_empty_dirs(&done.dirs);
     } else {
+        // A directory this harness made can still hold another harness's
+        // files (or the record itself); it is handed to a harness that is
+        // still wired, so the last uninstall takes it back once it is empty.
+        let kept = remove_empty_dirs(&done.dirs);
+        if let Some(next) = record.harnesses.values_mut().next() {
+            for dir in kept {
+                if !next.dirs.contains(&dir) {
+                    next.dirs.push(dir);
+                }
+            }
+        }
         record.save().map_err(Failure::new)?;
-    }
-    for dir in done.dirs.iter().rev() {
-        // Only an empty directory anamn created goes; anything of the user's
-        // keeps it.
-        let _ = std::fs::remove_dir(dir);
     }
     let report = serde_json::json!({
         "harness": h.name,
@@ -968,6 +1017,21 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
         out
     });
     Ok(())
+}
+
+/// Remove each directory that is empty, deepest first so a parent is only
+/// tried once its children are gone. Only an empty directory anamn created
+/// goes; anything of the user's keeps it. Returns the ones still there.
+fn remove_empty_dirs(dirs: &[String]) -> Vec<String> {
+    let mut made: Vec<&String> = dirs.iter().collect();
+    made.sort_by_key(|d| std::cmp::Reverse(Path::new(d).components().count()));
+    for dir in &made {
+        let _ = std::fs::remove_dir(dir);
+    }
+    made.into_iter()
+        .filter(|d| Path::new(d).exists())
+        .cloned()
+        .collect()
 }
 
 // ------------------------------------------------------------ doctor report
@@ -1034,6 +1098,7 @@ fn config_state(h: &Harness, done: Option<&Installed>, path: &Path) -> String {
     {
         return match recorded_state(&text, file) {
             Recorded::Ours => "wired".to_string(),
+            Recorded::Edited => "wired-edited".to_string(),
             Recorded::Changed => "changed".to_string(),
             Recorded::Duplicated => "duplicated".to_string(),
         };

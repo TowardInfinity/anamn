@@ -395,16 +395,21 @@ fn dry_run_writes_nothing() {
     }
 }
 
-/// H3: an entry the user edited is reported, not reverted.
+/// H3: an entry the user edited is reported, not reverted — and while the
+/// edited entry still names anamn's file, that file is not deleted from
+/// under it.
 #[test]
 fn uninstall_reports_a_hand_edited_entry_and_does_not_revert_it() {
     let (_guard, path) = seeded("pi", "before");
     let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
     assert_eq!(code, 0, "{out}{err}");
     let config = path.join(".pi/agent/settings.json");
-    let edited = std::fs::read_to_string(&config)
-        .expect("config")
-        .replace("anamn-recall.ts", "my-own-name.ts");
+    let companion = path.join(".pi/agent/extensions/anamn-recall.ts");
+    let edited = std::fs::read_to_string(&config).expect("config").replace(
+        &companion.display().to_string(),
+        "~/.pi/agent/extensions/anamn-recall.ts",
+    );
+    assert_ne!(edited, std::fs::read_to_string(&config).expect("config"));
     std::fs::write(&config, &edited).expect("edit");
 
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
@@ -419,6 +424,7 @@ fn uninstall_reports_a_hand_edited_entry_and_does_not_revert_it() {
         edited,
         "the user's edit must not be reverted"
     );
+    assert!(companion.exists(), "the file the edited entry loads stays");
 }
 
 /// Unwiring something that is not wired is a no-op with a report, not an error
@@ -631,4 +637,145 @@ fn doctor_reports_the_wiring_state() {
         .clone();
     assert_eq!(pi["config_state"], "foreign");
     assert_eq!(pi["wired"], false);
+}
+
+/// Every directory under `root`, relative to it.
+fn dirs(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.metadata().expect("metadata").is_dir() {
+                out.push(
+                    path.strip_prefix(root)
+                        .expect("under root")
+                        .to_string_lossy()
+                        .to_string(),
+                );
+                stack.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A YAML config whose last line has no newline, in LF and in CRLF: the entry
+/// lands on its own line (a list item omp can load, not text glued onto the
+/// previous item), and uninstall gives back the exact original bytes.
+#[test]
+fn a_yaml_config_without_a_final_newline_round_trips() {
+    for nl in ["\n", "\r\n"] {
+        let (_guard, path) = seeded("omp", "");
+        let config = path.join(".omp/agent/config.yml");
+        std::fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
+        let before = format!("setupVersion: 2{nl}extensions:{nl}  - a.ts");
+        std::fs::write(&config, &before).expect("seed");
+
+        let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+        assert_eq!(code, 0, "{nl:?}: {out}{err}");
+        let after = std::fs::read_to_string(&config).expect("config");
+        let lines: Vec<&str> = after.split(nl).collect();
+        assert_eq!(
+            lines.len(),
+            4,
+            "{nl:?}: one new line, nothing glued: {after:?}"
+        );
+        assert_eq!(lines[2], "  - a.ts", "{nl:?}: the old item is untouched");
+        assert!(
+            lines[3].starts_with("  - \"") && lines[3].ends_with("anamn-recall.ts\""),
+            "{nl:?}: the new item is its own list item: {after:?}"
+        );
+        assert!(
+            !after.ends_with(nl),
+            "{nl:?}: the file still ends as it did"
+        );
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+        assert_eq!(code, 0, "{nl:?}: {out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("config"),
+            before,
+            "{nl:?}: uninstall must give back the exact bytes"
+        );
+    }
+}
+
+/// Install into an empty HOME creates parent directories as well as leaves;
+/// uninstall takes back every directory it made, so the tree — directories
+/// included, not only files — comes back as it was.
+#[test]
+fn uninstall_removes_every_directory_install_created() {
+    let (_guard, path) = seeded("pi", "");
+    let names = harness_names();
+    for harness in &names {
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+    }
+    assert!(!dirs(&path).is_empty(), "install made directories");
+    for harness in &names {
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+    }
+    assert_eq!(
+        dirs(&path),
+        Vec::<String>::new(),
+        "no directory left behind"
+    );
+    assert!(tree(&path).is_empty(), "no file left behind");
+}
+
+/// Uninstall goes by the record, not by finding our text: a config that was
+/// rewritten since install (here restored by hand with our entry in it) is
+/// refused and left alone. Once the entry is removed by hand, uninstall reports
+/// it gone and drops the record without touching the file.
+#[test]
+fn uninstall_refuses_a_config_rewritten_since_install() {
+    let (_guard, path) = seeded("pi", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".pi/agent/settings.json");
+    let installed = std::fs::read_to_string(&config).expect("config");
+    let restored = installed.replacen('{', "{\n  \"comment\": \"restored by hand\",", 1);
+    std::fs::write(&config, &restored).expect("restore");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 1, "a rewritten config is refused: {out}{err}");
+    assert!(err.contains("wiring-refused"), "{err}");
+    assert!(err.contains("changed since install"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        restored,
+        "the restored file is not rewritten"
+    );
+
+    // The owner takes our entry out by hand; the rest of their edit stays.
+    let ours = path.join(".pi/agent/extensions/anamn-recall.ts");
+    let entry = format!("{:?}", ours.display().to_string());
+    let by_hand = restored
+        .replace(&format!(",\n    {entry}"), "")
+        .replace(&format!("{entry},"), "")
+        .replace(&entry, "");
+    assert!(
+        !by_hand.contains("anamn-recall"),
+        "entry removed: {by_hand}"
+    );
+    std::fs::write(&config, &by_hand).expect("remove by hand");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(
+        code, 0,
+        "an entry removed by hand is already gone: {out}{err}"
+    );
+    assert!(out.contains("already removed"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        by_hand,
+        "the owner's file is not touched"
+    );
+    assert!(
+        !path.join(".config/anamn/wiring.json").exists(),
+        "the record goes once nothing of ours is left"
+    );
 }

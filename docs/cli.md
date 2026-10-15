@@ -674,8 +674,10 @@ anamn forget <id> [--hard] [--json]
   exact bytes, the file's bytes before and after — in anamn's own state
   (`$XDG_CONFIG_HOME/anamn/wiring.json`, else `~/.config/anamn/wiring.json`),
   never in the harness's config, and uninstall removes precisely that. A
-  config only anamn touched comes back byte-identical, and a run that has
-  nothing left to remove deletes the record too. Installing twice is
+  config only anamn touched comes back byte-identical — a YAML file without
+  a final newline and a CRLF file included — the directories install created
+  are removed once they are empty, and a run that has nothing left to remove
+  deletes the record too. Installing twice is
   installing once: the second run reports "already wired" and writes
   nothing.
 
@@ -690,9 +692,14 @@ anamn forget <id> [--hard] [--json]
     a key that is not the list shape anamn adds to);
   - a **file at anamn's own path** that is not ours.
 
-  Uninstall refuses the same way when the entry was **edited since
-  install**: your edit is reported and left alone, never reverted. An entry
-  you removed by hand is reported as already gone.
+  Uninstall goes by the record, not by finding its text: it rewrites a
+  config only while the file's bytes are the ones install left. It refuses
+  the same way when the file **changed since install** — our entry edited
+  while the config still names anamn's file, or the file rewritten with our
+  entry in it — and says which line to remove by hand; your edit is reported
+  and left alone, never reverted. Once nothing in the config is ours (the
+  entry removed or renamed by hand), uninstall reports it as already gone,
+  leaves the file untouched, and removes the rest.
 
   `setup --dry-run --install <harness>` (and `--dry-run --uninstall`) prints
   the exact bytes it would write and writes nothing — the same decision, no
@@ -701,7 +708,10 @@ anamn forget <id> [--hard] [--json]
   flags at once, is a usage error rather than a guess. `anamn doctor` reports
   the wiring state: which harnesses are
   wired, to which config and which binary, and anything foreign it found
-  (`wired`/`not-wired`/`absent`/`foreign`/`changed`), read-only. An Agent
+  (`wired`/`wired-edited`/`not-wired`/`absent`/`foreign`/`changed`/
+  `duplicated`), read-only. `wired-edited` is our entry in a file that
+  changed elsewhere since install: still wired, but uninstall will ask you to
+  remove the entry by hand. An Agent
   Plugins bundle (`setup --plugin <dir>`) is a later packet.
 - `mcp` serves the Model Context Protocol over stdio (one JSON-RPC message
   per line) for agent hosts that speak MCP. Tools: `search`, `get`,
