@@ -1,0 +1,866 @@
+//! #256: `anamn setup --install <harness>` and `--uninstall <harness>`.
+//!
+//! Every test runs against a fixture or a throwaway `HOME`: nothing here reads
+//! or writes this machine's real harness configs. The properties the packet is
+//! accepted on, each one mutation-checked while it was written (revert the
+//! guard, see the test fail):
+//!
+//! * install → uninstall leaves the tree **byte-identical** — the acceptance
+//!   test, per harness and for every shape a config can be in (the key
+//!   present, the key absent, no config at all);
+//! * installing twice equals installing once;
+//! * a **foreign** anamn-named entry, and a config that does not parse, are
+//!   refused with a report and never merged;
+//! * `--dry-run` writes nothing — bytes *and* mtime;
+//! * uninstall does not revert an entry the user edited (H3);
+//! * `doctor` reports the wiring state, read-only.
+//!
+//! The fixture pair per harness is also the determinism claim: install is a
+//! pure function of the config's bytes, so the `after` tree is exactly what a
+//! run produces, and two installs cannot differ.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
+}
+
+/// Stands in for the throwaway HOME inside a fixture, so a fixture is
+/// machine-independent.
+const HOME_TOKEN: &str = "@@HOME@@";
+
+/// The fixture root: `tests/fixtures/wiring/<harness>/<case>/…`.
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiring")
+}
+
+fn home(tag: &str) -> common::TempPath {
+    common::dir(&format!("anamn-wiring-{tag}.d"))
+}
+
+/// Run `anamn` with `HOME` redirected, the ambient host config kept out, and
+/// no store in reach. Returns `(exit, stdout, stderr)`.
+fn anamn(home: &Path, args: &[&str]) -> (i32, String, String) {
+    anamn_with(home, args, &[], &[])
+}
+
+fn anamn_with(
+    home: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    remove: &[&str],
+) -> (i32, String, String) {
+    let mut cmd = Command::new(bin());
+    cmd.args(args)
+        .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("PI_CODING_AGENT_DIR")
+        .env_remove("HERMES_HOME")
+        .env_remove("ANAMN_HARNESS")
+        .env_remove("ANAMN_SESSION")
+        .env_remove("ANAMN_DB")
+        .env_remove("ANAMN_TOKEN")
+        .env_remove("ANAMN_MAILBOX_TOKEN")
+        .env_remove("ANAMN_MAILBOX_KEY")
+        .env("ANAMN_TEST_KEY", "test-key-wp1a")
+        .env("ANAMN_TEST_KEYSTORE", "off");
+    for key in remove {
+        cmd.env_remove(key);
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().expect("run anamn");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+/// One file's bytes, mode, and modification time.
+#[derive(Debug, PartialEq, Eq, Clone)]
+struct File {
+    bytes: Vec<u8>,
+    mode: u32,
+    mtime: std::time::SystemTime,
+}
+
+/// Every file under `root`, keyed by its path relative to `root`.
+fn tree(root: &Path) -> BTreeMap<String, File> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let meta = entry.metadata().expect("metadata");
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let rel = path
+                .strip_prefix(root)
+                .expect("under root")
+                .to_string_lossy()
+                .to_string();
+            out.insert(
+                rel,
+                File {
+                    bytes: std::fs::read(&path).expect("read"),
+                    mode: mode_of(&meta),
+                    mtime: meta.modified().expect("mtime"),
+                },
+            );
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn mode_of(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o777
+}
+
+#[cfg(not(unix))]
+fn mode_of(_meta: &std::fs::Metadata) -> u32 {
+    0
+}
+
+/// Bytes and mode only, ignoring the mtime a rewrite necessarily changes.
+fn bytes_and_mode(tree: &BTreeMap<String, File>) -> BTreeMap<String, (Vec<u8>, u32)> {
+    tree.iter()
+        .map(|(k, f)| (k.clone(), (f.bytes.clone(), f.mode)))
+        .collect()
+}
+
+/// The tree without the store anamn's own commands create under
+/// `~/.local/share/anamn`, which is not wiring.
+fn without_store(tree: &BTreeMap<String, File>) -> BTreeMap<String, File> {
+    tree.iter()
+        .filter(|(rel, _)| !rel.starts_with(".local/share/anamn/"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// The harness-visible tree: bytes and mode, everything except anamn's own
+/// state (its record, and the store another command may have created). The
+/// mode is part of the claim — Hermes' hook is useless without its exec bit —
+/// and the fixture carries it too.
+fn visible(root: &Path) -> BTreeMap<String, (Vec<u8>, u32)> {
+    bytes_and_mode(&tree(root))
+        .into_iter()
+        .filter(|(rel, _)| !rel.ends_with("anamn/wiring.json"))
+        .filter(|(rel, _)| !rel.starts_with(".local/share/anamn/"))
+        .collect()
+}
+
+/// The fixture tree under `case`, with `@@HOME@@` resolved to `home`.
+fn expected(harness: &str, case: &str, home: &Path) -> BTreeMap<String, (Vec<u8>, u32)> {
+    let dir = fixtures().join(harness).join(case);
+    bytes_and_mode(&tree(&dir))
+        .into_iter()
+        .map(|(rel, (bytes, mode))| (rel, (replace(bytes, HOME_TOKEN, home), mode)))
+        .collect()
+}
+
+/// Several fixture cases in one tree, later cases overriding earlier ones.
+fn expected_union(home: &Path, cases: &[(&str, &str)]) -> BTreeMap<String, (Vec<u8>, u32)> {
+    let mut out = BTreeMap::new();
+    for (harness, case) in cases {
+        out.extend(expected(harness, case, home));
+    }
+    out
+}
+
+fn replace(bytes: Vec<u8>, needle: &str, home: &Path) -> Vec<u8> {
+    let text = String::from_utf8(bytes).expect("fixtures are UTF-8");
+    text.replace(needle, &home.display().to_string())
+        .into_bytes()
+}
+
+/// Copy a fixture tree into `home` (creating parents), preserving modes.
+fn copy_into(from: &Path, to: &Path) {
+    let mut stack = vec![from.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("fixture dir").flatten() {
+            let path = entry.path();
+            let rel = path.strip_prefix(from).expect("under fixture");
+            let dest = to.join(rel);
+            if entry.metadata().expect("metadata").is_dir() {
+                std::fs::create_dir_all(&dest).expect("mkdir");
+                stack.push(path);
+                continue;
+            }
+            std::fs::create_dir_all(dest.parent().expect("parent")).expect("mkdir");
+            std::fs::copy(&path, &dest).expect("copy fixture");
+        }
+    }
+}
+
+/// A home seeded from `case` (`""` for an empty one). Returns the guard (which
+/// removes the tree on drop) and the path.
+fn seeded(harness: &str, case: &str) -> (common::TempPath, PathBuf) {
+    let guard = home(&format!(
+        "{harness}-{}",
+        if case.is_empty() { "empty" } else { case }
+    ));
+    let path = guard.to_path_buf();
+    std::fs::create_dir_all(&path).expect("mkdir home");
+    if !case.is_empty() {
+        copy_into(&fixtures().join(harness).join(case), &path);
+    }
+    (guard, path)
+}
+
+/// `(harness, before-case, after-case)` — the fixture pair per harness, plus
+/// the shapes a config can be in. Adding a harness to the registry without its
+/// pair fails `every_descriptor_has_its_fixture_pair`.
+const CASES: &[(&str, &str, &str)] = &[
+    ("hermes", "before", "after"),
+    ("hermes", "append", "append-after"),
+    ("pi", "before", "after"),
+    ("pi", "append", "append-after"),
+    ("omp", "before", "after"),
+    ("opencode", "before", "after"),
+    ("hermes", "", "fresh"),
+    ("pi", "", "fresh"),
+    ("omp", "", "fresh"),
+    ("opencode", "", "fresh"),
+];
+
+fn tag(harness: &str, case: &str) -> String {
+    format!("{harness}/{}", if case.is_empty() { "empty" } else { case })
+}
+
+/// The harness names the CLI knows, read from its own refusal to wire an
+/// unknown one — so this list cannot drift from the registry.
+fn harness_names() -> Vec<String> {
+    let (_guard, path) = seeded("pi", "before");
+    let (code, _out, err) = anamn(&path, &["setup", "--install", "definitely-not-a-harness"]);
+    assert_eq!(code, 1, "an unknown harness is an error: {err}");
+    let tail = err
+        .split("known: ")
+        .nth(1)
+        .expect("the error names the known harnesses")
+        .trim()
+        .trim_end_matches(')')
+        .to_string();
+    tail.split(", ").map(|s| s.to_string()).collect()
+}
+
+/// The acceptance test, taken literally: install, then uninstall, and the
+/// config is byte-identical — per harness, for every config shape.
+#[test]
+fn install_then_uninstall_is_byte_identical() {
+    for (harness, before, after) in CASES {
+        let (_guard, path) = seeded(harness, before);
+        let snapshot = tree(&path);
+
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 0, "{}: {out}{err}", tag(harness, before));
+        assert_eq!(
+            visible(&path),
+            expected(harness, after, &path),
+            "{}: install wrote something other than the fixture's after",
+            tag(harness, before)
+        );
+        assert!(
+            path.join(".config/anamn/wiring.json").exists(),
+            "{}: install records what it added, in anamn's own state",
+            tag(harness, before)
+        );
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", harness]);
+        assert_eq!(code, 0, "{}: {out}{err}", tag(harness, before));
+        assert_eq!(
+            bytes_and_mode(&tree(&path)),
+            bytes_and_mode(&snapshot),
+            "{}: uninstall must leave every byte as it was",
+            tag(harness, before)
+        );
+        assert!(
+            !path.join(".config/anamn/wiring.json").exists(),
+            "{}: the record goes with the wiring",
+            tag(harness, before)
+        );
+    }
+}
+
+/// Installing twice equals installing once: the second run reports and writes
+/// nothing at all — for a config we spliced and for one we created.
+#[test]
+fn installing_twice_equals_installing_once() {
+    for harness in harness_names() {
+        for case in ["before", ""] {
+            let (_guard, path) = seeded(&harness, case);
+            let (code, out, err) = anamn(&path, &["setup", "--install", &harness]);
+            assert_eq!(code, 0, "{harness}: {out}{err}");
+            let once = tree(&path);
+
+            let (code, out, err) = anamn(&path, &["setup", "--install", &harness]);
+            assert_eq!(code, 0, "{}: {out}{err}", tag(&harness, case));
+            assert!(
+                out.contains("already wired"),
+                "{}: the second install says so: {out}{err}",
+                tag(&harness, case)
+            );
+            assert_eq!(
+                tree(&path),
+                once,
+                "{}: the second install must not touch a byte or an mtime",
+                tag(&harness, case)
+            );
+            let (code, _out, err) = anamn(&path, &["doctor", "--json"]);
+            assert_eq!(code, 0, "{err}");
+        }
+    }
+}
+
+/// A foreign anamn-named entry is never merged: the run is refused with a
+/// report naming what it found, and the config is untouched.
+#[test]
+fn a_foreign_anamn_entry_is_refused() {
+    for harness in harness_names() {
+        let (_guard, path) = seeded(&harness, "foreign");
+        let before = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--install", &harness]);
+        assert_eq!(
+            code, 1,
+            "{harness}: a foreign entry must refuse: {out}{err}"
+        );
+        assert!(
+            err.contains("wiring-refused"),
+            "{harness}: the refusal carries its own code: {err}"
+        );
+        let why = std::fs::read_to_string(fixtures().join(&harness).join("foreign-why"))
+            .expect("foreign-why");
+        assert!(
+            err.contains(why.trim()),
+            "{harness}: the report names what it found ({why:?}): {err}"
+        );
+        assert_eq!(tree(&path), before, "{harness}: nothing may be written");
+    }
+}
+
+/// A config anamn cannot read is refused the same way — never rewritten into
+/// a shape it likes.
+#[test]
+fn an_unparseable_config_is_refused() {
+    for harness in harness_names() {
+        let (_guard, path) = seeded(&harness, "unparseable");
+        let before = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--install", &harness]);
+        assert_eq!(code, 1, "{harness}: {out}{err}");
+        assert!(
+            err.contains("wiring-refused"),
+            "{harness}: the refusal carries its own code: {err}"
+        );
+        let why = std::fs::read_to_string(fixtures().join(&harness).join("unparseable-why"))
+            .expect("unparseable-why");
+        assert!(err.contains(why.trim()), "{harness}: {err}");
+        assert_eq!(tree(&path), before, "{harness}: nothing may be written");
+    }
+}
+
+/// `--dry-run` prints the exact bytes it would write and writes nothing:
+/// asserted on bytes *and* mtime.
+#[test]
+fn dry_run_writes_nothing() {
+    for harness in harness_names() {
+        let (_guard, path) = seeded(&harness, "before");
+        let before = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", &harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        assert!(
+            out.contains("anamn-recall"),
+            "{harness}: the preview names the entry: {out}"
+        );
+        assert!(
+            out.contains("dry run, wrote nothing"),
+            "{harness}: and says it wrote nothing: {out}"
+        );
+        assert_eq!(tree(&path), before, "{harness}: a dry run writes nothing");
+        let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--uninstall", &harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        assert!(
+            out.contains("not wired"),
+            "{harness}: nothing is wired yet: {out}"
+        );
+        assert_eq!(tree(&path), before, "{harness}: a dry run writes nothing");
+    }
+}
+
+/// H3: an entry the user edited is reported, not reverted — and while the
+/// edited entry still names anamn's file, that file is not deleted from
+/// under it.
+#[test]
+fn uninstall_reports_a_hand_edited_entry_and_does_not_revert_it() {
+    let (_guard, path) = seeded("pi", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".pi/agent/settings.json");
+    let companion = path.join(".pi/agent/extensions/anamn-recall.ts");
+    let edited = std::fs::read_to_string(&config).expect("config").replace(
+        &companion.display().to_string(),
+        "~/.pi/agent/extensions/anamn-recall.ts",
+    );
+    assert_ne!(edited, std::fs::read_to_string(&config).expect("config"));
+    std::fs::write(&config, &edited).expect("edit");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 1, "an edited entry is refused: {out}{err}");
+    assert!(err.contains("wiring-refused"), "{err}");
+    assert!(
+        err.contains("changed since install"),
+        "the report says why: {err}"
+    );
+    assert!(
+        err.contains("\"~/.pi/agent/extensions/anamn-recall.ts\""),
+        "the report names the line to remove: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        edited,
+        "the user's edit must not be reverted"
+    );
+    assert!(companion.exists(), "the file the edited entry loads stays");
+}
+
+/// Unwiring something that is not wired is a no-op with a report, not an error
+/// and not a write.
+#[test]
+fn uninstall_of_a_harness_that_is_not_wired_writes_nothing() {
+    let (_guard, path) = seeded("omp", "before");
+    let before = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("not wired"), "{out}");
+    assert_eq!(tree(&path), before);
+}
+
+/// An unknown harness is refused by name, and the error lists the known ones.
+#[test]
+fn an_unknown_harness_is_refused_with_the_known_names() {
+    let names = harness_names();
+    assert!(names.contains(&"hermes".to_string()), "{names:?}");
+    assert!(names.contains(&"opencode".to_string()), "{names:?}");
+}
+
+/// The two setup modes are not mixed: a wiring run and a snippet run are
+/// different commands, and guessing which one was meant writes the wrong file.
+#[test]
+fn install_mixed_with_snippet_flags_is_a_usage_error() {
+    let (_guard, path) = seeded("pi", "before");
+    let before = tree(&path);
+    for args in [
+        ["setup", "--install", "pi", "--claude"].as_slice(),
+        ["setup", "--uninstall", "pi", "--omp"].as_slice(),
+        ["setup", "--install", "pi", "--uninstall", "omp"].as_slice(),
+    ] {
+        let (code, out, err) = anamn(&path, args);
+        assert_eq!(code, 1, "{args:?}: {out}{err}");
+        assert!(err.contains("invalid"), "{args:?}: {err}");
+        assert!(
+            err.contains("setup: pass either"),
+            "{args:?}: the error says what to do: {err}"
+        );
+        assert_eq!(tree(&path), before, "{args:?}: nothing may be written");
+    }
+}
+
+/// The registry is data: every name the CLI knows has its fixture pair, so
+/// adding a harness cannot land without the tests that prove it.
+#[test]
+fn every_descriptor_has_its_fixture_pair() {
+    for harness in harness_names() {
+        for case in ["after", "fresh", "foreign", "unparseable"] {
+            assert!(
+                fixtures().join(&harness).join(case).exists(),
+                "{harness}: the {case} fixture is missing"
+            );
+        }
+        for why in ["foreign-why", "unparseable-why"] {
+            assert!(
+                fixtures().join(&harness).join(why).exists(),
+                "{harness}: {why} is missing"
+            );
+        }
+    }
+}
+
+/// Wiring is a config patch: no store, no key, no network. It runs on a
+/// machine that has never run anamn.
+#[test]
+fn install_needs_no_store_and_no_key() {
+    let (_guard, path) = seeded("omp", "before");
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--install", "omp"],
+        &[],
+        &["ANAMN_TEST_KEY", "ANAMN_KEY", "ANAMN_TEST_KEYSTORE"],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        visible(&path),
+        expected("omp", "after", &path),
+        "the wiring is written without a key"
+    );
+    assert!(
+        !path.join(".local/share/anamn").exists(),
+        "wiring must not open or create a store"
+    );
+}
+
+/// Two harnesses in one HOME are independent: unwiring one leaves the other
+/// wired, and the machine-readable report names what happened.
+#[test]
+fn wiring_several_harnesses_in_one_home_is_independent() {
+    let (_guard, path) = seeded("pi", "before");
+    copy_into(&fixtures().join("omp").join("before"), &path);
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, err) = anamn(&path, &["setup", "--json", "--install", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["ok"], true, "{out}");
+    assert_eq!(env["data"]["harness"], "omp");
+    assert_eq!(env["data"]["installed"], true);
+    assert_eq!(env["data"]["config"]["action"], "insert");
+    assert_eq!(
+        env["data"]["config"]["path"].as_str(),
+        Some(
+            path.join(".omp/agent/config.yml")
+                .display()
+                .to_string()
+                .as_str()
+        )
+    );
+
+    let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let wired: Vec<String> = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .filter(|h| h["wired"] == true)
+        .map(|h| h["name"].as_str().unwrap_or("?").to_string())
+        .collect();
+    assert_eq!(wired, vec!["pi".to_string(), "omp".to_string()], "{out}");
+
+    // Unwiring pi leaves omp exactly as its own fixture pair says, and pi's
+    // own config back as it was (we changed a file, we did not create it).
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        visible(&path),
+        expected_union(&path, &[("pi", "before"), ("omp", "after")]),
+        "pi's wiring goes, omp's stays"
+    );
+    let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let wired: Vec<String> = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .filter(|h| h["wired"] == true)
+        .map(|h| h["name"].as_str().unwrap_or("?").to_string())
+        .collect();
+    assert_eq!(wired, vec!["omp".to_string()], "{out}");
+}
+
+/// `doctor` reports what is wired, from anamn's record, without changing
+/// anything — and names a foreign entry it finds.
+#[test]
+fn doctor_reports_the_wiring_state() {
+    let (_guard, path) = seeded("pi", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let after_install = tree(&path);
+
+    let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let harnesses = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("the wiring report");
+    let pi = harnesses
+        .iter()
+        .find(|h| h["name"] == "pi")
+        .expect("pi is reported");
+    assert_eq!(pi["wired"], true);
+    assert_eq!(pi["companion_state"], "ours");
+    assert_eq!(
+        pi["config"].as_str().expect("config path"),
+        path.join(".pi/agent/settings.json").display().to_string()
+    );
+    let (code, out, err) = anamn(&path, &["doctor"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("wiring: "), "the human line: {out}");
+    assert!(out.contains("pi wired"), "the human line names pi: {out}");
+    // `doctor` opens (and may create) its own store; what it must not touch is
+    // the wiring.
+    assert_eq!(
+        without_store(&tree(&path)),
+        without_store(&after_install),
+        "doctor writes nothing about wiring"
+    );
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, _err) = anamn(&path, &["doctor", "--json"]);
+    assert_eq!(code, 0);
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let pi = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["name"] == "pi")
+        .expect("pi is reported")
+        .clone();
+    assert_eq!(pi["wired"], false, "unwired is reported as unwired");
+
+    // A hand-wired config is named as foreign, and doctor still exits 0.
+    let (_guard2, other) = seeded("pi", "foreign");
+    let (code, out, err) = anamn(&other, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let pi = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["name"] == "pi")
+        .expect("pi is reported")
+        .clone();
+    assert_eq!(pi["config_state"], "foreign");
+    assert_eq!(pi["wired"], false);
+}
+
+/// Every directory under `root`, relative to it.
+fn dirs(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.metadata().expect("metadata").is_dir() {
+                out.push(
+                    path.strip_prefix(root)
+                        .expect("under root")
+                        .to_string_lossy()
+                        .to_string(),
+                );
+                stack.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A YAML config whose last line has no newline, in LF and in CRLF: the entry
+/// lands on its own line (a list item omp can load, not text glued onto the
+/// previous item), and uninstall gives back the exact original bytes.
+#[test]
+fn a_yaml_config_without_a_final_newline_round_trips() {
+    for nl in ["\n", "\r\n"] {
+        let (_guard, path) = seeded("omp", "");
+        let config = path.join(".omp/agent/config.yml");
+        std::fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
+        let before = format!("setupVersion: 2{nl}extensions:{nl}  - a.ts");
+        std::fs::write(&config, &before).expect("seed");
+
+        let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+        assert_eq!(code, 0, "{nl:?}: {out}{err}");
+        let after = std::fs::read_to_string(&config).expect("config");
+        let lines: Vec<&str> = after.split(nl).collect();
+        assert_eq!(
+            lines.len(),
+            4,
+            "{nl:?}: one new line, nothing glued: {after:?}"
+        );
+        assert_eq!(lines[2], "  - a.ts", "{nl:?}: the old item is untouched");
+        assert!(
+            lines[3].starts_with("  - \"") && lines[3].ends_with("anamn-recall.ts\""),
+            "{nl:?}: the new item is its own list item: {after:?}"
+        );
+        assert!(
+            !after.ends_with(nl),
+            "{nl:?}: the file still ends as it did"
+        );
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+        assert_eq!(code, 0, "{nl:?}: {out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("config"),
+            before,
+            "{nl:?}: uninstall must give back the exact bytes"
+        );
+    }
+}
+
+/// Install into an empty HOME creates parent directories as well as leaves;
+/// uninstall takes back every directory it made, so the tree — directories
+/// included, not only files — comes back as it was.
+#[test]
+fn uninstall_removes_every_directory_install_created() {
+    let (_guard, path) = seeded("pi", "");
+    let names = harness_names();
+    for harness in &names {
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+    }
+    assert!(!dirs(&path).is_empty(), "install made directories");
+    for harness in &names {
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+    }
+    assert_eq!(
+        dirs(&path),
+        Vec::<String>::new(),
+        "no directory left behind"
+    );
+    assert!(tree(&path).is_empty(), "no file left behind");
+}
+
+/// Uninstall goes by the record, not by finding our text: a config that was
+/// rewritten since install (here restored by hand with our entry in it) is
+/// refused and left alone. Once the entry is removed by hand, uninstall reports
+/// it gone and drops the record without touching the file.
+#[test]
+fn uninstall_refuses_a_config_rewritten_since_install() {
+    let (_guard, path) = seeded("pi", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".pi/agent/settings.json");
+    let installed = std::fs::read_to_string(&config).expect("config");
+    let restored = installed.replacen('{', "{\n  \"comment\": \"restored by hand\",", 1);
+    std::fs::write(&config, &restored).expect("restore");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 1, "a rewritten config is refused: {out}{err}");
+    assert!(err.contains("wiring-refused"), "{err}");
+    assert!(err.contains("changed since install"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        restored,
+        "the restored file is not rewritten"
+    );
+
+    // The owner takes our entry out by hand; the rest of their edit stays.
+    let ours = path.join(".pi/agent/extensions/anamn-recall.ts");
+    let entry = format!("{:?}", ours.display().to_string());
+    let by_hand = restored
+        .replace(&format!(",\n    {entry}"), "")
+        .replace(&format!("{entry},"), "")
+        .replace(&entry, "");
+    assert!(
+        !by_hand.contains("anamn-recall"),
+        "entry removed: {by_hand}"
+    );
+    std::fs::write(&config, &by_hand).expect("remove by hand");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(
+        code, 0,
+        "an entry removed by hand is already gone: {out}{err}"
+    );
+    assert!(out.contains("already removed"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        by_hand,
+        "the owner's file is not touched"
+    );
+    assert!(
+        !path.join(".config/anamn/wiring.json").exists(),
+        "the record goes once nothing of ours is left"
+    );
+}
+
+/// A config anamn created is the owner's once they change it: uninstall does
+/// not get stuck on it. With our entry gone it is left alone and reported;
+/// with our file still named, the refusal quotes the line to remove.
+#[test]
+fn uninstall_of_a_created_config_the_owner_changed_is_not_stuck() {
+    let (_guard, path) = seeded("pi", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".pi/agent/settings.json");
+    let companion = path.join(".pi/agent/extensions/anamn-recall.ts");
+
+    let kept = "{\n  \"theme\": \"dark\",\n  \"extensions\": [\"~/.pi/agent/extensions/anamn-recall.ts\"]\n}\n";
+    std::fs::write(&config, kept).expect("edit");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 1, "our file is still loaded: {out}{err}");
+    assert!(
+        err.contains("\"extensions\": [\"~/.pi/agent/extensions/anamn-recall.ts\"]"),
+        "the report names the line to remove: {err}"
+    );
+    assert!(companion.exists(), "the file the entry loads stays");
+
+    let theirs = "{\"theme\":\"dark\"}";
+    std::fs::write(&config, theirs).expect("rewrite");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("already removed"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        theirs,
+        "the owner's file is not touched"
+    );
+    assert!(!companion.exists(), "our file goes");
+    assert!(
+        !path.join(".config/anamn/wiring.json").exists(),
+        "the record goes once nothing of ours is left"
+    );
+}
+
+/// A comment that mentions our file is not an entry the harness loads, so it
+/// does not hold uninstall up.
+#[test]
+fn a_comment_naming_our_file_does_not_block_uninstall() {
+    let (_guard, path) = seeded("omp", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".omp/agent/config.yml");
+    let theirs = "extensions:\n  - x.ts\n# note: anamn-recall.ts was removed\n";
+    std::fs::write(&config, theirs).expect("rewrite");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("already removed"), "{out}");
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), theirs);
+}
+
+/// YAML allows a list at its key's own indent; install adds to it at that
+/// indent instead of producing a file that no longer parses.
+#[test]
+fn a_yaml_list_at_its_keys_own_indent_round_trips() {
+    let (_guard, path) = seeded("omp", "before");
+    let config = path.join(".omp/agent/config.yml");
+    let before = "extensions:\n- a.ts\nmodel: x\n";
+    std::fs::write(&config, before).expect("write");
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let installed = std::fs::read_to_string(&config).expect("config");
+    let lines: Vec<&str> = installed.lines().collect();
+    assert_eq!(lines[0], "extensions:", "{installed}");
+    assert_eq!(lines[1], "- a.ts", "{installed}");
+    assert!(
+        lines[2].starts_with("- ") && lines[2].contains("anamn-recall"),
+        "added at the list's own indent: {installed}"
+    );
+    assert_eq!(lines[3], "model: x", "{installed}");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), before);
+}

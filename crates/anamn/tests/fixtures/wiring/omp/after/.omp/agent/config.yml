@@ -1,0 +1,9 @@
+setupVersion: 2
+modelRoles:
+  default: opencode-go/deepseek-v4.1-flash:high
+memory:
+  backend: local
+extensions:
+  - ~/local/exts/audit.ts
+  - "@@HOME@@/.omp/agent/extensions/anamn-recall.ts"
+defaultThinkingLevel: auto

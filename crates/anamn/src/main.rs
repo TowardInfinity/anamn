@@ -23,6 +23,7 @@ mod judge;
 mod notes;
 mod semantic;
 mod update;
+mod wiring;
 
 #[derive(Parser, Debug)]
 #[command(name = "anamn", version, about = "Local-first AI-memory CLI")]
@@ -676,9 +677,15 @@ enum Cmd {
     },
     /// Print or write harness setup snippets (CLI hooks; MCP hosts run `anamn mcp`).
     Setup {
-        /// Print snippets to stdout and write nothing.
+        /// Print snippets to stdout and write nothing (with --install/--uninstall: print the plan).
         #[arg(long)]
         dry_run: bool,
+        /// Wire a harness: write the anamn hook entry into its own config.
+        #[arg(long, value_name = "HARNESS")]
+        install: Option<String>,
+        /// Unwire a harness: remove exactly what `--install` added.
+        #[arg(long, value_name = "HARNESS")]
+        uninstall: Option<String>,
         /// Claude Code settings snippet.
         #[arg(long)]
         claude: bool,
@@ -1274,11 +1281,24 @@ impl Failure {
     }
 }
 
+/// The harness descriptor for a `--install`/`--uninstall` name, or a usage
+/// error that names the harnesses anamn knows.
+fn harness(name: &str) -> Result<&'static wiring::Harness, Failure> {
+    wiring::find(name).ok_or_else(|| {
+        Failure::new(Error::Invalid(format!(
+            "setup: unknown harness `{name}` (known: {})",
+            wiring::known()
+        )))
+    })
+}
+
 fn run(cli: Cli) -> Result<(), Failure> {
     // `setup` never touches the store (and never the filesystem): handle it
     // before any db open so --dry-run provably writes nothing.
     if let Cmd::Setup {
         dry_run,
+        install,
+        uninstall,
         claude,
         codex,
         opencode,
@@ -1288,6 +1308,28 @@ fn run(cli: Cli) -> Result<(), Failure> {
         hermes,
     } = &cli.cmd
     {
+        // Wiring a harness is a config patch: no store, no key, no network.
+        if install.is_some() || uninstall.is_some() {
+            if *claude || *codex || *opencode || *omp || *pi || *agy || *hermes {
+                return Err(Failure::new(Error::Invalid(
+                    "setup: pass either --install/--uninstall or a snippet flag, not both"
+                        .to_string(),
+                )));
+            }
+            if install.is_some() && uninstall.is_some() {
+                return Err(Failure::new(Error::Invalid(
+                    "setup: pass either --install or --uninstall, not both".to_string(),
+                )));
+            }
+        }
+        if let Some(name) = install.as_deref() {
+            let h = harness(name)?;
+            return wiring::install(h, *dry_run, cli.json);
+        }
+        if let Some(name) = uninstall.as_deref() {
+            let h = harness(name)?;
+            return wiring::uninstall(h, *dry_run, cli.json);
+        }
         let any_harness = *claude || *codex || *opencode || *omp || *pi || *agy || *hermes;
         let text = setup_text(*claude, *codex, *opencode, *omp, *pi, *agy, *hermes);
         // A bare `setup` (no harness flag) is a preview: print and write
@@ -2020,6 +2062,7 @@ fn doctor_report(
         vault: vault_report,
         fts_rebuilt,
         sketches_rebuilt,
+        wiring: wiring::report(),
     })
 }
 
@@ -2083,10 +2126,16 @@ struct DoctorReport {
     /// Present only when `--rebuild-sketches` ran: rows now sketched.
     #[serde(skip_serializing_if = "Option::is_none")]
     sketches_rebuilt: Option<usize>,
+    /// Which harnesses are wired to which binary, and anything foreign found
+    /// in a host config (#256). Read-only.
+    wiring: serde_json::Value,
 }
 
-/// Where `setup <harness>` writes the hook snippet.
-fn setup_hooks_path() -> Result<std::path::PathBuf, Error> {
+/// anamn's own config directory: `$XDG_CONFIG_HOME/anamn`, else
+/// `~/.config/anamn`. `setup` writes its snippet under it and `wiring`
+/// keeps its record there — the harness's own config never holds anamn's
+/// bookkeeping.
+pub(crate) fn anamn_config_dir() -> Result<std::path::PathBuf, Error> {
     let base = match std::env::var("XDG_CONFIG_HOME") {
         Ok(xdg) if !xdg.is_empty() => std::path::PathBuf::from(xdg),
         _ => {
@@ -2095,7 +2144,12 @@ fn setup_hooks_path() -> Result<std::path::PathBuf, Error> {
             std::path::PathBuf::from(home).join(".config")
         }
     };
-    Ok(base.join("anamn").join("hooks").join("setup.md"))
+    Ok(base.join("anamn"))
+}
+
+/// Where `setup <harness>` writes the hook snippet.
+fn setup_hooks_path() -> Result<std::path::PathBuf, Error> {
+    Ok(anamn_config_dir()?.join("hooks").join("setup.md"))
 }
 
 fn write_setup_hooks(text: &str) -> Result<std::path::PathBuf, Error> {

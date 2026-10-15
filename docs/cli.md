@@ -75,7 +75,7 @@ anamn sync revoke <device-id> [--json]
 anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
 anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
-anamn setup [--dry-run] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
+anamn setup [--dry-run] [--install <harness>|--uninstall <harness>] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
 anamn token create --name <n> --scope read|write|admin [--ttl 30d] [--window 09:00-19:00] [--harness H] [--json]
 anamn token list [--json]
 anamn token revoke <name> [--json]
@@ -639,6 +639,83 @@ anamn forget <id> [--hard] [--json]
   and `remember` only durable facts (skipping cron/subagent/flush turns).
   It is CLI-only: it does not occupy `memory.provider` and does not replace
   the OMH plugin tools.
+- `setup --install <harness>` wires a harness: it writes anamn's recall hook
+  into the harness's **own** config and the file that entry names, next to
+  it. `setup --uninstall <harness>` takes exactly that back out. Wiring
+  needs no store, no key and no network — it is a config patch, so it works
+  on a machine that has never run anamn.
+
+  The harnesses are `hermes`, `pi`, `omp` and `opencode`, and each is a
+  *descriptor* (its config path, the entry that wires anamn, the file anamn
+  owns, and how to recognise an entry it did not write), so the next harness
+  is a descriptor plus its fixtures rather than a new code path:
+
+  | harness  | config anamn splices                                | file anamn owns                            |
+  | ---      | ---                                                | ---                                        |
+  | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call` | `~/.hermes/agent-hooks/anamn-recall.py`  |
+  | pi       | `<agent-dir>/settings.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `extensions` | `<agent-dir>/extensions/anamn-recall.ts` |
+  | omp      | `<agent-dir>/config.yml` (`~/.omp/agent`), `extensions`          | `<agent-dir>/extensions/anamn-recall.ts` |
+  | opencode | `$XDG_CONFIG_HOME/opencode/opencode.json` (`~/.config/opencode`), `instructions` | `~/.config/opencode/anamn-recall.md` |
+
+  Every harness's payload shells out to the local `anamn` binary
+  (`anamn hook recall --budget 1200` on the turn's prompt); nothing else is
+  written, and a missing key or an unreachable store injects nothing.
+  Hermes asks for consent the first time it runs a new `(event, command)`
+  pair: approve it in the session, or set `HERMES_ACCEPT_HOOKS=1` for
+  non-interactive runs. pi and omp need a restart (`/reload`) to load the
+  extension; opencode needs one to reload its instructions.
+
+  What anamn will **never** write into a host config: a cloud URL, an
+  account, a credential, or a telemetry endpoint. There is no key to
+  install, because there is no service — the entry only names a local file
+  or the local binary.
+
+  Uninstall is **exact**. Install records what it added — the path, the
+  exact bytes, the file's bytes before and after — in anamn's own state
+  (`$XDG_CONFIG_HOME/anamn/wiring.json`, else `~/.config/anamn/wiring.json`),
+  never in the harness's config, and uninstall removes precisely that. A
+  config only anamn touched comes back byte-identical — a YAML file without
+  a final newline and a CRLF file included — the directories install created
+  are removed once they are empty, and a run that has nothing left to remove
+  deletes the record too. Installing twice is
+  installing once: the second run reports "already wired" and writes
+  nothing.
+
+  Three refusals, each reported with `wiring-refused` and each leaving the
+  file untouched (report, never merge):
+
+  - a config that already holds an **anamn-named entry anamn did not write**
+    (one added by hand, or by a tool of your own) — remove it, or keep it and
+    skip wiring, rather than running two;
+  - a config anamn **cannot read** (a JSON file that does not parse, a YAML
+    line anamn cannot classify, a tab indent, a flow list, a duplicate key,
+    a key that is not the list shape anamn adds to);
+  - a **file at anamn's own path** that is not ours.
+
+  Uninstall goes by the record, not by finding its text: it rewrites a
+  config only while the file's bytes are the ones install left. It refuses
+  the same way when the file **changed since install** — our entry edited
+  while the config still names anamn's file, or the file rewritten with our
+  entry in it — and says which line to remove by hand; your edit is reported
+  and left alone, never reverted. A comment that mentions anamn's file does
+  not count as naming it. Once nothing in the config is ours (the entry
+  removed or renamed by hand, or a config anamn created that you have since
+  rewritten without it), uninstall reports it as already gone, leaves the
+  file untouched, and removes the rest. A YAML list may sit at its key's own
+  indent (`extensions:` then `- a.ts`); anamn adds to it at that indent.
+
+  `setup --dry-run --install <harness>` (and `--dry-run --uninstall`) prints
+  the exact bytes it would write and writes nothing — the same decision, no
+  writes. A wiring run and a snippet run are separate commands: passing
+  `--install`/`--uninstall` together with a snippet flag, or both wiring
+  flags at once, is a usage error rather than a guess. `anamn doctor` reports
+  the wiring state: which harnesses are
+  wired, to which config and which binary, and anything foreign it found
+  (`wired`/`wired-edited`/`not-wired`/`absent`/`foreign`/`changed`/
+  `duplicated`), read-only. `wired-edited` is our entry in a file that
+  changed elsewhere since install: still wired, but uninstall will ask you to
+  remove the entry by hand. An Agent
+  Plugins bundle (`setup --plugin <dir>`) is a later packet.
 - `mcp` serves the Model Context Protocol over stdio (one JSON-RPC message
   per line) for agent hosts that speak MCP. Tools: `search`, `get`,
   `history`, `context`, and `remember`; `--read-only` drops `remember`
@@ -1169,9 +1246,12 @@ that version (packet 4, #280), reported as data rather than as a detail of
 one command.
 
 Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
-Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
+Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `wiring-refused`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
 `unsupported` is `sync on` on Windows. `keystore-error` is a
-locked/denied/malformed OS store (never the key). `internal` means a bug:
+locked/denied/malformed OS store (never the key). `wiring-refused` is
+`setup --install`/`--uninstall` declining to touch a host config (a foreign
+anamn-named entry, a config it cannot read, a file that is not ours, or your
+edit since install); it names the file and what it found. `internal` means a bug:
 an unreachable state was hit — report-worthy, never retry as-is.
 Sync codes branch without message parsing: `sync-not-on` (no mailbox
 stored — run `sync on` / `sync accept`), `sync-off` (stored but

@@ -1,0 +1,5 @@
+model:
+  default: deepseek/deepseek-v4.1-flash
+agent:
+  max_turns: 500
+_config_version: 50

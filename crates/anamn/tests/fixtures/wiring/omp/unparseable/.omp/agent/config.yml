@@ -1,0 +1,2 @@
+setupVersion: 2
+extensions: [~/local/exts/audit.ts, ~/local/exts/lint.ts]

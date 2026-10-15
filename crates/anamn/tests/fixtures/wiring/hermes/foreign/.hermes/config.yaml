@@ -1,0 +1,5 @@
+model:
+  default: deepseek/deepseek-v4.1-flash
+hooks:
+  pre_llm_call:
+    - command: "~/bin/hand-made-anamn-recall.sh"

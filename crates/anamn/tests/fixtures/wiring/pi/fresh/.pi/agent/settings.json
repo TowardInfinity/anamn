@@ -1,0 +1,5 @@
+{
+  "extensions": [
+    "@@HOME@@/.pi/agent/extensions/anamn-recall.ts"
+  ]
+}

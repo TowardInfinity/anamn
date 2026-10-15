@@ -1,0 +1,1121 @@
+//! Text surgery for the harness config formats anamn wires (#256).
+//!
+//! Every function here answers one question: *which byte range would we
+//! insert, and what is its exact text*? Nothing rewrites or reformats a file.
+//! That is what makes `--uninstall` exact: the record stores the inserted
+//! text, and removal is that text and nothing else, so a config that only
+//! anamn touched comes back byte-identical.
+//!
+//! Two formats are handled, each conservatively:
+//!
+//! * **JSON / JSONC** — parsed with `serde_json` (comments stripped first) so
+//!   a file that does not parse, a duplicate key, or a target key that is not
+//!   a list of strings is refused with a reason rather than guessed at.
+//! * **YAML** — no YAML parser is in the dependency tree and none is added,
+//!   so only the block shape anamn understands is spliced: `key:` with
+//!   children at one indent, block list items, and nothing inline. A tab
+//!   indent, a flow collection (`[a, b]`), a duplicate key, or a child indent
+//!   that changes mid-block is refused.
+//!
+//! Insertions are a pure function of (file bytes, target, item), which is
+//! what makes two installs of the same harness produce the same bytes.
+
+/// The text an install would insert, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Insert {
+    /// Byte offset in the original file the text goes at.
+    pub at: usize,
+    /// The exact text inserted. Recorded verbatim, and removed verbatim on
+    /// uninstall.
+    pub text: String,
+}
+
+impl Insert {
+    /// Apply the insertion.
+    pub fn apply(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + self.text.len());
+        out.push_str(&text[..self.at]);
+        out.push_str(&self.text);
+        out.push_str(&text[self.at..]);
+        out
+    }
+}
+
+/// What the target key holds, which decides the shape of the item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry<'a> {
+    /// A list of scalars, e.g. `extensions: ["…"]` in JSON or
+    /// `extensions:\n  - "…"` in YAML.
+    ScalarList { key: &'a str },
+    /// A mapping key holding a list of mappings, e.g. Hermes'
+    /// `hooks:\n  pre_llm_call:\n    - command: "…"`.
+    NestedList { key: &'a str, nested: &'a str },
+}
+
+/// A refusal carries the reason a human needs: what was found in the config
+/// and why anamn will not touch it.
+pub type Refuse = String;
+
+// ---------------------------------------------------------------- JSON/JSONC
+
+/// Where a top-level member sits in a JSON object.
+struct Member {
+    start: usize,
+    value_start: usize,
+}
+
+/// Insert `item` (a JSON literal, already quoted) into the list under the
+/// top-level `key`, or add that key to the root object when it is absent.
+///
+/// `marker` is the word that marks anamn's own entries: an entry already
+/// under the key that names anamn but is not what we are about to write is
+/// refused, never merged.
+pub fn json_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<Insert, Refuse> {
+    let bare = strip_jsonc(text);
+    let parsed: serde_json::Value = serde_json::from_str(&bare)
+        .map_err(|e| format!("the config does not parse as JSON: {e}"))?;
+    let root = match parsed {
+        serde_json::Value::Object(map) => map,
+        _ => return Err("the config's top level is not a JSON object".to_string()),
+    };
+    let open = first_structural(text, b'{')
+        .ok_or_else(|| "the config's top level is not a JSON object".to_string())?;
+    let close = matching(text, open, b'{', b'}')
+        .ok_or_else(|| "the config's top-level object is not closed".to_string())?;
+    let nl = newline_of(text);
+    let members = json_members(text, open, close)?;
+    let found: Vec<&Member> = members
+        .iter()
+        .filter(|m| json_key(text, m.start).as_deref() == Some(key))
+        .collect();
+    if found.len() > 1 {
+        return Err(format!(
+            "`{key}` appears {} times at the top level",
+            found.len()
+        ));
+    }
+    match found.first() {
+        Some(m) => {
+            let list = match root.get(key) {
+                Some(serde_json::Value::Array(list)) => list,
+                Some(_) => {
+                    return Err(format!(
+                        "`{key}` is not a JSON array (anamn only adds to a list)"
+                    ));
+                }
+                None => return Err(format!("`{key}` is not a JSON array")),
+            };
+            if list.iter().any(|v| !v.is_string()) {
+                return Err(format!(
+                    "`{key}` holds entries that are not strings, which anamn will not touch"
+                ));
+            }
+            // Anything anamn-named that is already there came from someone
+            // else (or from a lost record): refuse rather than merge or
+            // duplicate.
+            if let Some(foreign) = list
+                .iter()
+                .filter_map(|v| v.as_str())
+                .find(|s| s.to_lowercase().contains(marker))
+            {
+                return Err(format!(
+                    "`{key}` already holds an anamn entry anamn did not write ({foreign:?}); \
+                     remove it or keep it and skip wiring"
+                ));
+            }
+            let at = m.value_start;
+            if text[at..].starts_with('[') {
+                let end = matching(text, at, b'[', b']')
+                    .ok_or_else(|| format!("the `{key}` array is not closed"))?;
+                // Items sit one level in from the bracket's own line.
+                let item_indent = format!("{}  ", line_prefix(text, end));
+                if list.is_empty() {
+                    // `[\n<item>\n]` — the brackets keep their own lines.
+                    let here = line_prefix(text, at);
+                    return Ok(Insert {
+                        at: at + 1,
+                        text: format!("{nl}{item_indent}{item}{nl}{here}"),
+                    });
+                }
+                return Ok(Insert {
+                    at: last_item_end(text, end),
+                    text: format!(",{nl}{item_indent}{item}"),
+                });
+            }
+            Err(format!("`{key}` does not hold a JSON array"))
+        }
+        None => {
+            // A new member, before the root's closing brace, one level in
+            // from the brace's own line.
+            let member_indent = format!("{}  ", line_prefix(text, close));
+            let member = format!("\"{key}\": [{nl}{member_indent}  {item}{nl}{member_indent}]");
+            if members.is_empty() {
+                Ok(Insert {
+                    at: open + 1,
+                    text: format!("{nl}{member_indent}{member}{nl}{}", line_prefix(text, open)),
+                })
+            } else {
+                Ok(Insert {
+                    at: last_item_end(text, close),
+                    text: format!(",{nl}{member_indent}{member}"),
+                })
+            }
+        }
+    }
+}
+
+/// The offset just after the last non-whitespace byte before `end`, i.e. where
+/// a comma belongs so it lands next to the previous element rather than after
+/// the whitespace that precedes the closing bracket.
+fn last_item_end(text: &str, end: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = end;
+    while i > 0 && bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    i
+}
+
+/// The top-level members of the object opened at `open` (a `{`).
+fn json_members(text: &str, open: usize, close: usize) -> Result<Vec<Member>, Refuse> {
+    let mut out = Vec::new();
+    let mut i = open + 1;
+    loop {
+        i = skip_ws(text, i);
+        if i >= close {
+            break;
+        }
+        if text.as_bytes()[i] == b',' {
+            i += 1;
+            continue;
+        }
+        if text.as_bytes()[i] != b'"' {
+            return Err(format!(
+                "unexpected `{}` in the top-level object",
+                text[i..].chars().next().unwrap_or('?')
+            ));
+        }
+        let start = i;
+        let after_key = skip_string(text, i)?;
+        i = skip_ws(text, after_key);
+        if text.as_bytes().get(i) != Some(&b':') {
+            return Err("a top-level key is not followed by `:`".to_string());
+        }
+        i = skip_ws(text, i + 1);
+        let value_start = i;
+        let value_end = skip_value(text, i)?;
+        out.push(Member { start, value_start });
+        i = skip_ws(text, value_end);
+    }
+    Ok(out)
+}
+
+/// The decoded key of the member starting at `start` (a `"`).
+fn json_key(text: &str, start: usize) -> Option<String> {
+    let end = skip_string(text, start).ok()?;
+    serde_json::from_str::<String>(&text[start..end]).ok()
+}
+
+/// Index of the first byte that is not whitespace and not a JSONC comment.
+fn first_structural(text: &str, want: u8) -> Option<usize> {
+    let i = skip_ws(text, 0);
+    if text.as_bytes().get(i) == Some(&want) {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+/// The index of the closer matching the opener at `open`.
+fn matching(text: &str, open: usize, opener: u8, closer: u8) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => i = skip_string(text, i).ok()?,
+            b'/' => i = skip_comment(text, i)?,
+            b if b == opener => {
+                depth += 1;
+                i += 1;
+            }
+            b if b == closer => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Skip over a JSON string starting at `i` (a `"`); returns the index after
+/// the closing quote.
+fn skip_string(text: &str, i: usize) -> Result<usize, Refuse> {
+    let bytes = text.as_bytes();
+    let mut j = i + 1;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'\\' => j += 2,
+            b'"' => return Ok(j + 1),
+            b'\n' => break,
+            _ => j += 1,
+        }
+    }
+    Err("a JSON string is not closed".to_string())
+}
+
+/// Skip over the value starting at `i`.
+fn skip_value(text: &str, i: usize) -> Result<usize, Refuse> {
+    let bytes = text.as_bytes();
+    match bytes.get(i) {
+        Some(b'"') => skip_string(text, i),
+        Some(b'{') => matching(text, i, b'{', b'}')
+            .map(|end| end + 1)
+            .ok_or_else(|| "a JSON object is not closed".to_string()),
+        Some(b'[') => matching(text, i, b'[', b']')
+            .map(|end| end + 1)
+            .ok_or_else(|| "a JSON array is not closed".to_string()),
+        Some(_) => {
+            let mut j = i;
+            while j < bytes.len() && !matches!(bytes[j], b',' | b']' | b'}' | b'\n') {
+                j += 1;
+            }
+            Ok(j)
+        }
+        None => Err("a JSON value is missing".to_string()),
+    }
+}
+
+/// Whitespace and JSONC comments.
+fn skip_ws(text: &str, mut i: usize) -> usize {
+    let bytes = text.as_bytes();
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'/' {
+            match skip_comment(text, i) {
+                Some(j) => i = j,
+                None => return i,
+            }
+        } else {
+            return i;
+        }
+    }
+}
+
+/// Skip one JSONC comment at `i` (a `/`), if there is one.
+fn skip_comment(text: &str, i: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    match bytes.get(i + 1) {
+        Some(b'/') => {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j] != b'\n' {
+                j += 1;
+            }
+            Some(j)
+        }
+        Some(b'*') => {
+            let mut j = i + 2;
+            while j + 1 < bytes.len() && !(bytes[j] == b'*' && bytes[j + 1] == b'/') {
+                j += 1;
+            }
+            Some((j + 2).min(bytes.len()))
+        }
+        _ => None,
+    }
+}
+
+/// `text` without its comments, for the parser that refuses them. Strings are
+/// copied verbatim, so a `//` inside a value survives.
+fn strip_jsonc(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let end = match skip_string(text, i) {
+                    Ok(end) => end,
+                    Err(_) => {
+                        out.push_str(&text[i..]);
+                        break;
+                    }
+                };
+                out.push_str(&text[i..end]);
+                i = end;
+            }
+            b'/' => match skip_comment(text, i) {
+                Some(j) => {
+                    // Keep the line ending so offsets stay on their line.
+                    while i < j {
+                        if bytes[i] == b'\n' {
+                            out.push('\n');
+                        }
+                        i += 1;
+                    }
+                }
+                None => {
+                    out.push('/');
+                    i += 1;
+                }
+            },
+            _ => {
+                out.push(text[i..].chars().next().unwrap_or(' '));
+                i += text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+            }
+        }
+    }
+    out
+}
+
+// -------------------------------------------------------------------- YAML
+
+/// Insert an item under the top-level `key` of a block-style YAML file.
+///
+/// `item` is the text that follows `- ` (`"<path>"` for a scalar list, or
+/// `command: "<path>"` for a list of mappings). `marker` is the word that
+/// marks anamn's own entries: an entry already under the key that names anamn
+/// but is not this one is refused, never merged.
+pub fn yaml_insert(
+    text: &str,
+    entry: Entry<'_>,
+    item: &str,
+    marker: &str,
+) -> Result<Insert, Refuse> {
+    let nl = newline_of(text);
+    let lines = yaml_lines(text)?;
+    let top: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.indent == 0 && l.key.is_some())
+        .filter(|(_, l)| l.key.as_deref() == Some(entry_key(&entry)))
+        .map(|(i, _)| i)
+        .collect();
+    if top.len() > 1 {
+        return Err(format!(
+            "`{}` appears {} times at the top level",
+            entry_key(&entry),
+            top.len()
+        ));
+    }
+    let key = entry_key(&entry);
+    match top.first() {
+        None => {
+            // A new top-level block, at the end of the file.
+            let block = match entry {
+                Entry::ScalarList { .. } => {
+                    format!("{key}:{nl}  - {item}{nl}")
+                }
+                Entry::NestedList { nested, .. } => {
+                    format!("{key}:{nl}  {nested}:{nl}    - {item}{nl}")
+                }
+            };
+            let blank_tail = text.is_empty()
+                || text.ends_with("\n\n")
+                || (nl == "\r\n" && text.ends_with("\n\r\n"));
+            let lead = if blank_tail {
+                String::new()
+            } else if text.ends_with('\n') {
+                nl.to_string()
+            } else {
+                format!("{nl}{nl}")
+            };
+            Ok(Insert {
+                at: text.len(),
+                text: format!("{lead}{block}"),
+            })
+        }
+        Some(&line) => {
+            if !lines[line].inline_value() {
+                return Err(format!(
+                    "`{key}` has an inline value (anamn only adds to a block list, never rewrites one)"
+                ));
+            }
+            let (parent_end, child_indent) = key_block(&lines, line);
+            let children = child_lines(&lines, line, parent_end, child_indent)?;
+            match entry {
+                Entry::ScalarList { .. } => {
+                    for &c in &children {
+                        if lines[c].key.is_some() || !lines[c].item || lines[c].item_map {
+                            return Err(format!(
+                                "`{key}` is not a block list of scalars anamn can add to"
+                            ));
+                        }
+                        if lines[c].raw.to_lowercase().contains(marker) {
+                            return Err(format!(
+                                "`{key}` already holds an anamn entry anamn did not write ({}); \
+                                 remove it or keep it and skip wiring",
+                                lines[c].raw.trim()
+                            ));
+                        }
+                    }
+                    Ok(place(
+                        text,
+                        &lines,
+                        children.last().copied().unwrap_or(line),
+                        nl,
+                        format!("{}- {item}", pad(child_indent)),
+                    ))
+                }
+                Entry::NestedList { nested, .. } => {
+                    for &c in &children {
+                        if lines[c].item {
+                            return Err(format!(
+                                "`{key}` is a list, not a mapping anamn can add `{nested}` to"
+                            ));
+                        }
+                    }
+                    let nested_line = children
+                        .iter()
+                        .copied()
+                        .find(|&c| lines[c].key.as_deref() == Some(nested));
+                    let Some(nline) = nested_line else {
+                        return Ok(place(
+                            text,
+                            &lines,
+                            children.last().copied().unwrap_or(line),
+                            nl,
+                            format!(
+                                "{}{nested}:{nl}{}- {item}",
+                                pad(child_indent),
+                                pad(child_indent + 2)
+                            ),
+                        ));
+                    };
+                    if !lines[nline].inline_value() {
+                        return Err(format!(
+                            "`{nested}` has an inline value (anamn only adds to a block list)"
+                        ));
+                    }
+                    let (nend, item_indent) = key_block(&lines, nline);
+                    let items = child_lines(&lines, nline, nend, item_indent)?;
+                    for &c in &items {
+                        if lines[c].key.is_some() || !lines[c].item {
+                            return Err(format!(
+                                "`{nested}` is a mapping, not a block list anamn can add to"
+                            ));
+                        }
+                        if lines[c].raw.to_lowercase().contains(marker) {
+                            return Err(format!(
+                                "`{nested}` already holds an anamn entry anamn did not write \
+                                 ({}); remove it or keep it and skip wiring",
+                                lines[c].raw.trim()
+                            ));
+                        }
+                    }
+                    Ok(place(
+                        text,
+                        &lines,
+                        items.last().copied().unwrap_or(nline),
+                        nl,
+                        format!("{}- {item}", pad(item_indent)),
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// The lines that are *direct* children of `line`: same indent, each with its
+/// own block skipped. A line indented past the first child's indent, or a
+/// child indent that changes mid-block, is refused rather than guessed at.
+fn child_lines(
+    lines: &[Line],
+    line: usize,
+    end: usize,
+    child_indent: usize,
+) -> Result<Vec<usize>, Refuse> {
+    let mut out = Vec::new();
+    let mut i = line + 1;
+    while i < end {
+        if lines[i].blank || lines[i].comment {
+            i += 1;
+            continue;
+        }
+        if lines[i].indent < child_indent {
+            return Err("the entries of a key are not at one indent".to_string());
+        }
+        if lines[i].indent > child_indent {
+            return Err("a line is indented past the entries it belongs to".to_string());
+        }
+        out.push(i);
+        i = entry_end(lines, i).max(i + 1);
+    }
+    Ok(out)
+}
+
+fn entry_key<'a>(entry: &Entry<'a>) -> &'a str {
+    match entry {
+        Entry::ScalarList { key } => key,
+        Entry::NestedList { key, .. } => key,
+    }
+}
+
+/// The item indent when the block has no children of its own: the indent the
+/// next line uses, else two spaces (YAML's convention).
+fn block_child_indent(lines: &[Line], line: usize, end: usize) -> usize {
+    for l in &lines[line + 1..end] {
+        if l.blank || l.comment {
+            continue;
+        }
+        return l.indent;
+    }
+    let own = lines[line].indent;
+    lines
+        .iter()
+        .skip(line + 1)
+        .find(|l| !l.blank && !l.comment)
+        .map(|l| if l.indent > own { l.indent - own } else { 2 })
+        .unwrap_or(2)
+        .max(1)
+}
+
+/// Insert `body` (one or more lines, without a final newline) as new lines
+/// right after the last non-blank line of `line`'s own block, so they read as
+/// part of it.
+///
+/// After a terminated line the body goes in front of the next line and carries
+/// its own trailing newline. After the file's last line when it has no
+/// newline, the body goes at the end with the newline *in front* instead, so
+/// it is never glued onto that line and the file still ends as it did.
+/// Either way the inserted text is one contiguous run, which is what makes
+/// uninstall's removal exact.
+fn place(text: &str, lines: &[Line], line: usize, nl: &str, body: String) -> Insert {
+    let end = entry_end(lines, line);
+    let mut last = if end > line + 1 { end - 1 } else { line };
+    while last > line && lines[last].blank {
+        last -= 1;
+    }
+    let anchor = &lines[last];
+    if anchor.term == 0 {
+        Insert {
+            at: text.len(),
+            text: format!("{nl}{body}"),
+        }
+    } else {
+        Insert {
+            at: anchor.end + anchor.term,
+            text: format!("{body}{nl}"),
+        }
+    }
+}
+
+fn pad(indent: usize) -> String {
+    " ".repeat(indent)
+}
+
+/// The end of `key`'s block and the indent of its entries.
+fn key_block(lines: &[Line], key: usize) -> (usize, usize) {
+    match compact_list(lines, key) {
+        Some(end) => (end, lines[key].indent),
+        None => {
+            let end = block_end(lines, key);
+            (end, block_child_indent(lines, key, end))
+        }
+    }
+}
+
+/// The first index of the line after everything that belongs to `line`,
+/// including a list written at its own indent.
+fn entry_end(lines: &[Line], line: usize) -> usize {
+    compact_list(lines, line).unwrap_or_else(|| block_end(lines, line))
+}
+
+/// YAML lets a list under a key sit at the key's own indent (`key:\n- a`), so
+/// the indent alone does not end that key's block. For such a key, the first
+/// index after its run of items; `None` for any other line.
+fn compact_list(lines: &[Line], key: usize) -> Option<usize> {
+    if !lines[key].inline_value() {
+        return None;
+    }
+    let own = lines[key].indent;
+    let mut end = None;
+    let mut i = key + 1;
+    while i < lines.len() {
+        let l = &lines[i];
+        if l.blank || l.comment {
+            i += 1;
+            continue;
+        }
+        if l.indent != own || !l.item {
+            break;
+        }
+        i = block_end(lines, i).max(i + 1);
+        end = Some(i);
+    }
+    end
+}
+
+/// The first index of the line after the child block of `line`.
+fn block_end(lines: &[Line], line: usize) -> usize {
+    let own = lines[line].indent;
+    let mut end = line + 1;
+    for (i, l) in lines.iter().enumerate().skip(line + 1) {
+        if l.blank {
+            end = i + 1;
+            continue;
+        }
+        if l.indent <= own {
+            break;
+        }
+        end = i + 1;
+    }
+    end
+}
+
+/// One line of a block-style YAML file.
+struct Line {
+    /// The byte offset where the line's content ends: before its `\n`, and
+    /// before the `\r` of a `\r\n`.
+    end: usize,
+    /// The length of the line's terminator: 2 for `\r\n`, 1 for `\n`, and 0
+    /// for a last line with no newline.
+    term: usize,
+    indent: usize,
+    /// The line's text after its indent, with trailing whitespace trimmed.
+    raw: String,
+    key: Option<String>,
+    /// The value written after `key:` on the same line, comments removed and
+    /// trimmed. Empty for a block key (`key:` alone).
+    value: String,
+    item: bool,
+    /// The item's content is itself a mapping (`- command: "…"`).
+    item_map: bool,
+    blank: bool,
+    comment: bool,
+}
+
+impl Line {
+    /// `key:` with nothing after it on the line (a block, not an inline value).
+    fn inline_value(&self) -> bool {
+        self.key.is_some() && self.value.is_empty()
+    }
+}
+
+/// Classify every line, refusing anything the splicer cannot read.
+fn yaml_lines(text: &str) -> Result<Vec<Line>, Refuse> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    loop {
+        let end = text[start..]
+            .find('\n')
+            .map(|i| start + i)
+            .unwrap_or(bytes.len());
+        let raw = &text[start..end];
+        let (raw, content_end, term) = match raw.strip_suffix('\r') {
+            Some(raw) if end < bytes.len() => (raw, end - 1, 2),
+            _ if end < bytes.len() => (raw, end, 1),
+            _ => (raw.strip_suffix('\r').unwrap_or(raw), end, 0),
+        };
+        let indent_run = raw.len() - raw.trim_start_matches([' ', '\t']).len();
+        let leading = &raw[..indent_run];
+        if leading.contains('\t') {
+            return Err(format!(
+                "line {} indents with a tab, which YAML does not allow for indentation",
+                out.len() + 1
+            ));
+        }
+        let trimmed = raw[indent_run..].trim_end();
+        let comment = trimmed.starts_with('#');
+        let blank = trimmed.is_empty();
+        let (key, value, item, item_map) = if blank || comment {
+            (None, String::new(), false, false)
+        } else if let Some(rest) = trimmed.strip_prefix('-') {
+            if !rest.is_empty() && !rest.starts_with(' ') {
+                return Err(format!(
+                    "line {} is not a `key:` or `- item` line anamn can read",
+                    out.len() + 1
+                ));
+            }
+            let content = strip_comment(rest).trim();
+            let item_map = key_of(content).is_some_and(|(_, v)| !v.is_empty());
+            (None, String::new(), true, item_map)
+        } else {
+            match key_of(trimmed) {
+                Some((k, v)) => (Some(k), v, false, false),
+                None => {
+                    return Err(format!(
+                        "line {} is not a `key:` or `- item` line anamn can read",
+                        out.len() + 1
+                    ));
+                }
+            }
+        };
+        out.push(Line {
+            end: content_end,
+            term,
+            indent: indent_run,
+            raw: trimmed.to_string(),
+            key,
+            value,
+            item,
+            item_map,
+            blank,
+            comment,
+        });
+        if end >= bytes.len() {
+            break;
+        }
+        start = end + 1;
+    }
+    Ok(out)
+}
+
+/// The key of a `key:` / `key: value` line and its value, comments removed.
+/// `None` when the line is not a key at all (`key:value`, a flow collection).
+fn key_of(line: &str) -> Option<(String, String)> {
+    let (key, rest) = line.split_once(':')?;
+    let key = key.trim();
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        return None;
+    }
+    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some((key.to_string(), strip_comment(rest).trim().to_string()))
+}
+
+/// A YAML comment runs from a `#` that starts a token, outside quotes.
+fn strip_comment(rest: &str) -> &str {
+    let bytes = rest.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                } else if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+                    return &rest[..i];
+                }
+            }
+        }
+        i += 1;
+    }
+    rest
+}
+
+/// The indentation (as a string) of the line `at` sits on.
+fn line_prefix(text: &str, at: usize) -> &str {
+    let start = text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line = &text[start..];
+    let ws = line.len() - line.trim_start_matches([' ', '\t']).len();
+    if ws == 0 { "" } else { &line[..ws] }
+}
+
+fn newline_of(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MARKER: &str = "anamn";
+
+    fn json(text: &str, key: &str, item: &str) -> Result<Insert, Refuse> {
+        json_insert(text, key, item, MARKER)
+    }
+
+    fn yaml(text: &str, entry: Entry<'_>, item: &str) -> Result<Insert, Refuse> {
+        yaml_insert(text, entry, item, MARKER)
+    }
+
+    #[test]
+    fn json_adds_to_an_existing_list_in_place() {
+        let before = "{\n  \"a\": 1,\n  \"extensions\": [\n    \"x.ts\"\n  ],\n  \"b\": 2\n}\n";
+        let insert = json(before, "extensions", "\"y.ts\"").unwrap();
+        assert_eq!(insert.text, ",\n    \"y.ts\"");
+        let after = insert.apply(before);
+        assert_eq!(
+            after,
+            "{\n  \"a\": 1,\n  \"extensions\": [\n    \"x.ts\",\n    \"y.ts\"\n  ],\n  \"b\": 2\n}\n"
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(&after).is_ok());
+    }
+
+    #[test]
+    fn json_removal_is_the_reverse_of_the_insertion() {
+        let before = "{\n  \"extensions\": [\n    \"x.ts\"\n  ]\n}\n";
+        let insert = json(before, "extensions", "\"y.ts\"").unwrap();
+        let after = insert.apply(before);
+        let back = after.replacen(&insert.text, "", 1);
+        assert_eq!(back, before);
+    }
+
+    #[test]
+    fn json_creates_a_missing_key() {
+        let before = "{\n  \"a\": 1\n}\n";
+        let insert = json(before, "extensions", "\"y.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(
+            after,
+            "{\n  \"a\": 1,\n  \"extensions\": [\n    \"y.ts\"\n  ]\n}\n"
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(&after).is_ok());
+    }
+
+    #[test]
+    fn json_handles_an_empty_root_object() {
+        let before = "{}";
+        let insert = json(before, "extensions", "\"y.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(after, "{\n  \"extensions\": [\n    \"y.ts\"\n  ]\n}");
+        assert!(serde_json::from_str::<serde_json::Value>(&after).is_ok());
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn json_reads_jsonc_with_comments() {
+        let before = "{\n  // why\n  \"instructions\": [\n    \"a.md\" /* here */\n  ]\n}\n";
+        let insert = json(before, "instructions", "\"b.md\"").unwrap();
+        let after = insert.apply(before);
+        assert!(after.contains("\"a.md\" /* here */,\n    \"b.md\""));
+    }
+
+    #[test]
+    fn json_refuses_a_file_that_does_not_parse() {
+        let err = json("{\n  \"a\": [1,]\n}\n", "a", "\"x\"").unwrap_err();
+        assert!(err.contains("does not parse"), "{err}");
+    }
+
+    #[test]
+    fn json_refuses_a_key_that_is_not_a_string_list() {
+        let err = json("{\n  \"a\": \"scalar\"\n}\n", "a", "\"x\"").unwrap_err();
+        assert!(err.contains("not a JSON array"), "{err}");
+        let err = json("{\n  \"a\": [1, 2]\n}\n", "a", "\"x\"").unwrap_err();
+        assert!(err.contains("not strings"), "{err}");
+    }
+
+    #[test]
+    fn yaml_appends_to_a_scalar_list() {
+        let before = "setupVersion: 2\nextensions:\n  - a.ts\nmodel: x\n";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        assert_eq!(insert.text, "  - \"b.ts\"\n");
+        assert_eq!(
+            insert.apply(before),
+            "setupVersion: 2\nextensions:\n  - a.ts\n  - \"b.ts\"\nmodel: x\n"
+        );
+    }
+
+    #[test]
+    fn yaml_adds_a_new_top_level_key_at_the_end_of_the_file() {
+        let before = "model:\n  default: x\n_config_version: 50\n";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"y.ts\"").unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "model:\n  default: x\n_config_version: 50\n\nextensions:\n  - \"y.ts\"\n"
+        );
+        let back = insert.apply(before).replacen(&insert.text, "", 1);
+        assert_eq!(back, before);
+    }
+
+    #[test]
+    fn yaml_adds_a_nested_key_to_an_existing_mapping() {
+        let before = "hooks:\n  post_tool_call:\n    - command: \"~/bin/n.sh\"\nmodel: x\n";
+        let insert = yaml(
+            before,
+            Entry::NestedList {
+                key: "hooks",
+                nested: "pre_llm_call",
+            },
+            "command: \"/tmp/anamn-recall.py\"",
+        )
+        .unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "hooks:\n  post_tool_call:\n    - command: \"~/bin/n.sh\"\n  pre_llm_call:\n    - command: \"/tmp/anamn-recall.py\"\nmodel: x\n"
+        );
+    }
+
+    #[test]
+    fn yaml_appends_to_an_existing_nested_list() {
+        let before = "hooks:\n  pre_llm_call:\n    - command: \"/old\"\n  other: 1\n";
+        let insert = yaml(
+            before,
+            Entry::NestedList {
+                key: "hooks",
+                nested: "pre_llm_call",
+            },
+            "command: \"/new\"",
+        )
+        .unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "hooks:\n  pre_llm_call:\n    - command: \"/old\"\n    - command: \"/new\"\n  other: 1\n"
+        );
+    }
+
+    #[test]
+    fn yaml_refuses_a_tab_indent() {
+        let err = yaml(
+            "model:\n\tdefault: x\n",
+            Entry::ScalarList { key: "extensions" },
+            "\"y.ts\"",
+        )
+        .unwrap_err();
+        assert!(err.contains("tab"), "{err}");
+    }
+
+    #[test]
+    fn yaml_refuses_a_flow_list() {
+        let err = yaml(
+            "extensions: [a.ts, b.ts]\n",
+            Entry::ScalarList { key: "extensions" },
+            "\"y.ts\"",
+        )
+        .unwrap_err();
+        assert!(err.contains("inline value"), "{err}");
+    }
+
+    #[test]
+    fn yaml_refuses_a_duplicate_key() {
+        let err = yaml(
+            "extensions:\n  - a.ts\nextensions:\n  - b.ts\n",
+            Entry::ScalarList { key: "extensions" },
+            "\"y.ts\"",
+        )
+        .unwrap_err();
+        assert!(err.contains("appears 2 times"), "{err}");
+    }
+
+    #[test]
+    fn yaml_refuses_a_mapping_where_a_list_is_expected() {
+        let err = yaml(
+            "extensions:\n  key: value\n",
+            Entry::ScalarList { key: "extensions" },
+            "\"y.ts\"",
+        )
+        .unwrap_err();
+        assert!(err.contains("block list of scalars"), "{err}");
+    }
+
+    /// The last line of a file with no final newline: the item goes on its own
+    /// line (never glued onto the previous item), the file still ends without a
+    /// newline, and removing the inserted text restores the original bytes.
+    #[test]
+    fn yaml_appends_after_a_last_line_with_no_newline() {
+        let before = "setupVersion: 2\nextensions:\n  - a.ts";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(
+            after,
+            "setupVersion: 2\nextensions:\n  - a.ts\n  - \"b.ts\""
+        );
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_adds_a_nested_key_after_a_last_line_with_no_newline() {
+        let before = "hooks:\n  post_tool_call:\n    - command: \"/n\"";
+        let insert = yaml(
+            before,
+            Entry::NestedList {
+                key: "hooks",
+                nested: "pre_llm_call",
+            },
+            "command: \"/new\"",
+        )
+        .unwrap();
+        let after = insert.apply(before);
+        assert_eq!(
+            after,
+            "hooks:\n  post_tool_call:\n    - command: \"/n\"\n  pre_llm_call:\n    - command: \"/new\""
+        );
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    /// CRLF: the item goes after the whole `\r\n`, never between its two bytes,
+    /// and uses the file's own line ending.
+    #[test]
+    fn yaml_appends_to_a_crlf_list() {
+        let before = "setupVersion: 2\r\nextensions:\r\n  - a.ts\r\nmodel: x\r\n";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(
+            after,
+            "setupVersion: 2\r\nextensions:\r\n  - a.ts\r\n  - \"b.ts\"\r\nmodel: x\r\n"
+        );
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_appends_to_a_crlf_list_with_no_final_newline() {
+        let before = "extensions:\r\n  - a.ts";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(after, "extensions:\r\n  - a.ts\r\n  - \"b.ts\"");
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_appends_to_a_list_at_its_keys_own_indent() {
+        let before = "extensions:\n- a.ts\nmodel: x\n";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(after, "extensions:\n- a.ts\n- \"b.ts\"\nmodel: x\n");
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_appends_to_a_nested_list_at_its_keys_own_indent() {
+        let before = "hooks:\n  pre_llm_call:\n  - command: \"/old\"\n  other: 1\n";
+        let insert = yaml(
+            before,
+            Entry::NestedList {
+                key: "hooks",
+                nested: "pre_llm_call",
+            },
+            "command: \"/new\"",
+        )
+        .unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "hooks:\n  pre_llm_call:\n  - command: \"/old\"\n  - command: \"/new\"\n  other: 1\n"
+        );
+    }
+
+    #[test]
+    fn yaml_adds_a_nested_key_after_a_sibling_list_at_its_keys_own_indent() {
+        let before = "hooks:\n  post_tool_call:\n  - command: \"/n\"\nmodel: x\n";
+        let insert = yaml(
+            before,
+            Entry::NestedList {
+                key: "hooks",
+                nested: "pre_llm_call",
+            },
+            "command: \"/new\"",
+        )
+        .unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "hooks:\n  post_tool_call:\n  - command: \"/n\"\n  pre_llm_call:\n    - command: \"/new\"\nmodel: x\n"
+        );
+    }
+
+    #[test]
+    fn yaml_refuses_a_list_at_its_keys_own_indent_where_a_mapping_is_expected() {
+        let before = "hooks:\n- a\n";
+        let entry = Entry::NestedList {
+            key: "hooks",
+            nested: "pre_llm_call",
+        };
+        assert!(yaml(before, entry, "command: \"/new\"").is_err());
+    }
+}
