@@ -530,11 +530,11 @@ fn drift(done: &Installed) -> Result<Option<String>, Failure> {
     Ok(None)
 }
 
-/// The first line of `text` that still names the companion file install
-/// wrote, by its file name — so an entry rewritten in another spelling (`~/…`,
-/// other quoting) still counts as pointing at it. Comment lines do not count:
-/// the harness does not load them.
-fn companion_line<'a>(text: &'a str, done: &Installed) -> Option<&'a str> {
+/// The companion file's name and the first line of `text` that still names
+/// it — by file name, so an entry rewritten in another spelling (`~/…`, other
+/// quoting) still counts as pointing at it. Comment lines do not count: the
+/// harness does not load them.
+fn companion_line<'a>(text: &'a str, done: &Installed) -> Option<(String, &'a str)> {
     let names: Vec<String> = done
         .files
         .iter()
@@ -542,11 +542,15 @@ fn companion_line<'a>(text: &'a str, done: &Installed) -> Option<&'a str> {
         .filter_map(|f| Path::new(&f.path).file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    text.lines().map(str::trim).find(|line| {
-        !line.starts_with('#')
-            && !line.starts_with("//")
-            && names.iter().any(|name| line.contains(name.as_str()))
-    })
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#') && !line.starts_with("//"))
+        .find_map(|line| {
+            names
+                .iter()
+                .find(|name| line.contains(name.as_str()))
+                .map(|name| (name.clone(), line))
+        })
 }
 
 fn occurrences(text: &str, needle: &str) -> usize {
@@ -897,7 +901,7 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                                 ));
                             }
                             Recorded::Changed => {
-                                if let Some(line) = companion_line(text, done) {
+                                if let Some((name, line)) = companion_line(text, done) {
                                     // Our text is gone but the config still
                                     // names our file: an edited entry the
                                     // harness still loads, so removing that
@@ -906,8 +910,9 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                                         h,
                                         &format!(
                                             "{} changed since install and still names anamn's \
-                                             file; anamn will not rewrite it. Remove `{line}` \
-                                             from it by hand, then run --uninstall again",
+                                             file; anamn will not rewrite it. Remove the reference \
+                                             to `{name}` (in `{line}`) by hand, then run \
+                                             --uninstall again",
                                             path.display()
                                         ),
                                     ));
