@@ -1,6 +1,6 @@
 ---
 name: anamn-cli
-description: Use when verifying or smoke-testing anamn CLI behaviour — init, remember, search, context, export, import, doctor — against a throwaway store: the JSON envelope, exit codes, and an end-to-end round-trip that proves a change without touching the owner's live store.
+description: "Use when verifying or smoke-testing anamn CLI behaviour — init, remember, search, context, export, import, doctor — against a throwaway store: the JSON envelope, exit codes, and an end-to-end round-trip that proves a change without touching the owner's live store."
 metadata:
   repo: TowardInfinity/anamn
   contract: docs/cli.md
