@@ -530,15 +530,23 @@ fn drift(done: &Installed) -> Result<Option<String>, Failure> {
     Ok(None)
 }
 
-/// Whether `text` still names the companion file install wrote, by its file
-/// name — so an entry rewritten in another spelling (`~/…`, other quoting)
-/// still counts as pointing at it.
-fn names_companion(text: &str, done: &Installed) -> bool {
-    done.files
+/// The first line of `text` that still names the companion file install
+/// wrote, by its file name — so an entry rewritten in another spelling (`~/…`,
+/// other quoting) still counts as pointing at it. Comment lines do not count:
+/// the harness does not load them.
+fn companion_line<'a>(text: &'a str, done: &Installed) -> Option<&'a str> {
+    let names: Vec<String> = done
+        .files
         .iter()
         .filter(|f| f.kind == FileKind::Companion)
         .filter_map(|f| Path::new(&f.path).file_name())
-        .any(|name| text.contains(name.to_string_lossy().as_ref()))
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    text.lines().map(str::trim).find(|line| {
+        !line.starts_with('#')
+            && !line.starts_with("//")
+            && names.iter().any(|name| line.contains(name.as_str()))
+    })
 }
 
 fn occurrences(text: &str, needle: &str) -> usize {
@@ -865,13 +873,7 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             FileKind::Config => match &text {
                 None => {}
                 Some(text) => {
-                    if file.created {
-                        if sha256_hex(text.as_bytes()) != file.sha {
-                            return Err(refused(
-                                h,
-                                &format!("{} changed since install", path.display()),
-                            ));
-                        }
+                    if file.created && sha256_hex(text.as_bytes()) == file.sha {
                         undos.push(Undo::RemoveFile(path));
                     } else {
                         match recorded_state(text, file) {
@@ -894,23 +896,27 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                                     ),
                                 ));
                             }
-                            Recorded::Changed if names_companion(text, done) => {
-                                // Our text is gone but the config still names
-                                // our file: an edited entry the harness still
-                                // loads, so removing that file would break it.
-                                return Err(refused(
-                                    h,
-                                    &format!(
-                                        "our entry in {} changed since install and still names \
-                                         anamn's file; anamn will not touch it",
-                                        path.display()
-                                    ),
-                                ));
-                            }
                             Recorded::Changed => {
+                                if let Some(line) = companion_line(text, done) {
+                                    // Our text is gone but the config still
+                                    // names our file: an edited entry the
+                                    // harness still loads, so removing that
+                                    // file would break it.
+                                    return Err(refused(
+                                        h,
+                                        &format!(
+                                            "{} changed since install and still names anamn's \
+                                             file; anamn will not rewrite it. Remove `{line}` \
+                                             from it by hand, then run --uninstall again",
+                                            path.display()
+                                        ),
+                                    ));
+                                }
                                 // Nothing in the file is ours any more (removed
-                                // or renamed by hand), so there is nothing to
-                                // take back, and the file is not touched.
+                                // or renamed by hand, or a file anamn created
+                                // that is now someone else's), so there is
+                                // nothing to take back, and the file is not
+                                // touched.
                                 left.push(format!(
                                     "{} (our entry was already removed)",
                                     path.display()

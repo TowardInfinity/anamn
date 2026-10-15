@@ -419,6 +419,10 @@ fn uninstall_reports_a_hand_edited_entry_and_does_not_revert_it() {
         err.contains("changed since install"),
         "the report says why: {err}"
     );
+    assert!(
+        err.contains("\"~/.pi/agent/extensions/anamn-recall.ts\""),
+        "the report names the line to remove: {err}"
+    );
     assert_eq!(
         std::fs::read_to_string(&config).expect("config"),
         edited,
@@ -778,4 +782,85 @@ fn uninstall_refuses_a_config_rewritten_since_install() {
         !path.join(".config/anamn/wiring.json").exists(),
         "the record goes once nothing of ours is left"
     );
+}
+
+/// A config anamn created is the owner's once they change it: uninstall does
+/// not get stuck on it. With our entry gone it is left alone and reported;
+/// with our file still named, the refusal quotes the line to remove.
+#[test]
+fn uninstall_of_a_created_config_the_owner_changed_is_not_stuck() {
+    let (_guard, path) = seeded("pi", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".pi/agent/settings.json");
+    let companion = path.join(".pi/agent/extensions/anamn-recall.ts");
+
+    let kept = "{\n  \"theme\": \"dark\",\n  \"extensions\": [\"~/.pi/agent/extensions/anamn-recall.ts\"]\n}\n";
+    std::fs::write(&config, kept).expect("edit");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 1, "our file is still loaded: {out}{err}");
+    assert!(
+        err.contains("\"extensions\": [\"~/.pi/agent/extensions/anamn-recall.ts\"]"),
+        "the report names the line to remove: {err}"
+    );
+    assert!(companion.exists(), "the file the entry loads stays");
+
+    let theirs = "{\"theme\":\"dark\"}";
+    std::fs::write(&config, theirs).expect("rewrite");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("already removed"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        theirs,
+        "the owner's file is not touched"
+    );
+    assert!(!companion.exists(), "our file goes");
+    assert!(
+        !path.join(".config/anamn/wiring.json").exists(),
+        "the record goes once nothing of ours is left"
+    );
+}
+
+/// A comment that mentions our file is not an entry the harness loads, so it
+/// does not hold uninstall up.
+#[test]
+fn a_comment_naming_our_file_does_not_block_uninstall() {
+    let (_guard, path) = seeded("omp", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".omp/agent/config.yml");
+    let theirs = "extensions:\n  - x.ts\n# note: anamn-recall.ts was removed\n";
+    std::fs::write(&config, theirs).expect("rewrite");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("already removed"), "{out}");
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), theirs);
+}
+
+/// YAML allows a list at its key's own indent; install adds to it at that
+/// indent instead of producing a file that no longer parses.
+#[test]
+fn a_yaml_list_at_its_keys_own_indent_round_trips() {
+    let (_guard, path) = seeded("omp", "before");
+    let config = path.join(".omp/agent/config.yml");
+    let before = "extensions:\n- a.ts\nmodel: x\n";
+    std::fs::write(&config, before).expect("write");
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let installed = std::fs::read_to_string(&config).expect("config");
+    let lines: Vec<&str> = installed.lines().collect();
+    assert_eq!(lines[0], "extensions:", "{installed}");
+    assert_eq!(lines[1], "- a.ts", "{installed}");
+    assert!(
+        lines[2].starts_with("- ") && lines[2].contains("anamn-recall"),
+        "added at the list's own indent: {installed}"
+    );
+    assert_eq!(lines[3], "model: x", "{installed}");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), before);
 }

@@ -697,9 +697,12 @@ anamn forget <id> [--hard] [--json]
   the same way when the file **changed since install** — our entry edited
   while the config still names anamn's file, or the file rewritten with our
   entry in it — and says which line to remove by hand; your edit is reported
-  and left alone, never reverted. Once nothing in the config is ours (the
-  entry removed or renamed by hand), uninstall reports it as already gone,
-  leaves the file untouched, and removes the rest.
+  and left alone, never reverted. A comment that mentions anamn's file does
+  not count as naming it. Once nothing in the config is ours (the entry
+  removed or renamed by hand, or a config anamn created that you have since
+  rewritten without it), uninstall reports it as already gone, leaves the
+  file untouched, and removes the rest. A YAML list may sit at its key's own
+  indent (`extensions:` then `- a.ts`); anamn adds to it at that indent.
 
   `setup --dry-run --install <harness>` (and `--dry-run --uninstall`) prints
   the exact bytes it would write and writes nothing — the same decision, no

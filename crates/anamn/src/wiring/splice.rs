@@ -431,13 +431,12 @@ pub fn yaml_insert(
             })
         }
         Some(&line) => {
-            let parent_end = block_end(&lines, line);
             if !lines[line].inline_value() {
                 return Err(format!(
                     "`{key}` has an inline value (anamn only adds to a block list, never rewrites one)"
                 ));
             }
-            let child_indent = block_child_indent(&lines, line, parent_end);
+            let (parent_end, child_indent) = key_block(&lines, line);
             let children = child_lines(&lines, line, parent_end, child_indent)?;
             match entry {
                 Entry::ScalarList { .. } => {
@@ -493,8 +492,7 @@ pub fn yaml_insert(
                             "`{nested}` has an inline value (anamn only adds to a block list)"
                         ));
                     }
-                    let nend = block_end(&lines, nline);
-                    let item_indent = block_child_indent(&lines, nline, nend);
+                    let (nend, item_indent) = key_block(&lines, nline);
                     let items = child_lines(&lines, nline, nend, item_indent)?;
                     for &c in &items {
                         if lines[c].key.is_some() || !lines[c].item {
@@ -546,7 +544,7 @@ fn child_lines(
             return Err("a line is indented past the entries it belongs to".to_string());
         }
         out.push(i);
-        i = block_end(lines, i).max(i + 1);
+        i = entry_end(lines, i).max(i + 1);
     }
     Ok(out)
 }
@@ -588,7 +586,7 @@ fn block_child_indent(lines: &[Line], line: usize, end: usize) -> usize {
 /// Either way the inserted text is one contiguous run, which is what makes
 /// uninstall's removal exact.
 fn place(text: &str, lines: &[Line], line: usize, nl: &str, body: String) -> Insert {
-    let end = block_end(lines, line);
+    let end = entry_end(lines, line);
     let mut last = if end > line + 1 { end - 1 } else { line };
     while last > line && lines[last].blank {
         last -= 1;
@@ -609,6 +607,48 @@ fn place(text: &str, lines: &[Line], line: usize, nl: &str, body: String) -> Ins
 
 fn pad(indent: usize) -> String {
     " ".repeat(indent)
+}
+
+/// The end of `key`'s block and the indent of its entries.
+fn key_block(lines: &[Line], key: usize) -> (usize, usize) {
+    match compact_list(lines, key) {
+        Some(end) => (end, lines[key].indent),
+        None => {
+            let end = block_end(lines, key);
+            (end, block_child_indent(lines, key, end))
+        }
+    }
+}
+
+/// The first index of the line after everything that belongs to `line`,
+/// including a list written at its own indent.
+fn entry_end(lines: &[Line], line: usize) -> usize {
+    compact_list(lines, line).unwrap_or_else(|| block_end(lines, line))
+}
+
+/// YAML lets a list under a key sit at the key's own indent (`key:\n- a`), so
+/// the indent alone does not end that key's block. For such a key, the first
+/// index after its run of items; `None` for any other line.
+fn compact_list(lines: &[Line], key: usize) -> Option<usize> {
+    if !lines[key].inline_value() {
+        return None;
+    }
+    let own = lines[key].indent;
+    let mut end = None;
+    let mut i = key + 1;
+    while i < lines.len() {
+        let l = &lines[i];
+        if l.blank || l.comment {
+            i += 1;
+            continue;
+        }
+        if l.indent != own || !l.item {
+            break;
+        }
+        i = block_end(lines, i).max(i + 1);
+        end = Some(i);
+    }
+    end
 }
 
 /// The first index of the line after the child block of `line`.
@@ -1022,5 +1062,60 @@ mod tests {
         let after = insert.apply(before);
         assert_eq!(after, "extensions:\r\n  - a.ts\r\n  - \"b.ts\"");
         assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_appends_to_a_list_at_its_keys_own_indent() {
+        let before = "extensions:\n- a.ts\nmodel: x\n";
+        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let after = insert.apply(before);
+        assert_eq!(after, "extensions:\n- a.ts\n- \"b.ts\"\nmodel: x\n");
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_appends_to_a_nested_list_at_its_keys_own_indent() {
+        let before = "hooks:\n  pre_llm_call:\n  - command: \"/old\"\n  other: 1\n";
+        let insert = yaml(
+            before,
+            Entry::NestedList {
+                key: "hooks",
+                nested: "pre_llm_call",
+            },
+            "command: \"/new\"",
+        )
+        .unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "hooks:\n  pre_llm_call:\n  - command: \"/old\"\n  - command: \"/new\"\n  other: 1\n"
+        );
+    }
+
+    #[test]
+    fn yaml_adds_a_nested_key_after_a_sibling_list_at_its_keys_own_indent() {
+        let before = "hooks:\n  post_tool_call:\n  - command: \"/n\"\nmodel: x\n";
+        let insert = yaml(
+            before,
+            Entry::NestedList {
+                key: "hooks",
+                nested: "pre_llm_call",
+            },
+            "command: \"/new\"",
+        )
+        .unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "hooks:\n  post_tool_call:\n  - command: \"/n\"\n  pre_llm_call:\n    - command: \"/new\"\nmodel: x\n"
+        );
+    }
+
+    #[test]
+    fn yaml_refuses_a_list_at_its_keys_own_indent_where_a_mapping_is_expected() {
+        let before = "hooks:\n- a\n";
+        let entry = Entry::NestedList {
+            key: "hooks",
+            nested: "pre_llm_call",
+        };
+        assert!(yaml(before, entry, "command: \"/new\"").is_err());
     }
 }

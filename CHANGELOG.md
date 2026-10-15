@@ -13,10 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anamn's recall hook in the harness's own config, for `hermes`, `pi`, `omp` and
   `opencode`, each a descriptor rather than a code path. Install records exactly
   what it added in anamn's own state, so uninstall takes back precisely that —
-  the config's bytes (LF, CRLF, or no final newline) and the directories install
-  created. It refuses rather than merges an anamn-named entry it did not write
-  and a config it cannot read, and it goes by its record: a config that changed
-  since install is reported, never rewritten. `--dry-run` writes nothing, and
+  the config's bytes (LF, CRLF, no final newline, a YAML list at its key's own
+  indent) and the directories install created. It refuses rather than merges an
+  anamn-named entry it did not write and a config it cannot read, and it goes by
+  its record: a config that changed since install is reported, never
+  rewritten. `--dry-run` writes nothing, and
   `doctor` reports the wiring state (#256).
 - `anamn search --explain` and `anamn context --explain` report, per result, the
   retrieval arms that produced it, the additive score terms behind its rank, the
