@@ -57,6 +57,9 @@ gate "third-party notices current" scripts/gen-notices.sh --check
 # on our constrained dist globs) is noise; changing those lines risks
 # behavior for zero safety gain.
 gate "sh scripts (warning+)" sh -c 'shellcheck -S warning scripts/*.sh install.sh'
+# Clients parse a project skill's frontmatter strictly; one unquoted `: ` hides
+# the whole skill (#285).
+gate "project skills frontmatter" sh scripts/check-skills.sh
 gate "anamn --version" cargo run -q -p anamn -- --version
 # The sync Worker's JS is outside cargo, and its signature checks are part
 # of the sync security story (#87/#107). CI installs the deps first; a

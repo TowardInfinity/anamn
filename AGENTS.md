@@ -22,7 +22,7 @@ Instructions for coding agents working in this repo.
   material — nothing else under `.agents/`, and the ban above reaches inside
   them), and the issue and pull request templates in `.github/`.
 - Cloudflare: Workers Free tier only. Never Workers Paid, never R2/KV/DO/AI.
-- Verify with `make validate` (fmt, clippy `-D warnings`, serial tests, deny bans, deny licenses, third-party notices current, shellcheck, `--version`); `make ci` is the same gate for Actions. Research before assuming: reproduce with evidence, never ship on "works here".
+- Verify with `make validate` (fmt, clippy `-D warnings`, serial tests, deny bans, deny licenses, third-party notices current, shellcheck, project skills frontmatter, `--version`); `make ci` is the same gate for Actions. Research before assuming: reproduce with evidence, never ship on "works here".
 
 ## Working across sessions
 

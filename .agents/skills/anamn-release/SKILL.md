@@ -1,6 +1,6 @@
 ---
 name: anamn-release
-description: Use when cutting, fixing, or verifying an anamn release — the signed mirror flow in scripts/release.sh, the installer-hash trust chain, the publish guards, and the ordering mistakes that break a release.
+description: "Use when cutting, fixing, or verifying an anamn release — the signed mirror flow in scripts/release.sh, the installer-hash trust chain, the publish guards, and the ordering mistakes that break a release."
 metadata:
   repo: TowardInfinity/anamn
   mirror: TowardInfinity/release

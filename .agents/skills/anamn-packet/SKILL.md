@@ -1,6 +1,6 @@
 ---
 name: anamn-packet
-description: Use for any change to the anamn repository — feature, fix, docs, or release prep. Adds what agents get wrong in practice on top of the loop CONTRIBUTING.md owns: the gate command and its environmental failures, the independent-review recipe, and the merge facts squash commits hide.
+description: "Use for any change to the anamn repository — feature, fix, docs, or release prep. Adds what agents get wrong in practice on top of the loop CONTRIBUTING.md owns: the gate command and its environmental failures, the independent-review recipe, and the merge facts squash commits hide."
 metadata:
   repo: TowardInfinity/anamn
   owner-file: CONTRIBUTING.md
