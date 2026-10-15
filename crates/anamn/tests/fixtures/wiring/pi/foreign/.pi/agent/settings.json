@@ -1,0 +1,6 @@
+{
+  "defaultModel": "xai/grok-4.7",
+  "extensions": [
+    "~/anamn.ts"
+  ]
+}

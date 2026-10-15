@@ -24,5 +24,8 @@
 # Agent tooling dirs (local scratch, never commit)
 .opencode/
 .pi/
+# ...except the wiring tests' fake HOMEs, which hold a harness's dirs on purpose.
+!crates/anamn/tests/fixtures/wiring/**/.pi/
+!crates/anamn/tests/fixtures/wiring/**/.opencode/
 # ...but .agents/skills/ IS committed on purpose: project skills ship with the
 # code and are discovered from the repo (see AGENTS.md, "Agent assets").
