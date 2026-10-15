@@ -263,7 +263,7 @@ component in the section below.
 | `rustc-hash` | 2.1.3 | Apache-2.0 OR MIT | 30fefc3a7d 95bd3988be | https://crates.io/crates/rustc-hash/2.1.3 |
 | `rustc_version` | 0.4.1 | MIT OR Apache-2.0 | a60eea8175 c9a75f18b9 | https://crates.io/crates/rustc_version/0.4.1 |
 | `rustix` | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 23f18e03dc 268872b981 377c2e7c53 a60eea8175 | https://crates.io/crates/rustix/1.1.5 |
-| `rustls` | 0.23.45 | Apache-2.0 OR ISC OR MIT | 709e3175b4 7cfafc877e a60eea8175 | https://crates.io/crates/rustls/0.23.45 |
+| `rustls` | 0.23.46 | Apache-2.0 OR ISC OR MIT | 709e3175b4 7cfafc877e a60eea8175 | https://crates.io/crates/rustls/0.23.46 |
 | `rustls-pki-types` | 1.15.1 | MIT OR Apache-2.0 | 45fd05c486 9117d922e6 | https://crates.io/crates/rustls-pki-types/1.15.1 |
 | `rustls-webpki` | 0.103.15 | ISC | 5b698ca138 | https://crates.io/crates/rustls-webpki/0.103.15 |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/rustversion/1.0.23 |
@@ -1498,7 +1498,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### a60eea8175 — `LICENSE-APACHE` (10847 bytes)
 
-Used by 89 components: `arc-swap` 1.9.2, `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `atomic-waker` 1.1.2, `autocfg` 1.5.1, `base64` 0.22.1, `base64` 0.23.1, `bitflags` 2.13.2, `blocking` 1.7.0, `bumpalo` 3.20.3, `cc` 1.8.0, `cfg-if` 1.0.5, `concurrent-queue` 2.5.0, `core-foundation` 0.10.1, `core-foundation-sys` 0.8.7, `crossbeam-utils` 0.8.23, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `equivalent` 1.0.2, `errno` 0.3.14, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-msvc-tools` 0.1.14, `form_urlencoded` 1.2.2, `futures-lite` 2.6.1, `group` 0.13.0, `hashbrown` 0.16.1, `hashbrown` 0.17.1, `heck` 0.5.0, `hermit-abi` 0.5.3, `httparse` 1.10.1, `idna` 1.1.0, `idna_adapter` 1.2.2, `indexmap` 2.14.2, `js-sys` 0.3.106, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `lock_api` 0.4.14, `log` 0.4.34, `mime` 0.3.17, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `once_cell` 1.21.4, `openssl-src` 300.6.1+3.6.3, `ordered-stream` 0.2.0, `parking` 2.2.1, `parking_lot` 0.12.5, `parking_lot_core` 0.9.12, `percent-encoding` 2.3.2, `piper` 0.2.5, `pkg-config` 0.3.34, `polling` 3.11.0, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11, `rustc_version` 0.4.1, `rustix` 1.1.5, `rustls` 0.23.45, `scopeguard` 1.2.0, `secret-service` 5.2.0, `security-framework` 3.7.0, `security-framework-sys` 2.17.0, `signal-hook-registry` 1.4.8, `smallvec` 1.16.3, `stable_deref_trait` 1.2.1, `tempfile` 3.27.0, `toml` 0.5.11, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicase` 2.10.0, `url` 2.5.8, `uuid` 1.28.0, `version_check` 0.9.5, `wasi` 0.11.1+wasi-snapshot-preview1, `wasm-bindgen` 0.2.129, `wasm-bindgen-macro` 0.2.129, `wasm-bindgen-macro-support` 0.2.129, `wasm-bindgen-shared` 0.2.129
+Used by 89 components: `arc-swap` 1.9.2, `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `atomic-waker` 1.1.2, `autocfg` 1.5.1, `base64` 0.22.1, `base64` 0.23.1, `bitflags` 2.13.2, `blocking` 1.7.0, `bumpalo` 3.20.3, `cc` 1.8.0, `cfg-if` 1.0.5, `concurrent-queue` 2.5.0, `core-foundation` 0.10.1, `core-foundation-sys` 0.8.7, `crossbeam-utils` 0.8.23, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `equivalent` 1.0.2, `errno` 0.3.14, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-msvc-tools` 0.1.14, `form_urlencoded` 1.2.2, `futures-lite` 2.6.1, `group` 0.13.0, `hashbrown` 0.16.1, `hashbrown` 0.17.1, `heck` 0.5.0, `hermit-abi` 0.5.3, `httparse` 1.10.1, `idna` 1.1.0, `idna_adapter` 1.2.2, `indexmap` 2.14.2, `js-sys` 0.3.106, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `lock_api` 0.4.14, `log` 0.4.34, `mime` 0.3.17, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `once_cell` 1.21.4, `openssl-src` 300.6.1+3.6.3, `ordered-stream` 0.2.0, `parking` 2.2.1, `parking_lot` 0.12.5, `parking_lot_core` 0.9.12, `percent-encoding` 2.3.2, `piper` 0.2.5, `pkg-config` 0.3.34, `polling` 3.11.0, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11, `rustc_version` 0.4.1, `rustix` 1.1.5, `rustls` 0.23.46, `scopeguard` 1.2.0, `secret-service` 5.2.0, `security-framework` 3.7.0, `security-framework-sys` 2.17.0, `signal-hook-registry` 1.4.8, `smallvec` 1.16.3, `stable_deref_trait` 1.2.1, `tempfile` 3.27.0, `toml` 0.5.11, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicase` 2.10.0, `url` 2.5.8, `uuid` 1.28.0, `version_check` 0.9.5, `wasi` 0.11.1+wasi-snapshot-preview1, `wasm-bindgen` 0.2.129, `wasm-bindgen-macro` 0.2.129, `wasm-bindgen-macro-support` 0.2.129, `wasm-bindgen-shared` 0.2.129
 
 ```
                               Apache License
@@ -11625,7 +11625,7 @@ at your option.
 
 ### 7cfafc877e — `LICENSE-ISC` (775 bytes)
 
-Used by 1 component: `rustls` 0.23.45
+Used by 1 component: `rustls` 0.23.46
 
 ```
 ISC License (ISC)
@@ -11648,7 +11648,7 @@ THIS SOFTWARE.
 
 ### 709e3175b4 — `LICENSE-MIT` (1082 bytes)
 
-Used by 1 component: `rustls` 0.23.45
+Used by 1 component: `rustls` 0.23.46
 
 ```
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
