@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn doctor` reports the automatic hooks under `hooks`: the `[hooks]`
+  switches (and why `config.toml` does not load, if it does not), when
+  `recall`, `capture`, `cue` and `settle` last fired for each harness and
+  how often, and the last settle report. The human output adds a `hooks:`
+  line (#326).
 - `anamn setup --install pi|omp` also cues: the extension runs `anamn hook
   cue` on `tool_result` (1.5 s at most) and appends a cued memory to the
   tool's result, keeping its structured content. Needs `[hooks] cue =
@@ -160,6 +165,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `anamn doctor` no longer prints a stray `companion ,` when a wiring
+  check has no companion files (#326).
 - A cleartext `--semantic` embeddings base on a non-loopback host is refused before
   any request is built, using the same predicate and message as the LLM path, so
   the question and the candidate bodies no longer leave in the clear (#265, #268).

@@ -2103,7 +2103,39 @@ fn doctor_report(
         fts_rebuilt,
         sketches_rebuilt,
         wiring: wiring::report(),
+        hooks: hooks_report(store)?,
     })
+}
+
+/// The `hooks` section of `doctor` (A12). A config.toml that fails to load
+/// leaves every switch off — the hooks read it the same way — and its error
+/// is named, since `context` and `search` refuse the same file.
+fn hooks_report(store: &Store) -> Result<serde_json::Value, Error> {
+    let (switches, config_error) = match config::load_file() {
+        Ok(c) => (
+            serde_json::json!({"capture": c.hooks.capture, "cue": c.hooks.cue}),
+            None,
+        ),
+        Err(e) => (
+            serde_json::json!({"capture": false, "cue": false}),
+            Some(e.to_string()),
+        ),
+    };
+    let settle = store.hook_run("settle")?.map(|(at, detail)| {
+        serde_json::json!({
+            "last_at": at,
+            "report": detail.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()),
+        })
+    });
+    let mut hooks = serde_json::json!({
+        "switches": switches,
+        "fired": store.hook_fired()?,
+        "settle": settle,
+    });
+    if let Some(e) = config_error {
+        hooks["config_error"] = serde_json::json!(e);
+    }
+    Ok(hooks)
 }
 
 /// Per-tier census for `doctor` (packet 4, #280): what the store records,
@@ -2169,6 +2201,9 @@ struct DoctorReport {
     /// Which harnesses are wired to which binary, and anything foreign found
     /// in a host config (#256). Read-only.
     wiring: serde_json::Value,
+    /// The automatic hooks on this device (A12): their `[hooks]` switches,
+    /// when each fired for each harness, and the last settle report.
+    hooks: serde_json::Value,
 }
 
 /// anamn's own config directory: `$XDG_CONFIG_HOME/anamn`, else

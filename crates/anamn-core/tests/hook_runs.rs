@@ -128,3 +128,30 @@ fn a_run_that_never_finished_frees_its_window() {
     drop(store);
     cleanup(&path);
 }
+
+#[test]
+fn the_hook_matrix_keeps_one_row_per_job_and_harness() {
+    let path = common::file("anamn-hook-fired");
+    cleanup(&path);
+    let mut store = Store::open(&path, "hook-runs-key").expect("open");
+    assert!(store.hook_fired().unwrap().is_empty());
+    store.note_hook_fired("recall", "pi", 100).unwrap();
+    store.note_hook_fired("recall", "pi", 200).unwrap();
+    // A clock stepped back keeps the later time but still counts.
+    store.note_hook_fired("recall", "pi", 150).unwrap();
+    store.note_hook_fired("capture", "claude", 300).unwrap();
+    let rows: Vec<(String, String, i64, i64)> = store
+        .hook_fired()
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.job, r.harness, r.last_at, r.count))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("capture".into(), "claude".into(), 300, 1),
+            ("recall".into(), "pi".into(), 200, 3),
+        ]
+    );
+    cleanup(&path);
+}

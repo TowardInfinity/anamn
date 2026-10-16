@@ -3,6 +3,10 @@
 //! slot here before it runs, so sessions ending together settle once, and
 //! `doctor` reads the same rows to show when each job last fired (A12).
 //!
+//! Beside it, `hook_fired` keeps when each hook (recall, capture, cue,
+//! settle) last fired for each harness and how often, the matrix `doctor`
+//! prints (A12).
+//!
 //! Local-only like the serve log and the turn stash: never synced, never
 //! exported.
 
@@ -13,6 +17,16 @@ use rusqlite::OptionalExtension;
 /// taken to have died (a killed process, a stopped gateway) and the window
 /// is free again, rather than held for the rest of `every`.
 pub const UNFINISHED_CLAIM_SECS: i64 = 600;
+
+/// One row of the hook matrix: `job` fired for `harness` `count` times,
+/// last at `last_at`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HookFired {
+    pub job: String,
+    pub harness: String,
+    pub last_at: i64,
+    pub count: i64,
+}
 
 impl Store {
     /// Claim `job` at `now` unless it last ran within `every_secs`. One
@@ -61,5 +75,36 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
+    }
+
+    /// Note that `job` fired for `harness` at `at`: one upsert, so the
+    /// table holds one row per (job, harness) however often hooks fire. A
+    /// time earlier than the recorded one (a clock stepped back) keeps the
+    /// later time.
+    pub fn note_hook_fired(&mut self, job: &str, harness: &str, at: i64) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO hook_fired(job, harness, last_at, count) VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT(job, harness) DO UPDATE SET
+                 last_at = MAX(hook_fired.last_at, excluded.last_at),
+                 count = hook_fired.count + 1",
+            rusqlite::params![job, harness, at],
+        )?;
+        Ok(())
+    }
+
+    /// The hook matrix, by job then harness.
+    pub fn hook_fired(&self) -> Result<Vec<HookFired>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT job, harness, last_at, count FROM hook_fired ORDER BY job, harness",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(HookFired {
+                job: r.get(0)?,
+                harness: r.get(1)?,
+                last_at: r.get(2)?,
+                count: r.get(3)?,
+            })
+        })?;
+        rows.collect::<SqliteResult<Vec<_>>>().map_err(Error::from)
     }
 }
