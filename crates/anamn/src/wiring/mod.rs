@@ -71,11 +71,14 @@ pub struct OwnedFile {
     /// The file's bytes. `{HARNESS}` is replaced with the harness name.
     pub body: &'static str,
     pub executable: bool,
+    /// The harness loads every file in this file's directory, so no entry
+    /// names it — and another anamn file there would load beside it, which
+    /// install refuses.
+    pub loaded_dir: bool,
 }
 
-/// One entry in one config. A config holds at most one of anamn's entries:
-/// uninstall checks a spliced config against the whole file's sha, which a
-/// second splice into the same file would invalidate.
+/// One entry in one config. Entries that share a config are spliced, and
+/// taken back, in step order.
 pub struct ConfigEntry {
     pub config: &'static str,
     pub format: Format,
@@ -434,6 +437,20 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(Failure::new(e.into())),
         };
+        if f.loaded_dir
+            && let Some(other) = other_anamn_file(&path).map_err(Failure::new)?
+        {
+            return Err(refused(
+                h,
+                &format!(
+                    "{} is an anamn file anamn did not write, and {} loads every file in \
+                     that directory, so recall would run twice; remove it, then run \
+                     --install again",
+                    other.display(),
+                    h.name
+                ),
+            ));
+        }
         companions.push(Companion {
             path,
             bytes,
@@ -516,6 +533,35 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
         companions,
         dirs,
     }))
+}
+
+/// Another file beside `ours` whose name carries [`MARKER`] — a file, a
+/// directory or a dangling link, since the harness may follow any of them.
+fn other_anamn_file(ours: &Path) -> Result<Option<PathBuf>, Error> {
+    let Some(dir) = ours.parent() else {
+        return Ok(None);
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path != ours
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(MARKER)
+        {
+            found.push(path);
+        }
+    }
+    found.sort();
+    Ok(found.into_iter().next())
 }
 
 /// The splice for this entry's format.
@@ -1080,12 +1126,26 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
     // A config can hold several of our entries, one per step that names it,
     // recorded in step order: take them back last first, each from the text
     // the one after it left, and write the file once.
-    let configs: Vec<(Option<&ConfigEntry>, &InstalledFile)> = done
+    // Each record is paired with the step for the same config, in order: a
+    // record from an older recipe whose config no step names any more (pi's
+    // settings.json) pairs with none, rather than with whichever step now
+    // sits at its index.
+    let records: Vec<&InstalledFile> = done
         .files
         .iter()
         .filter(|f| f.kind == FileKind::Config)
+        .collect();
+    let configs: Vec<(Option<&ConfigEntry>, &InstalledFile)> = records
+        .iter()
         .enumerate()
-        .map(|(i, f)| (h.entries().nth(i), f))
+        .map(|(i, f)| {
+            let nth = records[..i].iter().filter(|r| r.path == f.path).count();
+            let entry = h
+                .entries()
+                .filter(|e| Path::new(&f.path).ends_with(e.config))
+                .nth(nth);
+            (entry, *f)
+        })
         .collect();
     let mut paths: Vec<&str> = Vec::new();
     for (_, file) in &configs {
@@ -1454,6 +1514,18 @@ mod tests {
             names.push(h.name);
             assert!(h.entries().next().is_some(), "{}: nothing wires it", h.name);
             for f in h.files() {
+                // A file is loaded because an entry names it or because the
+                // harness loads its whole directory — never both, never
+                // neither.
+                let named = h.entries().any(
+                    |e| matches!(e.value, Value::AbsPath(p) | Value::FileName(p) if p == f.path),
+                );
+                assert!(
+                    named != f.loaded_dir,
+                    "{}: {} must be loaded exactly one way",
+                    h.name,
+                    f.path
+                );
                 assert_eq!(
                     f.path
                         .split('/')
@@ -1559,8 +1631,8 @@ mod tests {
         }
         let entry = |name: &str| find(name).unwrap().entries().next().unwrap();
         assert_eq!(
-            item_text(entry("pi"), "/tmp/a.ts").as_deref(),
-            Some("\"/tmp/a.ts\"")
+            item_text(entry("opencode"), "a.md").as_deref(),
+            Some("\"a.md\"")
         );
         assert_eq!(
             item_text(entry("hermes"), "/tmp/a.py").as_deref(),

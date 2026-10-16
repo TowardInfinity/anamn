@@ -2,7 +2,6 @@
   "defaultModel": "xai/grok-4.7",
   "quietStartup": true,
   "extensions": [
-    "~/my-exts/safety.ts",
-    "@@HOME@@/.pi/agent/extensions/anamn-recall.ts"
+    "~/my-exts/safety.ts"
   ]
 }
