@@ -4,6 +4,18 @@ model:
 agent:
   max_turns: 500
   verbose: false
+mcp_servers:
+  scarf-projects:
+    command: /Applications/scarf.app/Contents/Helpers/scarf-projects-mcp
+    args:
+      - '--hermes-home'   # quoted
+    enabled: true
+  anamn:
+    command: anamn
+    args:
+      - mcp
+    env:
+      ANAMN_HARNESS: hermes
 hooks:
   post_tool_call:
     - command: "~/bin/notify.sh"

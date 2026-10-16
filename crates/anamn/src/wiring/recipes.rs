@@ -46,10 +46,24 @@ pub static HERMES: Harness = Harness {
             fresh: "hooks:\n  pre_llm_call:\n    - command: \"{ITEM}\"\n",
             beside: &[],
         }),
+        // The tools (#304): Hermes reads stdio servers from `mcp_servers` in
+        // the same file. Its own `hermes mcp add` writes this shape and keeps
+        // the rest of the file, but asks on stdin, launches the server to list
+        // its tools and stamps `_config_version`, so anamn splices the member
+        // instead, the same exact-bytes way as the hook entry.
+        Step::Entry(ConfigEntry {
+            config: "config.yaml",
+            format: Format::Yaml,
+            wiring: Wiring::Member(&["mcp_servers"]),
+            value: Value::Block("command: anamn\nargs:\n  - mcp\nenv:\n  ANAMN_HARNESS: {HARNESS}"),
+            fresh: "{ITEM}",
+            beside: &[],
+        }),
     ],
     note: "Hermes asks for consent the first time it runs a new (event, command) \
            pair: approve it in the session, or export HERMES_ACCEPT_HOOKS=1 for \
-           non-interactive runs.",
+           non-interactive runs. Start a new session (or /reload-mcp) to load the \
+           anamn MCP server.",
 };
 
 /// pi — **evidence:** the installed pi package's own docs, read on this

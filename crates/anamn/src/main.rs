@@ -2499,7 +2499,8 @@ fn setup_text(
         #   anamn --json context --budget 2000 -- \"$PROMPT\"   # abstain when the pack is empty\n\
         #   anamn remember --json --text \"…\" --facet project  # durable facts only, never chatter\n\
         #   Never send cron, subagent, or flush turns (skip unless agent_context is primary).\n\
-        #   Capture is off by default; opt in with `anamn capture-turn` (never on Stop).";
+        #   Capture is off by default; opt in with `anamn capture-turn` (never on Stop).\n\
+        # tools: anamn setup --install hermes (recall hook and MCP server in config.yaml)";
     // A heading, and the default facet the CLI applies to a bare remember,
     // so the example matches what the command actually does (P6g, #205).
     const HOOK: &str = "## Generic capture hook (any shell)\n\

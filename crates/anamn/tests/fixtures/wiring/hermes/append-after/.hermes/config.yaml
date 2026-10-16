@@ -7,3 +7,11 @@ _config_version: 50
 hooks:
   pre_llm_call:
     - command: "@@HOME@@/.hermes/agent-hooks/anamn-recall.py"
+
+mcp_servers:
+  anamn:
+    command: anamn
+    args:
+      - mcp
+    env:
+      ANAMN_HARNESS: hermes

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn setup --install hermes` also registers the `anamn` MCP server, as a
+  member of `mcp_servers` in the same `config.yaml` as its recall hook, in
+  the shape `hermes mcp add` writes, so Hermes gets the tools as well as
+  recall. It is spliced as exact bytes like the hook entry, after any servers
+  already there; an anamn server under its name or another is refused, and
+  an uninstall refusal names every entry of ours left in the file (#304).
 - `anamn setup --install claude` registers the `anamn` MCP server in Claude
   Code's user scope through `claude mcp add-json`, and `--uninstall claude`
   removes it through `claude mcp remove` — only while it is still the value
