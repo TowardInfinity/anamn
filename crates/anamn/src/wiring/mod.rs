@@ -64,6 +64,8 @@ pub enum Step {
     File(OwnedFile),
     /// An entry anamn splices into a config the harness owns.
     Entry(ConfigEntry),
+    /// An MCP server the harness's own CLI adds and removes.
+    Cli(CliEntry),
 }
 
 pub struct OwnedFile {
@@ -93,18 +95,48 @@ pub struct ConfigEntry {
     pub beside: &'static [&'static str],
 }
 
+/// An MCP server put in place by the harness's own CLI, for a config the
+/// harness rewrites while it runs (Claude Code's `~/.claude.json`): anamn never
+/// splices that file. It runs `add` once and `remove` once, and reads the
+/// config only to compare the member against the value it added — parsed,
+/// never by its bytes, which the harness changes every turn.
+pub struct CliEntry {
+    /// The program, found on `PATH`.
+    pub program: &'static str,
+    /// The config the program writes, relative to the root.
+    pub config: &'static str,
+    /// The object that holds the server, named [`MARKER`].
+    pub path: &'static [&'static str],
+    /// A key whose every member holds servers at `path` as well (Claude
+    /// Code's `projects`), which the foreign check covers too.
+    pub per_key: Option<&'static str>,
+    /// The server's JSON value, `{HARNESS}` replaced.
+    pub value: &'static str,
+    /// The argv after `program` that adds it: `{NAME}` and `{VALUE}` replaced.
+    pub add: &'static [&'static str],
+    /// The argv after `program` that removes it: `{NAME}` replaced.
+    pub remove: &'static [&'static str],
+}
+
 impl Harness {
     fn files(&self) -> impl Iterator<Item = &OwnedFile> {
         self.steps.iter().filter_map(|s| match s {
             Step::File(f) => Some(f),
-            Step::Entry(_) => None,
+            _ => None,
         })
     }
 
     fn entries(&self) -> impl Iterator<Item = &ConfigEntry> {
         self.steps.iter().filter_map(|s| match s {
             Step::Entry(e) => Some(e),
-            Step::File(_) => None,
+            _ => None,
+        })
+    }
+
+    fn clis(&self) -> impl Iterator<Item = &CliEntry> {
+        self.steps.iter().filter_map(|s| match s {
+            Step::Cli(c) => Some(c),
+            _ => None,
         })
     }
 }
@@ -157,6 +189,7 @@ pub static HARNESSES: &[&Harness] = &[
     &recipes::PI,
     &recipes::OMP,
     &recipes::OPENCODE,
+    &recipes::CLAUDE,
 ];
 
 /// The descriptor for `name`, if anamn can wire that harness.
@@ -243,6 +276,89 @@ fn yaml_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// A CLI step's server value, `{HARNESS}` filled in.
+fn cli_value(h: &Harness, c: &CliEntry) -> String {
+    c.value.replace("{HARNESS}", h.name)
+}
+
+/// A CLI step's argv after its program, its placeholders filled in.
+fn cli_argv(template: &[&str], value: &str) -> Vec<String> {
+    template
+        .iter()
+        .map(|arg| arg.replace("{NAME}", MARKER).replace("{VALUE}", value))
+        .collect()
+}
+
+/// `program` as `PATH` finds it.
+fn on_path(program: &str) -> Option<PathBuf> {
+    let dirs = std::env::var_os("PATH")?;
+    std::env::split_paths(&dirs)
+        .map(|dir| dir.join(program))
+        .find(|path| is_executable(path))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// The member named [`MARKER`] at `path` in the JSON config at `config`:
+/// `None` when the file or the member is absent, an error when the file
+/// cannot be read or parsed.
+fn held_member(config: &Path, path: &[String]) -> Result<Option<serde_json::Value>, String> {
+    let text = match std::fs::read_to_string(config) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} cannot be read ({e})", config.display())),
+    };
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} does not parse as JSON ({e})", config.display()))?;
+    Ok(path
+        .iter()
+        .try_fold(&value, |v, key| v.get(key))
+        .and_then(|servers| servers.get(MARKER))
+        .cloned())
+}
+
+/// Whether a CLI step's server is still the value install added.
+fn cli_member_is(file: &InstalledFile) -> Result<Option<bool>, String> {
+    let added: serde_json::Value = serde_json::from_str(&file.added)
+        .map_err(|e| format!("the record's server value does not parse ({e})"))?;
+    Ok(held_member(Path::new(&file.path), &file.member)?.map(|held| held == added))
+}
+
+/// Run `program` with `argv`; its own words when it fails.
+fn run(program: &Path, argv: &[String]) -> Result<(), Error> {
+    let out = std::process::Command::new(program)
+        .args(argv)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| {
+            Error::Invalid(format!("wiring: could not run {} ({e})", program.display()))
+        })?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let said = if said.trim().is_empty() {
+        String::from_utf8_lossy(&out.stdout)
+    } else {
+        said
+    };
+    Err(Error::Invalid(format!(
+        "wiring: `{} {}` failed: {}",
+        program.display(),
+        argv.first().map_or("", String::as_str),
+        said.trim()
+    )))
+}
+
 /// The config a harness gets when it has none.
 fn fresh_config(e: &ConfigEntry, value: &str) -> String {
     let item = match (e.value, e.format) {
@@ -292,8 +408,15 @@ struct InstalledFile {
     /// The exact text install inserted (config) — `""` for a whole file.
     #[serde(default)]
     added: String,
-    /// sha256 of the bytes anamn left behind.
+    /// sha256 of the bytes anamn left behind (empty for a CLI step's config,
+    /// which the harness rewrites).
     sha: String,
+    /// A CLI step's server: the key path of the object holding it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    member: Vec<String>,
+    /// A CLI step's server: the program and argv that remove it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    remove: Vec<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone, Copy)]
@@ -301,6 +424,8 @@ struct InstalledFile {
 enum FileKind {
     Config,
     Companion,
+    /// A config the harness's own CLI wrote a server into.
+    Cli,
 }
 
 impl Record {
@@ -381,6 +506,35 @@ struct Plan {
     companions: Vec<Companion>,
     /// Directories to create (recorded so uninstall can remove empty ones).
     dirs: Vec<PathBuf>,
+    /// One per CLI step, run after every file and config is written.
+    clis: Vec<CliPlan>,
+}
+
+struct CliPlan {
+    program: &'static str,
+    /// Where `PATH` found it.
+    found: PathBuf,
+    config: PathBuf,
+    path: &'static [&'static str],
+    value: String,
+    add: Vec<String>,
+    remove: Vec<String>,
+}
+
+impl CliPlan {
+    fn shown(&self, argv: &[String]) -> String {
+        let quoted: Vec<String> = argv
+            .iter()
+            .map(|a| {
+                if a.contains(['"', ' ', '{']) {
+                    format!("'{a}'")
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        format!("{} {}", self.program, quoted.join(" "))
+    }
 }
 
 struct Companion {
@@ -531,6 +685,31 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
         configs.push(patch);
     }
 
+    let mut clis = Vec::new();
+    for c in h.clis() {
+        let config = path_in(h, c.config).map_err(Failure::new)?;
+        let found = on_path(c.program).ok_or_else(|| {
+            refused(
+                h,
+                &format!(
+                    "`{}` is not on PATH, and anamn adds {}'s server through it",
+                    c.program, h.name
+                ),
+            )
+        })?;
+        cli_foreign(h, c, &config)?;
+        let value = cli_value(h, c);
+        clis.push(CliPlan {
+            program: c.program,
+            found,
+            path: c.path,
+            add: cli_argv(c.add, &value),
+            remove: cli_argv(c.remove, &value),
+            config,
+            value,
+        });
+    }
+
     // Every directory that does not exist yet — the parents `create_dir_all`
     // will make as well as the leaves — so uninstall can take back the ones it
     // made and only those.
@@ -558,7 +737,49 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
         configs,
         companions,
         dirs,
+        clis,
     }))
+}
+
+/// Refuse a CLI step's config that already holds anamn's server — at `path`,
+/// or at `path` under any member of `per_key` (each of Claude Code's projects)
+/// — or that anamn cannot parse, so cannot check.
+fn cli_foreign(h: &Harness, c: &CliEntry, config: &Path) -> Result<(), Failure> {
+    let text = match std::fs::read_to_string(config) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(refused(
+                h,
+                &format!("{} cannot be read as UTF-8 text ({e})", config.display()),
+            ));
+        }
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        refused(
+            h,
+            &format!(
+                "{} does not parse as JSON ({e}), so anamn cannot tell whether it holds a \
+                 server of ours",
+                config.display()
+            ),
+        )
+    })?;
+    let found = |why: String| refused(h, &format!("{}: {why}", config.display()));
+    splice::json_member_foreign(&text, c.path, MARKER).map_err(found)?;
+    if let Some((key, scopes)) = c
+        .per_key
+        .and_then(|key| Some((key, value.get(key)?.as_object()?)))
+    {
+        for (scope, held) in scopes {
+            let servers = c.path.iter().try_fold(held, |v, k| v.get(*k));
+            if let Some(serde_json::Value::Object(servers)) = servers {
+                let label = format!("{key}.{scope}.{}", c.path.join("."));
+                splice::foreign_member(servers, None, &label, MARKER).map_err(found)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A file the record holds that no step of `h` names any more: the harness
@@ -577,6 +798,9 @@ fn older_file(h: &Harness, done: &Installed) -> Result<Option<String>, Error> {
             FileKind::Companion,
             path_in(h, f.path)?.display().to_string(),
         ));
+    }
+    for c in h.clis() {
+        current.push((FileKind::Cli, path_in(h, c.config)?.display().to_string()));
     }
     Ok(done
         .files
@@ -684,6 +908,18 @@ fn steps_state(text: &str, steps: &[&InstalledFile]) -> Option<Recorded> {
 fn drift(done: &Installed) -> Result<Option<String>, Failure> {
     for file in &done.files {
         let path = Path::new(&file.path);
+        if file.kind == FileKind::Cli {
+            match cli_member_is(file) {
+                Ok(Some(true)) => continue,
+                Ok(_) => {
+                    return Ok(Some(format!(
+                        "our server in {} changed since install; unwire or restore it first",
+                        path.display()
+                    )));
+                }
+                Err(why) => return Ok(Some(why)),
+            }
+        }
         let text = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -700,6 +936,7 @@ fn drift(done: &Installed) -> Result<Option<String>, Failure> {
                     )));
                 }
             }
+            FileKind::Cli => {}
             FileKind::Config => {
                 let text = String::from_utf8_lossy(&text);
                 let steps: Vec<&InstalledFile> = done
@@ -828,6 +1065,7 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
             let configs = h
                 .entries()
                 .map(|e| shown(e.config))
+                .chain(h.clis().map(|c| shown(c.config)))
                 .collect::<Result<Vec<_>, _>>()?;
             let companions = h
                 .files()
@@ -861,6 +1099,14 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
                     "added": p.added(),
                 })
             })
+            .chain(plan.clis.iter().map(|c| {
+                serde_json::json!({
+                    "path": c.config.display().to_string(),
+                    "action": "run",
+                    "added": format!("{}: {}", json_string(MARKER), c.value),
+                    "run": c.shown(&c.add),
+                })
+            }))
             .collect();
         let companions: Vec<serde_json::Value> = plan
             .companions
@@ -896,6 +1142,14 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
                     )),
                 }
             }
+            for c in &plan.clis {
+                out.push_str(&format!(
+                    "\nwould run {}\nwhich adds to {}:\n{}",
+                    c.shown(&c.add),
+                    c.config.display(),
+                    indent(&format!("{}: {}", json_string(MARKER), c.value))
+                ));
+            }
             for c in plan.companions.iter().filter(|c| c.write) {
                 out.push_str(&format!(
                     "\nwould write {} ({} bytes)",
@@ -910,7 +1164,15 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
     }
 
     apply(&plan).map_err(Failure::new)?;
-    let mut record = Record::load().map_err(Failure::new)?;
+    // Past this point a CLI step's server is in place: a record that cannot
+    // be written takes it back, since no uninstall could.
+    let unrun = |e: Error| {
+        for c in plan.clis.iter().rev() {
+            let _ = run(&c.found, &c.remove);
+        }
+        Failure::new(e)
+    };
+    let mut record = Record::load().map_err(unrun)?;
     let record_existed = record_path().map_err(Failure::new)?.exists();
     record.schema = RECORD_SCHEMA;
     if !record_existed {
@@ -929,6 +1191,8 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
                 before_sha: String::new(),
                 added: String::new(),
                 sha: sha256_hex(bytes.as_bytes()),
+                member: Vec::new(),
+                remove: Vec::new(),
             },
             Patch::Insert {
                 path,
@@ -941,6 +1205,8 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
                 before_sha: sha256_hex(before.as_bytes()),
                 added: insert.text.clone(),
                 sha: sha256_hex(insert.apply(before).as_bytes()),
+                member: Vec::new(),
+                remove: Vec::new(),
             },
         });
     }
@@ -952,6 +1218,22 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
             before_sha: String::new(),
             added: String::new(),
             sha: sha256_hex(companion.bytes.as_bytes()),
+            member: Vec::new(),
+            remove: Vec::new(),
+        });
+    }
+    for c in &plan.clis {
+        files.push(InstalledFile {
+            path: c.config.display().to_string(),
+            kind: FileKind::Cli,
+            created: false,
+            before_sha: String::new(),
+            added: c.value.clone(),
+            sha: String::new(),
+            member: c.path.iter().map(|k| k.to_string()).collect(),
+            remove: std::iter::once(c.program.to_string())
+                .chain(c.remove.iter().cloned())
+                .collect(),
         });
     }
     let dirs: Vec<String> = plan.dirs.iter().map(|d| d.display().to_string()).collect();
@@ -964,7 +1246,7 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
             dirs,
         },
     );
-    record.save().map_err(Failure::new)?;
+    record.save().map_err(unrun)?;
 
     let configs: Vec<serde_json::Value> = plan
         .configs
@@ -976,6 +1258,13 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
                 "added_bytes": p.added().len(),
             })
         })
+        .chain(plan.clis.iter().map(|c| {
+            serde_json::json!({
+                "path": c.config.display().to_string(),
+                "action": "run",
+                "run": c.shown(&c.add),
+            })
+        }))
         .collect();
     let companions: Vec<serde_json::Value> = plan
         .companions
@@ -1008,6 +1297,18 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
             };
             out.push_str(if i == 0 { ": " } else { "\n" });
             out.push_str(&what);
+        }
+        for (i, c) in plan.clis.iter().enumerate() {
+            out.push_str(if i == 0 && plan.configs.is_empty() {
+                ": "
+            } else {
+                "\n"
+            });
+            out.push_str(&format!(
+                "ran {} (the server is in {})",
+                c.shown(&c.add),
+                c.config.display()
+            ));
         }
         for c in plan.companions.iter().filter(|c| c.write) {
             out.push_str(&format!("\nwrote {}", c.path.display()));
@@ -1127,6 +1428,15 @@ fn apply(plan: &Plan) -> Result<(), Error> {
         }
         patched.push(patch);
     }
+    for (i, c) in plan.clis.iter().enumerate() {
+        if let Err(e) = run(&c.found, &c.add) {
+            for done in plan.clis[..i].iter().rev() {
+                let _ = run(&done.found, &done.remove);
+            }
+            take_back(&written, &patched);
+            return Err(e);
+        }
+    }
     Ok(())
 }
 
@@ -1163,6 +1473,11 @@ fn make_executable(_path: &Path) -> Result<(), Error> {
 /// One thing an uninstall will do.
 enum Undo {
     RemoveFile(PathBuf),
+    /// Ask the harness's CLI to remove our server from `config`.
+    Run {
+        config: PathBuf,
+        argv: Vec<String>,
+    },
     /// The config with every entry of ours taken out.
     Rewrite {
         path: PathBuf,
@@ -1324,6 +1639,32 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             undos.push(Undo::Rewrite { path, after: text });
         }
     }
+    for file in done.files.iter().filter(|f| f.kind == FileKind::Cli) {
+        let path = PathBuf::from(&file.path);
+        match cli_member_is(file) {
+            Ok(Some(true)) => undos.push(Undo::Run {
+                config: path,
+                argv: file.remove.clone(),
+            }),
+            Ok(None) => left.push(format!(
+                "{} (our server was already removed)",
+                path.display()
+            )),
+            Ok(Some(false)) => {
+                return Err(refused(
+                    h,
+                    &format!(
+                        "{} holds a server named {MARKER:?} that is not the one anamn added \
+                         (it changed since install); anamn will not remove it. Remove it with \
+                         `{}` by hand, then run --uninstall again",
+                        path.display(),
+                        file.remove.join(" ")
+                    ),
+                ));
+            }
+            Err(why) => return Err(refused(h, &why)),
+        }
+    }
     for file in done.files.iter().filter(|f| f.kind == FileKind::Companion) {
         let path = PathBuf::from(&file.path);
         let text = match std::fs::read(&path) {
@@ -1355,7 +1696,9 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
         .iter()
         .map(|u| match u {
             Undo::RemoveFile(p) => p.display().to_string(),
-            Undo::Rewrite { path, .. } => path.display().to_string(),
+            Undo::Rewrite { path, .. } | Undo::Run { config: path, .. } => {
+                path.display().to_string()
+            }
         })
         .collect();
     if dry_run {
@@ -1386,6 +1729,18 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             }
             Undo::Rewrite { path, after } => {
                 std::fs::write(path, after).map_err(|e| Failure::new(e.into()))?
+            }
+            Undo::Run { argv, .. } => {
+                let Some((program, args)) = argv.split_first() else {
+                    continue;
+                };
+                let found = on_path(program).ok_or_else(|| {
+                    refused(
+                        h,
+                        &format!("`{program}` is not on PATH, so anamn cannot remove its server"),
+                    )
+                })?;
+                run(&found, args).map_err(Failure::new)?
             }
         }
     }
@@ -1477,6 +1832,10 @@ pub fn report() -> serde_json::Value {
             let configs: Vec<(Option<String>, String)> = h
                 .entries()
                 .map(|e| state_of(e.config, &|path| config_state(done, path)))
+                .chain(
+                    h.clis()
+                        .map(|c| state_of(c.config, &|path| cli_state(done, path, c.path))),
+                )
                 .collect();
             let companions: Vec<(Option<String>, String)> = h
                 .files()
@@ -1550,6 +1909,35 @@ fn config_state(done: Option<&Installed>, path: &Path) -> String {
     "not-wired".to_string()
 }
 
+/// A CLI step's config, judged by its parsed member: the file also names
+/// anamn wherever a project lives in a checkout of that name.
+fn cli_state(done: Option<&Installed>, path: &Path, members: &[&str]) -> String {
+    let shown = path.display().to_string();
+    let recorded = done.and_then(|done| {
+        done.files
+            .iter()
+            .find(|f| f.kind == FileKind::Cli && f.path == shown)
+    });
+    if let Some(file) = recorded {
+        return match cli_member_is(file) {
+            Ok(Some(true)) => "wired",
+            Ok(Some(false)) => "changed",
+            Ok(None) if !path.exists() => "absent",
+            Ok(None) => "removed",
+            Err(_) => "unreadable",
+        }
+        .to_string();
+    }
+    let members: Vec<String> = members.iter().map(|k| k.to_string()).collect();
+    match held_member(path, &members) {
+        Ok(Some(_)) => "foreign",
+        Ok(None) if !path.exists() => "absent",
+        Ok(None) => "not-wired",
+        Err(_) => "unreadable",
+    }
+    .to_string()
+}
+
 fn companion_state(done: Option<&Installed>, path: &Path, ours: &str) -> String {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -1594,7 +1982,11 @@ mod tests {
         for h in HARNESSES {
             assert!(!names.contains(&h.name), "duplicate harness {}", h.name);
             names.push(h.name);
-            assert!(h.entries().next().is_some(), "{}: nothing wires it", h.name);
+            assert!(
+                h.entries().next().is_some() || h.clis().next().is_some(),
+                "{}: nothing wires it",
+                h.name
+            );
             for f in h.files() {
                 // A file is loaded because an entry names it or because the
                 // harness loads its whole directory — never both, never
@@ -1646,13 +2038,36 @@ mod tests {
                     e.config
                 );
             }
+            for c in h.clis() {
+                let argv = c.add.iter().chain(c.remove).chain([&c.value]);
+                for arg in argv {
+                    for forbidden in ["http://", "https://", "api_key", "ANAMN_API_KEY", "token="] {
+                        assert!(
+                            !arg.contains(forbidden),
+                            "{}: {} must not write {forbidden}",
+                            h.name,
+                            c.program
+                        );
+                    }
+                }
+                assert!(
+                    c.add.contains(&"{NAME}") && c.add.contains(&"{VALUE}"),
+                    "{}: add names the server and passes its value",
+                    h.name
+                );
+                assert!(
+                    c.remove.contains(&"{NAME}"),
+                    "{}: remove names the server",
+                    h.name
+                );
+            }
             assert!(
                 !h.note.is_empty(),
                 "{}: a note says what is left to do",
                 h.name
             );
         }
-        assert_eq!(known(), "hermes, pi, omp, opencode");
+        assert_eq!(known(), "hermes, pi, omp, opencode, claude");
     }
 
     /// Install writes a file before the entry naming it, and uninstall can
@@ -1784,6 +2199,38 @@ mod tests {
             let held = path.iter().fold(&fresh, |v, k| &v[*k]);
             assert_eq!(held["anamn"], parsed, "{name}");
         }
+    }
+
+    /// Claude Code's server goes through `claude mcp add-json --scope user`
+    /// (#302): one server named `anamn`, run as `anamn mcp`, attributed to
+    /// claude, in the user scope `mcpServers` of `.claude.json`.
+    #[test]
+    fn claude_adds_the_anamn_mcp_server_through_its_cli() {
+        let h = find("claude").unwrap();
+        let c = h.clis().next().expect("a CLI step");
+        assert_eq!((c.program, c.config), ("claude", ".claude.json"));
+        assert_eq!(c.path, &["mcpServers"]);
+        let value = cli_value(h, c);
+        let parsed: serde_json::Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(parsed["type"], "stdio");
+        assert_eq!(parsed["command"], "anamn");
+        assert_eq!(parsed["args"], serde_json::json!(["mcp"]));
+        assert_eq!(parsed["env"]["ANAMN_HARNESS"], "claude");
+        assert_eq!(
+            cli_argv(c.add, &value),
+            [
+                "mcp",
+                "add-json",
+                "--scope",
+                "user",
+                "anamn",
+                value.as_str()
+            ]
+        );
+        assert_eq!(
+            cli_argv(c.remove, &value),
+            ["mcp", "remove", "--scope", "user", "anamn"]
+        );
     }
 
     #[test]

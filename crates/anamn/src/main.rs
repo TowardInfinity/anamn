@@ -2470,7 +2470,8 @@ fn setup_text(
     const CLAUDE: &str = "# target: .claude/settings.json SessionStart / UserPromptSubmit\n\
         #   export ANAMN_HARNESS=claude ANAMN_SESSION=\"$SESSION_ID\"  # session id when the hook provides one\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
-        # CLAUDE.md: durable fact → anamn remember --text \"…\" --facet project";
+        # CLAUDE.md: durable fact → anamn remember --text \"…\" --facet project\n\
+        # tools: anamn setup --install claude (MCP server through claude mcp)";
     const CODEX: &str = "# target: ~/.codex/AGENTS.md and repo AGENTS.md\n\
         #   export ANAMN_HARNESS=codex  # plus ANAMN_SESSION=<id> when known\n\
         # Before planning: anamn --json context --budget 2000 -- \"<task>\"\n\

@@ -178,7 +178,7 @@ fn member_insert(text: &str, path: &[&str], item: &str, marker: &str) -> Result<
 /// Refuse a member of the object at `label` that is anamn's server under a
 /// name or a shape anamn did not write. `skip` is the next key on the path:
 /// the object that holds the servers, not a server.
-fn foreign_member(
+pub fn foreign_member(
     members: &serde_json::Map<String, serde_json::Value>,
     skip: Option<&str>,
     label: &str,

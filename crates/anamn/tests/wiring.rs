@@ -48,6 +48,67 @@ fn anamn(home: &Path, args: &[&str]) -> (i32, String, String) {
     anamn_with(home, args, &[], &[])
 }
 
+/// Where the fake `claude` logs each argv it is run with: in the throwaway
+/// HOME, and left out of [`tree`], so a test can say exactly what install ran.
+const CLAUDE_ARGV: &str = ".fake-claude-argv";
+
+/// A stand-in for Claude Code's `claude mcp`, first and only on `PATH` beside
+/// the system dirs, so no test can reach a real `claude`. It edits
+/// `.claude.json` the way the fixtures need and fails on `FAKE_CLAUDE_FAIL`.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/.fake-claude-argv"
+[ -n "$FAKE_CLAUDE_FAIL" ] && { echo "fake claude: failing on purpose" >&2; exit 1; }
+f="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+case "$1 $2 $3 $4" in
+"mcp add-json --scope user")
+  if [ -f "$f" ] && grep -q "\"mcpServers\": {\"$5\"" "$f"; then
+    echo "MCP server $5 already exists in user config" >&2; exit 1
+  fi
+  if [ -f "$f" ]; then
+    awk -v name="$5" -v value="$6" '{ i = index($0, "\"mcpServers\": {}"); if (i && !done) { $0 = substr($0, 1, i - 1) "\"mcpServers\": {\"" name "\": " value "}" substr($0, i + 16); done = 1 }; print }' "$f" > "$f.fake" && mv "$f.fake" "$f"
+  else
+    printf '{\n  "mcpServers": {"%s": %s}\n}\n' "$5" "$6" > "$f"
+  fi
+  echo "Added stdio MCP server $5 to user config";;
+"mcp remove --scope user")
+  if ! [ -f "$f" ] || ! grep -q "\"mcpServers\": {\"$5\"" "$f"; then
+    echo "No MCP server found with name: $5" >&2; exit 1
+  fi
+  awk -v name="$5" '{ i = index($0, "\"mcpServers\": {\"" name "\""); if (i) { tail = ""; if ($0 ~ /,$/) tail = ","; $0 = substr($0, 1, i - 1) "\"mcpServers\": {}" tail }; print }' "$f" > "$f.fake" && mv "$f.fake" "$f"
+  echo "Removed MCP server $5 from user config";;
+*) echo "fake claude: unexpected $*" >&2; exit 2;;
+esac
+"#;
+
+/// The `PATH` every run gets: the fake `claude`'s directory, then the system
+/// dirs only — never `~/.local/bin`, where the real one lives.
+fn fake_path() -> &'static str {
+    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wiring-fake-claude");
+        std::fs::create_dir_all(&dir).expect("fake claude dir");
+        let tmp = dir.join(format!("claude.{}", std::process::id()));
+        std::fs::write(&tmp, FAKE_CLAUDE).expect("fake claude");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+                .expect("fake claude mode");
+        }
+        std::fs::rename(&tmp, dir.join("claude")).expect("fake claude in place");
+        format!("{}:/usr/bin:/bin", dir.display())
+    })
+}
+
+/// The argv lines the fake `claude` logged in `home`.
+fn claude_runs(home: &Path) -> Vec<String> {
+    std::fs::read_to_string(home.join(CLAUDE_ARGV))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
 fn anamn_with(
     home: &Path,
     args: &[&str],
@@ -60,6 +121,9 @@ fn anamn_with(
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("PI_CODING_AGENT_DIR")
         .env_remove("HERMES_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("FAKE_CLAUDE_FAIL")
+        .env("PATH", fake_path())
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION")
         .env_remove("ANAMN_DB")
@@ -107,6 +171,9 @@ fn tree(root: &Path) -> BTreeMap<String, File> {
                 .expect("under root")
                 .to_string_lossy()
                 .to_string();
+            if rel == CLAUDE_ARGV {
+                continue;
+            }
             out.insert(
                 rel,
                 File {
@@ -228,6 +295,7 @@ const CASES: &[(&str, &str, &str)] = &[
     ("omp", "before", "after"),
     ("opencode", "before", "after"),
     ("opencode", "append", "append-after"),
+    ("claude", "before", "after"),
     ("hermes", "", "fresh"),
     ("pi", "", "fresh"),
     ("omp", "", "fresh"),
@@ -1025,7 +1093,12 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
 #[test]
 fn uninstall_removes_every_directory_install_created() {
     let (_guard, path) = seeded("pi", "");
-    let names = harness_names();
+    // `.claude.json` is Claude Code's own: `claude` makes it, and leaves it
+    // (with its backups) after `mcp remove`.
+    let names: Vec<String> = harness_names()
+        .into_iter()
+        .filter(|h| h != "claude")
+        .collect();
     for harness in &names {
         let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
         assert_eq!(code, 0, "{harness}: {out}{err}");
@@ -1176,4 +1249,186 @@ fn a_yaml_list_at_its_keys_own_indent_round_trips() {
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(std::fs::read_to_string(&config).expect("config"), before);
+}
+
+/// The JSON value anamn hands `claude mcp add-json`.
+const CLAUDE_SERVER: &str =
+    r#"{"type":"stdio","command":"anamn","args":["mcp"],"env":{"ANAMN_HARNESS":"claude"}}"#;
+
+/// Claude Code rewrites `~/.claude.json` while it runs, so anamn never splices
+/// it: install runs `claude mcp add-json` and uninstall `claude mcp remove`,
+/// each exactly once, and nothing else runs `claude` at all — not a second
+/// install, not a dry run (#302).
+#[test]
+fn claude_is_wired_through_its_own_cli() {
+    let (_guard, path) = seeded("claude", "before");
+    let add = format!("mcp add-json --scope user anamn {CLAUDE_SERVER}");
+    let remove = "mcp remove --scope user anamn".to_string();
+
+    // A project path that merely names anamn is not a server of anamn's.
+    let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let row = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["name"] == "claude")
+        .expect("claude is reported")
+        .clone();
+    assert_eq!(row["config_state"], "not-wired", "{row}");
+
+    let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("claude mcp add-json --scope user anamn"),
+        "{out}"
+    );
+    assert!(claude_runs(&path).is_empty(), "a dry run runs nothing");
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(claude_runs(&path), vec![add.clone()]);
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("already wired"), "{out}");
+    let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(claude_runs(&path), vec![add.clone()], "neither runs claude");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(claude_runs(&path), vec![add, remove]);
+    assert!(!path.join(".config/anamn").exists(), "the record goes too");
+}
+
+/// With no `.claude.json` yet, `claude` creates it; uninstall asks `claude`
+/// to remove the server and leaves the file, which is Claude Code's own.
+#[test]
+fn claude_with_no_config_yet_keeps_the_file_claude_made() {
+    let (_guard, path) = seeded("claude", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(visible(&path), expected("claude", "fresh", &path));
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(path.join(".claude.json")).expect("config"),
+        "{\n  \"mcpServers\": {}\n}\n"
+    );
+    assert!(!path.join(".config/anamn").exists());
+}
+
+/// `CLAUDE_CONFIG_DIR` moves `.claude.json`, for `claude` and for anamn alike.
+#[test]
+fn claude_config_dir_moves_the_config() {
+    let (_guard, path) = seeded("claude", "");
+    let moved = path.join("cfg");
+    std::fs::create_dir_all(&moved).expect("cfg");
+    std::fs::copy(
+        fixtures().join("claude/before/.claude.json"),
+        moved.join(".claude.json"),
+    )
+    .expect("seed");
+    let dir = moved.display().to_string();
+    let env = [("CLAUDE_CONFIG_DIR", dir.as_str())];
+    let (code, out, err) = anamn_with(&path, &["setup", "--install", "claude"], &env, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!path.join(".claude.json").exists(), "HOME's is not touched");
+    let after = std::fs::read(fixtures().join("claude/after/.claude.json")).expect("after");
+    assert_eq!(
+        std::fs::read(moved.join(".claude.json")).expect("moved"),
+        after
+    );
+    let (code, out, err) = anamn_with(&path, &["setup", "--uninstall", "claude"], &env, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+/// Claude Code loads a project's servers beside the user's, so an anamn
+/// server in any project is refused too — by name or by what it runs — and
+/// `claude` is never run.
+#[test]
+fn a_claude_project_anamn_server_is_refused() {
+    for (case, why) in [
+        ("project-named", "a server named \"anamn\""),
+        ("project-renamed", "already runs anamn as \"memory\""),
+    ] {
+        let (_guard, path) = seeded("claude", case);
+        let before = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+        assert_eq!(code, 1, "{case}: {out}{err}");
+        assert!(err.contains("wiring-refused"), "{case}: {err}");
+        assert!(err.contains(why), "{case}: {err}");
+        assert!(
+            err.contains("/work/app"),
+            "{case}: names the project: {err}"
+        );
+        assert_eq!(tree(&path), before, "{case}: nothing may be written");
+        assert!(claude_runs(&path).is_empty(), "{case}: claude is not run");
+    }
+}
+
+/// Without `claude` on `PATH` there is nothing to wire through: refused.
+#[test]
+fn claude_not_on_path_is_refused() {
+    let (_guard, path) = seeded("claude", "before");
+    let before = tree(&path);
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--install", "claude"],
+        &[("PATH", "/usr/bin:/bin")],
+        &[],
+    );
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("`claude` is not on PATH"), "{err}");
+    assert_eq!(tree(&path), before);
+}
+
+/// When `claude mcp add-json` fails, install fails with its words and records
+/// nothing, so there is nothing for an uninstall to take back.
+#[test]
+fn a_failing_claude_add_records_nothing() {
+    let (_guard, path) = seeded("claude", "before");
+    let before = tree(&path);
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--install", "claude"],
+        &[("FAKE_CLAUDE_FAIL", "1")],
+        &[],
+    );
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("failing on purpose"), "{err}");
+    assert_eq!(tree(&path), before);
+}
+
+/// Uninstall asks `claude` to remove the server only while it is exactly the
+/// one anamn added: one edited by hand is refused and left, and one already
+/// removed by hand is reported, not removed again.
+#[test]
+fn claude_uninstall_leaves_a_server_it_did_not_add() {
+    let (_guard, path) = seeded("claude", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".claude.json");
+    let wired = std::fs::read_to_string(&config).expect("config");
+
+    let edited = wired.replace(r#""args":["mcp"]"#, r#""args":["mcp","--verbose"]"#);
+    std::fs::write(&config, &edited).expect("edit");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 1, "drift is refused: {out}{err}");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("not the one anamn added"), "{err}");
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), edited);
+    assert_eq!(claude_runs(&path).len(), 1, "only the install ran claude");
+
+    let removed =
+        std::fs::read_to_string(fixtures().join("claude/before/.claude.json")).expect("before");
+    std::fs::write(&config, &removed).expect("remove by hand");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("already removed"), "{out}");
+    assert_eq!(claude_runs(&path).len(), 1, "nothing to remove");
+    assert!(!path.join(".config/anamn").exists());
 }

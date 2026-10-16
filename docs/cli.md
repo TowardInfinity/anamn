@@ -645,7 +645,7 @@ anamn forget <id> [--hard] [--json]
   takes exactly that back out. Wiring needs no store, no key and no network —
   it is a config patch, so it works on a machine that has never run anamn.
 
-  The harnesses are `hermes`, `pi`, `omp` and `opencode`, and each is a
+  The harnesses are `hermes`, `pi`, `omp`, `opencode` and `claude`, and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
   owns, and how to recognise an entry it did not write), so the next harness
   is a descriptor plus its fixtures rather than a new code path:
@@ -656,6 +656,7 @@ anamn forget <id> [--hard] [--json]
   | pi       | `<agent-dir>/mcp.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts` |
   | omp      | `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers`          | `<agent-dir>/extensions/anamn-recall.ts` |
   | opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | none |
+  | claude   | `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | none |
 
   pi and omp load every file in `<agent-dir>/extensions/`, so no config
   names the extension. pi's `settings.json` and omp's `config.yml` are left
@@ -690,13 +691,24 @@ anamn forget <id> [--hard] [--json]
   recorded `opencode.json` and `anamn-recall.md`; `--uninstall opencode`
   takes them back, and `--install` refuses until it has.
 
+  Claude Code gets only the server too:
+  `{"type": "stdio", "command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "claude"}}`,
+  in the user scope. Claude Code rewrites `.claude.json` while it runs, so
+  anamn never splices it: install runs `claude mcp add-json --scope user
+  anamn '<value>'` and uninstall `claude mcp remove --scope user anamn`, so
+  `claude` must be on `PATH`. Install refuses while `.claude.json` already
+  holds an anamn server, in the user `mcpServers` or in any project's, or
+  does not parse. If `claude` fails, install reports its words and records
+  nothing. Recall stays with your own Claude Code hooks.
+
   Every recall hook (hermes, pi, omp) shells out to the local `anamn` binary
   (`anamn hook recall --budget 1200` on the turn's prompt); nothing else is
   written, and a missing key or an unreachable store injects nothing.
   Hermes asks for consent the first time it runs a new `(event, command)`
   pair: approve it in the session, or set `HERMES_ACCEPT_HOOKS=1` for
   non-interactive runs. pi and omp need a restart (`/reload`) to load the
-  extension and the MCP server; opencode needs one to load the MCP server.
+  extension and the MCP server; opencode and Claude Code need one to load the
+  MCP server.
 
   What anamn will **never** write into a host config: a cloud URL, an
   account, a credential, or a telemetry endpoint. There is no key to
@@ -713,6 +725,14 @@ anamn forget <id> [--hard] [--json]
   deletes the record too. Installing twice is
   installing once: the second run reports "already wired" and writes
   nothing.
+
+  Claude Code's `.claude.json` is the exception: `claude` writes it, so the
+  record holds the server's value rather than the file's bytes, and
+  uninstall asks `claude` to remove the server only while the parsed value
+  is still exactly the one install added. One edited since is refused and
+  left; one already removed by hand is reported, not removed again. The
+  file itself, and the `"mcpServers": {}` and the backups `claude` leaves,
+  are Claude Code's and stay.
 
   The refusals, each reported with `wiring-refused` and each leaving the
   file untouched (report, never merge):

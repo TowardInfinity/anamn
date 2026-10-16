@@ -11,7 +11,7 @@
 //! `crates/anamn/tests/fixtures/wiring/`. Nothing in the installer, the
 //! record, or the doctor report changes.
 
-use super::{ConfigEntry, Format, Harness, OwnedFile, Step, Value, Wiring};
+use super::{CliEntry, ConfigEntry, Format, Harness, OwnedFile, Step, Value, Wiring};
 
 /// Hermes Agent — **evidence:** its own hooks documentation, read on this
 /// machine at `~/.hermes/hermes-agent/website/docs/user-guide/features/hooks.md`
@@ -277,3 +277,29 @@ export default function anamnRecall(pi: ExtensionAPI) {
   });
 }
 "#;
+
+/// Claude Code — **evidence:** `claude mcp --help` and a throwaway `HOME` on
+/// Claude Code 2.1.301 (#302). `claude mcp add-json --scope user <name> <json>`
+/// stores the JSON exactly as given under `mcpServers` in `~/.claude.json`
+/// (`$CLAUDE_CONFIG_DIR/.claude.json` when that is set, leaving `$HOME`'s
+/// alone), exits 1 with "already exists" for a name it holds, and `claude mcp
+/// remove --scope user <name>` takes it out again, leaving `"mcpServers": {}`.
+/// Claude Code rewrites that file while it runs and loads each project's
+/// `projects.<path>.mcpServers` beside the user's, so anamn goes through the
+/// CLI rather than splicing it. Recall stays with the owner's own hooks;
+/// this wires the tools.
+pub static CLAUDE: Harness = Harness {
+    name: "claude",
+    root_env: Some("CLAUDE_CONFIG_DIR"),
+    root: "",
+    steps: &[Step::Cli(CliEntry {
+        program: "claude",
+        config: ".claude.json",
+        path: &["mcpServers"],
+        per_key: Some("projects"),
+        value: r#"{"type":"stdio","command":"anamn","args":["mcp"],"env":{"ANAMN_HARNESS":"{HARNESS}"}}"#,
+        add: &["mcp", "add-json", "--scope", "user", "{NAME}", "{VALUE}"],
+        remove: &["mcp", "remove", "--scope", "user", "{NAME}"],
+    })],
+    note: "Restart Claude Code to load the anamn MCP server.",
+};
