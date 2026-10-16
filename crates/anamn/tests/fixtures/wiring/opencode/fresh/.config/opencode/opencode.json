@@ -1,5 +1,10 @@
 {
   "instructions": [
     "anamn-recall.md"
-  ]
+  ],
+  "mcp": {
+    "servers": {
+      "anamn": {"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "opencode"}}
+    }
+  }
 }

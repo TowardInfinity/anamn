@@ -121,11 +121,11 @@ pub static OMP: Harness = Harness {
 /// which the owner's live `~/.omp/agent/mcp.json` names as its `$schema`
 /// (`stdioServer` takes `command`, `args` and `env`). `anamn mcp` runs the CLI
 /// as a child, so `ANAMN_HARNESS` attributes what the model remembers. Being
-/// a file of its own, it keeps one anamn entry per config.
+/// a file of its own there, it is the only anamn entry in it.
 const MCP_SERVER: ConfigEntry = ConfigEntry {
     config: "mcp.json",
     format: Format::Json,
-    wiring: Wiring::Member("mcpServers"),
+    wiring: Wiring::Member(&["mcpServers"]),
     value: Value::Json(
         r#"{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "{HARNESS}"}}"#,
     ),
@@ -136,7 +136,12 @@ const MCP_SERVER: ConfigEntry = ConfigEntry {
 /// `~/.config/opencode/opencode.json` (JSONC, with the comment "Deterministic
 /// memory instructions, loaded every session. Resolved relative to this
 /// file's directory"), which is exactly the `instructions` list this
-/// descriptor appends to.
+/// descriptor appends to. The MCP server goes in the same file (#293):
+/// opencode 2.0.26's own `opencode mcp add --global` writes a local server
+/// as `mcp.servers.<name>` with `type: "local"`, `command` as the whole argv
+/// and `environment`, and `opencode mcp list` in a throwaway config dir showed
+/// exactly the member below as connected. That command also reformats the
+/// rest of the file, which is why anamn splices the member instead.
 ///
 /// Do **not** guess a hook here. opencode's local plugin files load from the
 /// config dir's `plugin/` and `plugins/` (the owner's live `secretgate.js`,
@@ -164,8 +169,17 @@ pub static OPENCODE: Harness = Harness {
             value: Value::FileName("opencode/anamn-recall.md"),
             fresh: "{\n  \"instructions\": [\n    \"{ITEM}\"\n  ]\n}\n",
         }),
+        Step::Entry(ConfigEntry {
+            config: "opencode/opencode.json",
+            format: Format::Jsonc,
+            wiring: Wiring::Member(&["mcp", "servers"]),
+            value: Value::Json(
+                r#"{"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "{HARNESS}"}}"#,
+            ),
+            fresh: "{\n  \"mcp\": {\n    \"servers\": {\n      \"anamn\": {ITEM}\n    }\n  }\n}\n",
+        }),
     ],
-    note: "Restart opencode to load the instructions.",
+    note: "Restart opencode to load the instructions and the anamn MCP server.",
 };
 
 /// Hermes' `pre_llm_call` hook: the documented JSON wire protocol, in the

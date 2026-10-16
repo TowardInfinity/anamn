@@ -128,26 +128,29 @@ fn list_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<Insert
             }
             Err(format!("`{key}` does not hold a JSON array"))
         }
-        None => Ok(new_member(text, &root, key, ('[', ']'), item)),
+        None => Ok(new_member(text, root.span, &[key], ('[', ']'), item)),
     }
 }
 
 /// Insert `item` (a `"name": value` member, already serialised) into the
-/// object under the top-level `key`, or add that key to the root object when
-/// it is absent.
+/// object at `path` — `["mcpServers"]`, or `["mcp", "servers"]` one level
+/// further down — creating whichever objects on the way are absent.
 ///
 /// The foreign check is the duplicate-name check: a member already named
 /// after `marker`, or one whose `command` runs it under another name, means
-/// the harness would load the same server twice, so it is refused. An
-/// argument naming `marker` does not count — a server rooted in a checkout of
-/// that name is not running it.
+/// the harness would load the same server twice, so it is refused. It looks
+/// in every object along the path below the root, not just the last, since a
+/// harness may still load an older shape (opencode reads servers straight
+/// under `mcp` as well as under `mcp.servers`). An argument naming `marker`
+/// does not count — a server rooted in a checkout of that name is not
+/// running it.
 pub fn json_member_insert(
     text: &str,
-    key: &str,
+    path: &[&str],
     item: &str,
     marker: &str,
 ) -> Result<Insert, Refuse> {
-    still_json(text, member_insert(text, key, item, marker)?)
+    still_json(text, member_insert(text, path, item, marker)?)
 }
 
 /// The insertion, only if the file still parses with it: a comma placed after
@@ -164,71 +167,145 @@ fn still_json(text: &str, insert: Insert) -> Result<Insert, Refuse> {
     }
 }
 
-fn member_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<Insert, Refuse> {
-    let root = json_root(text, key)?;
+fn member_insert(text: &str, path: &[&str], item: &str, marker: &str) -> Result<Insert, Refuse> {
+    let Some((first, _)) = path.split_first() else {
+        return Err("an empty member path".to_string());
+    };
+    let root = json_root(text, first)?;
     let nl = newline_of(text);
-    let Some(m) = root.found else {
-        return Ok(new_member(text, &root, key, ('{', '}'), item));
-    };
-    let members = match root.map.get(key) {
-        Some(serde_json::Value::Object(members)) => members,
-        _ => {
-            return Err(format!(
-                "`{key}` is not a JSON object (anamn only adds a member to one)"
-            ));
-        }
-    };
-    for (name, value) in members {
-        if name.to_lowercase().contains(marker) {
-            return Err(format!(
-                "`{key}` already holds a server named {name:?} that anamn did not write; \
-                 remove it or keep it and skip wiring"
-            ));
-        }
-        // `command` is a string, or (in some clients) the whole argv.
-        let command = match value.get("command") {
-            Some(serde_json::Value::String(c)) => c.clone(),
-            Some(serde_json::Value::Array(argv)) => argv
-                .iter()
-                .filter_map(|a| a.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-            _ => String::new(),
+    let mut span = root.span;
+    let mut map = &root.map;
+    let mut found = root.found;
+    for (depth, key) in path.iter().enumerate() {
+        let label = path[..=depth].join(".");
+        let Some(m) = found else {
+            return Ok(new_member(text, span, &path[depth..], ('{', '}'), item));
         };
-        if command.to_lowercase().contains(marker) {
+        let Some(serde_json::Value::Object(inner)) = map.get(*key) else {
             return Err(format!(
-                "`{key}` already runs anamn as {name:?} ({command:?}), which anamn did not \
-                 write; remove it or keep it and skip wiring"
+                "`{label}` is not a JSON object (anamn only adds a member to one)"
             ));
+        };
+        if !text[m.value_start..].starts_with('{') {
+            return Err(format!("`{label}` does not hold a JSON object"));
         }
+        let close = matching(text, m.value_start, b'{', b'}')
+            .ok_or_else(|| format!("the `{label}` object is not closed"))?;
+        span = Span {
+            open: m.value_start,
+            close,
+            empty: inner.is_empty(),
+        };
+        map = inner;
+        let next = path.get(depth + 1).copied();
+        foreign_member(map, next, &label, marker)?;
+        found = match next {
+            Some(next) => member_named(text, span, next, &format!("{label}.{next}"))?,
+            None => None,
+        };
     }
-    let at = m.value_start;
-    if !text[at..].starts_with('{') {
-        return Err(format!("`{key}` does not hold a JSON object"));
-    }
-    let end = matching(text, at, b'{', b'}')
-        .ok_or_else(|| format!("the `{key}` object is not closed"))?;
     // Members sit one level in from the brace's own line.
-    let item_indent = format!("{}  ", line_prefix(text, end));
-    if members.is_empty() {
-        let here = line_prefix(text, at);
+    let item_indent = format!("{}  ", line_prefix(text, span.close));
+    if span.empty {
+        let here = line_prefix(text, span.open);
         return Ok(Insert {
-            at: at + 1,
+            at: span.open + 1,
             text: format!("{nl}{item_indent}{item}{nl}{here}"),
         });
     }
     Ok(Insert {
-        at: last_item_end(text, end),
+        at: last_item_end(text, span.close),
         text: format!(",{nl}{item_indent}{item}"),
     })
+}
+
+/// Refuse a member of the object at `label` that is anamn's server under a
+/// name or a shape anamn did not write. `skip` is the next key on the path:
+/// the object that holds the servers, not a server.
+fn foreign_member(
+    members: &serde_json::Map<String, serde_json::Value>,
+    skip: Option<&str>,
+    label: &str,
+    marker: &str,
+) -> Result<(), Refuse> {
+    for (name, value) in members
+        .iter()
+        .filter(|(name, _)| Some(name.as_str()) != skip)
+    {
+        if name.to_lowercase().contains(marker) {
+            return Err(format!(
+                "`{label}` already holds a server named {name:?} that anamn did not write; \
+                 remove it or keep it and skip wiring"
+            ));
+        }
+        // `command` is a string, or (in some clients) the whole argv.
+        let argv: Vec<&str> = match value.get("command") {
+            Some(serde_json::Value::String(c)) => c.split_whitespace().collect(),
+            Some(serde_json::Value::Array(argv)) => {
+                argv.iter().filter_map(|a| a.as_str()).collect()
+            }
+            _ => Vec::new(),
+        };
+        let command = argv.join(" ");
+        if runs(&argv, marker) {
+            return Err(format!(
+                "`{label}` already runs anamn as {name:?} ({command:?}), which anamn did not \
+                 write; remove it or keep it and skip wiring"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `argv` runs the program `marker`: its own name, or the one a
+/// launcher such as `env` or `npx` runs. Only the program counts — an
+/// argument that merely names `marker` (a script in a checkout of that name)
+/// is not running it.
+fn runs(argv: &[&str], marker: &str) -> bool {
+    let name = |arg: &str| {
+        arg.rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(arg)
+            .to_lowercase()
+            .contains(marker)
+    };
+    match argv {
+        [launcher, program, ..]
+            if ["env", "npx", "bunx", "pnpx", "uvx"]
+                .contains(&launcher.rsplit('/').next().unwrap_or(launcher)) =>
+        {
+            name(launcher) || name(program)
+        }
+        [program, ..] => name(program),
+        [] => false,
+    }
+}
+
+/// Where the member `key` sits in the object `span`, refusing a key that
+/// appears more than once.
+fn member_named(text: &str, span: Span, key: &str, label: &str) -> Result<Option<Member>, Refuse> {
+    let found: Vec<Member> = json_members(text, span.open, span.close)?
+        .into_iter()
+        .filter(|m| json_key(text, m.start).as_deref() == Some(key))
+        .collect();
+    if found.len() > 1 {
+        return Err(format!("`{label}` appears {} times", found.len()));
+    }
+    Ok(found.first().copied())
+}
+
+/// Where an object sits: its braces, and whether it has members.
+#[derive(Clone, Copy)]
+struct Span {
+    open: usize,
+    close: usize,
+    empty: bool,
 }
 
 /// A config's root object, and where its member `key` sits.
 struct Root {
     map: serde_json::Map<String, serde_json::Value>,
-    open: usize,
-    close: usize,
-    empty: bool,
+    span: Span,
     found: Option<Member>,
 }
 
@@ -258,39 +335,47 @@ fn json_root(text: &str, key: &str) -> Result<Root, Refuse> {
     }
     Ok(Root {
         map,
-        open,
-        close,
-        empty: members.is_empty(),
+        span: Span {
+            open,
+            close,
+            empty: members.is_empty(),
+        },
         found: found.first().copied(),
     })
 }
 
-/// A new member `"key": <open>item<close>`, before the root's closing brace,
-/// one level in from the brace's own line.
-fn new_member(
-    text: &str,
-    root: &Root,
-    key: &str,
-    (open, close): (char, char),
-    item: &str,
-) -> Insert {
+/// A new member `"key": <open>item<close>` at the end of the object `span`,
+/// one level in from its closing brace's line; with more than one key, each
+/// one after the first is an object nested in the one before.
+fn new_member(text: &str, span: Span, keys: &[&str], delims: (char, char), item: &str) -> Insert {
     let nl = newline_of(text);
-    let member_indent = format!("{}  ", line_prefix(text, root.close));
-    let member = format!("\"{key}\": {open}{nl}{member_indent}  {item}{nl}{member_indent}{close}");
-    if root.empty {
+    let member_indent = format!("{}  ", line_prefix(text, span.close));
+    let member = nested(keys, delims, item, &member_indent, nl);
+    if span.empty {
         Insert {
-            at: root.open + 1,
+            at: span.open + 1,
             text: format!(
                 "{nl}{member_indent}{member}{nl}{}",
-                line_prefix(text, root.open)
+                line_prefix(text, span.open)
             ),
         }
     } else {
         Insert {
-            at: last_item_end(text, root.close),
+            at: last_item_end(text, span.close),
             text: format!(",{nl}{member_indent}{member}"),
         }
     }
+}
+
+/// `"a": {` … `"b": <open>item<close>` … `}`, each level two spaces in.
+fn nested(keys: &[&str], delims: (char, char), item: &str, indent: &str, nl: &str) -> String {
+    let inner = format!("{indent}  ");
+    let ((open, close), body) = match keys {
+        [_] => (delims, item.to_string()),
+        _ => (('{', '}'), nested(&keys[1..], delims, item, &inner, nl)),
+    };
+    let key = keys.first().copied().unwrap_or_default();
+    format!("\"{key}\": {open}{nl}{inner}{body}{nl}{indent}{close}")
 }
 
 /// The offset just after the last non-whitespace byte before `end`, i.e. where
@@ -1035,7 +1120,7 @@ mod tests {
     const SERVER: &str = "\"anamn\": {\"command\": \"anamn\", \"args\": [\"mcp\"]}";
 
     fn member(text: &str) -> Result<Insert, Refuse> {
-        json_member_insert(text, "mcpServers", SERVER, MARKER)
+        json_member_insert(text, &["mcpServers"], SERVER, MARKER)
     }
 
     #[test]
@@ -1092,6 +1177,19 @@ mod tests {
         );
         let fine = "{\"mcpServers\": {\"fs\": {\"command\": \"npx\", \"args\": [\"~/anamn\"]}}}";
         assert!(member(fine).is_ok());
+        // Nor is an argument in the argv form, or a program that only lives
+        // in a checkout of that name.
+        let fine = "{\"mcpServers\": {\"n\": {\"command\": [\"node\", \"/p/anamn/notes.js\"]}}}";
+        assert!(member(fine).is_ok());
+        let fine = "{\"mcpServers\": {\"n\": {\"command\": \"/p/anamn/tools/run.sh\"}}}";
+        assert!(member(fine).is_ok());
+        // A launcher running it does count.
+        let via = "{\"mcpServers\": {\"m\": {\"command\": [\"env\", \"anamn\", \"mcp\"]}}}";
+        assert!(
+            member(via)
+                .unwrap_err()
+                .contains("already runs anamn as \"m\"")
+        );
     }
 
     #[test]
@@ -1102,6 +1200,58 @@ mod tests {
         let before = "{\n  \"extensions\": [\n    \"x.ts\" // note\n  ]\n}\n";
         let err = json(before, "extensions", "\"y.ts\"").unwrap_err();
         assert!(err.contains("comment after the last entry"), "{err}");
+    }
+
+    fn nested_member(text: &str) -> Result<Insert, Refuse> {
+        json_member_insert(text, &["mcp", "servers"], SERVER, MARKER)
+    }
+
+    #[test]
+    fn json_creates_every_missing_object_on_a_member_path() {
+        let before = "{\n  \"a\": 1\n}\n";
+        let after = nested_member(before).unwrap().apply(before);
+        assert_eq!(
+            after,
+            format!(
+                "{{\n  \"a\": 1,\n  \"mcp\": {{\n    \"servers\": {{\n      {SERVER}\n    }}\n  }}\n}}\n"
+            )
+        );
+        let before = "{\n  \"mcp\": {\n    \"fs\": {\"command\": [\"npx\"]}\n  }\n}\n";
+        let insert = nested_member(before).unwrap();
+        assert_eq!(
+            insert.text,
+            format!(",\n    \"servers\": {{\n      {SERVER}\n    }}")
+        );
+        assert_eq!(insert.apply(before).replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn json_adds_to_the_object_at_the_end_of_a_member_path() {
+        let before = "{\n  \"mcp\": {\n    \"servers\": {\n      \"fs\": {}\n    }\n  }\n}\n";
+        let insert = nested_member(before).unwrap();
+        assert_eq!(insert.text, format!(",\n      {SERVER}"));
+        let parsed: serde_json::Value = serde_json::from_str(&insert.apply(before)).unwrap();
+        assert_eq!(parsed["mcp"]["servers"]["anamn"]["args"][0], "mcp");
+    }
+
+    #[test]
+    fn json_refuses_our_server_anywhere_along_a_member_path() {
+        // opencode still loads a server straight under `mcp`.
+        let err = nested_member("{\"mcp\": {\"anamn\": {\"command\": [\"anamn\"]}}}").unwrap_err();
+        assert!(
+            err.contains("`mcp` already holds a server named \"anamn\""),
+            "{err}"
+        );
+        let err = nested_member("{\"mcp\": {\"servers\": {\"m\": {\"command\": [\"anamn\"]}}}}")
+            .unwrap_err();
+        assert!(
+            err.contains("`mcp.servers` already runs anamn as \"m\""),
+            "{err}"
+        );
+        // The root is the harness's own settings, not a server list.
+        assert!(nested_member("{\"anamn-notes\": true}").is_ok());
+        let err = nested_member("{\"mcp\": {\"servers\": []}}").unwrap_err();
+        assert!(err.contains("`mcp.servers` is not a JSON object"), "{err}");
     }
 
     #[test]
