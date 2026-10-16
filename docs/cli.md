@@ -584,14 +584,17 @@ anamn forget <id> [--hard] [--json]
   or `assistant_response`; the session from `session` or `session_id`,
   else `ANAMN_SESSION` — and, when the payload has no user turn, takes the
   prompt `hook recall` kept for the session (Claude Code's `Stop` carries
-  only the reply). A taken prompt is gone, so a turn is captured once.
+  only the reply), looked up under the payload's session and then under
+  `ANAMN_SESSION`. A taken prompt is gone, so a turn is captured once.
+  Whitespace in a session id becomes `_`, so it stays one provenance token.
   Only salient turns are stored: an explicit request to keep something
   ("remember", "always", "from now on", "I prefer", …) or a correction
   ("no, …", "that's wrong", "not what I asked", …); `--all` stores every
   primary turn. A turn with `agent_id` (a subagent) or an `agent_context`
   other than `primary` is skipped, as is a user turn over 4000 chars. The
   body is the user's words, plus the first 600 chars of the reply for a
-  correction, redacted by the secret scrubber. Rows are quarantined
+  correction or an `--all` turn, each redacted by the secret scrubber
+  before the reply is cut. A payload over 1 MiB is read only that far. Rows are quarantined
   `experience` memories tagged `capture` and `salience:<explicit|correction>`
   with `import:capture harness:<h> session:<s>` provenance; `promote` to
   use. A turn that near-duplicates a live memory is not stored: it is

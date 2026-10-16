@@ -76,7 +76,10 @@ pub fn assess(prompt: &str) -> Option<Salience> {
     if text.chars().count() < MIN_CHARS || text.starts_with('/') {
         return None;
     }
-    let lower = text.to_lowercase();
+    // Typographic apostrophes (macOS and phone keyboards) match the ASCII
+    // phrases; "never mind" is a dismissal, not a rule.
+    let lower = text.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
+    let lower = lower.replace("never mind", "");
     if starts_with_no(&lower) || CORRECTION.iter().any(|p| has_phrase(&lower, p)) {
         return Some(Salience::Correction);
     }
@@ -135,6 +138,7 @@ mod tests {
             "that's wrong — the key lives in db.key",
             "Not what I asked, I wanted the CLI",
             "I said never touch the real store",
+            "That\u{2019}s wrong, the gate needs env -u",
         ] {
             assert_eq!(assess(p), Some(Salience::Correction), "{p}");
         }
@@ -150,6 +154,7 @@ mod tests {
             "nevertheless, show me the diff",
             "Nothing else for now, continue",
             "notes from the meeting are attached",
+            "never mind, show me the diff",
         ] {
             assert_eq!(assess(p), None, "{p}");
         }

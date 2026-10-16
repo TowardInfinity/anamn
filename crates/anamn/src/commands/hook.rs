@@ -89,9 +89,12 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
             // a malformed payload stores nothing, prints nothing (unless
             // --json asked for the report) and exits 0.
             let mut raw = String::new();
-            use std::io::IsTerminal as _;
+            use std::io::{IsTerminal as _, Read as _};
             if std::io::stdin().is_terminal()
-                || std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw).is_err()
+                || std::io::stdin()
+                    .take(PAYLOAD_MAX_BYTES)
+                    .read_to_string(&mut raw)
+                    .is_err()
             {
                 return Ok(());
             }
@@ -118,19 +121,35 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The longest reply excerpt a correction keeps: enough to say what the
-/// assistant got right after being corrected, not the whole answer.
+/// The longest reply excerpt a correction (or an `--all` turn) keeps: enough
+/// to say what the assistant got right after being corrected, not the whole
+/// answer.
 const REPLY_EXCERPT_CHARS: usize = 600;
 
 /// The longest user turn a capture keeps: a pasted log is not a memory.
 const CAPTURE_MAX_CHARS: usize = 4000;
 
+/// The most payload a capture reads: a turn-end event is a few KB, and a
+/// pipe that never closes must not grow without bound.
+const PAYLOAD_MAX_BYTES: u64 = 1 << 20;
+
+/// A session id as one provenance token: whitespace becomes `_`, so a
+/// session can never smuggle a `harness:` token in, capped at 128 chars.
+fn clean_session(raw: &str) -> Option<String> {
+    let s: String = raw
+        .trim()
+        .chars()
+        .map(|c| if c.is_whitespace() { '_' } else { c })
+        .take(128)
+        .collect();
+    (!s.is_empty()).then_some(s)
+}
+
 /// The session `ANAMN_SESSION` names, if any.
 fn env_session() -> Option<String> {
     std::env::var("ANAMN_SESSION")
         .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .and_then(|s| clean_session(&s))
 }
 
 /// The first non-empty string among `keys` of `payload`.
@@ -161,7 +180,10 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
         }
     }
 
-    let session = field(payload, &["session", "session_id"]).or_else(env_session);
+    let payload_session =
+        field(payload, &["session", "session_id"]).and_then(|s| clean_session(&s));
+    let env = env_session();
+    let session = payload_session.clone().or_else(|| env.clone());
     let path = Store::default_path().ok()?;
     let (mut store, _) = Store::open_with_resolved_key(&path).ok()?;
     store.set_busy_timeout(SERVE_LOG_WAIT).ok()?;
@@ -169,10 +191,18 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     // The payload's own prompt wins; otherwise the one `hook recall`
     // stashed for this session. Taken either way, so a turn is captured
     // once and a stale prompt never pairs with a later reply.
-    let stashed = match session.as_deref() {
-        Some(s) => store.take_prompt(s, now_secs()).ok()?,
-        None => None,
-    };
+    // The payload's session first, then `ANAMN_SESSION` (the key `hook
+    // recall` stashed under), so a wrapper that sets the env to something
+    // other than the harness's own id still pairs.
+    let mut stashed = None;
+    for key in [payload_session.as_deref(), env.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if stashed.is_none() {
+            stashed = store.take_prompt(key, now_secs()).ok()?;
+        }
+    }
     let Some(user) = field(payload, &["user", "prompt", "user_message"]).or(stashed) else {
         return skipped("no user turn");
     };
@@ -186,17 +216,19 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
 
     // An explicit instruction is the user's own words; a correction keeps
     // the start of the reply, which is where the corrected fact lands.
-    let mut body = user;
+    // Each part is scrubbed whole before the reply is cut, so a cut can
+    // never leave a secret's prefix the scrubber no longer recognises.
+    let mut body = anamn_core::scrub::scrub(&user, ScrubMode::Redact).text;
     if salience != Some(Salience::Explicit)
         && let Some(reply) = field(
             payload,
             &["assistant", "last_assistant_message", "assistant_response"],
         )
     {
+        let reply = anamn_core::scrub::scrub(&reply, ScrubMode::Redact).text;
         let excerpt: String = reply.chars().take(REPLY_EXCERPT_CHARS).collect();
         body = format!("{body}\n\n{excerpt}");
     }
-    let body = anamn_core::scrub::scrub(&body, ScrubMode::Redact).text;
 
     // Reinforce rather than duplicate: saying it again is retrieval
     // practice, recorded in the serve log the lifecycle rules read (#310).

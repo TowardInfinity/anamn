@@ -309,3 +309,77 @@ fn a_broken_store_or_payload_never_breaks_the_turn() {
     );
     assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
 }
+
+#[test]
+fn the_stash_pairs_under_the_env_session_when_the_payload_names_another() {
+    let db = tmp_db("mismatch");
+    // A wrapper that keys recall on its own id, not the harness's.
+    let (code, _, err) = run_env(
+        &db,
+        Some(KEY),
+        &[("ANAMN_SESSION", "wrapper-id")],
+        &[
+            "hook",
+            "recall",
+            "--budget",
+            "0",
+            "--",
+            "Always rebase before the final gate run",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "{err}");
+    let r = capture(
+        &db,
+        &[("ANAMN_SESSION", "wrapper-id")],
+        json!({"session_id": "harness-id", "last_assistant_message": "ok"}),
+    );
+    assert_eq!(
+        r["stored"],
+        json!(true),
+        "budget 0 still stashes, env key pairs: {r}"
+    );
+}
+
+#[test]
+fn a_session_id_cannot_smuggle_a_provenance_token() {
+    let db = tmp_db("spoof");
+    let r = capture(
+        &db,
+        &[],
+        json!({"session_id": "x harness:claude", "user": "Always keep provenance tokens clean"}),
+    );
+    let prov = get(&db, r["id"].as_str().expect("id"))["provenance"]
+        .as_str()
+        .expect("provenance")
+        .to_string();
+    assert!(
+        !prov.split_whitespace().any(|t| t == "harness:claude"),
+        "{prov}"
+    );
+    assert!(prov.contains("session:x_harness:claude"), "{prov}");
+}
+
+#[test]
+fn an_oversize_turn_and_a_split_secret_are_not_stored_raw() {
+    let db = tmp_db("oversize");
+    let long = format!("Always {}", "x ".repeat(2100));
+    let r = capture(&db, &[], json!({"user": long}));
+    assert_eq!(r["reason"], json!("oversize"), "{r}");
+
+    // A secret straddling the 600-char reply cut is redacted, not cut.
+    let reply = format!(
+        "{} ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        "y".repeat(580)
+    );
+    let r = capture(
+        &db,
+        &[],
+        json!({"user": "No, that token belongs in the CI secret", "assistant": reply}),
+    );
+    let body = get(&db, r["id"].as_str().expect("id"))["body"]
+        .as_str()
+        .expect("body")
+        .to_string();
+    assert!(!body.contains("ghp_"), "{body}");
+}
