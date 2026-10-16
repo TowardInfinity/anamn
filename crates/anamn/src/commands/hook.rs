@@ -43,41 +43,49 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 if let Ok(path) = Store::default_path()
                     && let Ok((mut store, _)) = Store::open_with_resolved_key(&path)
                 {
-                    // A2: keep the prompt for the session's turn-end
-                    // `hook capture`, whose payload may lack it (Claude's
-                    // `Stop`). Scrubbed before it touches disk; best-effort
-                    // under the same short lock wait as the serve log.
-                    if let Some(session) = env_session()
+                    // The pack reads under the store's own busy wait, so a
+                    // writer's lock delays recall rather than emptying it.
+                    let mut served: Vec<(String, String)> = Vec::new();
+                    if *budget > 0 {
+                        let prefer = caller_harness(None);
+                        if let Ok(pack) = recommend::context_with(
+                            &store,
+                            &prompt,
+                            *budget,
+                            None,
+                            prefer.as_deref(),
+                        ) {
+                            for item in &pack.items {
+                                println!("{}", item.memory.body);
+                            }
+                            served = pack
+                                .items
+                                .iter()
+                                .map(|i| (i.memory.id.clone(), i.stored_body.clone()))
+                                .collect();
+                        }
+                    }
+                    // The writes come after the pack is out, each best-effort
+                    // under SERVE_LOG_WAIT: another writer's lock (a long
+                    // `maintain --apply`, a sync) costs the turn at most that,
+                    // not the store's 5 s busy wait.
+                    let session = env_session();
+                    if (session.is_some() || !served.is_empty())
                         && store.set_busy_timeout(SERVE_LOG_WAIT).is_ok()
                     {
-                        let clean = anamn_core::scrub::scrub(&prompt, ScrubMode::Redact).text;
-                        let _ = store.stash_prompt(&session, &clean, now_secs());
-                    }
-                    if *budget == 0 {
-                        return Ok(());
-                    }
-                    let prefer = caller_harness(None);
-                    if let Ok(pack) =
-                        recommend::context_with(&store, &prompt, *budget, None, prefer.as_deref())
-                    {
-                        for item in &pack.items {
-                            println!("{}", item.memory.body);
+                        // A2: keep the prompt for the session's turn-end
+                        // `hook capture`, whose payload may lack it (Claude's
+                        // `Stop`). Scrubbed before it touches disk.
+                        if let Some(session) = session {
+                            let clean = anamn_core::scrub::scrub(&prompt, ScrubMode::Redact).text;
+                            let _ = store.stash_prompt(&session, &clean, now_secs());
                         }
                         // #310: a hook serve is reuse evidence, the same
                         // serve log `context --record` writes, so the
                         // lifecycle rules see automatic recall as use. The
                         // log upserts one row per body, so a memory served
                         // every turn refreshes its time and never piles up.
-                        // A failed write is swallowed: the pack is out.
-                        // Another writer's lock (a long `maintain --apply`,
-                        // a sync) costs the turn at most SERVE_LOG_WAIT, not
-                        // the store's 5 s busy wait.
-                        let served: Vec<(String, String)> = pack
-                            .items
-                            .iter()
-                            .map(|i| (i.memory.id.clone(), i.stored_body.clone()))
-                            .collect();
-                        if !served.is_empty() && store.set_busy_timeout(SERVE_LOG_WAIT).is_ok() {
+                        if !served.is_empty() {
                             let _ = store.record_served(&served, now_secs());
                         }
                     }
