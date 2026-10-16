@@ -708,9 +708,11 @@ anamn forget <id> [--hard] [--json]
   two messages, never the raw payload (its `conversation_history` can run
   to megabytes). The pi/omp extension keeps the prompt from
   `before_agent_start` and, on `agent_end`, runs `hook capture` detached
-  with the last assistant message's text (never tool results); it skips a
-  run omp marks `willContinue` and a pi-subagents child
-  (`PI_SUBAGENT_CHILD=1`). An install made before this has no capture:
+  with the last assistant message's text (never tool results). A run omp
+  marks `willContinue`, or one that ended in an error, keeps the prompt for
+  the run that finishes it; an aborted run, a new session and a pi-subagents
+  child (`PI_SUBAGENT_CHILD=1`) capture nothing. Hermes keeps the text parts
+  of a multimodal message. An install made before this has no capture:
   `--uninstall` then `--install` to add it.
 
   pi and omp also get the tools: install adds an `anamn` server,

@@ -11,6 +11,13 @@ import sys
 
 
 def text(value):
+    # A multimodal user_message is the list of content parts as sent: keep
+    # its text parts.
+    if isinstance(value, list):
+        value = "\n".join(
+            p.get("text", "") for p in value
+            if isinstance(p, dict) and p.get("type") == "text" and isinstance(p.get("text"), str)
+        )
     return value.strip() if isinstance(value, str) else ""
 
 
@@ -41,7 +48,7 @@ def main():
             input=json.dumps(turn),
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=5,
             env=env,
         )
     except Exception:
