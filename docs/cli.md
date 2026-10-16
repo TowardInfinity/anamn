@@ -703,7 +703,7 @@ anamn forget <id> [--hard] [--json]
 
   | harness  | config anamn splices                                | file anamn owns                            |
   | ---      | ---                                                | ---                                        |
-  | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call`, `hooks.post_llm_call` and `mcp_servers` | `~/.hermes/agent-hooks/anamn-recall.py`, `anamn-capture.py` |
+  | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call`, `hooks.post_llm_call`, `hooks.on_session_finalize` and `mcp_servers` | `~/.hermes/agent-hooks/anamn-recall.py`, `anamn-capture.py`, `anamn-settle.py` |
   | pi       | `<agent-dir>/mcp.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts` |
   | omp      | `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers`          | `<agent-dir>/extensions/anamn-recall.ts` |
   | opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | none |
@@ -732,6 +732,15 @@ anamn forget <id> [--hard] [--json]
   child (`PI_SUBAGENT_CHILD=1`) capture nothing. Hermes keeps the text parts
   of a multimodal message. An install made before this has no capture:
   `--uninstall` then `--install` to add it.
+
+  When a session closes they also settle (#318): `hook settle` runs
+  detached, so the close never waits on it, and its own window keeps
+  sessions closing together to one run. Hermes runs `anamn-settle.py` on
+  `on_session_finalize` (once per real session close; `on_session_end`
+  fires per turn), which starts `hook settle` in its own session and prints
+  nothing. The pi/omp extension starts it on `session_shutdown`, only for a
+  session that ran a turn and never in a pi-subagents child. An install made
+  before this does not settle: `--uninstall` then `--install` to add it.
 
   pi and omp also get the tools: install adds an `anamn` server,
   `{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "<harness>"}}`,

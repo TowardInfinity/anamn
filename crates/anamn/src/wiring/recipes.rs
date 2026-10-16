@@ -69,6 +69,29 @@ pub static HERMES: Harness = Harness {
             fresh: "hooks:\n  post_llm_call:\n    - command: \"{ITEM}\"\n",
             beside: &[],
         }),
+        // Settle (A4): `on_session_finalize` fires once when a session
+        // really closes (`on_session_end` fires per turn). The gateway runs
+        // it under a time budget and posts a plugin's text to the chat, so
+        // the script starts `hook settle` in its own session and returns
+        // at once, printing nothing.
+        Step::File(OwnedFile {
+            path: "agent-hooks/anamn-settle.py",
+            body: HERMES_SETTLE_SCRIPT,
+            executable: true,
+            loaded_dir: false,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "config.yaml",
+            format: Format::Yaml,
+            wiring: Wiring::Nested {
+                key: "hooks",
+                nested: "on_session_finalize",
+                item_key: "command",
+            },
+            value: Value::AbsPath("agent-hooks/anamn-settle.py"),
+            fresh: "hooks:\n  on_session_finalize:\n    - command: \"{ITEM}\"\n",
+            beside: &[],
+        }),
         // The tools (#304): Hermes reads stdio servers from `mcp_servers` in
         // the same file. Its own `hermes mcp add` writes this shape and keeps
         // the rest of the file, but asks on stdin, launches the server to list
@@ -333,6 +356,43 @@ if __name__ == "__main__":
     main()
 "#;
 
+/// Hermes' `on_session_finalize` hook (A4): start `anamn hook settle`
+/// detached and return. Settle is rate-limited per device and silent, so a
+/// gateway closing many sessions settles once per window.
+const HERMES_SETTLE_SCRIPT: &str = r#"#!/usr/bin/env python3
+# Written by `anamn setup --install hermes`; `anamn setup --uninstall hermes`
+# removes it. Hermes runs this once when a session closes: it starts
+# `anamn hook settle` (maintenance proposals, never applied, and a sync round
+# when sync is on) in the background and returns at once, printing nothing.
+import os
+import subprocess
+import sys
+
+
+def main():
+    try:
+        sys.stdin.read()
+    except Exception:
+        pass
+    env = dict(os.environ)
+    env["ANAMN_HARNESS"] = "hermes"
+    try:
+        subprocess.Popen(
+            ["anamn", "hook", "settle"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+        )
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    main()
+"#;
+
 /// The pi/omp extension: `before_agent_start` returns the run's system prompt
 /// with anamn's packed memory appended: as one more block on omp, whose
 /// prompt is a `string[]`, and as text on pi, whose prompt is a string
@@ -347,12 +407,17 @@ if __name__ == "__main__":
 /// which hold file contents. A pi-subagents child runs with
 /// `PI_SUBAGENT_CHILD=1` and loads this file too; its turns are skipped. The
 /// capture runs detached, so the run's end never waits on it.
+///
+/// Settle (A4): `session_shutdown` (both hosts) starts `hook settle`
+/// detached, once per session that ran a turn; settle's own window keeps
+/// several sessions closing together to one run.
 const EXTENSION_TS: &str = r#"// Written by `anamn setup --install {HARNESS}`; `anamn setup --uninstall
 // {HARNESS}` removes it. Before each turn it asks the local anamn binary for
 // the memory that fits the prompt and appends it to the system prompt, using
 // the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
-// what the user asked to last or corrected, quarantined until promoted.
+// what the user asked to last or corrected, quarantined until promoted; and
+// when the session closes it starts `anamn hook settle` in the background.
 // Nothing leaves the machine, and a missing store or key does nothing.
 import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -391,6 +456,7 @@ function textOf(m: { content?: unknown } | undefined): string {
 
 export default function anamnRecall(pi: ExtensionAPI) {
   let lastPrompt = "";
+  let ranTurn = false;
 
   // A new or closed session has no turn in flight: a prompt left by a run
   // that never ended must not pair with a later run's reply.
@@ -399,9 +465,23 @@ export default function anamnRecall(pi: ExtensionAPI) {
   });
   pi.on("session_shutdown", async () => {
     lastPrompt = "";
+    // Settle (A4) once the session closes, if it ran a turn: maintenance
+    // proposals (never applied) and a sync round, rate-limited per device.
+    if (!ranTurn || process.env.PI_SUBAGENT_CHILD === "1") return;
+    ranTurn = false;
+    try {
+      const child = spawn("anamn", ["hook", "settle"], {
+        env: anamnEnv(),
+        stdio: "ignore",
+        detached: true,
+      });
+      child.on("error", () => {});
+      child.unref();
+    } catch {}
   });
 
   pi.on("agent_end", async (event) => {
+    ranTurn = true;
     if (!lastPrompt || process.env.PI_SUBAGENT_CHILD === "1") return;
     // A run omp will retry, or one that ended in an error, is not over:
     // the prompt waits for the run that finishes it. An aborted run is

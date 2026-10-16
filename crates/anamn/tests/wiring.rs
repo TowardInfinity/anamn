@@ -1084,12 +1084,12 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
             .split_once(&format!("{nl}{nl}mcp_servers:{nl}"))
             .unwrap_or_else(|| panic!("{nl:?}: the server block follows: {after:?}"));
         assert!(server.contains("ANAMN_HARNESS: hermes"), "{after:?}");
-        // The recall item joins the list; capture's event follows as its own
-        // key (A3).
+        // The recall item joins the list; capture's and settle's events
+        // follow as their own keys (A3, A4).
         let lines: Vec<&str> = hooks.split(nl).collect();
         assert_eq!(
             lines.len(),
-            6,
+            8,
             "{nl:?}: one new line, nothing glued: {after:?}"
         );
         assert_eq!(
@@ -1104,6 +1104,11 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
         assert!(
             lines[5].starts_with("    - command: \"") && lines[5].ends_with("anamn-capture.py\""),
             "{nl:?}: capture is its own event's item: {after:?}"
+        );
+        assert_eq!(lines[6], "  on_session_finalize:", "{nl:?}: {after:?}");
+        assert!(
+            lines[7].starts_with("    - command: \"") && lines[7].ends_with("anamn-settle.py\""),
+            "{nl:?}: settle is its own event's item: {after:?}"
         );
 
         let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
@@ -1177,8 +1182,10 @@ fn uninstall_refuses_a_config_rewritten_since_install() {
             ![
                 "pre_llm_call",
                 "post_llm_call",
+                "on_session_finalize",
                 "anamn-recall",
                 "anamn-capture",
+                "anamn-settle",
             ]
             .iter()
             .any(|ours| l.contains(ours))
@@ -1292,7 +1299,9 @@ fn a_yaml_list_at_its_keys_own_indent_round_trips() {
     // Capture's event takes the hooks mapping's own child indent (A3).
     assert_eq!(lines[4], "  post_llm_call:", "{installed}");
     assert!(lines[5].contains("anamn-capture"), "{installed}");
-    assert_eq!(lines[6], "model: x", "{installed}");
+    assert_eq!(lines[6], "  on_session_finalize:", "{installed}");
+    assert!(lines[7].contains("anamn-settle"), "{installed}");
+    assert_eq!(lines[8], "model: x", "{installed}");
 
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
