@@ -971,3 +971,41 @@ fn hook_recall_injects_even_when_the_serve_log_refuses() {
         "the refused write left no row"
     );
 }
+
+/// #310 review: another writer holding the store's write lock (a long
+/// `maintain --apply`, a sync) must not stall the turn for the store's
+/// usual 5 s busy wait. The pack prints and the hook exits promptly.
+#[test]
+fn hook_recall_does_not_wait_out_a_held_write_lock() {
+    let db = tmp_db("hook-serve-locked");
+    remember(&db, SERVED_BODY);
+    let conn = raw(&db);
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .expect("hold the write lock");
+
+    let started = std::time::Instant::now();
+    let (code, out, err) = run(
+        &db,
+        &[
+            "hook",
+            "recall",
+            "--budget",
+            "400",
+            "--",
+            "marrowgate cistern",
+        ],
+    );
+    let took = started.elapsed();
+    conn.execute_batch("ROLLBACK").expect("release the lock");
+
+    assert_eq!(code, 0, "hook recall: {err}{out}");
+    assert!(
+        out.contains("marrowgate cistern"),
+        "the pack is still injected: {out:?}"
+    );
+    assert!(err.is_empty(), "a hook says nothing: {err:?}");
+    assert!(
+        took < std::time::Duration::from_millis(2_500),
+        "the hook waited {took:?} on a held lock"
+    );
+}

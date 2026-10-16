@@ -1405,6 +1405,14 @@ impl Store {
         Ok(n)
     }
 
+    /// Shorten (or lengthen) how long a write waits on another writer's
+    /// lock before failing with `SQLITE_BUSY`. The open sets 5 s; a caller
+    /// on a live turn's path (`hook recall`, #310) cannot afford that.
+    pub fn set_busy_timeout(&self, wait: std::time::Duration) -> Result<(), Error> {
+        self.conn.busy_timeout(wait)?;
+        Ok(())
+    }
+
     /// The body hashes a previous `context` pack served.
     pub fn served_hashes(&self) -> Result<std::collections::HashSet<String>, Error> {
         let mut stmt = self

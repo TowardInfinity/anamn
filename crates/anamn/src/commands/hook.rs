@@ -8,6 +8,10 @@ use anamn_core::store::{Store, now_secs};
 
 use crate::{Failure, HookAction, caller_harness, emit, recommend};
 
+/// The longest `hook recall` waits on another writer to record its serve
+/// (#310): a skipped record only delays reuse evidence to the next turn.
+const SERVE_LOG_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+
 /// Run a hook action. Injection failures are swallowed by design; the only
 /// errors are JSON-emission ones the caller reports.
 pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
@@ -49,12 +53,15 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                         // log upserts one row per body, so a memory served
                         // every turn refreshes its time and never piles up.
                         // A failed write is swallowed: the pack is out.
+                        // Another writer's lock (a long `maintain --apply`,
+                        // a sync) costs the turn at most SERVE_LOG_WAIT, not
+                        // the store's 5 s busy wait.
                         let served: Vec<(String, String)> = pack
                             .items
                             .iter()
                             .map(|i| (i.memory.id.clone(), i.stored_body.clone()))
                             .collect();
-                        if !served.is_empty() {
+                        if !served.is_empty() && store.set_busy_timeout(SERVE_LOG_WAIT).is_ok() {
                             let _ = store.record_served(&served, now_secs());
                         }
                     }
