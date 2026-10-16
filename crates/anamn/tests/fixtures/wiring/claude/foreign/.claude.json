@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "anamn": {"type": "stdio", "command": "/opt/anamn/bin/anamn", "args": ["mcp"]}
+  }
+}

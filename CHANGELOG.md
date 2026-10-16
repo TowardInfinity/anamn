@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn setup --install claude` registers the `anamn` MCP server in Claude
+  Code's user scope through `claude mcp add-json`, and `--uninstall claude`
+  removes it through `claude mcp remove` — only while it is still the value
+  install added. Claude Code rewrites `~/.claude.json` as it runs, so anamn
+  never splices it; install refuses an anamn server already in the user or
+  any project scope, and `doctor` judges the parsed server (#302).
 - `anamn mcp` returns `instructions` in `initialize`, so a host that loads
   no recall of its own (opencode 2 ignores a config `instructions` file)
   still tells the model when to call `context` and `remember`. The text

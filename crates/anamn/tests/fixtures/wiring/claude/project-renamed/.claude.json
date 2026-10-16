@@ -1,0 +1,10 @@
+{
+  "mcpServers": {},
+  "projects": {
+    "/work/app": {
+      "mcpServers": {
+        "memory": {"type": "stdio", "command": "anamn", "args": ["mcp"]}
+      }
+    }
+  }
+}

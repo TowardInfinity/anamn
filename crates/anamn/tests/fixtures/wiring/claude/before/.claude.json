@@ -1,0 +1,10 @@
+{
+  "numStartups": 3,
+  "mcpServers": {},
+  "projects": {
+    "/work/anamn": {
+      "allowedTools": [],
+      "mcpServers": {}
+    }
+  }
+}
