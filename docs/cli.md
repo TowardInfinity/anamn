@@ -567,6 +567,11 @@ anamn forget <id> [--hard] [--json]
   wrapper redirects stderr: a keystore-unavailable warning may still
   reach stderr, never stdout. It opens no listener and needs no key of
   its own beyond the store's.
+  Every row it packs is recorded in the local serve log, as `context
+  --record` does, so lifecycle reads automatic recall as reuse evidence;
+  the log keeps one row per body, so a memory served every turn only
+  refreshes its time. A refused write is swallowed: the pack still prints
+  (#310).
   `hook install --hermes` prints the wrapper that calls it before each
   turn (and, commented, the session-end `capture-turn` retain).
 - `capture-turn` is the opt-in Hermes turn capture the `setup --hermes`

@@ -869,3 +869,105 @@ fn doctor_reports_the_migration_instant_on_a_pre_packet_bank_and_only_there() {
         "no boundary to report: {out}"
     );
 }
+
+/// #310: a serve by the pre-turn hook is reuse evidence, exactly like
+/// `context --record`. Before it, a memory every harness injected daily
+/// still read as never reused and decayed on `quiet-session`.
+#[test]
+fn hook_recall_serve_is_reuse_evidence() {
+    let db = tmp_db("hook-serve");
+    let served = remember(&db, SERVED_BODY);
+    let aged = remember(&db, AGED_BODY);
+
+    let (code, out, err) = run(
+        &db,
+        &[
+            "hook",
+            "recall",
+            "--budget",
+            "400",
+            "--",
+            "marrowgate cistern",
+        ],
+    );
+    assert_eq!(code, 0, "hook recall: {err}{out}");
+    assert!(
+        out.contains("marrowgate cistern"),
+        "the hook injected the row: {out:?}"
+    );
+    assert!(err.is_empty(), "a hook says nothing: {err:?}");
+
+    let now = now_secs();
+    let conn = raw(&db);
+    for id in [&served, &aged] {
+        assert_eq!(set_written(&conn, id, now - AGED), 1, "age {id}");
+    }
+    assert_eq!(
+        set_served(&conn, &served, now - 2 * DAY),
+        1,
+        "the hook recorded the row it served"
+    );
+    assert_eq!(
+        set_served(&conn, &aged, now - 2 * DAY),
+        0,
+        "the hook recorded only what it packed"
+    );
+    drop(conn);
+
+    let mut want: Vec<MoveKey> = vec![
+        (
+            served.clone(),
+            "working".into(),
+            "long-term".into(),
+            "reuse-evidence".into(),
+        ),
+        (
+            aged.clone(),
+            "working".into(),
+            "episodic".into(),
+            "quiet-session".into(),
+        ),
+    ];
+    want.sort();
+    assert_eq!(proposed_moves(&maintain(&db)), want);
+}
+
+/// #310: the serve-log write is best effort. A store that refuses the
+/// insert still gets its pack injected, silently, with exit 0.
+#[test]
+fn hook_recall_injects_even_when_the_serve_log_refuses() {
+    let db = tmp_db("hook-serve-refused");
+    let served = remember(&db, SERVED_BODY);
+    let conn = raw(&db);
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_serve BEFORE INSERT ON serve_log
+         BEGIN SELECT RAISE(ABORT, 'serve log refused'); END;",
+    )
+    .expect("install the refusing trigger");
+    drop(conn);
+
+    let (code, out, err) = run(
+        &db,
+        &[
+            "hook",
+            "recall",
+            "--budget",
+            "400",
+            "--",
+            "marrowgate cistern",
+        ],
+    );
+    assert_eq!(code, 0, "hook recall: {err}{out}");
+    assert!(
+        out.contains("marrowgate cistern"),
+        "the pack is still injected: {out:?}"
+    );
+    assert!(err.is_empty(), "a hook says nothing: {err:?}");
+
+    let conn = raw(&db);
+    assert_eq!(
+        set_served(&conn, &served, now_secs()),
+        0,
+        "the refused write left no row"
+    );
+}

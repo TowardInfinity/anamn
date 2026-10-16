@@ -94,6 +94,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `anamn hook recall` records the rows it injects in the local serve log, as
+  `context --record` does, so lifecycle counts automatic recall as reuse:
+  a memory every harness injects no longer decays on `quiet-session` as if
+  nothing used it. Note that `import --skip-served` now also skips bodies
+  the hook served. A refused serve-log write never changes the hook's
+  output (#310).
 - `anamn context` packs a deterministic summary of each hit's body by default: the summary is computed at pack time from the stored text — no model call, no network, no stored column — so the same body always yields the same text. The summary is at most 160 characters *including* its trailing `…`: a body over that keeps its first 159 characters, cut back to the last whitespace among them — a hard cut at 159 when there is no whitespace there — while a body of 160 characters or fewer packs in full with no marker. The summary, not the body, is what `--budget` measures, what the JSON prints and what the human output shows; stored data, `search` output and ranking are untouched, and repeated packs are byte-identical. `--detail` packs the stored body itself, the previous behaviour, and `context --explain` gains `summary_displaced` — how many body characters each summary left out, the marker not counted among them — on every packed entry a summary actually cut; it is absent whenever nothing was displaced, which is `--detail` and any body the summary packs unchanged. The text alone does not identify a cut (two bodies sharing the kept prefix pack identically, and a stored body ending in `…` looks like a cut), so the JSON keeps each item's `id` and `--detail` returns the body itself. The serve log keeps hashing the stored body, so `--record` plus `import --skip-served` behaves identically in both modes (#270).
 
 - `anamn context --facet`/`--tag` now apply on the `--semantic` path too, filtering

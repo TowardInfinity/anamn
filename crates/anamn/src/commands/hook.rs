@@ -4,7 +4,7 @@
 //! or a dead endpoint must inject nothing and exit 0, never break the
 //! caller's turn.
 
-use anamn_core::store::Store;
+use anamn_core::store::{Store, now_secs};
 
 use crate::{Failure, HookAction, caller_harness, emit, recommend};
 
@@ -34,14 +34,28 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 // injects nothing. Success prints the bare bodies the
                 // caller can paste into the prompt.
                 if let Ok(path) = Store::default_path()
-                    && let Ok((store, _)) = Store::open_with_resolved_key(&path)
+                    && let Ok((mut store, _)) = Store::open_with_resolved_key(&path)
                 {
                     let prefer = caller_harness(None);
                     if let Ok(pack) =
                         recommend::context_with(&store, &prompt, *budget, None, prefer.as_deref())
                     {
-                        for item in pack.items {
+                        for item in &pack.items {
                             println!("{}", item.memory.body);
+                        }
+                        // #310: a hook serve is reuse evidence, the same
+                        // serve log `context --record` writes, so the
+                        // lifecycle rules see automatic recall as use. The
+                        // log upserts one row per body, so a memory served
+                        // every turn refreshes its time and never piles up.
+                        // A failed write is swallowed: the pack is out.
+                        let served: Vec<(String, String)> = pack
+                            .items
+                            .iter()
+                            .map(|i| (i.memory.id.clone(), i.stored_body.clone()))
+                            .collect();
+                        if !served.is_empty() {
+                            let _ = store.record_served(&served, now_secs());
                         }
                     }
                 }
