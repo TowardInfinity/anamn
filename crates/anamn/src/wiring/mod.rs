@@ -872,7 +872,9 @@ fn indent(text: &str) -> String {
 
 /// Write the plan: files first (a config entry naming a file that is not
 /// there is the worse half-state), then the configs. A write that fails
-/// takes back every write before it, so a failed install leaves nothing.
+/// takes back the files and configs written before it; the directories made
+/// for them stay, and the failing write itself may have left its file
+/// partly written.
 fn apply(plan: &Plan) -> Result<(), Error> {
     for dir in &plan.dirs {
         std::fs::create_dir_all(dir)?;

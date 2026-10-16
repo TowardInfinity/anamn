@@ -6,8 +6,8 @@
 //! was left out rather than invented (see the "snippet only" note on
 //! opencode's hook surface below).
 //!
-//! Adding the next harness is adding one `Harness` here — its steps, in the
-//! order install takes them — and its fixture pair under
+//! Adding the next harness is adding one `Harness` here — its files and the
+//! config entries that name them — and its fixture pair under
 //! `crates/anamn/tests/fixtures/wiring/`. Nothing in the installer, the
 //! record, or the doctor report changes.
 
