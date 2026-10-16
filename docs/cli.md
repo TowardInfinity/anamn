@@ -685,7 +685,7 @@ anamn forget <id> [--hard] [--json]
 
   | harness  | config anamn splices                                | file anamn owns                            |
   | ---      | ---                                                | ---                                        |
-  | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call` and `mcp_servers` | `~/.hermes/agent-hooks/anamn-recall.py`  |
+  | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call`, `hooks.post_llm_call` and `mcp_servers` | `~/.hermes/agent-hooks/anamn-recall.py`, `anamn-capture.py` |
   | pi       | `<agent-dir>/mcp.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts` |
   | omp      | `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers`          | `<agent-dir>/extensions/anamn-recall.ts` |
   | opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | none |
@@ -700,6 +700,18 @@ anamn forget <id> [--hard] [--json]
   one), since recall would run twice. Rename or remove a backup you keep
   there. An install made before this still has its `settings.json` /
   `config.yml` entry in the record, and `--uninstall` takes it back.
+
+  Each harness above with a hook also captures (#314): after a turn it hands
+  the user's message and the reply to `hook capture`, which keeps only what
+  the user asked to last or corrected, quarantined until promoted. Hermes
+  runs `anamn-capture.py` on `post_llm_call` and passes `hook capture` the
+  two messages, never the raw payload (its `conversation_history` can run
+  to megabytes). The pi/omp extension keeps the prompt from
+  `before_agent_start` and, on `agent_end`, runs `hook capture` detached
+  with the last assistant message's text (never tool results); it skips a
+  run omp marks `willContinue` and a pi-subagents child
+  (`PI_SUBAGENT_CHILD=1`). An install made before this has no capture:
+  `--uninstall` then `--install` to add it.
 
   pi and omp also get the tools: install adds an `anamn` server,
   `{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "<harness>"}}`,

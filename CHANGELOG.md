@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn setup --install hermes|pi|omp` also wires turn-end capture: Hermes
+  gets `agent-hooks/anamn-capture.py` on `post_llm_call`, and the pi/omp
+  extension runs `anamn hook capture` detached on `agent_end` (skipping
+  omp's `willContinue` runs and pi-subagents children). Only salient turns
+  are kept, quarantined. An existing install gains capture after
+  `--uninstall` then `--install` (#314).
 - `anamn hook capture` encodes a finished turn from the harness's own JSON
   payload on stdin, so memory is captured without the agent deciding to.
   An offline salience gate keeps only explicit requests ("always", "from

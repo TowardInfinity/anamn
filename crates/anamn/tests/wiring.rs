@@ -1084,10 +1084,12 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
             .split_once(&format!("{nl}{nl}mcp_servers:{nl}"))
             .unwrap_or_else(|| panic!("{nl:?}: the server block follows: {after:?}"));
         assert!(server.contains("ANAMN_HARNESS: hermes"), "{after:?}");
+        // The recall item joins the list; capture's event follows as its own
+        // key (A3).
         let lines: Vec<&str> = hooks.split(nl).collect();
         assert_eq!(
             lines.len(),
-            4,
+            6,
             "{nl:?}: one new line, nothing glued: {after:?}"
         );
         assert_eq!(
@@ -1097,6 +1099,11 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
         assert!(
             lines[3].starts_with("    - command: \"") && lines[3].ends_with("anamn-recall.py\""),
             "{nl:?}: the new item is its own list item: {after:?}"
+        );
+        assert_eq!(lines[4], "  post_llm_call:", "{nl:?}: {after:?}");
+        assert!(
+            lines[5].starts_with("    - command: \"") && lines[5].ends_with("anamn-capture.py\""),
+            "{nl:?}: capture is its own event's item: {after:?}"
         );
 
         let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
@@ -1166,7 +1173,16 @@ fn uninstall_refuses_a_config_rewritten_since_install() {
     // still refuses, and names the server that is left.
     let hook_gone: String = restored
         .lines()
-        .filter(|l| !l.contains("pre_llm_call") && !l.contains("anamn-recall"))
+        .filter(|l| {
+            ![
+                "pre_llm_call",
+                "post_llm_call",
+                "anamn-recall",
+                "anamn-capture",
+            ]
+            .iter()
+            .any(|ours| l.contains(ours))
+        })
         .map(|l| format!("{l}\n"))
         .collect();
     std::fs::write(&config, &hook_gone).expect("remove the hook by hand");
@@ -1273,7 +1289,10 @@ fn a_yaml_list_at_its_keys_own_indent_round_trips() {
         lines[3].starts_with("  - command: ") && lines[3].contains("anamn-recall"),
         "added at the list's own indent: {installed}"
     );
-    assert_eq!(lines[4], "model: x", "{installed}");
+    // Capture's event takes the hooks mapping's own child indent (A3).
+    assert_eq!(lines[4], "  post_llm_call:", "{installed}");
+    assert!(lines[5].contains("anamn-capture"), "{installed}");
+    assert_eq!(lines[6], "model: x", "{installed}");
 
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");

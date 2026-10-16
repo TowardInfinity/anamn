@@ -1,6 +1,8 @@
 hooks:
   pre_llm_call:
     - command: "@@HOME@@/.hermes/agent-hooks/anamn-recall.py"
+  post_llm_call:
+    - command: "@@HOME@@/.hermes/agent-hooks/anamn-capture.py"
 
 mcp_servers:
   anamn:
