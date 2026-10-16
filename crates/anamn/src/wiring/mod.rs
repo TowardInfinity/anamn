@@ -651,14 +651,24 @@ fn companion_line<'a>(text: &'a str, done: &Installed) -> Option<(String, &'a st
         })
 }
 
-/// Whether a JSON config still holds a member named [`MARKER`] in an object
-/// along `path` — an MCP server entry of ours that was edited rather than
-/// removed.
+/// Whether a JSON config still holds a member named [`MARKER`] one level
+/// down, or in an object along `path` — an MCP server entry of ours that was
+/// edited rather than removed.
 fn names_our_server(text: &str, path: &[&str]) -> bool {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(text))
     else {
         return false;
     };
+    // One level down anywhere, too: a server moved under a sibling key may
+    // still be loaded.
+    if let Some(root) = value.as_object()
+        && root
+            .values()
+            .filter_map(|v| v.as_object())
+            .any(|members| members.contains_key(MARKER))
+    {
+        return true;
+    }
     for key in path {
         match value.get_mut(*key).map(serde_json::Value::take) {
             Some(serde_json::Value::Object(members)) if members.contains_key(MARKER) => {
@@ -1171,6 +1181,8 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             }
         }
         if remove {
+            // The whole file goes, so no step of it is "left".
+            left.retain(|l| !l.starts_with(&format!("{} (", path.display())));
             undos.push(Undo::RemoveFile(path));
         } else if rewritten {
             undos.push(Undo::Rewrite { path, after: text });

@@ -454,6 +454,35 @@ fn a_hand_removed_mcp_server_does_not_leave_uninstall_stuck() {
     assert!(!path.join(".config/anamn/wiring.json").exists());
 }
 
+/// Taking the server out exactly as install wrote it leaves the instructions
+/// entry where install left it, so uninstall takes that back and the file
+/// comes back byte for byte — for a config anamn spliced and one it created.
+#[test]
+fn a_cleanly_removed_mcp_server_still_uninstalls() {
+    for case in ["before", ""] {
+        let (_guard, path) = seeded("opencode", case);
+        let snapshot = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--install", "opencode"]);
+        assert_eq!(code, 0, "{out}{err}");
+        let config = path.join(".config/opencode/opencode.json");
+        let wired = std::fs::read_to_string(&config).expect("config");
+        let server = wired.find(",\n  \"mcp\"").expect("the server member");
+        let end = wired.rfind("\n}").expect("the root's close");
+        let clean = format!("{}{}", &wired[..server], &wired[end..]);
+        std::fs::write(&config, &clean).expect("remove the server");
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "opencode"]);
+        assert_eq!(code, 0, "{}: {out}{err}", tag("opencode", case));
+        assert!(out.contains("already removed") || case.is_empty(), "{out}");
+        assert_eq!(
+            bytes_and_mode(&tree(&path)),
+            bytes_and_mode(&snapshot),
+            "{}",
+            tag("opencode", case)
+        );
+    }
+}
+
 /// Every harness `doctor` reports as wired right after install — every config
 /// row, including a config that two steps wrote in turn.
 #[test]

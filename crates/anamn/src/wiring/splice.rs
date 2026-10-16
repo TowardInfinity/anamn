@@ -239,16 +239,15 @@ fn foreign_member(
             ));
         }
         // `command` is a string, or (in some clients) the whole argv.
-        let command = match value.get("command") {
-            Some(serde_json::Value::String(c)) => c.clone(),
-            Some(serde_json::Value::Array(argv)) => argv
-                .iter()
-                .filter_map(|a| a.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-            _ => String::new(),
+        let argv: Vec<&str> = match value.get("command") {
+            Some(serde_json::Value::String(c)) => c.split_whitespace().collect(),
+            Some(serde_json::Value::Array(argv)) => {
+                argv.iter().filter_map(|a| a.as_str()).collect()
+            }
+            _ => Vec::new(),
         };
-        if command.to_lowercase().contains(marker) {
+        let command = argv.join(" ");
+        if runs(&argv, marker) {
             return Err(format!(
                 "`{label}` already runs anamn as {name:?} ({command:?}), which anamn did not \
                  write; remove it or keep it and skip wiring"
@@ -256,6 +255,30 @@ fn foreign_member(
         }
     }
     Ok(())
+}
+
+/// Whether `argv` runs the program `marker`: its own name, or the one a
+/// launcher such as `env` or `npx` runs. Only the program counts — an
+/// argument that merely names `marker` (a script in a checkout of that name)
+/// is not running it.
+fn runs(argv: &[&str], marker: &str) -> bool {
+    let name = |arg: &str| {
+        arg.rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(arg)
+            .to_lowercase()
+            .contains(marker)
+    };
+    match argv {
+        [launcher, program, ..]
+            if ["env", "npx", "bunx", "pnpx", "uvx"]
+                .contains(&launcher.rsplit('/').next().unwrap_or(launcher)) =>
+        {
+            name(launcher) || name(program)
+        }
+        [program, ..] => name(program),
+        [] => false,
+    }
 }
 
 /// Where the member `key` sits in the object `span`, refusing a key that
@@ -1154,6 +1177,19 @@ mod tests {
         );
         let fine = "{\"mcpServers\": {\"fs\": {\"command\": \"npx\", \"args\": [\"~/anamn\"]}}}";
         assert!(member(fine).is_ok());
+        // Nor is an argument in the argv form, or a program that only lives
+        // in a checkout of that name.
+        let fine = "{\"mcpServers\": {\"n\": {\"command\": [\"node\", \"/p/anamn/notes.js\"]}}}";
+        assert!(member(fine).is_ok());
+        let fine = "{\"mcpServers\": {\"n\": {\"command\": \"/p/anamn/tools/run.sh\"}}}";
+        assert!(member(fine).is_ok());
+        // A launcher running it does count.
+        let via = "{\"mcpServers\": {\"m\": {\"command\": [\"env\", \"anamn\", \"mcp\"]}}}";
+        assert!(
+            member(via)
+                .unwrap_err()
+                .contains("already runs anamn as \"m\"")
+        );
     }
 
     #[test]
