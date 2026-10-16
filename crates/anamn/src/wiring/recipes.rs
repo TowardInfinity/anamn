@@ -11,7 +11,7 @@
 //! `crates/anamn/tests/fixtures/wiring/`. Nothing in the installer, the
 //! record, or the doctor report changes.
 
-use super::{ConfigEntry, Format, Harness, Names, OwnedFile, Step, Wiring};
+use super::{ConfigEntry, Format, Harness, OwnedFile, Step, Value, Wiring};
 
 /// Hermes Agent — **evidence:** its own hooks documentation, read on this
 /// machine at `~/.hermes/hermes-agent/website/docs/user-guide/features/hooks.md`
@@ -41,8 +41,7 @@ pub static HERMES: Harness = Harness {
                 nested: "pre_llm_call",
                 item_key: "command",
             },
-            file: "agent-hooks/anamn-recall.py",
-            names: Names::AbsPath,
+            value: Value::AbsPath("agent-hooks/anamn-recall.py"),
             fresh: "hooks:\n  pre_llm_call:\n    - command: \"{ITEM}\"\n",
         }),
     ],
@@ -76,12 +75,12 @@ pub static PI: Harness = Harness {
             config: "settings.json",
             format: Format::Json,
             wiring: Wiring::List("extensions"),
-            file: "extensions/anamn-recall.ts",
-            names: Names::AbsPath,
+            value: Value::AbsPath("extensions/anamn-recall.ts"),
             fresh: "{\n  \"extensions\": [\n    \"{ITEM}\"\n  ]\n}\n",
         }),
+        Step::Entry(MCP_SERVER),
     ],
-    note: "Restart pi (or run /reload) to load the extension.",
+    note: "Restart pi (or run /reload) to load the extension and the anamn MCP server.",
 };
 
 /// omp — **evidence:** omp's own extension docs, read on this machine
@@ -107,12 +106,30 @@ pub static OMP: Harness = Harness {
             config: "config.yml",
             format: Format::Yaml,
             wiring: Wiring::List("extensions"),
-            file: "extensions/anamn-recall.ts",
-            names: Names::AbsPath,
+            value: Value::AbsPath("extensions/anamn-recall.ts"),
             fresh: "extensions:\n  - \"{ITEM}\"\n",
         }),
+        Step::Entry(MCP_SERVER),
     ],
-    note: "Restart omp (or run /reload) to load the extension.",
+    note: "Restart omp (or run /reload) to load the extension and the anamn MCP server.",
+};
+
+/// The `anamn mcp` server, for a harness that reads `mcpServers` from an
+/// `mcp.json` of its own under its root (#291) — **evidence:** pi's
+/// `docs/mcp.md` (user servers in `~/.pi/agent/mcp.json`; "Stdio servers use
+/// `command`, `args`, `env`, and `cwd`") and omp's own `mcp-schema.json`,
+/// which the owner's live `~/.omp/agent/mcp.json` names as its `$schema`
+/// (`stdioServer` takes `command`, `args` and `env`). `anamn mcp` runs the CLI
+/// as a child, so `ANAMN_HARNESS` attributes what the model remembers. Being
+/// a file of its own, it keeps one anamn entry per config.
+const MCP_SERVER: ConfigEntry = ConfigEntry {
+    config: "mcp.json",
+    format: Format::Json,
+    wiring: Wiring::Member("mcpServers"),
+    value: Value::Json(
+        r#"{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "{HARNESS}"}}"#,
+    ),
+    fresh: "{\n  \"mcpServers\": {\n    \"anamn\": {ITEM}\n  }\n}\n",
 };
 
 /// opencode — **evidence:** the owner's live
@@ -144,8 +161,7 @@ pub static OPENCODE: Harness = Harness {
             config: "opencode/opencode.json",
             format: Format::Jsonc,
             wiring: Wiring::List("instructions"),
-            file: "opencode/anamn-recall.md",
-            names: Names::FileName,
+            value: Value::FileName("opencode/anamn-recall.md"),
             fresh: "{\n  \"instructions\": [\n    \"{ITEM}\"\n  ]\n}\n",
         }),
     ],

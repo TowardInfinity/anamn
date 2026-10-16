@@ -1,6 +1,7 @@
 //! Harness wiring (#256): `anamn setup --install <harness>` puts anamn's
-//! recall hook into a harness's own config, and `--uninstall <harness>` takes
-//! exactly that back out.
+//! recall hook (and, where the harness reads one, its MCP server) into a
+//! harness's own config, and `--uninstall <harness>` takes exactly that back
+//! out.
 //!
 //! The set of harnesses is open — the owner's answer on anamn#256 is "Hermes,
 //! pi, omp, opencode, first then grok, cursor agent, agy, dsh, codex, claude,
@@ -79,11 +80,8 @@ pub struct ConfigEntry {
     pub config: &'static str,
     pub format: Format,
     pub wiring: Wiring,
-    /// The [`OwnedFile`] (its `path`) the entry names.
-    pub file: &'static str,
-    /// What the entry names: the file's absolute path, or just its file name
-    /// when the harness resolves it relative to the config.
-    pub names: Names,
+    /// What the entry holds.
+    pub value: Value,
     /// The whole config, when there is none to splice. `{ITEM}` is replaced.
     pub fresh: &'static str,
 }
@@ -104,11 +102,18 @@ impl Harness {
     }
 }
 
-/// The companion's path shape inside the config entry.
+/// What a config entry holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Names {
-    AbsPath,
-    FileName,
+pub enum Value {
+    /// The absolute path of one of the harness's [`OwnedFile`]s (its `path`).
+    AbsPath(&'static str),
+    /// Just that file's name, when the harness resolves it relative to the
+    /// config.
+    FileName(&'static str),
+    /// A JSON value written as it stands, `{HARNESS}` replaced: what an MCP
+    /// server entry holds, since it runs the `anamn` binary, not a file of
+    /// ours.
+    Json(&'static str),
 }
 
 /// How the config holds the entry.
@@ -122,13 +127,18 @@ pub enum Wiring {
         nested: &'static str,
         item_key: &'static str,
     },
+    /// A member named [`MARKER`] of the object under a top-level key: an MCP
+    /// server in `mcpServers`.
+    Member(&'static str),
 }
 
 impl Wiring {
-    fn entry(&self) -> Entry<'_> {
+    /// The YAML splice's shape; a member has none yet.
+    fn entry(&self) -> Option<Entry<'_>> {
         match self {
-            Wiring::List(key) => Entry::ScalarList { key },
-            Wiring::Nested { key, nested, .. } => Entry::NestedList { key, nested },
+            Wiring::List(key) => Some(Entry::ScalarList { key }),
+            Wiring::Nested { key, nested, .. } => Some(Entry::NestedList { key, nested }),
+            Wiring::Member(_) => None,
         }
     }
 }
@@ -187,15 +197,20 @@ fn path_in(h: &Harness, rel: &str) -> Result<PathBuf, Error> {
     root(h).map(|r| r.join(rel))
 }
 
-/// The text a config entry names for the file it points at.
-fn entry_value(e: &ConfigEntry, companion: &Path) -> String {
-    match e.names {
-        Names::AbsPath => companion.display().to_string(),
-        Names::FileName => companion
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| companion.display().to_string()),
-    }
+/// The text a config entry holds: the path or name of the file it points
+/// at, or its JSON value.
+fn entry_value(h: &Harness, e: &ConfigEntry) -> Result<String, Error> {
+    Ok(match e.value {
+        Value::AbsPath(file) => path_in(h, file)?.display().to_string(),
+        Value::FileName(file) => {
+            let companion = path_in(h, file)?;
+            companion
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| companion.display().to_string())
+        }
+        Value::Json(value) => value.replace("{HARNESS}", h.name),
+    })
 }
 
 /// A file step's bytes, with the descriptor's `{HARNESS}` filled in.
@@ -207,13 +222,17 @@ fn file_bytes(h: &Harness, f: &OwnedFile) -> String {
 /// pairs a shape its format cannot hold — refused rather than guessed at, and
 /// pinned by the descriptor unit test so a shipped harness cannot be one.
 fn item_text(e: &ConfigEntry, value: &str) -> Option<String> {
-    match (e.format, e.wiring) {
-        (Format::Json | Format::Jsonc, Wiring::List(_)) => Some(json_string(value)),
-        (Format::Yaml, Wiring::List(_)) => Some(format!("\"{}\"", yaml_escape(value))),
-        (Format::Yaml, Wiring::Nested { item_key, .. }) => {
+    let literal = matches!(e.value, Value::Json(_));
+    match (e.format, e.wiring, literal) {
+        (Format::Json | Format::Jsonc, Wiring::List(_), false) => Some(json_string(value)),
+        (Format::Yaml, Wiring::List(_), false) => Some(format!("\"{}\"", yaml_escape(value))),
+        (Format::Yaml, Wiring::Nested { item_key, .. }, false) => {
             Some(format!("{item_key}: \"{}\"", yaml_escape(value)))
         }
-        (Format::Json | Format::Jsonc, Wiring::Nested { .. }) => None,
+        (Format::Json | Format::Jsonc, Wiring::Member(_), true) => {
+            Some(format!("{}: {value}", json_string(MARKER)))
+        }
+        _ => None,
     }
 }
 
@@ -234,9 +253,10 @@ fn yaml_escape(value: &str) -> String {
 
 /// The config a harness gets when it has none.
 fn fresh_config(e: &ConfigEntry, value: &str) -> String {
-    let item = match e.format {
-        Format::Json | Format::Jsonc => json_escape(value),
-        Format::Yaml => yaml_escape(value),
+    let item = match (e.value, e.format) {
+        (Value::Json(_), _) => value.to_string(),
+        (_, Format::Json | Format::Jsonc) => json_escape(value),
+        (_, Format::Yaml) => yaml_escape(value),
     };
     e.fresh.replace("{ITEM}", &item)
 }
@@ -426,8 +446,7 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
     let mut configs = Vec::new();
     for e in h.entries() {
         let config = path_in(h, e.config).map_err(Failure::new)?;
-        let companion = path_in(h, e.file).map_err(Failure::new)?;
-        let value = entry_value(e, &companion);
+        let value = entry_value(h, e).map_err(Failure::new)?;
         let item = item_text(e, &value).ok_or_else(|| {
             refused(
                 h,
@@ -492,15 +511,21 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
 
 /// The splice for this entry's format.
 fn splice(e: &ConfigEntry, text: &str, item: &str) -> Result<Insert, splice::Refuse> {
-    match e.format {
-        Format::Json | Format::Jsonc => splice::json_insert(text, wiring_key(e), item, MARKER),
-        Format::Yaml => splice::yaml_insert(text, e.wiring.entry(), item, MARKER),
+    match (e.format, e.wiring) {
+        (Format::Json | Format::Jsonc, Wiring::Member(key)) => {
+            splice::json_member_insert(text, key, item, MARKER)
+        }
+        (Format::Json | Format::Jsonc, _) => splice::json_insert(text, wiring_key(e), item, MARKER),
+        (Format::Yaml, wiring) => match wiring.entry() {
+            Some(entry) => splice::yaml_insert(text, entry, item, MARKER),
+            None => Err("anamn cannot add a member to a YAML config yet".to_string()),
+        },
     }
 }
 
 fn wiring_key(e: &ConfigEntry) -> &str {
     match e.wiring {
-        Wiring::List(key) => key,
+        Wiring::List(key) | Wiring::Member(key) => key,
         Wiring::Nested { key, .. } => key,
     }
 }
@@ -595,6 +620,18 @@ fn companion_line<'a>(text: &'a str, done: &Installed) -> Option<(String, &'a st
                 .find(|name| line.contains(name.as_str()))
                 .map(|name| (name.clone(), line))
         })
+}
+
+/// Whether a JSON config still holds a member named [`MARKER`] one level
+/// down — an MCP server entry of ours that was edited rather than removed.
+fn names_our_server(text: &str) -> bool {
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_str(&splice::strip_jsonc(text))
+    else {
+        return false;
+    };
+    root.values()
+        .filter_map(|v| v.as_object())
+        .any(|members| members.contains_key(MARKER))
 }
 
 fn occurrences(text: &str, needle: &str) -> usize {
@@ -1060,6 +1097,19 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                                         ),
                                     ));
                                 }
+                                if names_our_server(text) {
+                                    // Our MCP server entry was edited, not
+                                    // removed: the harness still loads it.
+                                    return Err(refused(
+                                        h,
+                                        &format!(
+                                            "{} changed since install and still holds a server \
+                                             named {MARKER:?}; anamn will not rewrite it. Remove \
+                                             that entry by hand, then run --uninstall again",
+                                            path.display()
+                                        ),
+                                    ));
+                                }
                                 // Nothing in the file is ours any more (removed
                                 // or renamed by hand, or a file anamn created
                                 // that is now someone else's), so there is
@@ -1351,6 +1401,16 @@ mod tests {
                 }
             }
             for e in h.entries() {
+                if let Value::Json(value) = e.value {
+                    for forbidden in ["http://", "https://", "api_key", "ANAMN_API_KEY", "token="] {
+                        assert!(
+                            !value.contains(forbidden),
+                            "{}: {} must not write {forbidden}",
+                            h.name,
+                            e.config
+                        );
+                    }
+                }
                 assert!(
                     e.fresh.contains("{ITEM}"),
                     "{}: a fresh {} must place the item",
@@ -1369,19 +1429,20 @@ mod tests {
 
     /// Install writes a file before the entry naming it, and uninstall can
     /// only undo one splice per config exactly (its sha covers the whole
-    /// file), so every entry names a file step of its own harness and no two
-    /// steps share a path.
+    /// file), so an entry that names a file names a file step of its own
+    /// harness, and no two steps share a path.
     #[test]
-    fn every_entry_names_a_file_and_no_two_steps_share_a_path() {
+    fn every_entry_names_its_own_file_and_no_two_steps_share_a_path() {
         for h in HARNESSES {
             for e in h.entries() {
-                assert!(
-                    h.files().any(|f| f.path == e.file),
-                    "{}: {} names {}, which is not one of its files",
-                    h.name,
-                    e.config,
-                    e.file
-                );
+                if let Value::AbsPath(file) | Value::FileName(file) = e.value {
+                    assert!(
+                        h.files().any(|f| f.path == file),
+                        "{}: {} names {file}, which is not one of its files",
+                        h.name,
+                        e.config,
+                    );
+                }
             }
             let mut paths: Vec<&str> = Vec::new();
             for path in h
@@ -1399,8 +1460,9 @@ mod tests {
     fn json_and_yaml_items_are_quoted_for_their_format() {
         for h in HARNESSES {
             for e in h.entries() {
+                let value = entry_value(h, e).unwrap_or_else(|_| "/tmp/a-recall-file".into());
                 assert!(
-                    item_text(e, "/tmp/a-recall-file").is_some(),
+                    item_text(e, &value).is_some(),
                     "{}: the entry shape must fit the config format",
                     h.name
                 );
@@ -1434,6 +1496,33 @@ mod tests {
                     && body.contains("[...systemPrompt, block]"),
                 "{name}: an array prompt gets one more block"
             );
+        }
+    }
+
+    /// pi and omp get the tools from `anamn mcp` (#291): one server, named
+    /// `anamn`, attributed to the harness that runs it, and a valid JSON value
+    /// whatever the harness's name.
+    #[test]
+    fn pi_and_omp_register_the_anamn_mcp_server() {
+        for name in ["pi", "omp"] {
+            let h = find(name).unwrap();
+            let server = h
+                .entries()
+                .find(|e| matches!(e.wiring, Wiring::Member("mcpServers")))
+                .unwrap_or_else(|| panic!("{name}: no MCP server entry"));
+            assert_eq!(server.config, "mcp.json", "{name}");
+            let value = entry_value(h, server).unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&value).unwrap();
+            assert_eq!(parsed["command"], "anamn", "{name}");
+            assert_eq!(parsed["args"], serde_json::json!(["mcp"]), "{name}");
+            assert_eq!(parsed["env"]["ANAMN_HARNESS"], name, "{name}");
+            assert_eq!(
+                item_text(server, &value).as_deref(),
+                Some(format!("\"anamn\": {value}").as_str())
+            );
+            let fresh: serde_json::Value =
+                serde_json::from_str(&fresh_config(server, &value)).unwrap();
+            assert_eq!(fresh["mcpServers"]["anamn"], parsed, "{name}");
         }
     }
 
