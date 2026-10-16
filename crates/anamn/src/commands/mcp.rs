@@ -50,6 +50,12 @@ fn validate_token(opts: &Options) -> Result<Option<anamn_core::store::AuthToken>
     Ok(Some(auth))
 }
 
+/// Whether `remember` is hidden and refused: `--read-only`, or a token whose
+/// scope cannot write.
+fn writes_refused(opts: &Options, auth: Option<&anamn_core::store::AuthToken>) -> bool {
+    opts.read_only || auth.is_some_and(|a| !a.scope.can_write())
+}
+
 /// Serve MCP until stdin closes.
 pub fn run(opts: Options) -> Result<(), Failure> {
     let stdin = std::io::stdin();
@@ -106,13 +112,15 @@ fn handle_line(line: &str, opts: &Options) -> Option<Value> {
         return None;
     }
     let result = match method {
-        "initialize" => Ok(initialize_result(&msg)),
+        // `initialize` never fails on the token: one that does not validate
+        // gets the read-only text, and every later call reports why.
+        "initialize" => Ok(initialize_result(
+            &msg,
+            validate_token(opts).map_or(true, |auth| writes_refused(opts, auth.as_ref())),
+        )),
         "ping" => validate_token(opts).map(|_| json!({})),
-        "tools/list" => validate_token(opts).map(|auth| {
-            let is_read_only =
-                opts.read_only || auth.as_ref().map(|a| !a.scope.can_write()).unwrap_or(false);
-            json!({ "tools": tool_defs(is_read_only) })
-        }),
+        "tools/list" => validate_token(opts)
+            .map(|auth| json!({ "tools": tool_defs(writes_refused(opts, auth.as_ref())) })),
         "tools/call" => call_tool(&msg, opts),
         other => Err((-32601, format!("method not found: {other}"))),
     };
@@ -126,7 +134,26 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-fn initialize_result(msg: &Value) -> Value {
+/// What the client puts in the model's prompt. opencode 2 sends it with
+/// every session and pi shows only line 1, so line 1 stands alone and the
+/// whole stays short. pi and omp already inject `<anamn-context>` each turn,
+/// so `context` is for a prompt without one. This is guidance, not recall.
+const INSTRUCTIONS: &str = "anamn is your long-term memory across sessions and agents: \
+     recall what is known before you plan, and keep what will matter later.
+- If the prompt holds no <anamn-context> block, call `context` with the task; \
+     if it does, that block is the recall already.
+- To look something up, `search`, then `get` or `history`.
+- Call `remember` only for a durable fact (a preference, a convention, a quirk, \
+     a lesson learned), never for this turn's progress.";
+
+/// [`INSTRUCTIONS`] for a server that refuses `remember`.
+const READ_ONLY_INSTRUCTIONS: &str = "anamn is your long-term memory across sessions and agents \
+     (read-only here): recall what is known before you plan.
+- If the prompt holds no <anamn-context> block, call `context` with the task; \
+     if it does, that block is the recall already.
+- To look something up, `search`, then `get` or `history`.";
+
+fn initialize_result(msg: &Value, read_only: bool) -> Value {
     let asked = msg
         .pointer("/params/protocolVersion")
         .and_then(Value::as_str);
@@ -138,6 +165,7 @@ fn initialize_result(msg: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "anamn", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": if read_only { READ_ONLY_INSTRUCTIONS } else { INSTRUCTIONS },
     })
 }
 
@@ -165,8 +193,7 @@ fn call_tool(msg: &Value, opts: &Options) -> Result<Value, (i64, String)> {
             return Ok(tool_result(&msg, true));
         }
     };
-    let is_read_only =
-        opts.read_only || auth.as_ref().map(|a| !a.scope.can_write()).unwrap_or(false);
+    let is_read_only = writes_refused(opts, auth.as_ref());
 
     // A tool this server refuses (read-only) is a tool result, so the model
     // reads the reason; a tool it does not know is a request error.

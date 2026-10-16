@@ -369,6 +369,30 @@ fn token_crud_and_no_plaintext_stored() {
     );
 }
 
+/// The instructions follow what the token may do, as `tools/list` does: a
+/// read token, or one that does not validate, is never told to `remember`
+/// (#298).
+#[test]
+fn mcp_instructions_follow_the_token_scope() {
+    let db = tmp_db("mcp-instructions");
+    let (code, _) = run_json(&db, &["init"]);
+    assert_eq!(code, 0);
+    let read_token = create_token(&db, "r-tok", "read");
+    let write_token = create_token(&db, "w-tok", "write");
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    for (token, writes) in [
+        (read_token.as_str(), false),
+        (write_token.as_str(), true),
+        ("not-a-token", false),
+    ] {
+        let res = mcp_serve(&db, Some(token), &[init]);
+        let text = res[0]["result"]["instructions"]
+            .as_str()
+            .unwrap_or_else(|| panic!("instructions: {}", res[0]));
+        assert_eq!(text.contains("`remember`"), writes, "{token}: {text}");
+    }
+}
+
 #[test]
 fn mcp_scopes_hide_and_refuse() {
     let db = tmp_db("mcp-scope");
