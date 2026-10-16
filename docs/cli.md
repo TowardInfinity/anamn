@@ -607,7 +607,8 @@ anamn forget <id> [--hard] [--json]
   (#316), meant to run detached after a session closes. It runs at most
   once per window per device (default 30 minutes, `--every 0` for no
   window; the window is claimed atomically, so sessions ending together
-  settle once, and a recorded run later than the clock never holds it). It computes the `maintain` proposals and applies none of them:
+  settle once; a recorded run later than the clock never holds it, and
+  a run that never recorded its report frees the window after 10 minutes). It computes the `maintain` proposals and applies none of them:
   nothing is tombstoned, moved or promoted, and quarantined captures stay
   quarantined. When sync is on and enabled it runs one `sync now` round;
   sync being off is recorded, a failed round is recorded with its error

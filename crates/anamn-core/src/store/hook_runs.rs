@@ -9,12 +9,18 @@
 use super::*;
 use rusqlite::OptionalExtension;
 
+/// How long a claim with no report holds its window: past this the run is
+/// taken to have died (a killed process, a stopped gateway) and the window
+/// is free again, rather than held for the rest of `every`.
+pub const UNFINISHED_CLAIM_SECS: i64 = 600;
+
 impl Store {
     /// Claim `job` at `now` unless it last ran within `every_secs`. One
     /// statement, so two processes racing for the same window cannot both
     /// win. A recorded run later than `now` (a clock stepped back, a
     /// restored file) does not hold the window, or it would hold it until
-    /// the clock caught up. `Ok(None)` is a claim; `Ok(Some(last_at))` is
+    /// the clock caught up, and neither does a run that never recorded its
+    /// report within [`UNFINISHED_CLAIM_SECS`]. `Ok(None)` is a claim; `Ok(Some(last_at))` is
     /// the run that still holds the window.
     pub fn claim_hook_run(
         &mut self,
@@ -26,8 +32,9 @@ impl Store {
             "INSERT INTO hook_runs(job, last_at, detail) VALUES (?1, ?2, NULL)
              ON CONFLICT(job) DO UPDATE SET last_at = excluded.last_at, detail = NULL
              WHERE hook_runs.last_at > excluded.last_at
-                OR hook_runs.last_at <= excluded.last_at - ?3",
-            rusqlite::params![job, now, every_secs],
+                OR hook_runs.last_at <= excluded.last_at - ?3
+                OR (hook_runs.detail IS NULL AND hook_runs.last_at <= excluded.last_at - ?4)",
+            rusqlite::params![job, now, every_secs, UNFINISHED_CLAIM_SECS],
         )?;
         if claimed == 1 {
             return Ok(None);

@@ -29,6 +29,7 @@ use crate::fs::write_private_file;
 use rusqlite::{Connection, Result as SqliteResult, Transaction};
 
 mod hook_runs;
+pub use hook_runs::UNFINISHED_CLAIM_SECS;
 pub mod lifecycle;
 mod query;
 mod sync;

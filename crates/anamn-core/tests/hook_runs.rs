@@ -96,3 +96,35 @@ fn racing_processes_claim_one_window_once() {
     assert_eq!(claims, 1, "exactly one racer wins the window");
     cleanup(&path);
 }
+
+#[test]
+fn a_run_that_never_finished_frees_its_window() {
+    let path = common::file("anamn-hook-runs-dead");
+    cleanup(&path);
+    let mut store = Store::open(&path, "hook-runs-key").expect("open");
+    let dead = anamn_core::store::UNFINISHED_CLAIM_SECS;
+    // Claimed, then killed before it recorded a report.
+    assert_eq!(store.claim_hook_run("settle", 1_000, 3_600).unwrap(), None);
+    assert_eq!(
+        store
+            .claim_hook_run("settle", 1_000 + dead - 1, 3_600)
+            .unwrap(),
+        Some(1_000),
+        "a run may still be working"
+    );
+    assert_eq!(
+        store.claim_hook_run("settle", 1_000 + dead, 3_600).unwrap(),
+        None,
+        "past the grace a dead run no longer holds the window"
+    );
+    // A finished run holds its whole window.
+    store.finish_hook_run("settle", "{}").unwrap();
+    assert_eq!(
+        store
+            .claim_hook_run("settle", 1_000 + dead * 2, 3_600)
+            .unwrap(),
+        Some(1_000 + dead)
+    );
+    drop(store);
+    cleanup(&path);
+}
