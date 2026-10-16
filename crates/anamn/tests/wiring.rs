@@ -548,6 +548,27 @@ fn an_older_opencode_install_is_uninstalled_then_rewired() {
     assert!(path.join(".config/opencode/opencode.jsonc").exists());
 }
 
+/// An older record's server, edited rather than removed, is still loaded, so
+/// uninstall refuses and leaves it as edited — though no step names that
+/// config any more.
+#[test]
+fn an_older_opencode_record_still_guards_its_server() {
+    let (_guard, path) = older_opencode();
+    let config = path.join(".config/opencode/opencode.json");
+    let edited = std::fs::read_to_string(&config)
+        .expect("config")
+        .replace("\"mcp\"]", "\"mcp\", \"--read-only\"]");
+    std::fs::write(&config, &edited).expect("edit");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "opencode"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        err.contains("still holds a server named \"anamn\""),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), edited);
+}
+
 /// The older record still guards what it wrote: with its server taken out
 /// and its `instructions` entry respelled by hand, uninstall refuses rather
 /// than leave an entry that loads a file it deleted.

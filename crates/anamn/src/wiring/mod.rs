@@ -402,8 +402,9 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
             return Err(refused(
                 h,
                 &format!(
-                    "{old} was wired by an older anamn, and {name} is wired differently \
-                     now; run --uninstall {name}, then --install {name} again",
+                    "{old} was wired by an older anamn (or under another root), and \
+                     {name} is wired differently now; run --uninstall {name}, then \
+                     --install {name} again",
                     name = h.name
                 ),
             ));
@@ -772,6 +773,25 @@ fn names_our_server(text: &str, path: &[&str]) -> bool {
         }
     }
     false
+}
+
+/// Whether a JSON config holds a member named [`MARKER`] in any object up to
+/// three levels down — where an older descriptor's server may sit when no
+/// step says along which path.
+fn holds_our_member(text: &str) -> bool {
+    fn within(value: &serde_json::Value, depth: usize) -> bool {
+        match value.as_object() {
+            Some(members) if depth > 0 => {
+                members.contains_key(MARKER) || members.values().any(|v| within(v, depth - 1))
+            }
+            _ => false,
+        }
+    }
+    serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(text)).is_ok_and(|value| {
+        value
+            .as_object()
+            .is_some_and(|root| root.values().any(|v| within(v, 3)))
+    })
 }
 
 fn occurrences(text: &str, needle: &str) -> usize {
@@ -1235,11 +1255,20 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                 }
                 Recorded::Changed => {
                     let server = match entry.map(|e| e.wiring) {
-                        Some(Wiring::Member(members)) => Some(members),
+                        Some(Wiring::Member(members)) => Some(Some(members)),
+                        // An older descriptor's server, which no step names
+                        // now: its record still says it added a member.
+                        None if file.added.contains(&format!("{}:", json_string(MARKER))) => {
+                            Some(None)
+                        }
                         _ => None,
                     };
                     if let Some(members) = server {
-                        if names_our_server(&text, members) {
+                        let held = match members {
+                            Some(members) => names_our_server(&text, members),
+                            None => holds_our_member(&text),
+                        };
+                        if held {
                             // Our MCP server entry was edited, not removed:
                             // the harness still loads it.
                             return Err(refused(

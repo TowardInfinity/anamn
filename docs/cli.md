@@ -639,11 +639,11 @@ anamn forget <id> [--hard] [--json]
   and `remember` only durable facts (skipping cron/subagent/flush turns).
   It is CLI-only: it does not occupy `memory.provider` and does not replace
   the OMH plugin tools.
-- `setup --install <harness>` wires a harness: it writes anamn's recall hook
-  into the harness's **own** config and the file that entry names, next to
-  it. `setup --uninstall <harness>` takes exactly that back out. Wiring
-  needs no store, no key and no network — it is a config patch, so it works
-  on a machine that has never run anamn.
+- `setup --install <harness>` wires a harness: it writes anamn's entries
+  into the harness's **own** config — a recall hook and the file it names,
+  an MCP server, or both, per the table below. `setup --uninstall <harness>`
+  takes exactly that back out. Wiring needs no store, no key and no network —
+  it is a config patch, so it works on a machine that has never run anamn.
 
   The harnesses are `hermes`, `pi`, `omp` and `opencode`, and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
@@ -679,8 +679,8 @@ anamn forget <id> [--hard] [--json]
   opencode gets only the server:
   `{"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "opencode"}}`
   under `mcp.servers` in `opencode.jsonc`, the shape `opencode mcp add`
-  writes. opencode 2 reads `opencode.json` and `opencode.jsonc` side by
-  side, and `opencode.json` is often a link into a dotfiles checkout, so
+  writes (opencode 1.18 reads the same file and shape). opencode 2 reads
+  `opencode.json` and `opencode.jsonc` side by side, and `opencode.json` is often a link into a dotfiles checkout, so
   anamn splices the `.jsonc` and leaves the `.json` alone — but refuses
   while the `.json` already holds an anamn server (under `mcp.servers`, or
   straight under `mcp`, the older shape it still loads), or names anamn and
@@ -690,7 +690,7 @@ anamn forget <id> [--hard] [--json]
   recorded `opencode.json` and `anamn-recall.md`; `--uninstall opencode`
   takes them back, and `--install` refuses until it has.
 
-  Every harness's payload shells out to the local `anamn` binary
+  Every recall hook (hermes, pi, omp) shells out to the local `anamn` binary
   (`anamn hook recall --budget 1200` on the turn's prompt); nothing else is
   written, and a missing key or an unreachable store injects nothing.
   Hermes asks for consent the first time it runs a new `(event, command)`
@@ -722,7 +722,7 @@ anamn forget <id> [--hard] [--json]
     skip wiring, rather than running two;
   - a config anamn **cannot read** (a JSON file that does not parse, a YAML
     line anamn cannot classify, a tab indent, a flow list, a duplicate key,
-    a key that is not the list shape anamn adds to);
+    a key that does not hold the shape anamn adds to);
   - a **file at anamn's own path** that is not ours;
   - a harness **wired by an older anamn** whose wiring has since changed —
     `--uninstall` it, then `--install` again.
