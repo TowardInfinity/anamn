@@ -186,6 +186,12 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     use serde_json::json;
     let skipped = |reason: &str| Some(json!({"stored": false, "reason": reason}));
 
+    // Opt-in until the owner settles promotion (#308) and extraction (#309):
+    // `[hooks] capture = true` in config.toml (#320).
+    if !crate::config::hook_enabled("capture") {
+        return skipped("capture off");
+    }
+
     // Only the primary agent's turns: a Claude subagent's `SubagentStop`
     // carries `agent_id`, and harnesses that run cron or flush turns name
     // them in `agent_context` (never retain those, #62).
@@ -197,12 +203,6 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
         if ctx != "primary" {
             return skipped(&format!("agent_context={ctx}"));
         }
-    }
-
-    // Opt-in until the owner settles promotion (#308) and extraction (#309):
-    // `[hooks] capture = true` in config.toml (#320).
-    if !crate::config::hook_enabled("capture") {
-        return skipped("capture off");
     }
 
     let payload_session =

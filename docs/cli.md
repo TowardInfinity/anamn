@@ -733,8 +733,9 @@ anamn forget <id> [--hard] [--json]
   marks `willContinue`, or one that ended in an error, keeps the prompt for
   the run that finishes it; an aborted run, a new session and a pi-subagents
   child (`PI_SUBAGENT_CHILD=1`) capture nothing. Hermes keeps the text parts
-  of a multimodal message. An install made before this has no capture:
-  `--uninstall` then `--install` to add it.
+  of a multimodal message. An install made before this has no capture hook:
+  `--uninstall` then `--install` to add it (and capture still needs
+  `[hooks] capture = true`).
 
   When a session closes they also settle (#318): `hook settle` runs
   detached, so the close never waits on it, and its own window keeps
@@ -1300,7 +1301,12 @@ until the owner settles how captured rows are promoted (#308) and whether a
 model may extract from them (#309). Off, `hook capture` stores nothing
 (`--json` reports `stored: false, reason: "capture off"`) and `hook recall`
 keeps no prompt for it. A missing or unreadable file, or a value that is not
-a boolean, is off. Recall and `hook settle` are not switched here.
+a boolean, is off. Recall and `hook settle` are not switched here, and
+`[hooks]` refuses unknown keys like every other table: `recall = false` or a
+misspelt `captur` makes the file fail to load, which leaves the hooks
+running with capture off but makes `context` and `search` refuse the file.
+Turning capture off again leaves any prompt already kept for a session to
+its 24 h expiry.
 
 **Modes.** `weighted` (the default) sums `weight × the signal's documented
 base amount` — the expression these commands always ranked by — over every

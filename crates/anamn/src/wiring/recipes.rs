@@ -109,7 +109,8 @@ pub static HERMES: Harness = Harness {
     note: "Hermes asks for consent the first time it runs a new (event, command) \
            pair: approve it in the session, or export HERMES_ACCEPT_HOOKS=1 for \
            non-interactive runs. Start a new session (or /reload-mcp) to load the \
-           anamn MCP server.",
+           anamn MCP server. Turn capture on with `[hooks] capture = true` in \
+           anamn's config.toml (`anamn config-path`).",
 };
 
 /// pi — **evidence:** the installed pi package's own docs, read on this
@@ -140,7 +141,9 @@ pub static PI: Harness = Harness {
         }),
         Step::Entry(MCP_SERVER),
     ],
-    note: "Restart pi (or run /reload) to load the extension and the anamn MCP server.",
+    note: "Restart pi (or run /reload) to load the extension and the anamn MCP server. \
+           Turn capture on with `[hooks] capture = true` in anamn's config.toml \
+           (`anamn config-path`).",
 };
 
 /// omp — **evidence:** omp's own extension docs, read on this machine
@@ -165,7 +168,9 @@ pub static OMP: Harness = Harness {
         }),
         Step::Entry(MCP_SERVER),
     ],
-    note: "Restart omp (or run /reload) to load the extension and the anamn MCP server.",
+    note: "Restart omp (or run /reload) to load the extension and the anamn MCP server. \
+           Turn capture on with `[hooks] capture = true` in anamn's config.toml \
+           (`anamn config-path`).",
 };
 
 /// The `anamn mcp` server, for a harness that reads `mcpServers` from an
@@ -303,7 +308,8 @@ const HERMES_CAPTURE_SCRIPT: &str = r#"#!/usr/bin/env python3
 # removes it. Hermes runs this after every successful turn (post_llm_call):
 # it passes the user message and the reply to `anamn hook capture`, which
 # keeps only what the user asked to last or corrected, quarantined until
-# promoted. Any failure is silent, so a turn never breaks.
+# promoted, once `[hooks] capture = true` in anamn's config.toml turns capture
+# on. Any failure is silent, so a turn never breaks.
 import json
 import os
 import subprocess
@@ -425,7 +431,8 @@ const EXTENSION_TS: &str = r#"// Written by `anamn setup --install {HARNESS}`; `
 // the memory that fits the prompt and appends it to the system prompt, using
 // the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
-// what the user asked to last or corrected, quarantined until promoted; and
+// what the user asked to last or corrected, quarantined until promoted (once
+// `[hooks] capture = true` in anamn's config.toml turns capture on); and
 // when the session closes it starts `anamn hook settle` in the background.
 // Nothing leaves the machine, and a missing store or key does nothing.
 import { spawn, spawnSync } from "node:child_process";

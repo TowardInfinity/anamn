@@ -3,7 +3,8 @@
 // the memory that fits the prompt and appends it to the system prompt, using
 // the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
-// what the user asked to last or corrected, quarantined until promoted; and
+// what the user asked to last or corrected, quarantined until promoted (once
+// `[hooks] capture = true` in anamn's config.toml turns capture on); and
 // when the session closes it starts `anamn hook settle` in the background.
 // Nothing leaves the machine, and a missing store or key does nothing.
 import { spawn, spawnSync } from "node:child_process";

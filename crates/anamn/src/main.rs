@@ -929,7 +929,8 @@ enum HookAction {
     /// (`user`/`prompt`, `assistant`/`last_assistant_message`, `session_id`).
     /// Keeps only salient turns (an explicit "remember/always/from now on"
     /// or a correction), scrubbed and quarantined; a repeat reinforces the
-    /// memory it duplicates. Silent with exit 0 on any failure.
+    /// memory it duplicates. Off unless `[hooks] capture = true` in
+    /// config.toml. Silent with exit 0 on any failure.
     Capture {
         /// Store every primary turn, not only salient ones.
         #[arg(long)]
