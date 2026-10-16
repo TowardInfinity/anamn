@@ -1,7 +1,4 @@
 {
   "defaultModel": "xai/grok-4.7",
-  "quietStartup": true,
-  "extensions": [
-    "@@HOME@@/.pi/agent/extensions/anamn-recall.ts"
-  ]
+  "quietStartup": true
 }

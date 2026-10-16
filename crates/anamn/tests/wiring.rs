@@ -348,6 +348,36 @@ fn a_foreign_anamn_entry_is_refused() {
     }
 }
 
+/// pi and omp load every file in their extensions directory, so an anamn
+/// file there that anamn did not write would run recall a second time — even
+/// a dangling link, which is what a removed dotfiles copy leaves behind
+/// (#295). Install refuses and names it, and writes nothing.
+#[cfg(unix)]
+#[test]
+fn a_second_anamn_extension_in_the_loaded_directory_is_refused() {
+    for harness in ["pi", "omp"] {
+        let (_guard, path) = seeded(harness, "before");
+        let dir = path.join(format!(".{harness}/agent/extensions"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let link = dir.join("anamn.ts");
+        // `tree` reads every file, which a dangling link is not: snapshot
+        // around it.
+        let before = tree(&path);
+        std::os::unix::fs::symlink(path.join("gone/anamn.ts"), &link).expect("link");
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 1, "{harness}: {out}{err}");
+        assert!(
+            err.contains(&link.display().to_string()) && err.contains("run twice"),
+            "{harness}: the refusal names it: {err}"
+        );
+        std::fs::remove_file(&link).expect("unlink");
+        assert_eq!(tree(&path), before, "{harness}: nothing may be written");
+
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 0, "{harness}: once it is gone: {out}{err}");
+    }
+}
+
 /// pi, omp and opencode each load one MCP server per name, so a second anamn
 /// server would hand the model every tool twice (#291, #293). An `anamn`
 /// server anamn did not write, or one that runs anamn under another name, is
@@ -568,19 +598,19 @@ fn dry_run_writes_nothing() {
 /// under it.
 #[test]
 fn uninstall_reports_a_hand_edited_entry_and_does_not_revert_it() {
-    let (_guard, path) = seeded("pi", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    let (_guard, path) = seeded("hermes", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
-    let config = path.join(".pi/agent/settings.json");
-    let companion = path.join(".pi/agent/extensions/anamn-recall.ts");
+    let config = path.join(".hermes/config.yaml");
+    let companion = path.join(".hermes/agent-hooks/anamn-recall.py");
     let edited = std::fs::read_to_string(&config).expect("config").replace(
         &companion.display().to_string(),
-        "~/.pi/agent/extensions/anamn-recall.ts",
+        "~/.hermes/agent-hooks/anamn-recall.py",
     );
     assert_ne!(edited, std::fs::read_to_string(&config).expect("config"));
     std::fs::write(&config, &edited).expect("edit");
 
-    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 1, "an edited entry is refused: {out}{err}");
     assert!(err.contains("wiring-refused"), "{err}");
     assert!(
@@ -588,7 +618,7 @@ fn uninstall_reports_a_hand_edited_entry_and_does_not_revert_it() {
         "the report says why: {err}"
     );
     assert!(
-        err.contains("\"~/.pi/agent/extensions/anamn-recall.ts\""),
+        err.contains("\"~/.hermes/agent-hooks/anamn-recall.py\""),
         "the report names the line to remove: {err}"
     );
     assert_eq!(
@@ -703,7 +733,7 @@ fn wiring_several_harnesses_in_one_home_is_independent() {
     assert_eq!(
         env["data"]["config"]["path"].as_str(),
         Some(
-            path.join(".omp/agent/config.yml")
+            path.join(".omp/agent/mcp.json")
                 .display()
                 .to_string()
                 .as_str()
@@ -767,7 +797,7 @@ fn doctor_reports_the_wiring_state() {
     assert_eq!(pi["companion_state"], "ours");
     assert_eq!(
         pi["config"].as_str().expect("config path"),
-        path.join(".pi/agent/settings.json").display().to_string()
+        path.join(".pi/agent/mcp.json").display().to_string()
     );
     let (code, out, err) = anamn(&path, &["doctor"]);
     assert_eq!(code, 0, "{out}{err}");
@@ -796,19 +826,19 @@ fn doctor_reports_the_wiring_state() {
     assert_eq!(pi["wired"], false, "unwired is reported as unwired");
 
     // A hand-wired config is named as foreign, and doctor still exits 0.
-    let (_guard2, other) = seeded("pi", "foreign");
+    let (_guard2, other) = seeded("opencode", "foreign");
     let (code, out, err) = anamn(&other, &["doctor", "--json"]);
     assert_eq!(code, 0, "{out}{err}");
     let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
-    let pi = env["data"]["wiring"]["harnesses"]
+    let opencode = env["data"]["wiring"]["harnesses"]
         .as_array()
         .expect("harnesses")
         .iter()
-        .find(|h| h["name"] == "pi")
-        .expect("pi is reported")
+        .find(|h| h["name"] == "opencode")
+        .expect("opencode is reported")
         .clone();
-    assert_eq!(pi["config_state"], "foreign");
-    assert_eq!(pi["wired"], false);
+    assert_eq!(opencode["config_state"], "foreign");
+    assert_eq!(opencode["wired"], false);
 }
 
 /// Every directory under `root`, relative to it.
@@ -839,13 +869,13 @@ fn dirs(root: &Path) -> Vec<String> {
 #[test]
 fn a_yaml_config_without_a_final_newline_round_trips() {
     for nl in ["\n", "\r\n"] {
-        let (_guard, path) = seeded("omp", "");
-        let config = path.join(".omp/agent/config.yml");
+        let (_guard, path) = seeded("hermes", "");
+        let config = path.join(".hermes/config.yaml");
         std::fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
-        let before = format!("setupVersion: 2{nl}extensions:{nl}  - a.ts");
+        let before = format!("hooks:{nl}  pre_llm_call:{nl}    - command: a.sh");
         std::fs::write(&config, &before).expect("seed");
 
-        let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+        let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
         assert_eq!(code, 0, "{nl:?}: {out}{err}");
         let after = std::fs::read_to_string(&config).expect("config");
         let lines: Vec<&str> = after.split(nl).collect();
@@ -854,9 +884,12 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
             4,
             "{nl:?}: one new line, nothing glued: {after:?}"
         );
-        assert_eq!(lines[2], "  - a.ts", "{nl:?}: the old item is untouched");
+        assert_eq!(
+            lines[2], "    - command: a.sh",
+            "{nl:?}: the old item is untouched"
+        );
         assert!(
-            lines[3].starts_with("  - \"") && lines[3].ends_with("anamn-recall.ts\""),
+            lines[3].starts_with("    - command: \"") && lines[3].ends_with("anamn-recall.py\""),
             "{nl:?}: the new item is its own list item: {after:?}"
         );
         assert!(
@@ -864,7 +897,7 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
             "{nl:?}: the file still ends as it did"
         );
 
-        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
         assert_eq!(code, 0, "{nl:?}: {out}{err}");
         assert_eq!(
             std::fs::read_to_string(&config).expect("config"),
@@ -904,15 +937,15 @@ fn uninstall_removes_every_directory_install_created() {
 /// it gone and drops the record without touching the file.
 #[test]
 fn uninstall_refuses_a_config_rewritten_since_install() {
-    let (_guard, path) = seeded("pi", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    let (_guard, path) = seeded("hermes", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
-    let config = path.join(".pi/agent/settings.json");
+    let config = path.join(".hermes/config.yaml");
     let installed = std::fs::read_to_string(&config).expect("config");
-    let restored = installed.replacen('{', "{\n  \"comment\": \"restored by hand\",", 1);
+    let restored = format!("# restored by hand\n{installed}");
     std::fs::write(&config, &restored).expect("restore");
 
-    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 1, "a rewritten config is refused: {out}{err}");
     assert!(err.contains("wiring-refused"), "{err}");
     assert!(err.contains("changed since install"), "{err}");
@@ -923,19 +956,18 @@ fn uninstall_refuses_a_config_rewritten_since_install() {
     );
 
     // The owner takes our entry out by hand; the rest of their edit stays.
-    let ours = path.join(".pi/agent/extensions/anamn-recall.ts");
-    let entry = format!("{:?}", ours.display().to_string());
-    let by_hand = restored
-        .replace(&format!(",\n    {entry}"), "")
-        .replace(&format!("{entry},"), "")
-        .replace(&entry, "");
+    let by_hand: String = restored
+        .lines()
+        .filter(|l| !l.contains("pre_llm_call") && !l.contains("anamn-recall"))
+        .map(|l| format!("{l}\n"))
+        .collect();
     assert!(
         !by_hand.contains("anamn-recall"),
         "entry removed: {by_hand}"
     );
     std::fs::write(&config, &by_hand).expect("remove by hand");
 
-    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(
         code, 0,
         "an entry removed by hand is already gone: {out}{err}"
@@ -957,25 +989,25 @@ fn uninstall_refuses_a_config_rewritten_since_install() {
 /// with our file still named, the refusal quotes the line to remove.
 #[test]
 fn uninstall_of_a_created_config_the_owner_changed_is_not_stuck() {
-    let (_guard, path) = seeded("pi", "");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    let (_guard, path) = seeded("hermes", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
-    let config = path.join(".pi/agent/settings.json");
-    let companion = path.join(".pi/agent/extensions/anamn-recall.ts");
+    let config = path.join(".hermes/config.yaml");
+    let companion = path.join(".hermes/agent-hooks/anamn-recall.py");
 
-    let kept = "{\n  \"theme\": \"dark\",\n  \"extensions\": [\"~/.pi/agent/extensions/anamn-recall.ts\"]\n}\n";
+    let kept = "model: x\nhooks:\n  pre_llm_call:\n    - command: \"~/.hermes/agent-hooks/anamn-recall.py\"\n";
     std::fs::write(&config, kept).expect("edit");
-    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 1, "our file is still loaded: {out}{err}");
     assert!(
-        err.contains("\"extensions\": [\"~/.pi/agent/extensions/anamn-recall.ts\"]"),
+        err.contains("- command: \"~/.hermes/agent-hooks/anamn-recall.py\""),
         "the report names the line to remove: {err}"
     );
     assert!(companion.exists(), "the file the entry loads stays");
 
-    let theirs = "{\"theme\":\"dark\"}";
+    let theirs = "model: x\n";
     std::fs::write(&config, theirs).expect("rewrite");
-    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("already removed"), "{out}");
     assert_eq!(
@@ -994,14 +1026,15 @@ fn uninstall_of_a_created_config_the_owner_changed_is_not_stuck() {
 /// does not hold uninstall up.
 #[test]
 fn a_comment_naming_our_file_does_not_block_uninstall() {
-    let (_guard, path) = seeded("omp", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+    let (_guard, path) = seeded("hermes", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
-    let config = path.join(".omp/agent/config.yml");
-    let theirs = "extensions:\n  - x.ts\n# note: anamn-recall.ts was removed\n";
+    let config = path.join(".hermes/config.yaml");
+    let theirs =
+        "hooks:\n  post_tool_call:\n    - command: x\n# note: anamn-recall.py was removed\n";
     std::fs::write(&config, theirs).expect("rewrite");
 
-    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("already removed"), "{out}");
     assert_eq!(std::fs::read_to_string(&config).expect("config"), theirs);
@@ -1011,24 +1044,24 @@ fn a_comment_naming_our_file_does_not_block_uninstall() {
 /// indent instead of producing a file that no longer parses.
 #[test]
 fn a_yaml_list_at_its_keys_own_indent_round_trips() {
-    let (_guard, path) = seeded("omp", "before");
-    let config = path.join(".omp/agent/config.yml");
-    let before = "extensions:\n- a.ts\nmodel: x\n";
+    let (_guard, path) = seeded("hermes", "before");
+    let config = path.join(".hermes/config.yaml");
+    let before = "hooks:\n  pre_llm_call:\n  - command: a.sh\nmodel: x\n";
     std::fs::write(&config, before).expect("write");
 
-    let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
     let installed = std::fs::read_to_string(&config).expect("config");
     let lines: Vec<&str> = installed.lines().collect();
-    assert_eq!(lines[0], "extensions:", "{installed}");
-    assert_eq!(lines[1], "- a.ts", "{installed}");
+    assert_eq!(lines[1], "  pre_llm_call:", "{installed}");
+    assert_eq!(lines[2], "  - command: a.sh", "{installed}");
     assert!(
-        lines[2].starts_with("- ") && lines[2].contains("anamn-recall"),
+        lines[3].starts_with("  - command: ") && lines[3].contains("anamn-recall"),
         "added at the list's own indent: {installed}"
     );
-    assert_eq!(lines[3], "model: x", "{installed}");
+    assert_eq!(lines[4], "model: x", "{installed}");
 
-    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "omp"]);
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(std::fs::read_to_string(&config).expect("config"), before);
 }

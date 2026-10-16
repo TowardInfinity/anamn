@@ -5,5 +5,4 @@ memory:
   backend: local
 extensions:
   - ~/local/exts/audit.ts
-  - "@@HOME@@/.omp/agent/extensions/anamn-recall.ts"
 defaultThinkingLevel: auto

@@ -653,9 +653,17 @@ anamn forget <id> [--hard] [--json]
   | harness  | config anamn splices                                | file anamn owns                            |
   | ---      | ---                                                | ---                                        |
   | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call` | `~/.hermes/agent-hooks/anamn-recall.py`  |
-  | pi       | `<agent-dir>/settings.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `extensions` | `<agent-dir>/extensions/anamn-recall.ts` |
-  | omp      | `<agent-dir>/config.yml` (`~/.omp/agent`), `extensions`          | `<agent-dir>/extensions/anamn-recall.ts` |
+  | pi       | `<agent-dir>/mcp.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts` |
+  | omp      | `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers`          | `<agent-dir>/extensions/anamn-recall.ts` |
   | opencode | `$XDG_CONFIG_HOME/opencode/opencode.json` (`~/.config/opencode`), `instructions` | `~/.config/opencode/anamn-recall.md` |
+
+  pi and omp load every file in `<agent-dir>/extensions/`, so no config
+  names the extension. pi's `settings.json` and omp's `config.yml` are left
+  alone; they are often shared between machines, where one machine's
+  absolute path would read as foreign on the next. Because that directory is
+  loaded whole, install refuses while it holds another file whose name
+  carries `anamn` (a hand-made extension, or a dangling link to one), since
+  recall would run twice.
 
   pi and omp also get the tools: install adds an `anamn` server,
   `{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "<harness>"}}`,

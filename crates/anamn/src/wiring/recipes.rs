@@ -32,6 +32,7 @@ pub static HERMES: Harness = Harness {
             path: "agent-hooks/anamn-recall.py",
             body: HERMES_SCRIPT,
             executable: true,
+            loaded_dir: false,
         }),
         Step::Entry(ConfigEntry {
             config: "config.yaml",
@@ -54,13 +55,17 @@ pub static HERMES: Harness = Harness {
 /// machine at `~/.pi/agent/install/releases/1.1.0/node_modules/@earendil-works/pi-coding-agent/docs/`:
 /// `configuration.md` lists `<agent-dir>/settings.json` (with
 /// `PI_CODING_AGENT_DIR` moving `<agent-dir>`, default `~/.pi/agent`) and
-/// `<agent-dir>/extensions/` as the user extensions directory, and
-/// `settings.md` documents the `extensions` resource array;
-/// `extensions.md` documents a default-export factory taking `ExtensionAPI`,
+/// `<agent-dir>/extensions/` as the user extensions directory, which
+/// `extensions.md` says pi loads whole ("Place the extension in your user or
+/// project extensions directory. Pi loads direct TypeScript or JavaScript
+/// files…") — so no `settings.json` entry names it (#295): that file is
+/// often shared between machines, and an absolute path of one machine's in
+/// it reads as a foreign entry on the next. `extensions.md` also documents a
+/// default-export factory taking `ExtensionAPI`,
 /// and that returning `systemPrompt` from `before_agent_start` replaces the
-/// run's system prompt. The owner's live `~/.pi/agent/extensions/anamn.ts`
-/// (a hand-written version of this wiring, symlinked into omp as well) is the
-/// working precedent the payload follows.
+/// run's system prompt. The owner's hand-written `extensions/anamn.ts`
+/// (symlinked into omp as well) was the working precedent the payload
+/// follows, and is exactly the second anamn file install now refuses.
 pub static PI: Harness = Harness {
     name: "pi",
     root_env: Some("PI_CODING_AGENT_DIR"),
@@ -70,13 +75,7 @@ pub static PI: Harness = Harness {
             path: "extensions/anamn-recall.ts",
             body: EXTENSION_TS,
             executable: false,
-        }),
-        Step::Entry(ConfigEntry {
-            config: "settings.json",
-            format: Format::Json,
-            wiring: Wiring::List("extensions"),
-            value: Value::AbsPath("extensions/anamn-recall.ts"),
-            fresh: "{\n  \"extensions\": [\n    \"{ITEM}\"\n  ]\n}\n",
+            loaded_dir: true,
         }),
         Step::Entry(MCP_SERVER),
     ],
@@ -87,11 +86,11 @@ pub static PI: Harness = Harness {
 /// (`omp://extension-loading.md`, `omp://extensions.md`,
 /// `omp://hooks.md`): the user directory is the active agent directory's
 /// `extensions/` (default `~/.omp/agent/extensions`, moved by
-/// `PI_CODING_AGENT_DIR`), `extensions:` in `~/.omp/agent/config.yml` is the
-/// configured-path list, and the loader rewrites legacy
-/// `@earendil-works/*` specifiers onto its own bundled copies — which is why
-/// the same payload file serves both pi and omp, exactly as the owner's live
-/// `~/.omp/agent/extensions/anamn.ts` symlink does.
+/// `PI_CODING_AGENT_DIR`) and is loaded whole — the owner's hand-written
+/// `anamn.ts` ran there with no `extensions:` key in `config.yml`, which is
+/// how #287 surfaced — and the loader rewrites legacy `@earendil-works/*`
+/// specifiers onto its own bundled copies, which is why the same payload file
+/// serves both pi and omp.
 pub static OMP: Harness = Harness {
     name: "omp",
     root_env: Some("PI_CODING_AGENT_DIR"),
@@ -101,13 +100,7 @@ pub static OMP: Harness = Harness {
             path: "extensions/anamn-recall.ts",
             body: EXTENSION_TS,
             executable: false,
-        }),
-        Step::Entry(ConfigEntry {
-            config: "config.yml",
-            format: Format::Yaml,
-            wiring: Wiring::List("extensions"),
-            value: Value::AbsPath("extensions/anamn-recall.ts"),
-            fresh: "extensions:\n  - \"{ITEM}\"\n",
+            loaded_dir: true,
         }),
         Step::Entry(MCP_SERVER),
     ],
@@ -161,6 +154,7 @@ pub static OPENCODE: Harness = Harness {
             path: "opencode/anamn-recall.md",
             body: OPENCODE_MD,
             executable: false,
+            loaded_dir: false,
         }),
         Step::Entry(ConfigEntry {
             config: "opencode/opencode.json",

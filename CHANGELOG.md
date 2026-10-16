@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rather than loaded twice. Every JSON splice now checks that the config still
   parses with its entry added, so a `// comment` after the last entry is
   refused instead of swallowing the comma (#291).
+- `anamn setup --install pi` and `--install omp` no longer list the recall
+  extension in `settings.json` / `config.yml`, because both harnesses load
+  every file in their extensions directory. Install refuses while that
+  directory holds another anamn file, including a dangling link, which would
+  run recall twice (#295).
 - `anamn setup --install opencode` also registers `anamn mcp` as the `anamn`
   server under `mcp.servers` in `opencode.json`, beside its instructions entry.
   A descriptor can now hold several entries in one config: they are spliced
