@@ -576,10 +576,12 @@ anamn forget <id> [--hard] [--json]
   lock, and a refused write is swallowed: the pack still prints (#310).
   With `ANAMN_SESSION` set it also keeps the scrubbed prompt as the
   session's latest turn (local, one row per session, dropped after 24 h)
-  for `hook capture` to pair with the reply (#312).
+  for `hook capture` to pair with the reply (#312), only while capture is
+  on (#320).
   `hook install --hermes` prints the wrapper that calls it before each
   turn (and, commented, the session-end `capture-turn` retain).
-- `hook capture [--all]` is the turn-end encoder (#312). It reads the
+- `hook capture [--all]` is the turn-end encoder (#312), off until
+  `[hooks] capture = true` in `config.toml` (#320). It reads the
   harness's payload as JSON on stdin — the user turn from `user`, `prompt`
   or `user_message`; the reply from `assistant`, `last_assistant_message`
   or `assistant_response`; the session from `session` or `session_id`,
@@ -719,7 +721,8 @@ anamn forget <id> [--hard] [--json]
   there. An install made before this still has its `settings.json` /
   `config.yml` entry in the record, and `--uninstall` takes it back.
 
-  Each harness above with a hook also captures (#314): after a turn it hands
+  Each harness above with a hook also captures (#314), once `[hooks] capture
+  = true` turns capture on (#320): after a turn it hands
   the user's message and the reply to `hook capture`, which keeps only what
   the user asked to last or corrected, quarantined until promoted. Hermes
   runs `anamn-capture.py` on `post_llm_call` and passes `hook capture` the
@@ -1283,6 +1286,21 @@ tiering is ever suspected of hurting a pack. An unknown value is refused,
 naming the file. `--detail` (every stored body) beats the file either way,
 and the `[lifecycle]` section changes nothing about what the store records
 or what `profile`/`doctor` report.
+
+Which automatic jobs the harness hooks may run is policy as well (#320):
+
+```toml
+[hooks]
+capture = true                  # default false: `hook capture` stores nothing
+cue = false                     # reserved for cue recall; default false
+```
+
+Capture is off until this says otherwise, as the active-memory plan keeps it
+until the owner settles how captured rows are promoted (#308) and whether a
+model may extract from them (#309). Off, `hook capture` stores nothing
+(`--json` reports `stored: false, reason: "capture off"`) and `hook recall`
+keeps no prompt for it. A missing or unreadable file, or a value that is not
+a boolean, is off. Recall and `hook settle` are not switched here.
 
 **Modes.** `weighted` (the default) sums `weight × the signal's documented
 base amount` — the expression these commands always ranked by — over every

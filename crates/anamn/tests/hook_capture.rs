@@ -23,8 +23,26 @@ fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
 }
 
+/// A throwaway store whose config turns capture on (#320): every test here
+/// but the opt-in one runs with it, as an owner who opted in would.
 fn tmp_db(tag: &str) -> common::TempPath {
-    common::file(&format!("anamn-capture-hook-{tag}"))
+    let db = common::file(&format!("anamn-capture-hook-{tag}"));
+    set_capture(&db, Some(true));
+    db
+}
+
+/// Write `[hooks] capture` into the config `run_env` points at, or remove
+/// the file for `None`.
+fn set_capture(db: &Path, on: Option<bool>) {
+    let dir = db.with_extension("cfg").join("anamn");
+    std::fs::create_dir_all(&dir).expect("config dir");
+    let file = dir.join("config.toml");
+    match on {
+        Some(on) => std::fs::write(&file, format!("[hooks]\ncapture = {on}\n")).expect("config"),
+        None => {
+            let _ = std::fs::remove_file(&file);
+        }
+    }
 }
 
 /// Run with `stdin` piped in and the harness env the caller sets; every
@@ -382,4 +400,45 @@ fn an_oversize_turn_and_a_split_secret_are_not_stored_raw() {
         .expect("body")
         .to_string();
     assert!(!body.contains("ghp_"), "{body}");
+}
+
+#[test]
+fn capture_is_off_until_the_config_turns_it_on() {
+    let db = tmp_db("opt-in");
+    let turn = json!({"user": "From now on, always run the gate before a PR"});
+    for off in [None, Some(false)] {
+        set_capture(&db, off);
+        let report = capture(&db, &[], turn.clone());
+        assert_eq!(
+            report,
+            json!({"stored": false, "reason": "capture off"}),
+            "{off:?}"
+        );
+        // Recall keeps no prompt for a capture that will not run.
+        let (code, _, err) = run_env(
+            &db,
+            Some(KEY),
+            &[("ANAMN_SESSION", "s-off")],
+            &[
+                "hook",
+                "recall",
+                "--budget",
+                "0",
+                "--",
+                "Always keep the prompt out",
+            ],
+            "",
+        );
+        assert_eq!(code, 0, "{err}");
+    }
+    set_capture(&db, Some(true));
+    // Nothing was stashed while capture was off.
+    let report = capture(
+        &db,
+        &[("ANAMN_SESSION", "s-off")],
+        json!({"assistant": "ok"}),
+    );
+    assert_eq!(report["reason"], "no user turn", "{report}");
+    let report = capture(&db, &[], turn);
+    assert_eq!(report["stored"], true, "{report}");
 }

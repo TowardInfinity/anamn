@@ -18,6 +18,32 @@ pub struct FileConfig {
     pub context: RankingFile,
     /// Packing policy for `context` (packet 4, #280).
     pub lifecycle: LifecycleFile,
+    /// The automatic jobs a harness hook may run (#320).
+    pub hooks: HooksFile,
+}
+
+/// `[hooks]`: which automatic jobs this device opts into (#320). The
+/// active-memory plan keeps capture and cues off until the owner answers
+/// how captured rows are promoted (#308) and whether an LLM may extract
+/// (#309), so absent is off. Recall and settle are not switched here.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HooksFile {
+    /// `hook capture` stores salient turns (and `hook recall` keeps the
+    /// prompt for it).
+    pub capture: bool,
+    /// Reserved for cue recall (A7).
+    pub cue: bool,
+}
+
+/// Whether `[hooks] <job>` is on. A missing or unreadable file is off: a
+/// hook never fails on its config.
+pub fn hook_enabled(job: &str) -> bool {
+    load_file().is_ok_and(|c| match job {
+        "capture" => c.hooks.capture,
+        "cue" => c.hooks.cue,
+        _ => false,
+    })
 }
 
 /// `[lifecycle]`: how much of a memory `context` packs. The tier itself is
@@ -520,6 +546,29 @@ mod tests {
         ] {
             assert!(reject_secret_fields(raw).is_ok(), "{raw:?}");
         }
+    }
+
+    #[test]
+    fn hooks_are_off_unless_the_file_turns_them_on() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("anamn-hooks-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("anamn")).expect("dir");
+        let saved = set_env(&[("XDG_CONFIG_HOME", dir.to_str().expect("utf-8"))]);
+        let file = dir.join("anamn/config.toml");
+        assert!(!hook_enabled("capture"), "no file: off");
+        std::fs::write(&file, "[hooks]\n").expect("write");
+        assert!(
+            !hook_enabled("capture") && !hook_enabled("cue"),
+            "absent: off"
+        );
+        std::fs::write(&file, "[hooks]\ncapture = true\n").expect("write");
+        assert!(hook_enabled("capture") && !hook_enabled("cue"));
+        std::fs::write(&file, "[hooks]\ncapture = \"yes\"\n").expect("write");
+        assert!(!hook_enabled("capture"), "a bad value is off, never on");
+        std::fs::write(&file, "[hooks]\ncaptur = true\n").expect("write");
+        assert!(load_file().is_err(), "unknown keys are refused");
+        restore_env(saved);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

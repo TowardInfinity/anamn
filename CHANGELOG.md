@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `[hooks] capture = true` in `config.toml` turns on automatic turn capture;
+  it is off by default until the owner settles how captured rows are
+  promoted (#308) and whether a model may extract from them (#309). Off,
+  `hook capture` stores nothing and `hook recall` keeps no prompt for it
+  (#320).
 - `anamn setup --install hermes|pi|omp` also settles when a session closes:
   Hermes gets `agent-hooks/anamn-settle.py` on `on_session_finalize`, and
   the pi/omp extension starts `anamn hook settle` detached on
