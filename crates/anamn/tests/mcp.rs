@@ -118,6 +118,44 @@ fn initialize_and_tools_list() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The server tells the model how to use it: opencode 2 puts these
+/// instructions in every prompt, pi shows only their first line, and neither
+/// loads a memory file of ours any other way (#298). A harness that already
+/// injects recall must not be sent to fetch it again, and a read-only server
+/// must not offer a tool it refuses.
+#[test]
+fn initialize_serves_instructions_that_match_the_tools() {
+    let dir = tmp("instructions");
+    let db = dir.join("m.db");
+    init(&db);
+    for read_only in [false, true] {
+        let out = serve(
+            &db,
+            read_only,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            ],
+        );
+        let text = out[0]["result"]["instructions"]
+            .as_str()
+            .expect("instructions");
+        let first = text.lines().next().unwrap_or_default();
+        assert!(
+            first.contains("anamn") && first.len() > 20,
+            "line 1 stands alone: {first:?}"
+        );
+        assert!(text.contains("<anamn-context>"), "{text}");
+        assert!(text.contains("`context`"), "{text}");
+        assert_eq!(
+            text.contains("`remember`"),
+            !read_only,
+            "read_only={read_only}: {text}"
+        );
+        assert!(text.len() < 700, "kept short: {} bytes", text.len());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn an_unknown_revision_falls_back_to_the_default() {
     let dir = tmp("rev");

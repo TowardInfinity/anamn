@@ -106,7 +106,7 @@ fn handle_line(line: &str, opts: &Options) -> Option<Value> {
         return None;
     }
     let result = match method {
-        "initialize" => Ok(initialize_result(&msg)),
+        "initialize" => Ok(initialize_result(&msg, opts.read_only)),
         "ping" => validate_token(opts).map(|_| json!({})),
         "tools/list" => validate_token(opts).map(|auth| {
             let is_read_only =
@@ -126,7 +126,26 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-fn initialize_result(msg: &Value) -> Value {
+/// What the client puts in the model's prompt. opencode 2 sends it with
+/// every session and pi shows only line 1, so line 1 stands alone and the
+/// whole stays short. pi and omp already inject `<anamn-context>` each turn,
+/// so `context` is for a prompt without one. This is guidance, not recall.
+const INSTRUCTIONS: &str = "anamn is your long-term memory across sessions and agents: \
+     recall what is known before you plan, and keep what will matter later.
+- If the prompt holds no <anamn-context> block, call `context` with the task; \
+     if it does, that block is the recall already.
+- To look something up, `search`, then `get` or `history`.
+- Call `remember` only for a durable fact (a preference, a convention, a quirk, \
+     a lesson learned), never for this turn's progress.";
+
+/// [`INSTRUCTIONS`] for a server that refuses `remember`.
+const READ_ONLY_INSTRUCTIONS: &str = "anamn is your long-term memory across sessions and agents \
+     (read-only here): recall what is known before you plan.
+- If the prompt holds no <anamn-context> block, call `context` with the task; \
+     if it does, that block is the recall already.
+- To look something up, `search`, then `get` or `history`.";
+
+fn initialize_result(msg: &Value, read_only: bool) -> Value {
     let asked = msg
         .pointer("/params/protocolVersion")
         .and_then(Value::as_str);
@@ -138,6 +157,7 @@ fn initialize_result(msg: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "anamn", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": if read_only { READ_ONLY_INSTRUCTIONS } else { INSTRUCTIONS },
     })
 }
 

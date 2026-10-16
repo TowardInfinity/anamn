@@ -752,7 +752,11 @@ anamn forget <id> [--hard] [--json]
   and refuses it. `context` takes `question`, `budget`, `entity`, and
   `detail` — the last of these is the CLI's `--detail`, so a caller that
   needs the stored body rather than the packed summary asks for it
-  explicitly (#270). Give it the credential as `ANAMN_TOKEN` in its environment
+  explicitly (#270). `initialize` also returns `instructions`, which the
+  host puts in the model's prompt: line 1 says what anamn is, and the rest
+  says to call `context` when no `<anamn-context>` block is present and to
+  `remember` only durable facts (the read-only text leaves `remember` out).
+  It is guidance on using the tools, not recall (#298). Give it the credential as `ANAMN_TOKEN` in its environment
   (never on the command line: the flag requires `=`, so `--token <token>`
   aborts, and `--token=<token>` would sit in the server's own argv for as long
   as it runs). The token is validated per-call (checking expiry, revocation,
