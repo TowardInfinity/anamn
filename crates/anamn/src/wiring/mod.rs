@@ -27,6 +27,11 @@
 //!
 //! Nothing here opens the store or touches the network: wiring is a config
 //! patch, and it works on a machine that has never run anamn.
+//!
+//! A [`CliEntry`] is the one exception to splicing: Claude Code rewrites its
+//! config while it runs, so anamn asks the harness's own CLI to add and remove
+//! the server, records the value rather than the file's bytes, and leaves the
+//! file (which is not byte-identical afterwards) to the harness.
 
 mod splice;
 
@@ -122,21 +127,21 @@ impl Harness {
     fn files(&self) -> impl Iterator<Item = &OwnedFile> {
         self.steps.iter().filter_map(|s| match s {
             Step::File(f) => Some(f),
-            _ => None,
+            Step::Entry(_) | Step::Cli(_) => None,
         })
     }
 
     fn entries(&self) -> impl Iterator<Item = &ConfigEntry> {
         self.steps.iter().filter_map(|s| match s {
             Step::Entry(e) => Some(e),
-            _ => None,
+            Step::File(_) | Step::Cli(_) => None,
         })
     }
 
     fn clis(&self) -> impl Iterator<Item = &CliEntry> {
         self.steps.iter().filter_map(|s| match s {
             Step::Cli(c) => Some(c),
-            _ => None,
+            Step::File(_) | Step::Entry(_) => None,
         })
     }
 }
@@ -354,7 +359,7 @@ fn run(program: &Path, argv: &[String]) -> Result<(), Error> {
     Err(Error::Invalid(format!(
         "wiring: `{} {}` failed: {}",
         program.display(),
-        argv.first().map_or("", String::as_str),
+        argv.iter().take(2).cloned().collect::<Vec<_>>().join(" "),
         said.trim()
     )))
 }
@@ -1173,7 +1178,7 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
         Failure::new(e)
     };
     let mut record = Record::load().map_err(unrun)?;
-    let record_existed = record_path().map_err(Failure::new)?.exists();
+    let record_existed = record_path().map_err(unrun)?.exists();
     record.schema = RECORD_SCHEMA;
     if !record_existed {
         record.created = true;
@@ -1473,9 +1478,11 @@ fn make_executable(_path: &Path) -> Result<(), Error> {
 /// One thing an uninstall will do.
 enum Undo {
     RemoveFile(PathBuf),
-    /// Ask the harness's CLI to remove our server from `config`.
+    /// Ask the harness's CLI (`found` on `PATH`) to remove our server from
+    /// `config`.
     Run {
         config: PathBuf,
+        found: PathBuf,
         argv: Vec<String>,
     },
     /// The config with every entry of ours taken out.
@@ -1641,11 +1648,49 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
     }
     for file in done.files.iter().filter(|f| f.kind == FileKind::Cli) {
         let path = PathBuf::from(&file.path);
+        // The CLI writes wherever the environment points it now, so it may
+        // only remove the server while that is still the recorded config.
+        let mut current = Vec::new();
+        for c in h.clis() {
+            current.push(path_in(h, c.config).map_err(Failure::new)?);
+        }
+        if !current.contains(&path) {
+            return Err(refused(
+                h,
+                &format!(
+                    "the server was added to {}, but {} now writes {}; set {} (or HOME) back \
+                     the way it was at install, then run --uninstall again",
+                    path.display(),
+                    h.name,
+                    current
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    h.root_env.unwrap_or("HOME")
+                ),
+            ));
+        }
         match cli_member_is(file) {
-            Ok(Some(true)) => undos.push(Undo::Run {
-                config: path,
-                argv: file.remove.clone(),
-            }),
+            Ok(Some(true)) => {
+                let Some((program, argv)) = file.remove.split_first() else {
+                    return Err(refused(
+                        h,
+                        "the record names no command to remove the server",
+                    ));
+                };
+                let found = on_path(program).ok_or_else(|| {
+                    refused(
+                        h,
+                        &format!("`{program}` is not on PATH, so anamn cannot remove its server"),
+                    )
+                })?;
+                undos.push(Undo::Run {
+                    config: path,
+                    found,
+                    argv: argv.to_vec(),
+                });
+            }
             Ok(None) => left.push(format!(
                 "{} (our server was already removed)",
                 path.display()
@@ -1730,18 +1775,7 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             Undo::Rewrite { path, after } => {
                 std::fs::write(path, after).map_err(|e| Failure::new(e.into()))?
             }
-            Undo::Run { argv, .. } => {
-                let Some((program, args)) = argv.split_first() else {
-                    continue;
-                };
-                let found = on_path(program).ok_or_else(|| {
-                    refused(
-                        h,
-                        &format!("`{program}` is not on PATH, so anamn cannot remove its server"),
-                    )
-                })?;
-                run(&found, args).map_err(Failure::new)?
-            }
+            Undo::Run { found, argv, .. } => run(found, argv).map_err(Failure::new)?,
         }
     }
 

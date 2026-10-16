@@ -696,7 +696,9 @@ anamn forget <id> [--hard] [--json]
   in the user scope. Claude Code rewrites `.claude.json` while it runs, so
   anamn never splices it: install runs `claude mcp add-json --scope user
   anamn '<value>'` and uninstall `claude mcp remove --scope user anamn`, so
-  `claude` must be on `PATH`. Install refuses while `.claude.json` already
+  `claude` must be on `PATH` (for `--dry-run` too, which runs nothing).
+  Uninstall refuses while `CLAUDE_CONFIG_DIR` (or `HOME`) points `claude` at
+  another `.claude.json` than the one install added to. Install refuses while `.claude.json` already
   holds an anamn server, in the user `mcpServers` or in any project's, or
   does not parse. If `claude` fails, install reports its words and records
   nothing. Recall stays with your own Claude Code hooks.
@@ -768,7 +770,8 @@ anamn forget <id> [--hard] [--json]
   the wiring state: which harnesses are
   wired, to which config and which binary, and anything foreign it found
   (`wired`/`wired-edited`/`not-wired`/`absent`/`foreign`/`changed`/
-  `duplicated`), read-only. `wired-edited` is our entry in a file that
+  `duplicated`, and for Claude Code's server `removed` — taken out by hand —
+  or `unreadable`), read-only. `wired-edited` is our entry in a file that
   changed elsewhere since install: still wired, but uninstall will ask you to
   remove the entry by hand. A harness is wired by one or more steps — a file
   anamn owns, an entry in a config naming it — and the install and doctor

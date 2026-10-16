@@ -1432,3 +1432,43 @@ fn claude_uninstall_leaves_a_server_it_did_not_add() {
     assert_eq!(claude_runs(&path).len(), 1, "nothing to remove");
     assert!(!path.join(".config/anamn").exists());
 }
+
+/// `claude mcp remove` writes wherever the environment points it now, so
+/// uninstall refuses — before running anything — while that is not the config
+/// install added the server to, or while `claude` is not on `PATH`; the record
+/// stays for the retry.
+#[test]
+fn claude_uninstall_refuses_another_config_or_no_claude() {
+    let (_guard, path) = seeded("claude", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let before = tree(&path);
+
+    let other = path.join("elsewhere");
+    let dir = other.display().to_string();
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--uninstall", "claude"],
+        &[("CLAUDE_CONFIG_DIR", dir.as_str())],
+        &[],
+    );
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        err.contains("CLAUDE_CONFIG_DIR"),
+        "names what to restore: {err}"
+    );
+
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--uninstall", "claude"],
+        &[("PATH", "/usr/bin:/bin")],
+        &[],
+    );
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("`claude` is not on PATH"), "{err}");
+
+    assert_eq!(tree(&path), before, "nothing changed, the record included");
+    assert_eq!(claude_runs(&path).len(), 1, "only the install ran claude");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "the retry works: {out}{err}");
+}
