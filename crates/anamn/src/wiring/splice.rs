@@ -72,6 +72,10 @@ struct Member {
 /// under the key that names anamn but is not what we are about to write is
 /// refused, never merged.
 pub fn json_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<Insert, Refuse> {
+    still_json(text, list_insert(text, key, item, marker)?)
+}
+
+fn list_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<Insert, Refuse> {
     let root = json_root(text, key)?;
     let nl = newline_of(text);
     match root.found {
@@ -143,6 +147,24 @@ pub fn json_member_insert(
     item: &str,
     marker: &str,
 ) -> Result<Insert, Refuse> {
+    still_json(text, member_insert(text, key, item, marker)?)
+}
+
+/// The insertion, only if the file still parses with it: a comma placed after
+/// a trailing `// comment` would land inside it, and a config the harness can
+/// no longer read is worse than a refusal.
+fn still_json(text: &str, insert: Insert) -> Result<Insert, Refuse> {
+    match serde_json::from_str::<serde_json::Value>(&strip_jsonc(&insert.apply(text))) {
+        Ok(_) => Ok(insert),
+        Err(_) => Err(
+            "a comment after the last entry leaves no safe place to add ours; \
+             move the comment, then run --install again"
+                .to_string(),
+        ),
+    }
+}
+
+fn member_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<Insert, Refuse> {
     let root = json_root(text, key)?;
     let nl = newline_of(text);
     let Some(m) = root.found else {
@@ -163,7 +185,16 @@ pub fn json_member_insert(
                  remove it or keep it and skip wiring"
             ));
         }
-        let command = value.get("command").and_then(|c| c.as_str()).unwrap_or("");
+        // `command` is a string, or (in some clients) the whole argv.
+        let command = match value.get("command") {
+            Some(serde_json::Value::String(c)) => c.clone(),
+            Some(serde_json::Value::Array(argv)) => argv
+                .iter()
+                .filter_map(|a| a.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => String::new(),
+        };
         if command.to_lowercase().contains(marker) {
             return Err(format!(
                 "`{key}` already runs anamn as {name:?} ({command:?}), which anamn did not \
@@ -430,7 +461,7 @@ fn skip_comment(text: &str, i: usize) -> Option<usize> {
 
 /// `text` without its comments, for the parser that refuses them. Strings are
 /// copied verbatim, so a `//` inside a value survives.
-fn strip_jsonc(text: &str) -> String {
+pub fn strip_jsonc(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -1053,8 +1084,24 @@ mod tests {
         assert!(err.contains("already runs anamn as \"mem\""), "{err}");
         // An argument naming anamn is not a server running it: a filesystem
         // server rooted in an anamn checkout is fine.
+        let argv = "{\"mcpServers\": {\"m\": {\"command\": [\"anamn\", \"mcp\"]}}}";
+        assert!(
+            member(argv)
+                .unwrap_err()
+                .contains("already runs anamn as \"m\"")
+        );
         let fine = "{\"mcpServers\": {\"fs\": {\"command\": \"npx\", \"args\": [\"~/anamn\"]}}}";
         assert!(member(fine).is_ok());
+    }
+
+    #[test]
+    fn json_refuses_rather_than_comma_a_trailing_line_comment() {
+        let before = "{\"mcpServers\": {\n  \"fs\": {\"command\": \"npx\"} // note\n}}";
+        let err = member(before).unwrap_err();
+        assert!(err.contains("comment after the last entry"), "{err}");
+        let before = "{\n  \"extensions\": [\n    \"x.ts\" // note\n  ]\n}\n";
+        let err = json(before, "extensions", "\"y.ts\"").unwrap_err();
+        assert!(err.contains("comment after the last entry"), "{err}");
     }
 
     #[test]

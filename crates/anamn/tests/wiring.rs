@@ -382,6 +382,29 @@ fn a_foreign_anamn_mcp_server_is_refused() {
     }
 }
 
+/// An MCP server entry the owner edited is still loaded, so uninstall reports
+/// it rather than saying it was already removed — and leaves it as edited.
+#[test]
+fn uninstall_reports_an_edited_mcp_server() {
+    let (_guard, path) = seeded("pi", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let mcp = path.join(".pi/agent/mcp.json");
+    let edited = std::fs::read_to_string(&mcp).expect("mcp.json").replace(
+        "\"args\": [\"mcp\"]",
+        "\"args\": [\"mcp\", \"--read-only\"]",
+    );
+    std::fs::write(&mcp, &edited).expect("edit");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 1, "an edited server is refused: {out}{err}");
+    assert!(
+        err.contains("still holds a server named \"anamn\""),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&mcp).expect("mcp.json"), edited);
+}
+
 /// A config anamn cannot read is refused the same way — never rewritten into
 /// a shape it likes.
 #[test]

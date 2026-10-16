@@ -23,7 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `anamn` server in the harness's `mcp.json`, attributed with
   `ANAMN_HARNESS`, so the model gets anamn's tools from anamn itself. A server
   already named `anamn`, or one that runs anamn under another name, is refused
-  rather than loaded twice (#291).
+  rather than loaded twice. Every JSON splice now checks that the config still
+  parses with its entry added, so a `// comment` after the last entry is
+  refused instead of swallowing the comma (#291).
 - `anamn search --explain` and `anamn context --explain` report, per result, the
   retrieval arms that produced it, the additive score terms behind its rank, the
   non-additive effects that applied (`trust-partition`, `harness-preference`,

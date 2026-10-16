@@ -622,6 +622,18 @@ fn companion_line<'a>(text: &'a str, done: &Installed) -> Option<(String, &'a st
         })
 }
 
+/// Whether a JSON config still holds a member named [`MARKER`] one level
+/// down — an MCP server entry of ours that was edited rather than removed.
+fn names_our_server(text: &str) -> bool {
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_str(&splice::strip_jsonc(text))
+    else {
+        return false;
+    };
+    root.values()
+        .filter_map(|v| v.as_object())
+        .any(|members| members.contains_key(MARKER))
+}
+
 fn occurrences(text: &str, needle: &str) -> usize {
     if needle.is_empty() {
         return 0;
@@ -1081,6 +1093,19 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                                              file; anamn will not rewrite it. Remove the reference \
                                              to `{name}` (in `{line}`) by hand, then run \
                                              --uninstall again",
+                                            path.display()
+                                        ),
+                                    ));
+                                }
+                                if names_our_server(text) {
+                                    // Our MCP server entry was edited, not
+                                    // removed: the harness still loads it.
+                                    return Err(refused(
+                                        h,
+                                        &format!(
+                                            "{} changed since install and still holds a server \
+                                             named {MARKER:?}; anamn will not rewrite it. Remove \
+                                             that entry by hand, then run --uninstall again",
                                             path.display()
                                         ),
                                     ));
