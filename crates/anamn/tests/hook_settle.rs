@@ -79,6 +79,19 @@ fn data(db: &Path, args: &[&str]) -> Value {
     serde_json::from_str::<Value>(&out).expect("JSON")["data"].clone()
 }
 
+/// Every live row, as the plaintext export writes it.
+fn rows(db: &Path) -> Value {
+    let (code, out, err) = run_env(
+        db,
+        Some(KEY),
+        &[],
+        &["export", "--plaintext", "--confirm"],
+        "",
+    );
+    assert_eq!(code, 0, "export: {err}{out}");
+    serde_json::from_str(&out).expect("export is a JSON array")
+}
+
 #[test]
 fn a_settle_holds_its_window_on_the_device() {
     let db = tmp_db("window");
@@ -115,6 +128,18 @@ fn proposals_are_reported_never_applied() {
             "1",
         ],
     );
+    // Two copies of one fact: a Duplicate proposal would tombstone one.
+    for _ in 0..2 {
+        data(
+            &db,
+            &[
+                "remember",
+                "--json",
+                "--text",
+                "the release branch is cut every friday at noon",
+            ],
+        );
+    }
     // A quarantined capture stays quarantined: settle promotes nothing (#308).
     let (code, _, err) = run_env(
         &db,
@@ -126,13 +151,38 @@ fn proposals_are_reported_never_applied() {
     assert_eq!(code, 0, "{err}");
     let before = data(&db, &["profile", "--json"]);
     assert_eq!(before["by_tier"]["imported"], 1, "{before}");
+    let rows_before = rows(&db);
 
     let report = settle(&db, &[]);
     assert_eq!(report["proposals"]["expired"], 1, "{report}");
+    assert_eq!(report["proposals"]["duplicate"], 1, "{report}");
 
     let after = data(&db, &["profile", "--json"]);
     assert_eq!(after["live"], before["live"], "nothing tombstoned");
     assert_eq!(after["by_tier"], before["by_tier"], "nothing promoted");
+    assert_eq!(rows(&db), rows_before, "no row changed");
+}
+
+#[test]
+fn a_switched_off_or_failing_sync_is_recorded_not_fatal() {
+    let db = tmp_db("sync-off");
+    let mailbox = db.with_extension("mailbox");
+    std::fs::create_dir_all(&mailbox).expect("mailbox dir");
+    let url = format!("file://{}", mailbox.display());
+    data(&db, &["init", "--json"]);
+    data(&db, &["sync", "on", url.as_str(), "--json"]);
+    data(&db, &["sync", "off", "--json"]);
+    let report = settle(&db, &[]);
+    assert_eq!(report["sync"], json!({"ran": false, "reason": "sync-off"}));
+
+    // A mailbox nothing answers: the round fails, settle still reports.
+    let db = tmp_db("sync-fail");
+    data(&db, &["init", "--json"]);
+    data(&db, &["sync", "on", "http://127.0.0.1:9", "--json"]);
+    let report = settle(&db, &[]);
+    assert_eq!(report["settled"], true, "{report}");
+    assert_eq!(report["sync"]["ran"], false, "{report}");
+    assert!(report["sync"]["error"].is_string(), "{report}");
 }
 
 #[test]

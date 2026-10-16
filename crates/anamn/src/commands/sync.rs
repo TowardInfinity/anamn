@@ -156,34 +156,29 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
             });
             emit(json, &report, |_| "sync off".to_string());
         }
-        SyncAction::Now => {
-            let (report, warnings) = sync_once(store)?;
-            for w in &warnings {
-                eprintln!("anamn: warning: {w}");
-            }
-            emit(json, &report, |r| {
-                if r.get("skipped").is_some() {
-                    format!(
-                        "sync now: pushed {} pulled {} applied {} skipped {} ({})",
-                        r["pushed"],
-                        r["pulled"],
-                        r["applied"],
-                        r["skipped"],
-                        r["mailbox"].as_str().unwrap_or_default()
-                    )
-                } else {
-                    format!(
-                        "sync now: pushed {} pulled {} applied {} skipped_over_budget {} undecryptable {} ({})",
-                        r["pushed"],
-                        r["pulled"],
-                        r["applied"],
-                        r["skipped_over_budget"],
-                        r["skipped_undecryptable"],
-                        r["mailbox"].as_str().unwrap_or_default()
-                    )
-                }
-            });
-        }
+        SyncAction::Now => match sync_once(store, &mut |w| eprintln!("anamn: warning: {w}"))? {
+            SyncRound::Http(report) => emit(json, &report, |r| {
+                format!(
+                    "sync now: pushed {} pulled {} applied {} skipped {} ({})",
+                    r["pushed"],
+                    r["pulled"],
+                    r["applied"],
+                    r["skipped"],
+                    r["mailbox"].as_str().unwrap_or_default()
+                )
+            }),
+            SyncRound::File(report) => emit(json, &report, |r| {
+                format!(
+                    "sync now: pushed {} pulled {} applied {} skipped_over_budget {} undecryptable {} ({})",
+                    r.pushed,
+                    r.pulled,
+                    r.applied,
+                    r.skipped_over_budget,
+                    r.skipped_undecryptable,
+                    r.mailbox
+                )
+            }),
+        },
         SyncAction::Invite { for_device } => {
             let url = store.sync_url().map_err(Failure::new)?.ok_or_else(|| {
                 Failure::new(Error::SyncNotOn(
@@ -614,10 +609,29 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
     Ok(())
 }
 
-/// One push/pull round with the configured mailbox: the report `sync now`
-/// prints, plus the warnings it would print. `hook settle` (A4) runs the
-/// same round silently and keeps the report.
-pub(crate) fn sync_once(store: &mut Store) -> Result<(serde_json::Value, Vec<String>), Failure> {
+/// What one `sync now` round reports: the HTTP mailbox's counts, or the
+/// file mailbox's own report.
+pub(crate) enum SyncRound {
+    Http(serde_json::Value),
+    File(anamn_sync::SyncReport),
+}
+
+impl SyncRound {
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        match self {
+            SyncRound::Http(v) => v.clone(),
+            SyncRound::File(r) => serde_json::json!(r),
+        }
+    }
+}
+
+/// One push/pull round with the configured mailbox, handing each warning
+/// to `warn` when it arises. `sync now` prints them; `hook settle` (A4)
+/// keeps them in its report.
+pub(crate) fn sync_once(
+    store: &mut Store,
+    warn: &mut dyn FnMut(String),
+) -> Result<SyncRound, Failure> {
     let url = store.sync_url().map_err(Failure::new)?;
     let Some(url) = url else {
         return Err(Failure::new(Error::SyncNotOn(
@@ -627,7 +641,6 @@ pub(crate) fn sync_once(store: &mut Store) -> Result<(serde_json::Value, Vec<Str
     if !store.sync_enabled().map_err(Failure::new)? {
         return Err(Failure::new(Error::SyncOff("sync is off".to_string())));
     }
-    let mut warnings = Vec::new();
     if anamn_sync::is_http_url(&url) {
         // A device's own write key signs every request; the bearer
         // is optional and only the owner's (#272).
@@ -639,36 +652,36 @@ pub(crate) fn sync_once(store: &mut Store) -> Result<(serde_json::Value, Vec<Str
         })?;
         let (pushed, pulled, applied, skipped) =
             anamn_sync::http_sync_now(store, &url, token.as_deref(), &key).map_err(Failure::new)?;
-        let report = serde_json::json!({
+        return Ok(SyncRound::Http(serde_json::json!({
             "pushed": pushed,
             "pulled": pulled,
             "applied": applied,
             "skipped": skipped,
             "mailbox": url,
-        });
-        return Ok((report, warnings));
+        })));
     }
     let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
     let key = file_mailbox_key(store)?;
     if key.is_none() {
-        warnings.push(
-            "file:// mailbox events are unencrypted on disk; set ANAMN_MAILBOX_KEY on every device to encrypt them (#115)".to_string(),
+        warn(
+            "file:// mailbox events are unencrypted on disk; set ANAMN_MAILBOX_KEY on every device to encrypt them (#115)"
+                .to_string(),
         );
     }
     let report =
         anamn_sync::sync_now_with_key(store, &dir, key.as_deref()).map_err(Failure::new)?;
     if report.skipped_over_budget > 0 {
-        warnings.push(format!(
+        warn(format!(
             "{} mailbox file(s) skipped for exceeding {} bytes",
             report.skipped_over_budget,
             anamn_sync::MAX_MAILBOX_FILE_BYTES
         ));
     }
     if report.skipped_undecryptable > 0 {
-        warnings.push(format!(
+        warn(format!(
             "{} mailbox file(s) did not decrypt; every device needs the same ANAMN_MAILBOX_KEY (#115)",
             report.skipped_undecryptable
         ));
     }
-    Ok((serde_json::json!(report), warnings))
+    Ok(SyncRound::File(report))
 }

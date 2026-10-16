@@ -333,8 +333,11 @@ fn settle(every_minutes: u64) -> Option<serde_json::Value> {
         })
         .unwrap_or_else(|e| json!({"error": e.to_string()}));
 
-    let sync = match crate::commands::sync::sync_once(&mut store) {
-        Ok((report, warnings)) => json!({"ran": true, "report": report, "warnings": warnings}),
+    // A failed round still holds the window: an offline device is not
+    // retried on every session close, and the next window tries again.
+    let mut warnings = Vec::new();
+    let sync = match crate::commands::sync::sync_once(&mut store, &mut |w| warnings.push(w)) {
+        Ok(round) => json!({"ran": true, "report": round.to_json(), "warnings": warnings}),
         Err(f) if f.code == "sync-not-on" || f.code == "sync-off" => {
             json!({"ran": false, "reason": f.code})
         }

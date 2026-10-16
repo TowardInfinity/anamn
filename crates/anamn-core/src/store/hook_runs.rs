@@ -12,8 +12,10 @@ use rusqlite::OptionalExtension;
 impl Store {
     /// Claim `job` at `now` unless it last ran within `every_secs`. One
     /// statement, so two processes racing for the same window cannot both
-    /// win. `Ok(None)` is a claim; `Ok(Some(last_at))` is the run that
-    /// still holds the window.
+    /// win. A recorded run later than `now` (a clock stepped back, a
+    /// restored file) does not hold the window, or it would hold it until
+    /// the clock caught up. `Ok(None)` is a claim; `Ok(Some(last_at))` is
+    /// the run that still holds the window.
     pub fn claim_hook_run(
         &mut self,
         job: &str,
@@ -23,7 +25,8 @@ impl Store {
         let claimed = self.conn.execute(
             "INSERT INTO hook_runs(job, last_at, detail) VALUES (?1, ?2, NULL)
              ON CONFLICT(job) DO UPDATE SET last_at = excluded.last_at, detail = NULL
-             WHERE hook_runs.last_at <= excluded.last_at - ?3",
+             WHERE hook_runs.last_at > excluded.last_at
+                OR hook_runs.last_at <= excluded.last_at - ?3",
             rusqlite::params![job, now, every_secs],
         )?;
         if claimed == 1 {

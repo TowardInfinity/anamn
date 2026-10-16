@@ -49,3 +49,50 @@ fn a_job_is_claimed_once_per_window_and_keeps_its_report() {
     drop((store, other));
     cleanup(&path);
 }
+
+#[test]
+fn a_zero_window_always_claims_and_a_future_run_never_holds_one() {
+    let path = common::file("anamn-hook-runs-edges");
+    cleanup(&path);
+    let mut store = Store::open(&path, "hook-runs-key").expect("open");
+    assert_eq!(store.claim_hook_run("settle", 1_000, 0).unwrap(), None);
+    assert_eq!(store.claim_hook_run("settle", 1_000, 0).unwrap(), None);
+    // The clock stepped back: the run "at 5000" must not lock the job out.
+    assert_eq!(store.claim_hook_run("settle", 5_000, 600).unwrap(), None);
+    assert_eq!(store.claim_hook_run("settle", 100, 600).unwrap(), None);
+    assert_eq!(store.claim_hook_run("settle", 200, 600).unwrap(), Some(100));
+    // A window too large to subtract saturates instead of overflowing.
+    assert_eq!(
+        store.claim_hook_run("settle", 300, i64::MAX).unwrap(),
+        Some(100)
+    );
+    drop(store);
+    cleanup(&path);
+}
+
+#[test]
+fn racing_processes_claim_one_window_once() {
+    let path = common::file("anamn-hook-runs-race");
+    cleanup(&path);
+    // Create the schema before the race, as an installed store would be.
+    drop(Store::open(&path, "hook-runs-key").expect("open"));
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let path = path.to_path_buf();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut store = Store::open(&path, "hook-runs-key").expect("open");
+                barrier.wait();
+                store.claim_hook_run("settle", 1_000, 600).expect("claim")
+            })
+        })
+        .collect();
+    let claims = handles
+        .into_iter()
+        .map(|h| h.join().expect("thread"))
+        .filter(Option::is_none)
+        .count();
+    assert_eq!(claims, 1, "exactly one racer wins the window");
+    cleanup(&path);
+}
