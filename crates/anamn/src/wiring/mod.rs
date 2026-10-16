@@ -1214,6 +1214,26 @@ mod tests {
         );
     }
 
+    /// omp hands `before_agent_start` its system prompt as `string[]` and pi
+    /// as a string (#287): interpolating it would join omp's blocks with
+    /// commas, so the extension appends a block to an array and text to a
+    /// string.
+    #[test]
+    fn the_extension_keeps_omp_prompt_blocks_apart() {
+        for name in ["pi", "omp"] {
+            let body = find(name).unwrap().companion_body;
+            assert!(
+                !body.contains("${event.systemPrompt}"),
+                "{name}: the prompt must not be interpolated into a string"
+            );
+            assert!(
+                body.contains("Array.isArray(systemPrompt)")
+                    && body.contains("[...systemPrompt, block]"),
+                "{name}: an array prompt gets one more block"
+            );
+        }
+    }
+
     #[test]
     fn the_marker_is_what_a_foreign_check_looks_for() {
         assert_eq!(MARKER, "anamn");

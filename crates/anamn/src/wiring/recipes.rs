@@ -186,9 +186,11 @@ if __name__ == "__main__":
 "#;
 
 /// The pi/omp extension: `before_agent_start` returns the run's system prompt
-/// with anamn's packed memory appended. `{HARNESS}` is replaced with the
-/// harness name, so one payload serves both (the loader maps the
-/// `@earendil-works/*` specifier onto the host's own copy).
+/// with anamn's packed memory appended: as one more block on omp, whose
+/// prompt is a `string[]`, and as text on pi, whose prompt is a string
+/// (#287). `{HARNESS}` is replaced with the harness name, so one payload
+/// serves both (the loader maps the `@earendil-works/*` specifier onto the
+/// host's own copy).
 const EXTENSION_TS: &str = r#"// Written by `anamn setup --install {HARNESS}`; `anamn setup --uninstall
 // {HARNESS}` removes it. Before each turn it asks the local anamn binary for
 // the memory that fits the prompt and appends it to the system prompt, using
@@ -220,9 +222,12 @@ export default function anamnRecall(pi: ExtensionAPI) {
     );
     const memories = (done.stdout ?? "").trim();
     if (done.status !== 0 || !memories) return;
-    return {
-      systemPrompt: `${event.systemPrompt}\n\n<anamn-context>\n${memories}\n</anamn-context>`,
-    };
+    const block = `<anamn-context>\n${memories}\n</anamn-context>`;
+    // omp passes the prompt as blocks (string[]), pi as one string.
+    const systemPrompt: unknown = event.systemPrompt;
+    if (Array.isArray(systemPrompt)) return { systemPrompt: [...systemPrompt, block] };
+    if (typeof systemPrompt !== "string") return;
+    return { systemPrompt: `${systemPrompt}\n\n${block}` };
   });
 }
 "#;
