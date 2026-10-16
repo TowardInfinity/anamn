@@ -32,7 +32,7 @@ pub struct HooksFile {
     /// `hook capture` stores salient turns (and `hook recall` keeps the
     /// prompt for it).
     pub capture: bool,
-    /// Reserved for cue recall (A7).
+    /// `hook cue` surfaces cued memories at tool time (A7).
     pub cue: bool,
 }
 

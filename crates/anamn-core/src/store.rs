@@ -28,6 +28,8 @@ use std::path::Path;
 use crate::fs::write_private_file;
 use rusqlite::{Connection, Result as SqliteResult, Transaction};
 
+mod cues;
+pub use cues::CUE_SERVED_TTL_SECS;
 mod hook_runs;
 pub use hook_runs::UNFINISHED_CLAIM_SECS;
 pub mod lifecycle;
@@ -1205,6 +1207,20 @@ impl Store {
         valid_from: Option<i64>,
         valid_to: Option<i64>,
     ) -> Result<Memory, Error> {
+        self.supersede_adding_tags(id, body, valid_from, valid_to, &[])
+    }
+
+    /// [`Store::supersede`] that also adds `add_tags` to the carried-over
+    /// tags (`supersede --cue`, A7). The new version and its outbox event
+    /// carry the merged set, so the tags sync with the memory.
+    pub fn supersede_adding_tags(
+        &mut self,
+        id: &str,
+        body: &str,
+        valid_from: Option<i64>,
+        valid_to: Option<i64>,
+        add_tags: &[String],
+    ) -> Result<Memory, Error> {
         if body.trim().is_empty() {
             return Err(Error::Invalid("body must not be empty".to_string()));
         }
@@ -1217,6 +1233,7 @@ impl Store {
                 "valid-from is after valid-until".to_string(),
             ));
         }
+        let tags = normalize_tags(&[cur.memory.tags.clone(), add_tags.to_vec()].concat());
         let now = now_secs();
         let origin = device_id_tx(&tx)?;
         tx.execute(
@@ -1229,7 +1246,7 @@ impl Store {
             cur.memory.version + 1,
             body,
             &cur.memory.facets,
-            &cur.memory.tags,
+            &tags,
             cur.memory.provenance.as_deref(),
             valid_from,
             valid_to,
@@ -1241,7 +1258,7 @@ impl Store {
             id,
             body,
             &cur.memory.facets,
-            &cur.memory.tags,
+            &tags,
             cur.memory.provenance.as_deref(),
             valid_from,
             valid_to,
@@ -1746,6 +1763,15 @@ CREATE TABLE IF NOT EXISTS hook_runs(
     job TEXT PRIMARY KEY,
     last_at INTEGER NOT NULL,
     detail TEXT
+);
+-- Local-only cue serve marks (A7, active memory): which cued memory
+-- `hook cue` served to which session, so a cue fires once per session.
+-- Additive like turn_prompts; pruned after a day. Never synced.
+CREATE TABLE IF NOT EXISTS cue_served(
+    session TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    served_at INTEGER NOT NULL,
+    PRIMARY KEY (session, memory_id)
 );
 -- Local-only serve log (#201 item 2): the body hashes a context pack
 -- served, so a later import can refuse to re-ingest them. One row per

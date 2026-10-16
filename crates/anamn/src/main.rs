@@ -57,6 +57,11 @@ enum Cmd {
         /// Tag (repeatable).
         #[arg(long = "tag")]
         tags: Vec<String>,
+        /// Cue (repeatable): `cmd:<prefix>`, `path:<glob>` or `err:<text>`,
+        /// stored as a `cue:` tag. `hook cue` surfaces the memory when a
+        /// tool call hits it.
+        #[arg(long = "cue")]
+        cues: Vec<String>,
         /// Explicit id (advanced: reusing an existing id records a conflict).
         #[arg(long)]
         id: Option<String>,
@@ -289,6 +294,10 @@ enum Cmd {
         /// from now. Omit to carry the current window over.
         #[arg(long)]
         valid_until: Option<String>,
+        /// Add a cue (repeatable), as `remember --cue`; the memory's other
+        /// tags carry over.
+        #[arg(long = "cue")]
+        cues: Vec<String>,
     },
     /// Resolve a conflict: `--promote` takes the attempted body as a new
     /// current version, `--keep` dismisses the attempt.
@@ -945,6 +954,13 @@ enum HookAction {
         #[arg(long, default_value_t = 30)]
         every: u64,
     },
+    /// Surface cued memories for a finished tool call, from the host's
+    /// JSON payload on stdin (`tool_name`, `command` or `tool_input.command`,
+    /// `paths` or `tool_input.file_path`, `error` for a failed call,
+    /// `session_id`). Prints at most two bodies, each memory once per
+    /// session, never a quarantined one. Off unless `[hooks] cue = true` in
+    /// config.toml. Silent with exit 0 on any failure.
+    Cue,
     /// Print a wrapper that runs `hook recall` before each turn.
     Install {
         /// Emit the Hermes-shaped wrapper.
@@ -1525,6 +1541,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             text,
             facets,
             tags,
+            cues,
             id,
             harness,
             session,
@@ -1539,6 +1556,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     text,
                     facets,
                     tags,
+                    cues,
                     id,
                     harness,
                     session,
@@ -1594,6 +1612,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             text,
             valid_from,
             valid_until,
+            cues,
         } => {
             commands::transitions::supersede(
                 &mut store,
@@ -1602,6 +1621,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     text,
                     valid_from,
                     valid_until,
+                    cues,
                 },
                 json,
             )?;
