@@ -120,58 +120,218 @@ fn squash_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Words that run the rest of the line as the command: `sudo make`,
-/// `time cargo test`, `env -u X sh gate.sh`.
-const WRAPPERS: &[&str] = &["sudo", "time", "nohup", "exec", "command", "nice"];
+/// Words that run the rest of the line as the command, with the options
+/// of theirs that take an argument: `sudo -u bob make`, `time cargo test`,
+/// `env -u X sh gate.sh`, `timeout 5 make` (whose duration is skipped too).
+const WRAPPERS: &[(&str, &[&str])] = &[
+    (
+        "sudo",
+        &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"],
+    ),
+    (
+        "env",
+        &["-u", "-C", "-S", "--unset", "--chdir", "--split-string"],
+    ),
+    ("time", &[]),
+    ("nohup", &[]),
+    ("exec", &["-a"]),
+    ("command", &[]),
+    ("nice", &["-n"]),
+    ("timeout", &["-s", "-k", "--signal", "--kill-after"]),
+];
 
 /// Shells whose first argument is the script that runs: `sh x.sh` is
 /// cued by `x.sh` as well as by `sh x.sh`.
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash"];
 
-/// `pattern` starts a segment of `command`, on a word boundary.
+/// `pattern` starts a segment of `command`, on a word boundary. Both sides
+/// are read the same way, so a pattern written with `sudo` or `FOO=1`
+/// matches like the command it names.
 fn command_matches(pattern: &str, command: &str) -> bool {
+    let pattern = segments(pattern)
+        .into_iter()
+        .next()
+        .map(|words| program_words(&words).join(" "))
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| pattern.to_string());
     let pattern = pattern.trim_start_matches("./");
-    command
-        .split(['\n', ';', '|', '&', '(', ')', '`'])
-        .flat_map(|seg| {
-            let words = strip_prefix_words(seg.split_whitespace().collect());
-            // The segment as run, and — for `sh script` — the script.
-            let script = match words.as_slice() {
-                [shell, script, ..] if SHELLS.contains(shell) && !script.starts_with('-') => {
-                    Some(words[1..].join(" "))
-                }
-                _ => None,
-            };
-            std::iter::once(words.join(" ")).chain(script)
-        })
-        .any(|seg| starts_with_word(seg.trim_start_matches("./"), pattern))
+    segments(command).iter().any(|words| {
+        let words = program_words(words);
+        // The segment as run, and — for `sh script` — the script alone.
+        let script = match words.as_slice() {
+            [shell, script, ..] if SHELLS.contains(&shell.as_str()) && !script.starts_with('-') => {
+                Some(words[1..].join(" "))
+            }
+            _ => None,
+        };
+        std::iter::once(words.join(" "))
+            .chain(script)
+            .any(|seg| starts_with_word(seg.trim_start_matches("./"), pattern))
+    })
 }
 
-/// Drop leading `VAR=value` assignments, `env` and its options, and
-/// wrappers like `sudo`, so the segment starts at the program.
-fn strip_prefix_words(mut words: Vec<&str>) -> Vec<&str> {
-    loop {
-        let Some(first) = words.first().copied() else {
-            return words;
+/// The words of a segment from its program on: leading `VAR=value`
+/// assignments and wrappers (with their options) dropped, and a program
+/// named by an absolute or `~` path reduced to its name.
+fn program_words(words: &[String]) -> Vec<String> {
+    let mut i = 0;
+    while let Some(w) = words.get(i) {
+        if is_assignment(w) {
+            i += 1;
+            continue;
+        }
+        let Some((name, with_arg)) = WRAPPERS.iter().find(|(n, _)| *n == program_name(w)) else {
+            break;
         };
-        if is_assignment(first) || WRAPPERS.contains(&first) {
-            words.remove(0);
-        } else if first == "env" {
-            words.remove(0);
-            // `env`'s own flags; `-u` and `-C` take an argument.
-            while let Some(w) = words.first().copied() {
-                if w == "-u" || w == "-C" || w == "--unset" || w == "--chdir" {
-                    words.drain(..words.len().min(2));
-                } else if w.starts_with('-') || is_assignment(w) {
-                    words.remove(0);
-                } else {
-                    break;
-                }
+        i += 1;
+        while let Some(w) = words.get(i) {
+            if w == "--" {
+                i += 1;
+                break;
+            } else if with_arg.contains(&w.as_str()) {
+                i += 2;
+            } else if w.starts_with('-') || (*name == "env" && is_assignment(w)) {
+                i += 1;
+            } else {
+                break;
             }
-        } else {
-            return words;
+        }
+        if *name == "timeout" {
+            i += 1;
         }
     }
+    let mut out: Vec<String> = words.get(i..).unwrap_or_default().to_vec();
+    if let Some(first) = out.first_mut() {
+        *first = program_name(first).to_string();
+    }
+    out
+}
+
+/// `/usr/bin/env` and `~/.cargo/bin/cargo` name `env` and `cargo`; a
+/// relative path (`scripts/validate.sh`) is kept as written.
+fn program_name(word: &str) -> &str {
+    if word.starts_with('/') || word.starts_with('~') {
+        word.rsplit('/').next().unwrap_or(word)
+    } else {
+        word
+    }
+}
+
+/// Split a shell command into segments of words: on `;`, `|`, `&`, `(`,
+/// `)`, a backtick or a newline, outside quotes. Quotes are removed from
+/// the words they delimit, a backslash-newline joins lines, and the body of
+/// a heredoc is skipped, so `git commit -m "x; cargo test"` holds one
+/// segment and a heredoc line is never read as a command.
+fn segments(command: &str) -> Vec<Vec<String>> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut segs: Vec<Vec<String>> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut heredocs: Vec<String> = Vec::new();
+    let end_word = |words: &mut Vec<String>, word: &mut String, in_word: &mut bool| {
+        if *in_word {
+            words.push(std::mem::take(word));
+            *in_word = false;
+        }
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else if c == '\\' && q == '"' && next.is_some() {
+                word.push(chars[i + 1]);
+                i += 1;
+            } else {
+                word.push(c);
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                in_word = true;
+            }
+            '\\' => match next {
+                Some('\n') => i += 1,
+                Some(n) => {
+                    word.push(n);
+                    in_word = true;
+                    i += 1;
+                }
+                None => {}
+            },
+            '<' if next == Some('<') && chars.get(i + 2) != Some(&'<') => {
+                end_word(&mut words, &mut word, &mut in_word);
+                // `<<WORD`, `<<-WORD`, `<<'WORD'`: the delimiter to skip to.
+                let mut j = i + 2;
+                if chars.get(j) == Some(&'-') {
+                    j += 1;
+                }
+                while chars.get(j).is_some_and(|c| *c == ' ' || *c == '\t') {
+                    j += 1;
+                }
+                let mut delim = String::new();
+                while let Some(&d) = chars.get(j) {
+                    if d.is_alphanumeric() || d == '_' {
+                        delim.push(d);
+                    } else if d != '\'' && d != '"' {
+                        break;
+                    }
+                    j += 1;
+                }
+                if !delim.is_empty() {
+                    heredocs.push(delim);
+                }
+                i = j;
+                continue;
+            }
+            '\n' => {
+                end_word(&mut words, &mut word, &mut in_word);
+                if !words.is_empty() {
+                    segs.push(std::mem::take(&mut words));
+                }
+                let mut j = i + 1;
+                for delim in heredocs.drain(..) {
+                    while j < chars.len() {
+                        let end = chars[j..]
+                            .iter()
+                            .position(|c| *c == '\n')
+                            .map_or(chars.len(), |k| j + k);
+                        let line: String = chars[j..end].iter().collect();
+                        j = end + 1;
+                        if line.trim() == delim {
+                            break;
+                        }
+                    }
+                }
+                i = j;
+                continue;
+            }
+            ';' | '|' | '&' | '(' | ')' | '`' => {
+                end_word(&mut words, &mut word, &mut in_word);
+                if !words.is_empty() {
+                    segs.push(std::mem::take(&mut words));
+                }
+            }
+            c if c.is_whitespace() => end_word(&mut words, &mut word, &mut in_word),
+            c => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+        i += 1;
+    }
+    end_word(&mut words, &mut word, &mut in_word);
+    if !words.is_empty() {
+        segs.push(words);
+    }
+    segs
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -183,25 +343,51 @@ fn is_assignment(word: &str) -> bool {
 }
 
 /// `text` starts with `prefix`, and a prefix ending in a letter or digit
-/// is not glued to one: `make` matches `make validate`, not `makefile`.
+/// does not run on into a longer word: `make test` matches `make test -j4`,
+/// not `make testx`, `make test-unit`, `make test_x` or `make test.sh`.
 fn starts_with_word(text: &str, prefix: &str) -> bool {
     let Some(rest) = text.strip_prefix(prefix) else {
         return false;
     };
-    let glued_end = prefix
+    let open_end = prefix
         .chars()
         .next_back()
         .is_some_and(char::is_alphanumeric);
-    !glued_end || !rest.chars().next().is_some_and(char::is_alphanumeric)
+    !open_end
+        || !rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+/// `/a//b/./c` as `/a/b/c`: the path a tool names, without empty or `.`
+/// components.
+fn normalize_path(path: &str) -> String {
+    let joined = path
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect::<Vec<_>>()
+        .join("/");
+    if path.starts_with('/') {
+        format!("/{joined}")
+    } else {
+        joined
+    }
 }
 
 /// `pattern` matches `path` whole, or a suffix of it that starts after a
-/// `/`: `Cargo.toml` matches `/repo/crates/x/Cargo.toml`.
+/// `/`: `Cargo.toml` matches `/repo/crates/x/Cargo.toml`. A pattern ending
+/// in `/` names a directory and matches everything under it.
 fn path_matches(pattern: &str, path: &str) -> bool {
-    let path = path.trim().trim_start_matches("./");
-    if path.is_empty() {
+    let path = normalize_path(path.trim());
+    if path.is_empty() || path == "/" {
         return false;
     }
+    let pattern = if pattern.ends_with('/') {
+        format!("{pattern}**")
+    } else {
+        pattern.to_string()
+    };
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = path.chars().collect();
     std::iter::once(0)
@@ -329,7 +515,56 @@ mod tests {
     }
 
     #[test]
+    fn common_command_forms_are_read_like_a_shell() {
+        let c = cue("cmd:cargo test");
+        for hit in [
+            "FOO=\"a b\" cargo test",
+            "env FOO='a b' cargo test --release",
+            "/usr/bin/env cargo test",
+            "~/.cargo/bin/cargo test",
+            "sudo -u bob cargo test",
+            "nice -n 10 cargo test",
+            "time -p cargo test",
+            "timeout 5 cargo test",
+            "timeout -s KILL 5m cargo test",
+            "cargo test \\\n  --release",
+            "x=$(cargo test)",
+        ] {
+            assert!(c.matches(&cmd(hit)), "{hit}");
+        }
+        assert!(cue("cmd:cargo test --release").matches(&cmd("cargo test \\\n --release")));
+        // A pattern is read the same way as the command.
+        assert!(cue("cmd:sudo systemctl").matches(&cmd("sudo -u root systemctl restart x")));
+        assert!(cue("cmd:FOO=1 make").matches(&cmd("make all")));
+    }
+
+    #[test]
+    fn quoted_text_and_heredoc_bodies_are_not_commands() {
+        let c = cue("cmd:cargo test");
+        for miss in [
+            "git commit -m \"fix; cargo test\"",
+            "git commit -m 'one\ncargo test'",
+            "cat <<EOF > notes.md\ncargo test\nEOF",
+            "cat <<-'END'\n  cargo test\n  END\necho done",
+        ] {
+            assert!(!c.matches(&cmd(miss)), "{miss}");
+        }
+        // The line after the heredoc is a command again.
+        assert!(c.matches(&cmd("cat <<EOF > x\nhi\nEOF\ncargo test")));
+    }
+
+    #[test]
     fn commands_match_on_word_boundaries_at_segment_starts() {
+        for miss in [
+            "make test-integration",
+            "make test_x",
+            "make test.sh",
+            "make testx",
+        ] {
+            assert!(!cue("cmd:make test").matches(&cmd(miss)), "{miss}");
+        }
+        assert!(!cue("cmd:cargo").matches(&cmd("cargo-nextest run")));
+        assert!(cue("cmd:make test").matches(&cmd("make test>log")));
         let c = cue("cmd:make");
         assert!(!c.matches(&cmd("makefile-lint")));
         assert!(!c.matches(&cmd("echo make")));
@@ -358,6 +593,10 @@ mod tests {
         assert!(!cue("path:crates/*.toml").matches(&path("crates/x/Cargo.toml")));
         assert!(!cue("path:?.md").matches(&path("ab.md")));
         assert!(!cue("path:x").matches(&path("")));
+        // A trailing `/` names a directory; `//` and `/./` are read away.
+        assert!(cue("path:docs/").matches(&path("/r/docs/a/cli.md")));
+        assert!(!cue("path:docs/").matches(&path("/r/docsx/a.md")));
+        assert!(cue("path:crates/*/Cargo.toml").matches(&path("/r//crates/./x/Cargo.toml")));
     }
 
     #[test]

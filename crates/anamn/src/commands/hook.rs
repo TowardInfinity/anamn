@@ -55,9 +55,12 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                             None,
                             prefer.as_deref(),
                         ) {
-                            for item in &pack.items {
-                                println!("{}", item.memory.body);
-                            }
+                            let text: String = pack
+                                .items
+                                .iter()
+                                .map(|i| format!("{}\n", i.memory.body))
+                                .collect();
+                            print_quietly(&text);
                             served = pack
                                 .items
                                 .iter()
@@ -117,9 +120,13 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 if json {
                     emit(json, &report, |_| String::new());
                 } else {
-                    for served in report["served"].as_array().into_iter().flatten() {
-                        println!("{}", served["body"].as_str().unwrap_or_default());
-                    }
+                    let text: String = report["served"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|s| format!("{}\n", s["body"].as_str().unwrap_or_default()))
+                        .collect();
+                    print_quietly(&text);
                 }
             }
         }
@@ -157,6 +164,15 @@ const CAPTURE_MAX_CHARS: usize = 4000;
 /// The most payload a capture reads: a turn-end event is a few KB, and a
 /// pipe that never closes must not grow without bound.
 const PAYLOAD_MAX_BYTES: u64 = 1 << 20;
+
+/// Write a hook's text to stdout in one go, ignoring a failure: a host
+/// that closed the pipe (a timeout) must not see a panic on stderr or a
+/// non-zero exit.
+fn print_quietly(text: &str) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
 
 /// The host's JSON payload on stdin, capped at [`PAYLOAD_MAX_BYTES`].
 /// `None` for a terminal, a read error or anything but JSON.
@@ -327,11 +343,12 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
 /// The most cued bodies one tool call prints: a cue is a nudge, not a pack.
 const CUE_MAX_SERVED: usize = 2;
 
-/// The longest cued body printed, in characters; a longer one is cut and
-/// marked with `…`.
+/// The longest cued body printed, in characters; a longer one is cut to
+/// fit with a closing `…`.
 const CUE_BODY_CHARS: usize = 400;
 
-/// The most paths, and the longest command, a cue reads from one call.
+/// The most paths, and the longest command or error text, a cue reads
+/// from one call.
 const CUE_MAX_PATHS: usize = 64;
 const CUE_MAX_COMMAND_CHARS: usize = 16_384;
 
@@ -373,7 +390,7 @@ fn cue_event(payload: &serde_json::Value) -> anamn_core::cue::Event {
     anamn_core::cue::Event {
         command,
         paths,
-        error: field(payload, &["error"]),
+        error: field(payload, &["error"]).map(|e| e.chars().take(CUE_MAX_COMMAND_CHARS).collect()),
     }
 }
 
@@ -382,7 +399,7 @@ fn cap_body(body: &str) -> String {
     if body.chars().count() <= CUE_BODY_CHARS {
         return body.to_string();
     }
-    let mut cut: String = body.chars().take(CUE_BODY_CHARS).collect();
+    let mut cut: String = body.chars().take(CUE_BODY_CHARS - 1).collect();
     cut.push('…');
     cut
 }

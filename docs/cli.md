@@ -183,14 +183,24 @@ anamn forget <id> [--hard] [--json]
   is kept and marked replaced (visible in `history`).
 - `remember --cue KIND:PATTERN` (repeatable) names the situation a memory
   is for, so `hook cue` can surface it when a tool call hits it (#321).
-  `cmd:<prefix>` matches a shell command segment (split on `;`, `&&`, `|`,
-  newlines, …) that starts with the prefix on a word boundary, after
-  leading `VAR=value` assignments, `env` and its options, and wrappers like
-  `sudo`/`time`; for `sh|bash|zsh|dash <script>` the script alone matches
-  too, so `cmd:scripts/validate.sh` fires on `env -u X sh
-  scripts/validate.sh`. `path:<glob>` matches a path the tool touched,
+  `cmd:<prefix>` matches a shell command segment that starts with the
+  prefix. Segments split on `;`, `&`, `|`, `(`, `)`, backticks and newlines
+  outside quotes; quotes are removed, a backslash-newline joins lines, and
+  heredoc bodies are skipped, so a commit message that mentions a command
+  is not that command. A segment is read from its program: leading
+  `VAR=value` assignments, the wrappers `env`, `sudo`, `time`, `nohup`,
+  `exec`, `command`, `nice` and `timeout` with their options, and the
+  directory of a program named by an absolute or `~` path are dropped; the
+  pattern is read the same way. For `sh|bash|zsh|dash <script>` the script
+  alone matches too, so `cmd:scripts/validate.sh` fires on `env -u X sh
+  scripts/validate.sh`. A prefix ending in a letter or digit must end a
+  word: `cmd:make test` fires on `make test -j4`, not on `make test-unit`,
+  `make test_x` or `make test.sh`. Options before a subcommand (`git -C x
+  push`) are not skipped. `path:<glob>` matches a path the tool named,
   whole or any suffix after a `/` (`*` and `?` stop at `/`, `**` spans
-  directories), so `path:Cargo.toml` fires on `/repo/Cargo.toml`.
+  directories; empty and `.` components are ignored), so `path:Cargo.toml`
+  fires on `/repo/Cargo.toml`; a pattern ending in `/` matches everything
+  under that directory. Paths inside a shell command are not read.
   `err:<text>` matches a failed call's error text, case-insensitively. The
   cue is stored as the tag `cue:<kind>:<pattern>` (kind lowercased,
   whitespace in a command collapsed, a leading `./` dropped from a path),
@@ -632,9 +642,11 @@ anamn forget <id> [--hard] [--json]
   only for a failed call; Claude's `PostToolUseFailure` does), and the
   session from `session`/`session_id`, else `ANAMN_SESSION`. It prints the
   bodies of at most two live memories whose cue matches, newest first, each
-  cut to 400 characters, as plain text. A memory outside its validity
-  window or in the quarantined (imported) tier is never cued; a local
-  `promote` lifts that. Each memory is served once per session: the serve
+  at most 400 characters (a longer one ends in `…`), as plain text. A
+  memory outside its validity window or in the quarantined (imported) tier
+  is never cued; a local `promote` lifts that. A memory synced from
+  another device of the same owner (the foreign tier) is cued like a local
+  one. An error text is read up to 16 384 characters. Each memory is served once per session: the serve
   is claimed in a local table before anything prints, so parallel tool
   calls serve it once, and the claim expires after 24 h. A call without
   any session shares one key, so a cue still fires once a day rather than

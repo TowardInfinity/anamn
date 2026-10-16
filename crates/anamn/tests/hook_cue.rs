@@ -267,11 +267,82 @@ fn at_most_two_bodies_each_capped_on_a_char_boundary() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 2, "{out:?}");
     for line in &lines {
-        assert!(line.chars().count() <= 401, "{line}");
+        assert!(line.chars().count() <= 400, "{line}");
     }
     let report = cue_report(&db, &json!({"session": "cap2", "command": "cargo build"}));
     assert_eq!(report["matched"], 3);
     assert_eq!(report["served"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_closed_stdout_is_silent_and_exits_zero() {
+    let db = tmp_db("pipe");
+    remember(&db, "printed into a closed pipe", &["cmd:make"]);
+    for args in [
+        &["hook", "cue"][..],
+        &["hook", "recall", "--", "printed into a closed pipe"][..],
+    ] {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(reader);
+        let mut child = Command::new(bin())
+            .args(args)
+            .env("ANAMN_DB", &*db)
+            .env("ANAMN_TEST_KEY", KEY)
+            .env("ANAMN_TEST_KEYSTORE", "off")
+            .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+            .env_remove("ANAMN_KEY")
+            .env_remove("ANAMN_HARNESS")
+            .env_remove("ANAMN_SESSION")
+            .stdin(Stdio::piped())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(
+                json!({"session": "pipe", "command": "make"})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect("stdin");
+        let out = child.wait_with_output().expect("wait");
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+    }
+}
+
+#[test]
+fn parallel_calls_in_one_session_serve_a_memory_once() {
+    let db = tmp_db("race");
+    remember(&db, "served once across racing tool calls", &["cmd:make"]);
+    let payload = json!({"session": "race", "command": "make"}).to_string();
+    let outs: Vec<String> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| s.spawn(|| run_env(&db, Some(KEY), &[], &["hook", "cue"], &payload).1))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("join"))
+            .collect()
+    });
+    let printed = outs.iter().filter(|o| !o.is_empty()).count();
+    assert!(printed <= 1, "{outs:?}");
+    // A call that lost the lock printed nothing; the memory is then still
+    // unserved, so one more call settles it to exactly one serve.
+    if printed == 0 {
+        assert!(
+            !run_env(&db, Some(KEY), &[], &["hook", "cue"], &payload)
+                .1
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        run_env(&db, Some(KEY), &[], &["hook", "cue"], &payload).1,
+        ""
+    );
 }
 
 #[test]
