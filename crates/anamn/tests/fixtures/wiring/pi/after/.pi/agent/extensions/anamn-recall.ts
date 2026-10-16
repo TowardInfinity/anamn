@@ -29,8 +29,11 @@ export default function anamnRecall(pi: ExtensionAPI) {
     );
     const memories = (done.stdout ?? "").trim();
     if (done.status !== 0 || !memories) return;
-    return {
-      systemPrompt: `${event.systemPrompt}\n\n<anamn-context>\n${memories}\n</anamn-context>`,
-    };
+    const block = `<anamn-context>\n${memories}\n</anamn-context>`;
+    // omp passes the prompt as blocks (string[]), pi as one string.
+    const systemPrompt: unknown = event.systemPrompt;
+    if (Array.isArray(systemPrompt)) return { systemPrompt: [...systemPrompt, block] };
+    if (typeof systemPrompt !== "string") return;
+    return { systemPrompt: `${systemPrompt}\n\n${block}` };
   });
 }
