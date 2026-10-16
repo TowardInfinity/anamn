@@ -6,11 +6,12 @@
 //! was left out rather than invented (see the "snippet only" note on
 //! opencode's hook surface below).
 //!
-//! Adding the next harness is adding one `Harness` here and its fixture pair
-//! under `crates/anamn/tests/fixtures/wiring/`. Nothing in the installer, the
+//! Adding the next harness is adding one `Harness` here — its steps, in the
+//! order install takes them — and its fixture pair under
+//! `crates/anamn/tests/fixtures/wiring/`. Nothing in the installer, the
 //! record, or the doctor report changes.
 
-use super::{Format, Harness, Names, Wiring};
+use super::{ConfigEntry, Format, Harness, Names, OwnedFile, Step, Wiring};
 
 /// Hermes Agent — **evidence:** its own hooks documentation, read on this
 /// machine at `~/.hermes/hermes-agent/website/docs/user-guide/features/hooks.md`
@@ -26,18 +27,25 @@ pub static HERMES: Harness = Harness {
     name: "hermes",
     root_env: Some("HERMES_HOME"),
     root: ".hermes",
-    config: "config.yaml",
-    companion: "agent-hooks/anamn-recall.py",
-    format: Format::Yaml,
-    wiring: Wiring::Nested {
-        key: "hooks",
-        nested: "pre_llm_call",
-        item_key: "command",
-    },
-    names: Names::AbsPath,
-    companion_body: HERMES_SCRIPT,
-    fresh: "hooks:\n  pre_llm_call:\n    - command: \"{ITEM}\"\n",
-    executable: true,
+    steps: &[
+        Step::File(OwnedFile {
+            path: "agent-hooks/anamn-recall.py",
+            body: HERMES_SCRIPT,
+            executable: true,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "config.yaml",
+            format: Format::Yaml,
+            wiring: Wiring::Nested {
+                key: "hooks",
+                nested: "pre_llm_call",
+                item_key: "command",
+            },
+            file: "agent-hooks/anamn-recall.py",
+            names: Names::AbsPath,
+            fresh: "hooks:\n  pre_llm_call:\n    - command: \"{ITEM}\"\n",
+        }),
+    ],
     note: "Hermes asks for consent the first time it runs a new (event, command) \
            pair: approve it in the session, or export HERMES_ACCEPT_HOOKS=1 for \
            non-interactive runs.",
@@ -58,14 +66,21 @@ pub static PI: Harness = Harness {
     name: "pi",
     root_env: Some("PI_CODING_AGENT_DIR"),
     root: ".pi/agent",
-    config: "settings.json",
-    companion: "extensions/anamn-recall.ts",
-    format: Format::Json,
-    wiring: Wiring::List("extensions"),
-    names: Names::AbsPath,
-    companion_body: EXTENSION_TS,
-    fresh: "{\n  \"extensions\": [\n    \"{ITEM}\"\n  ]\n}\n",
-    executable: false,
+    steps: &[
+        Step::File(OwnedFile {
+            path: "extensions/anamn-recall.ts",
+            body: EXTENSION_TS,
+            executable: false,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "settings.json",
+            format: Format::Json,
+            wiring: Wiring::List("extensions"),
+            file: "extensions/anamn-recall.ts",
+            names: Names::AbsPath,
+            fresh: "{\n  \"extensions\": [\n    \"{ITEM}\"\n  ]\n}\n",
+        }),
+    ],
     note: "Restart pi (or run /reload) to load the extension.",
 };
 
@@ -82,14 +97,21 @@ pub static OMP: Harness = Harness {
     name: "omp",
     root_env: Some("PI_CODING_AGENT_DIR"),
     root: ".omp/agent",
-    config: "config.yml",
-    companion: "extensions/anamn-recall.ts",
-    format: Format::Yaml,
-    wiring: Wiring::List("extensions"),
-    names: Names::AbsPath,
-    companion_body: EXTENSION_TS,
-    fresh: "extensions:\n  - \"{ITEM}\"\n",
-    executable: false,
+    steps: &[
+        Step::File(OwnedFile {
+            path: "extensions/anamn-recall.ts",
+            body: EXTENSION_TS,
+            executable: false,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "config.yml",
+            format: Format::Yaml,
+            wiring: Wiring::List("extensions"),
+            file: "extensions/anamn-recall.ts",
+            names: Names::AbsPath,
+            fresh: "extensions:\n  - \"{ITEM}\"\n",
+        }),
+    ],
     note: "Restart omp (or run /reload) to load the extension.",
 };
 
@@ -112,14 +134,21 @@ pub static OPENCODE: Harness = Harness {
     name: "opencode",
     root_env: Some("XDG_CONFIG_HOME"),
     root: ".config",
-    config: "opencode/opencode.json",
-    companion: "opencode/anamn-recall.md",
-    format: Format::Jsonc,
-    wiring: Wiring::List("instructions"),
-    names: Names::FileName,
-    companion_body: OPENCODE_MD,
-    fresh: "{\n  \"instructions\": [\n    \"{ITEM}\"\n  ]\n}\n",
-    executable: false,
+    steps: &[
+        Step::File(OwnedFile {
+            path: "opencode/anamn-recall.md",
+            body: OPENCODE_MD,
+            executable: false,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "opencode/opencode.json",
+            format: Format::Jsonc,
+            wiring: Wiring::List("instructions"),
+            file: "opencode/anamn-recall.md",
+            names: Names::FileName,
+            fresh: "{\n  \"instructions\": [\n    \"{ITEM}\"\n  ]\n}\n",
+        }),
+    ],
     note: "Restart opencode to load the instructions.",
 };
 

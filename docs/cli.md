@@ -714,7 +714,10 @@ anamn forget <id> [--hard] [--json]
   (`wired`/`wired-edited`/`not-wired`/`absent`/`foreign`/`changed`/
   `duplicated`), read-only. `wired-edited` is our entry in a file that
   changed elsewhere since install: still wired, but uninstall will ask you to
-  remove the entry by hand. An Agent
+  remove the entry by hand. A harness is wired by one or more steps — a file
+  anamn owns, an entry in a config naming it — and the install and doctor
+  JSON carry a `files` list with each step's path and kind (doctor adds its
+  state); `config`/`companion` stay the first of each. An Agent
   Plugins bundle (`setup --plugin <dir>`) is a later packet.
 - `mcp` serves the Model Context Protocol over stdio (one JSON-RPC message
   per line) for agent hosts that speak MCP. Tools: `search`, `get`,
