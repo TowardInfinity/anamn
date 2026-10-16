@@ -377,10 +377,11 @@ fn run(program: &Path, argv: &[String]) -> Result<(), Error> {
 fn fresh_config(e: &ConfigEntry, value: &str) -> String {
     let item = match (e.value, e.format) {
         // The whole member block, laid out by the splice itself.
+        // The descriptor unit test pins both steps for every shipped entry.
         (Value::Block(_), _) => item_text(e, value)
             .and_then(|item| splice(e, "", &item).ok())
             .map(|insert| insert.text)
-            .unwrap_or_default(),
+            .expect("a YAML member's block always splices into an empty file"),
         (Value::Json(_), _) => value.to_string(),
         (_, Format::Json | Format::Jsonc) => json_escape(value),
         (_, Format::Yaml) => yaml_escape(value),
@@ -1603,7 +1604,19 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                     if let Some(members) = server {
                         let held = match members {
                             Some((Format::Yaml, [key])) => {
-                                splice::yaml_member_named(&text, key, MARKER)
+                                match splice::yaml_member_named(&text, key, MARKER) {
+                                    Ok(held) => held,
+                                    Err(why) => {
+                                        by_hand.push(format!(
+                                            "{} changed since install and anamn cannot read it \
+                                             ({why}), so it cannot tell whether a server named \
+                                             {MARKER:?} is still there. Remove it by hand if so, \
+                                             fix the file, then run --uninstall again",
+                                            path.display()
+                                        ));
+                                        continue;
+                                    }
+                                }
                             }
                             Some((_, members)) => names_our_server(&text, members),
                             None => holds_our_member(&text),
