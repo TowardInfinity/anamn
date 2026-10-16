@@ -269,6 +269,9 @@ def main():
         return
     env = dict(os.environ)
     env["ANAMN_HARNESS"] = "hermes"
+    # A gateway run by launchd or systemd has a minimal PATH; the installer
+    # puts anamn in ~/.local/bin.
+    env["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + env.get("PATH", "")
     session = payload.get("session_id")
     if isinstance(session, str) and session:
         env["ANAMN_SESSION"] = session
@@ -336,6 +339,9 @@ def main():
         turn["agent_context"] = context
     env = dict(os.environ)
     env["ANAMN_HARNESS"] = "hermes"
+    # A gateway run by launchd or systemd has a minimal PATH; the installer
+    # puts anamn in ~/.local/bin.
+    env["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + env.get("PATH", "")
     session = payload.get("session_id")
     if isinstance(session, str) and session:
         turn["session"] = session
@@ -376,6 +382,9 @@ def main():
         pass
     env = dict(os.environ)
     env["ANAMN_HARNESS"] = "hermes"
+    # A gateway run by launchd or systemd has a minimal PATH; the installer
+    # puts anamn in ~/.local/bin.
+    env["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + env.get("PATH", "")
     try:
         subprocess.Popen(
             ["anamn", "hook", "settle"],
@@ -462,11 +471,14 @@ export default function anamnRecall(pi: ExtensionAPI) {
   // that never ended must not pair with a later run's reply.
   pi.on("session_start", async () => {
     lastPrompt = "";
+    ranTurn = false;
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event) => {
     lastPrompt = "";
     // Settle (A4) once the session closes, if it ran a turn: maintenance
     // proposals (never applied) and a sync round, rate-limited per device.
+    // A reload keeps the session going, so it does not settle.
+    if ((event as { reason?: unknown })?.reason === "reload") return;
     if (!ranTurn || process.env.PI_SUBAGENT_CHILD === "1") return;
     ranTurn = false;
     try {

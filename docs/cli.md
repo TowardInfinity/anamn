@@ -739,8 +739,14 @@ anamn forget <id> [--hard] [--json]
   `on_session_finalize` (once per real session close; `on_session_end`
   fires per turn), which starts `hook settle` in its own session and prints
   nothing. The pi/omp extension starts it on `session_shutdown`, only for a
-  session that ran a turn and never in a pi-subagents child. An install made
-  before this does not settle: `--uninstall` then `--install` to add it.
+  session that ran a turn, never on a reload and never in a pi-subagents
+  child. Hermes fires `on_session_finalize` for an empty session too, so one
+  can take the window; it frees after the window or, if the run was killed,
+  after 10 minutes. The Hermes scripts put `~/.local/bin` first on `PATH`,
+  since a gateway under launchd or systemd has a minimal one. An install made
+  before this does not settle: `--uninstall` then `--install` to add it, and
+  Hermes asks consent for the new (event, command) pair — a non-interactive
+  gateway skips it unless `HERMES_ACCEPT_HOOKS=1`.
 
   pi and omp also get the tools: install adds an `anamn` server,
   `{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "<harness>"}}`,

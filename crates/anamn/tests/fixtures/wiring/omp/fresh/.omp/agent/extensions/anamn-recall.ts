@@ -49,11 +49,14 @@ export default function anamnRecall(pi: ExtensionAPI) {
   // that never ended must not pair with a later run's reply.
   pi.on("session_start", async () => {
     lastPrompt = "";
+    ranTurn = false;
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event) => {
     lastPrompt = "";
     // Settle (A4) once the session closes, if it ran a turn: maintenance
     // proposals (never applied) and a sync round, rate-limited per device.
+    // A reload keeps the session going, so it does not settle.
+    if ((event as { reason?: unknown })?.reason === "reload") return;
     if (!ranTurn || process.env.PI_SUBAGENT_CHILD === "1") return;
     ranTurn = false;
     try {

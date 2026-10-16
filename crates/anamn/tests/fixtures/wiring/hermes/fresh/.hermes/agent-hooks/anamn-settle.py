@@ -15,6 +15,9 @@ def main():
         pass
     env = dict(os.environ)
     env["ANAMN_HARNESS"] = "hermes"
+    # A gateway run by launchd or systemd has a minimal PATH; the installer
+    # puts anamn in ~/.local/bin.
+    env["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + env.get("PATH", "")
     try:
         subprocess.Popen(
             ["anamn", "hook", "settle"],

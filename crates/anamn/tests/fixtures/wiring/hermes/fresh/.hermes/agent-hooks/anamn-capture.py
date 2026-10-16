@@ -39,6 +39,9 @@ def main():
         turn["agent_context"] = context
     env = dict(os.environ)
     env["ANAMN_HARNESS"] = "hermes"
+    # A gateway run by launchd or systemd has a minimal PATH; the installer
+    # puts anamn in ~/.local/bin.
+    env["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + env.get("PATH", "")
     session = payload.get("session_id")
     if isinstance(session, str) and session:
         turn["session"] = session
