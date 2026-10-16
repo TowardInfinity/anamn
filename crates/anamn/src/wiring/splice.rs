@@ -44,9 +44,6 @@ impl Insert {
 /// What the target key holds, which decides the shape of the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry<'a> {
-    /// A list of scalars, e.g. `extensions: ["…"]` in JSON or
-    /// `extensions:\n  - "…"` in YAML.
-    ScalarList { key: &'a str },
     /// A mapping key holding a list of mappings, e.g. Hermes'
     /// `hooks:\n  pre_llm_call:\n    - command: "…"`.
     NestedList { key: &'a str, nested: &'a str },
@@ -63,73 +60,6 @@ pub type Refuse = String;
 struct Member {
     start: usize,
     value_start: usize,
-}
-
-/// Insert `item` (a JSON literal, already quoted) into the list under the
-/// top-level `key`, or add that key to the root object when it is absent.
-///
-/// `marker` is the word that marks anamn's own entries: an entry already
-/// under the key that names anamn but is not what we are about to write is
-/// refused, never merged.
-pub fn json_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<Insert, Refuse> {
-    still_json(text, list_insert(text, key, item, marker)?)
-}
-
-fn list_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<Insert, Refuse> {
-    let root = json_root(text, key)?;
-    let nl = newline_of(text);
-    match root.found {
-        Some(m) => {
-            let list = match root.map.get(key) {
-                Some(serde_json::Value::Array(list)) => list,
-                Some(_) => {
-                    return Err(format!(
-                        "`{key}` is not a JSON array (anamn only adds to a list)"
-                    ));
-                }
-                None => return Err(format!("`{key}` is not a JSON array")),
-            };
-            if list.iter().any(|v| !v.is_string()) {
-                return Err(format!(
-                    "`{key}` holds entries that are not strings, which anamn will not touch"
-                ));
-            }
-            // Anything anamn-named that is already there came from someone
-            // else (or from a lost record): refuse rather than merge or
-            // duplicate.
-            if let Some(foreign) = list
-                .iter()
-                .filter_map(|v| v.as_str())
-                .find(|s| s.to_lowercase().contains(marker))
-            {
-                return Err(format!(
-                    "`{key}` already holds an anamn entry anamn did not write ({foreign:?}); \
-                     remove it or keep it and skip wiring"
-                ));
-            }
-            let at = m.value_start;
-            if text[at..].starts_with('[') {
-                let end = matching(text, at, b'[', b']')
-                    .ok_or_else(|| format!("the `{key}` array is not closed"))?;
-                // Items sit one level in from the bracket's own line.
-                let item_indent = format!("{}  ", line_prefix(text, end));
-                if list.is_empty() {
-                    // `[\n<item>\n]` — the brackets keep their own lines.
-                    let here = line_prefix(text, at);
-                    return Ok(Insert {
-                        at: at + 1,
-                        text: format!("{nl}{item_indent}{item}{nl}{here}"),
-                    });
-                }
-                return Ok(Insert {
-                    at: last_item_end(text, end),
-                    text: format!(",{nl}{item_indent}{item}"),
-                });
-            }
-            Err(format!("`{key}` does not hold a JSON array"))
-        }
-        None => Ok(new_member(text, root.span, &[key], ('[', ']'), item)),
-    }
 }
 
 /// Insert `item` (a `"name": value` member, already serialised) into the
@@ -151,6 +81,32 @@ pub fn json_member_insert(
     marker: &str,
 ) -> Result<Insert, Refuse> {
     still_json(text, member_insert(text, path, item, marker)?)
+}
+
+/// Refuse a config that already holds anamn's server anywhere along `path` —
+/// by name or by what it runs — when anamn adds its member to another file
+/// the harness reads as well. The harness reads its configs more leniently than anamn parses them, so one
+/// that does not parse here but names `marker` is refused as well.
+pub fn json_member_foreign(text: &str, path: &[&str], marker: &str) -> Result<(), Refuse> {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(text)) else {
+        if text.to_lowercase().contains(marker) {
+            return Err(format!(
+                "it names {marker} but does not parse as JSON, so anamn cannot tell \
+                 whether it holds a server of ours; fix or remove that entry"
+            ));
+        }
+        return Ok(());
+    };
+    for (depth, key) in path.iter().enumerate() {
+        let Some(serde_json::Value::Object(map)) = value.get_mut(*key).map(serde_json::Value::take)
+        else {
+            return Ok(());
+        };
+        let next = path.get(depth + 1).copied();
+        foreign_member(&map, next, &path[..=depth].join("."), marker)?;
+        value = serde_json::Value::Object(map);
+    }
+    Ok(())
 }
 
 /// The insertion, only if the file still parses with it: a comma placed after
@@ -621,14 +577,8 @@ pub fn yaml_insert(
     match top.first() {
         None => {
             // A new top-level block, at the end of the file.
-            let block = match entry {
-                Entry::ScalarList { .. } => {
-                    format!("{key}:{nl}  - {item}{nl}")
-                }
-                Entry::NestedList { nested, .. } => {
-                    format!("{key}:{nl}  {nested}:{nl}    - {item}{nl}")
-                }
-            };
+            let Entry::NestedList { nested, .. } = entry;
+            let block = format!("{key}:{nl}  {nested}:{nl}    - {item}{nl}");
             let blank_tail = text.is_empty()
                 || text.ends_with("\n\n")
                 || (nl == "\r\n" && text.ends_with("\n\r\n"));
@@ -652,85 +602,59 @@ pub fn yaml_insert(
             }
             let (parent_end, child_indent) = key_block(&lines, line);
             let children = child_lines(&lines, line, parent_end, child_indent)?;
-            match entry {
-                Entry::ScalarList { .. } => {
-                    for &c in &children {
-                        if lines[c].key.is_some() || !lines[c].item || lines[c].item_map {
-                            return Err(format!(
-                                "`{key}` is not a block list of scalars anamn can add to"
-                            ));
-                        }
-                        if lines[c].raw.to_lowercase().contains(marker) {
-                            return Err(format!(
-                                "`{key}` already holds an anamn entry anamn did not write ({}); \
-                                 remove it or keep it and skip wiring",
-                                lines[c].raw.trim()
-                            ));
-                        }
-                    }
-                    Ok(place(
-                        text,
-                        &lines,
-                        children.last().copied().unwrap_or(line),
-                        nl,
-                        format!("{}- {item}", pad(child_indent)),
-                    ))
-                }
-                Entry::NestedList { nested, .. } => {
-                    for &c in &children {
-                        if lines[c].item {
-                            return Err(format!(
-                                "`{key}` is a list, not a mapping anamn can add `{nested}` to"
-                            ));
-                        }
-                    }
-                    let nested_line = children
-                        .iter()
-                        .copied()
-                        .find(|&c| lines[c].key.as_deref() == Some(nested));
-                    let Some(nline) = nested_line else {
-                        return Ok(place(
-                            text,
-                            &lines,
-                            children.last().copied().unwrap_or(line),
-                            nl,
-                            format!(
-                                "{}{nested}:{nl}{}- {item}",
-                                pad(child_indent),
-                                pad(child_indent + 2)
-                            ),
-                        ));
-                    };
-                    if !lines[nline].inline_value() {
-                        return Err(format!(
-                            "`{nested}` has an inline value (anamn only adds to a block list)"
-                        ));
-                    }
-                    let (nend, item_indent) = key_block(&lines, nline);
-                    let items = child_lines(&lines, nline, nend, item_indent)?;
-                    for &c in &items {
-                        if lines[c].key.is_some() || !lines[c].item {
-                            return Err(format!(
-                                "`{nested}` is a mapping, not a block list anamn can add to"
-                            ));
-                        }
-                        if lines[c].raw.to_lowercase().contains(marker) {
-                            return Err(format!(
-                                "`{nested}` already holds an anamn entry anamn did not write \
-                                 ({}); remove it or keep it and skip wiring",
-                                lines[c].raw.trim()
-                            ));
-                        }
-                    }
-                    Ok(place(
-                        text,
-                        &lines,
-                        items.last().copied().unwrap_or(nline),
-                        nl,
-                        format!("{}- {item}", pad(item_indent)),
-                    ))
+            let Entry::NestedList { nested, .. } = entry;
+            for &c in &children {
+                if lines[c].item {
+                    return Err(format!(
+                        "`{key}` is a list, not a mapping anamn can add `{nested}` to"
+                    ));
                 }
             }
+            let nested_line = children
+                .iter()
+                .copied()
+                .find(|&c| lines[c].key.as_deref() == Some(nested));
+            let Some(nline) = nested_line else {
+                return Ok(place(
+                    text,
+                    &lines,
+                    children.last().copied().unwrap_or(line),
+                    nl,
+                    format!(
+                        "{}{nested}:{nl}{}- {item}",
+                        pad(child_indent),
+                        pad(child_indent + 2)
+                    ),
+                ));
+            };
+            if !lines[nline].inline_value() {
+                return Err(format!(
+                    "`{nested}` has an inline value (anamn only adds to a block list)"
+                ));
+            }
+            let (nend, item_indent) = key_block(&lines, nline);
+            let items = child_lines(&lines, nline, nend, item_indent)?;
+            for &c in &items {
+                if lines[c].key.is_some() || !lines[c].item {
+                    return Err(format!(
+                        "`{nested}` is a mapping, not a block list anamn can add to"
+                    ));
+                }
+                if lines[c].raw.to_lowercase().contains(marker) {
+                    return Err(format!(
+                        "`{nested}` already holds an anamn entry anamn did not write \
+                                 ({}); remove it or keep it and skip wiring",
+                        lines[c].raw.trim()
+                    ));
+                }
+            }
+            Ok(place(
+                text,
+                &lines,
+                items.last().copied().unwrap_or(nline),
+                nl,
+                format!("{}- {item}", pad(item_indent)),
+            ))
         }
     }
 }
@@ -764,10 +688,8 @@ fn child_lines(
 }
 
 fn entry_key<'a>(entry: &Entry<'a>) -> &'a str {
-    match entry {
-        Entry::ScalarList { key } => key,
-        Entry::NestedList { key, .. } => key,
-    }
+    let Entry::NestedList { key, .. } = entry;
+    key
 }
 
 /// The item indent when the block has no children of its own: the indent the
@@ -898,8 +820,6 @@ struct Line {
     /// trimmed. Empty for a block key (`key:` alone).
     value: String,
     item: bool,
-    /// The item's content is itself a mapping (`- command: "…"`).
-    item_map: bool,
     blank: bool,
     comment: bool,
 }
@@ -938,8 +858,8 @@ fn yaml_lines(text: &str) -> Result<Vec<Line>, Refuse> {
         let trimmed = raw[indent_run..].trim_end();
         let comment = trimmed.starts_with('#');
         let blank = trimmed.is_empty();
-        let (key, value, item, item_map) = if blank || comment {
-            (None, String::new(), false, false)
+        let (key, value, item) = if blank || comment {
+            (None, String::new(), false)
         } else if let Some(rest) = trimmed.strip_prefix('-') {
             if !rest.is_empty() && !rest.starts_with(' ') {
                 return Err(format!(
@@ -947,12 +867,10 @@ fn yaml_lines(text: &str) -> Result<Vec<Line>, Refuse> {
                     out.len() + 1
                 ));
             }
-            let content = strip_comment(rest).trim();
-            let item_map = key_of(content).is_some_and(|(_, v)| !v.is_empty());
-            (None, String::new(), true, item_map)
+            (None, String::new(), true)
         } else {
             match key_of(trimmed) {
-                Some((k, v)) => (Some(k), v, false, false),
+                Some((k, v)) => (Some(k), v, false),
                 None => {
                     return Err(format!(
                         "line {} is not a `key:` or `- item` line anamn can read",
@@ -969,7 +887,6 @@ fn yaml_lines(text: &str) -> Result<Vec<Line>, Refuse> {
             key,
             value,
             item,
-            item_map,
             blank,
             comment,
         });
@@ -1043,81 +960,70 @@ mod tests {
 
     const MARKER: &str = "anamn";
 
-    fn json(text: &str, key: &str, item: &str) -> Result<Insert, Refuse> {
-        json_insert(text, key, item, MARKER)
-    }
+    const HOOKS: Entry<'static> = Entry::NestedList {
+        key: "hooks",
+        nested: "pre_llm_call",
+    };
 
     fn yaml(text: &str, entry: Entry<'_>, item: &str) -> Result<Insert, Refuse> {
         yaml_insert(text, entry, item, MARKER)
     }
 
-    #[test]
-    fn json_adds_to_an_existing_list_in_place() {
-        let before = "{\n  \"a\": 1,\n  \"extensions\": [\n    \"x.ts\"\n  ],\n  \"b\": 2\n}\n";
-        let insert = json(before, "extensions", "\"y.ts\"").unwrap();
-        assert_eq!(insert.text, ",\n    \"y.ts\"");
-        let after = insert.apply(before);
-        assert_eq!(
-            after,
-            "{\n  \"a\": 1,\n  \"extensions\": [\n    \"x.ts\",\n    \"y.ts\"\n  ],\n  \"b\": 2\n}\n"
-        );
-        assert!(serde_json::from_str::<serde_json::Value>(&after).is_ok());
-    }
-
-    #[test]
-    fn json_removal_is_the_reverse_of_the_insertion() {
-        let before = "{\n  \"extensions\": [\n    \"x.ts\"\n  ]\n}\n";
-        let insert = json(before, "extensions", "\"y.ts\"").unwrap();
-        let after = insert.apply(before);
-        let back = after.replacen(&insert.text, "", 1);
-        assert_eq!(back, before);
-    }
-
-    #[test]
-    fn json_creates_a_missing_key() {
-        let before = "{\n  \"a\": 1\n}\n";
-        let insert = json(before, "extensions", "\"y.ts\"").unwrap();
-        let after = insert.apply(before);
-        assert_eq!(
-            after,
-            "{\n  \"a\": 1,\n  \"extensions\": [\n    \"y.ts\"\n  ]\n}\n"
-        );
-        assert!(serde_json::from_str::<serde_json::Value>(&after).is_ok());
-    }
-
-    #[test]
-    fn json_handles_an_empty_root_object() {
-        let before = "{}";
-        let insert = json(before, "extensions", "\"y.ts\"").unwrap();
-        let after = insert.apply(before);
-        assert_eq!(after, "{\n  \"extensions\": [\n    \"y.ts\"\n  ]\n}");
-        assert!(serde_json::from_str::<serde_json::Value>(&after).is_ok());
-        assert_eq!(after.replacen(&insert.text, "", 1), before);
-    }
+    const SERVER: &str = "\"anamn\": {\"command\": \"anamn\", \"args\": [\"mcp\"]}";
 
     #[test]
     fn json_reads_jsonc_with_comments() {
-        let before = "{\n  // why\n  \"instructions\": [\n    \"a.md\" /* here */\n  ]\n}\n";
-        let insert = json(before, "instructions", "\"b.md\"").unwrap();
-        let after = insert.apply(before);
-        assert!(after.contains("\"a.md\" /* here */,\n    \"b.md\""));
+        let before =
+            "{\"mcpServers\": {\n  // why\n  \"fs\": {\"command\": \"npx\"} /* here */\n}}";
+        let after = member(before).unwrap().apply(before);
+        assert!(
+            after.contains(&format!("/* here */,\n  {SERVER}")),
+            "{after}"
+        );
     }
 
     #[test]
     fn json_refuses_a_file_that_does_not_parse() {
-        let err = json("{\n  \"a\": [1,]\n}\n", "a", "\"x\"").unwrap_err();
+        let err = member("{\n  \"mcpServers\": {,}\n}\n").unwrap_err();
         assert!(err.contains("does not parse"), "{err}");
     }
 
+    /// A config the harness reads beside the one anamn wires: our server there,
+    /// by name or by what it runs, at any depth on the path, is refused; a
+    /// server of someone else's, or none, is not.
     #[test]
-    fn json_refuses_a_key_that_is_not_a_string_list() {
-        let err = json("{\n  \"a\": \"scalar\"\n}\n", "a", "\"x\"").unwrap_err();
-        assert!(err.contains("not a JSON array"), "{err}");
-        let err = json("{\n  \"a\": [1, 2]\n}\n", "a", "\"x\"").unwrap_err();
-        assert!(err.contains("not strings"), "{err}");
+    fn json_member_foreign_finds_our_server_in_another_config() {
+        let path = &["mcp", "servers"];
+        for clean in [
+            "{}",
+            "{\"mcp\": {\"servers\": {\"fs\": {\"command\": [\"npx\", \"fs\"]}}}}",
+            "{\"share\": \"disabled\"}",
+            "{\"share\": ",
+        ] {
+            assert_eq!(json_member_foreign(clean, path, MARKER), Ok(()), "{clean}");
+        }
+        for (ours, why) in [
+            (
+                "{\"mcp\": {\"servers\": {\"anamn\": {\"command\": [\"anamn\", \"mcp\"]}}}}",
+                "a server named \"anamn\"",
+            ),
+            (
+                "{\"mcp\": {\"anamn\": {\"command\": [\"anamn\", \"mcp\"]}}}",
+                "a server named \"anamn\"",
+            ),
+            (
+                "{\"mcp\": {\"servers\": {\"m\": {\"command\": [\"anamn\", \"mcp\"]}}}}",
+                "already runs anamn as \"m\"",
+            ),
+            (
+                "{\"mcp\": {\"servers\": {\"anamn\": {\"command\": [\"anamn\"],},}}}",
+                "does not parse",
+            ),
+        ] {
+            let err = json_member_foreign(ours, path, MARKER).unwrap_err();
+            assert!(err.contains(why), "{ours}: {err}");
+        }
     }
-
-    const SERVER: &str = "\"anamn\": {\"command\": \"anamn\", \"args\": [\"mcp\"]}";
 
     fn member(text: &str) -> Result<Insert, Refuse> {
         json_member_insert(text, &["mcpServers"], SERVER, MARKER)
@@ -1197,9 +1103,6 @@ mod tests {
         let before = "{\"mcpServers\": {\n  \"fs\": {\"command\": \"npx\"} // note\n}}";
         let err = member(before).unwrap_err();
         assert!(err.contains("comment after the last entry"), "{err}");
-        let before = "{\n  \"extensions\": [\n    \"x.ts\" // note\n  ]\n}\n";
-        let err = json(before, "extensions", "\"y.ts\"").unwrap_err();
-        assert!(err.contains("comment after the last entry"), "{err}");
     }
 
     fn nested_member(text: &str) -> Result<Insert, Refuse> {
@@ -1261,23 +1164,12 @@ mod tests {
     }
 
     #[test]
-    fn yaml_appends_to_a_scalar_list() {
-        let before = "setupVersion: 2\nextensions:\n  - a.ts\nmodel: x\n";
-        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
-        assert_eq!(insert.text, "  - \"b.ts\"\n");
-        assert_eq!(
-            insert.apply(before),
-            "setupVersion: 2\nextensions:\n  - a.ts\n  - \"b.ts\"\nmodel: x\n"
-        );
-    }
-
-    #[test]
     fn yaml_adds_a_new_top_level_key_at_the_end_of_the_file() {
         let before = "model:\n  default: x\n_config_version: 50\n";
-        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"y.ts\"").unwrap();
+        let insert = yaml(before, HOOKS, "command: \"/new\"").unwrap();
         assert_eq!(
             insert.apply(before),
-            "model:\n  default: x\n_config_version: 50\n\nextensions:\n  - \"y.ts\"\n"
+            "model:\n  default: x\n_config_version: 50\n\nhooks:\n  pre_llm_call:\n    - command: \"/new\"\n"
         );
         let back = insert.apply(before).replacen(&insert.text, "", 1);
         assert_eq!(back, before);
@@ -1321,32 +1213,24 @@ mod tests {
 
     #[test]
     fn yaml_refuses_a_tab_indent() {
-        let err = yaml(
-            "model:\n\tdefault: x\n",
-            Entry::ScalarList { key: "extensions" },
-            "\"y.ts\"",
-        )
-        .unwrap_err();
+        let err = yaml("model:\n\tdefault: x\n", HOOKS, "command: \"/new\"").unwrap_err();
         assert!(err.contains("tab"), "{err}");
     }
 
     #[test]
     fn yaml_refuses_a_flow_list() {
-        let err = yaml(
-            "extensions: [a.ts, b.ts]\n",
-            Entry::ScalarList { key: "extensions" },
-            "\"y.ts\"",
-        )
-        .unwrap_err();
-        assert!(err.contains("inline value"), "{err}");
+        for before in ["hooks: [a, b]\n", "hooks:\n  pre_llm_call: [a, b]\n"] {
+            let err = yaml(before, HOOKS, "command: \"/new\"").unwrap_err();
+            assert!(err.contains("inline value"), "{before:?}: {err}");
+        }
     }
 
     #[test]
     fn yaml_refuses_a_duplicate_key() {
         let err = yaml(
-            "extensions:\n  - a.ts\nextensions:\n  - b.ts\n",
-            Entry::ScalarList { key: "extensions" },
-            "\"y.ts\"",
+            "hooks:\n  a: 1\nhooks:\n  b: 2\n",
+            HOOKS,
+            "command: \"/new\"",
         )
         .unwrap_err();
         assert!(err.contains("appears 2 times"), "{err}");
@@ -1355,27 +1239,12 @@ mod tests {
     #[test]
     fn yaml_refuses_a_mapping_where_a_list_is_expected() {
         let err = yaml(
-            "extensions:\n  key: value\n",
-            Entry::ScalarList { key: "extensions" },
-            "\"y.ts\"",
+            "hooks:\n  pre_llm_call:\n    key: value\n",
+            HOOKS,
+            "command: \"/new\"",
         )
         .unwrap_err();
-        assert!(err.contains("block list of scalars"), "{err}");
-    }
-
-    /// The last line of a file with no final newline: the item goes on its own
-    /// line (never glued onto the previous item), the file still ends without a
-    /// newline, and removing the inserted text restores the original bytes.
-    #[test]
-    fn yaml_appends_after_a_last_line_with_no_newline() {
-        let before = "setupVersion: 2\nextensions:\n  - a.ts";
-        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
-        let after = insert.apply(before);
-        assert_eq!(
-            after,
-            "setupVersion: 2\nextensions:\n  - a.ts\n  - \"b.ts\""
-        );
-        assert_eq!(after.replacen(&insert.text, "", 1), before);
+        assert!(err.contains("is a mapping, not a block list"), "{err}");
     }
 
     #[test]
@@ -1402,31 +1271,25 @@ mod tests {
     /// and uses the file's own line ending.
     #[test]
     fn yaml_appends_to_a_crlf_list() {
-        let before = "setupVersion: 2\r\nextensions:\r\n  - a.ts\r\nmodel: x\r\n";
-        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let before = "v: 2\r\nhooks:\r\n  pre_llm_call:\r\n    - command: \"/old\"\r\nmodel: x\r\n";
+        let insert = yaml(before, HOOKS, "command: \"/new\"").unwrap();
         let after = insert.apply(before);
         assert_eq!(
             after,
-            "setupVersion: 2\r\nextensions:\r\n  - a.ts\r\n  - \"b.ts\"\r\nmodel: x\r\n"
+            "v: 2\r\nhooks:\r\n  pre_llm_call:\r\n    - command: \"/old\"\r\n    - command: \"/new\"\r\nmodel: x\r\n"
         );
         assert_eq!(after.replacen(&insert.text, "", 1), before);
     }
 
     #[test]
     fn yaml_appends_to_a_crlf_list_with_no_final_newline() {
-        let before = "extensions:\r\n  - a.ts";
-        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
+        let before = "hooks:\r\n  pre_llm_call:\r\n    - command: \"/old\"";
+        let insert = yaml(before, HOOKS, "command: \"/new\"").unwrap();
         let after = insert.apply(before);
-        assert_eq!(after, "extensions:\r\n  - a.ts\r\n  - \"b.ts\"");
-        assert_eq!(after.replacen(&insert.text, "", 1), before);
-    }
-
-    #[test]
-    fn yaml_appends_to_a_list_at_its_keys_own_indent() {
-        let before = "extensions:\n- a.ts\nmodel: x\n";
-        let insert = yaml(before, Entry::ScalarList { key: "extensions" }, "\"b.ts\"").unwrap();
-        let after = insert.apply(before);
-        assert_eq!(after, "extensions:\n- a.ts\n- \"b.ts\"\nmodel: x\n");
+        assert_eq!(
+            after,
+            "hooks:\r\n  pre_llm_call:\r\n    - command: \"/old\"\r\n    - command: \"/new\""
+        );
         assert_eq!(after.replacen(&insert.text, "", 1), before);
     }
 

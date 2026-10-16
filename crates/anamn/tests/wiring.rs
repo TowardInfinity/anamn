@@ -427,35 +427,48 @@ fn an_older_record_for_a_config_no_step_names_keeps_its_guard() {
 /// server anamn did not write, or one that runs anamn under another name, is
 /// refused, and nothing is written — not even the recall steps. opencode's
 /// `mcp-named` case is the older shape, straight under `mcp`, which it still
-/// loads.
+/// loads; its `beside-*` cases hold the server in `opencode.json`, which
+/// opencode reads beside the `opencode.jsonc` anamn wires (#300).
 #[test]
 fn a_foreign_anamn_mcp_server_is_refused() {
+    let named = "a server named \"anamn\"";
+    let renamed = "already runs anamn as \"memory\"";
+    let mut cases: Vec<(&str, &str, &str)> = Vec::new();
     for harness in ["pi", "omp", "opencode"] {
-        for (case, why) in [
-            ("mcp-named", "a server named \"anamn\""),
-            ("mcp-renamed", "already runs anamn as \"memory\""),
-        ] {
-            let (_guard, path) = seeded(harness, case);
-            let before = tree(&path);
-            let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
-            assert_eq!(code, 1, "{}: {out}{err}", tag(harness, case));
+        cases.push((harness, "mcp-named", named));
+        cases.push((harness, "mcp-renamed", renamed));
+    }
+    cases.push(("opencode", "beside-named", named));
+    cases.push(("opencode", "beside-renamed", renamed));
+    cases.push(("opencode", "beside-unparseable", "does not parse"));
+    for (harness, case, why) in cases {
+        let (_guard, path) = seeded(harness, case);
+        let before = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 1, "{}: {out}{err}", tag(harness, case));
+        assert!(
+            err.contains("wiring-refused"),
+            "{}: {err}",
+            tag(harness, case)
+        );
+        assert!(
+            err.contains(why),
+            "{}: the report names what it found ({why:?}): {err}",
+            tag(harness, case)
+        );
+        if case.starts_with("beside") {
             assert!(
-                err.contains("wiring-refused"),
-                "{}: {err}",
-                tag(harness, case)
-            );
-            assert!(
-                err.contains(why),
-                "{}: the report names what it found ({why:?}): {err}",
-                tag(harness, case)
-            );
-            assert_eq!(
-                tree(&path),
-                before,
-                "{}: nothing may be written",
+                err.contains("opencode.json:"),
+                "{}: the report names the other file: {err}",
                 tag(harness, case)
             );
         }
+        assert_eq!(
+            tree(&path),
+            before,
+            "{}: nothing may be written",
+            tag(harness, case)
+        );
     }
 }
 
@@ -465,7 +478,7 @@ fn a_foreign_anamn_mcp_server_is_refused() {
 fn uninstall_reports_an_edited_mcp_server() {
     for (harness, config) in [
         ("pi", ".pi/agent/mcp.json"),
-        ("opencode", ".config/opencode/opencode.json"),
+        ("opencode", ".config/opencode/opencode.jsonc"),
     ] {
         let (_guard, path) = seeded(harness, "before");
         let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
@@ -493,68 +506,89 @@ fn uninstall_reports_an_edited_mcp_server() {
     }
 }
 
-/// opencode's instructions and its MCP server share one config. With the
-/// server taken out by hand, uninstall does not get stuck: it names our other
-/// entry to remove, which anamn will not rewrite in a file it did not leave,
-/// and once that is gone too it leaves the file as the owner made it.
+/// An opencode install from before #300: `opencode.json` holding the
+/// `instructions` entry and the server, `anamn-recall.md`, and the record
+/// that install wrote (captured from that build).
+fn older_opencode() -> (common::TempPath, PathBuf) {
+    let (guard, path) = seeded("opencode", "older");
+    let record = std::fs::read_to_string(fixtures().join("opencode/older-record.json"))
+        .expect("older-record.json")
+        .replace("{ROOT}", &path.display().to_string());
+    let at = path.join(".config/anamn/wiring.json");
+    std::fs::create_dir_all(at.parent().expect("parent")).expect("record dir");
+    std::fs::write(at, record).expect("record");
+    (guard, path)
+}
+
+/// Install does not call an older opencode wiring "already wired": it names
+/// the file that wiring left and asks for an uninstall first, which takes it
+/// back byte for byte — the recall file and the record included — so the new
+/// install starts from the owner's own config.
 #[test]
-fn a_hand_removed_mcp_server_does_not_leave_uninstall_stuck() {
-    let (_guard, path) = seeded("opencode", "before");
+fn an_older_opencode_install_is_uninstalled_then_rewired() {
+    let (_guard, path) = older_opencode();
+    let config = path.join(".config/opencode/opencode.json");
+    let before = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("wired by an older anamn"), "{err}");
+    assert!(err.contains("opencode.json"), "names the file: {err}");
+    assert_eq!(tree(&path), before, "nothing may be written");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "opencode"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let owner = std::fs::read(fixtures().join("opencode/older-before.json")).expect("before");
+    assert_eq!(std::fs::read(&config).expect("config"), owner);
+    assert!(!path.join(".config/opencode/anamn-recall.md").exists());
+    assert!(!path.join(".config/anamn").exists(), "the record goes too");
+
     let (code, out, err) = anamn(&path, &["setup", "--install", "opencode"]);
     assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(std::fs::read(&config).expect("config"), owner, "left alone");
+    assert!(path.join(".config/opencode/opencode.jsonc").exists());
+}
+
+/// An older record's server, edited rather than removed, is still loaded, so
+/// uninstall refuses and leaves it as edited — though no step names that
+/// config any more.
+#[test]
+fn an_older_opencode_record_still_guards_its_server() {
+    let (_guard, path) = older_opencode();
+    let config = path.join(".config/opencode/opencode.json");
+    let edited = std::fs::read_to_string(&config)
+        .expect("config")
+        .replace("\"mcp\"]", "\"mcp\", \"--read-only\"]");
+    std::fs::write(&config, &edited).expect("edit");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "opencode"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        err.contains("still holds a server named \"anamn\""),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), edited);
+}
+
+/// The older record still guards what it wrote: with its server taken out
+/// and its `instructions` entry respelled by hand, uninstall refuses rather
+/// than leave an entry that loads a file it deleted.
+#[test]
+fn an_older_opencode_record_keeps_its_guard() {
+    let (_guard, path) = older_opencode();
     let config = path.join(".config/opencode/opencode.json");
     let companion = path.join(".config/opencode/anamn-recall.md");
     let wired = std::fs::read_to_string(&config).expect("config");
-    let server = wired.find("  \"mcp\"").expect("the server member");
-    let without_server = format!("{}}}\n", &wired[..server]);
-    std::fs::write(&config, &without_server).expect("remove the server");
+    let server = wired.find(",\n  \"mcp\"").expect("the server member");
+    let end = wired.rfind("\n}").expect("the root's close");
+    let edited = format!("{}{}", &wired[..server], &wired[end..])
+        .replace("\"anamn-recall.md\"", "\"./anamn-recall.md\"");
+    std::fs::write(&config, &edited).expect("edit");
 
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "opencode"]);
-    assert_eq!(code, 1, "the instructions entry is still ours: {out}{err}");
-    assert!(err.contains("\"anamn-recall.md\""), "names it: {err}");
-    assert_eq!(
-        std::fs::read_to_string(&config).expect("config"),
-        without_server
-    );
-    assert!(companion.exists(), "the file the entry loads stays");
-
-    let theirs = without_server.replace(",\n    \"anamn-recall.md\"", "");
-    std::fs::write(&config, &theirs).expect("remove the entry");
-    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "opencode"]);
-    assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("already removed"), "{out}");
-    assert_eq!(std::fs::read_to_string(&config).expect("config"), theirs);
-    assert!(!companion.exists(), "our file goes");
-    assert!(!path.join(".config/anamn/wiring.json").exists());
-}
-
-/// Taking the server out exactly as install wrote it leaves the instructions
-/// entry where install left it, so uninstall takes that back and the file
-/// comes back byte for byte — for a config anamn spliced and one it created.
-#[test]
-fn a_cleanly_removed_mcp_server_still_uninstalls() {
-    for case in ["before", ""] {
-        let (_guard, path) = seeded("opencode", case);
-        let snapshot = tree(&path);
-        let (code, out, err) = anamn(&path, &["setup", "--install", "opencode"]);
-        assert_eq!(code, 0, "{out}{err}");
-        let config = path.join(".config/opencode/opencode.json");
-        let wired = std::fs::read_to_string(&config).expect("config");
-        let server = wired.find(",\n  \"mcp\"").expect("the server member");
-        let end = wired.rfind("\n}").expect("the root's close");
-        let clean = format!("{}{}", &wired[..server], &wired[end..]);
-        std::fs::write(&config, &clean).expect("remove the server");
-
-        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "opencode"]);
-        assert_eq!(code, 0, "{}: {out}{err}", tag("opencode", case));
-        assert!(out.contains("already removed") || case.is_empty(), "{out}");
-        assert_eq!(
-            bytes_and_mode(&tree(&path)),
-            bytes_and_mode(&snapshot),
-            "{}",
-            tag("opencode", case)
-        );
-    }
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("still names anamn's file"), "{err}");
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), edited);
+    assert!(companion.exists(), "the file the edited entry loads stays");
 }
 
 /// Every harness `doctor` reports as wired right after install — every config
@@ -578,6 +612,10 @@ fn doctor_reports_every_harness_wired_after_install() {
                 .clone();
             assert_eq!(row["wired"], true, "{}: {row}", tag(&harness, case));
             for file in row["files"].as_array().expect("files") {
+                // A config the harness reads beside ours is not ours to judge.
+                if file["kind"] == "beside" {
+                    continue;
+                }
                 let want = if file["kind"] == "config" {
                     "wired"
                 } else {
@@ -619,7 +657,7 @@ fn dry_run_writes_nothing() {
         let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", &harness]);
         assert_eq!(code, 0, "{harness}: {out}{err}");
         assert!(
-            out.contains("anamn-recall"),
+            out.contains("anamn-recall") || out.contains("\"anamn\": {"),
             "{harness}: the preview names the entry: {out}"
         );
         assert!(
@@ -883,6 +921,36 @@ fn doctor_reports_the_wiring_state() {
         .clone();
     assert_eq!(opencode["config_state"], "foreign");
     assert_eq!(opencode["wired"], false);
+
+    // A hand-made opencode.json beside the .jsonc anamn wires is listed too,
+    // so the wiring the owner made by hand is not hidden behind "absent".
+    let (_guard3, beside) = seeded("opencode", "before");
+    let (code, out, err) = anamn(&beside, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let opencode = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["name"] == "opencode")
+        .expect("opencode is reported")
+        .clone();
+    assert_eq!(opencode["config_state"], "not-wired", "{opencode}");
+    assert!(opencode["companion"].is_null(), "{opencode}");
+    let row = opencode["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .find(|f| f["kind"] == "beside")
+        .expect("the beside row")
+        .clone();
+    assert!(
+        row["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("opencode/opencode.json")),
+        "{row}"
+    );
+    assert_eq!(row["state"], "foreign", "{row}");
 }
 
 /// Every directory under `root`, relative to it.
