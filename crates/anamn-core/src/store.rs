@@ -31,7 +31,7 @@ use rusqlite::{Connection, Result as SqliteResult, Transaction};
 mod cues;
 pub use cues::CUE_SERVED_TTL_SECS;
 mod hook_runs;
-pub use hook_runs::{HookFired, UNFINISHED_CLAIM_SECS};
+pub use hook_runs::{HOOK_FIRED_MAX_HARNESSES, HookFired, UNFINISHED_CLAIM_SECS};
 pub mod lifecycle;
 mod query;
 mod sync;

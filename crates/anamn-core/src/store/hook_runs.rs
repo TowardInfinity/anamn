@@ -18,6 +18,10 @@ use rusqlite::OptionalExtension;
 /// is free again, rather than held for the rest of `every`.
 pub const UNFINISHED_CLAIM_SECS: i64 = 600;
 
+/// Distinct harnesses the hook matrix keeps before it notes a new one as
+/// `other`.
+pub const HOOK_FIRED_MAX_HARNESSES: i64 = 16;
+
 /// One row of the hook matrix: `job` fired for `harness` `count` times,
 /// last at `last_at`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -77,11 +81,51 @@ impl Store {
             .optional()?)
     }
 
-    /// Note that `job` fired for `harness` at `at`: one upsert, so the
-    /// table holds one row per (job, harness) however often hooks fire. A
-    /// time earlier than the recorded one (a clock stepped back) keeps the
-    /// later time.
-    pub fn note_hook_fired(&mut self, job: &str, harness: &str, at: i64) -> Result<(), Error> {
+    /// Note that `job` fired for `harness` at `at`, unless the same pair
+    /// was noted less than `min_gap_secs` earlier: a per-turn hook then
+    /// takes a write lock at most once a gap, and `count` counts notes, not
+    /// calls. One row per (job, harness) however often hooks fire; past
+    /// [`HOOK_FIRED_MAX_HARNESSES`] distinct harnesses a new one is noted
+    /// as `other`, so a caller that names a fresh harness each run cannot
+    /// grow the table. A time earlier than the recorded one (a clock
+    /// stepped back) keeps the later time. Returns whether a row was
+    /// written.
+    pub fn note_hook_fired(
+        &mut self,
+        job: &str,
+        harness: &str,
+        at: i64,
+        min_gap_secs: i64,
+    ) -> Result<bool, Error> {
+        let last: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT last_at FROM hook_fired WHERE job = ?1 AND harness = ?2",
+                rusqlite::params![job, harness],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(last) = last
+            && at >= last
+            && at - last < min_gap_secs
+        {
+            return Ok(false);
+        }
+        let known: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hook_fired WHERE harness = ?1)",
+            [harness],
+            |r| r.get(0),
+        )?;
+        let harnesses: i64 =
+            self.conn
+                .query_row("SELECT COUNT(DISTINCT harness) FROM hook_fired", [], |r| {
+                    r.get(0)
+                })?;
+        let harness = if known || harnesses < HOOK_FIRED_MAX_HARNESSES {
+            harness
+        } else {
+            "other"
+        };
         self.conn.execute(
             "INSERT INTO hook_fired(job, harness, last_at, count) VALUES (?1, ?2, ?3, 1)
              ON CONFLICT(job, harness) DO UPDATE SET
@@ -89,7 +133,7 @@ impl Store {
                  count = hook_fired.count + 1",
             rusqlite::params![job, harness, at],
         )?;
-        Ok(())
+        Ok(true)
     }
 
     /// The hook matrix, by job then harness.

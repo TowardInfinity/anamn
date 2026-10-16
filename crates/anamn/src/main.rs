@@ -2121,7 +2121,7 @@ fn hooks_report(store: &Store) -> Result<serde_json::Value, Error> {
             Some(e.to_string()),
         ),
     };
-    let settle = store.hook_run("settle")?.map(|(at, detail)| {
+    let settle = store.hook_run("settle").ok().flatten().map(|(at, detail)| {
         serde_json::json!({
             "last_at": at,
             "report": detail.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()),
@@ -2129,7 +2129,8 @@ fn hooks_report(store: &Store) -> Result<serde_json::Value, Error> {
     });
     let mut hooks = serde_json::json!({
         "switches": switches,
-        "fired": store.hook_fired()?,
+        // A read error here leaves the rest of `doctor` standing.
+        "fired": store.hook_fired().unwrap_or_default(),
         "settle": settle,
     });
     if let Some(e) = config_error {

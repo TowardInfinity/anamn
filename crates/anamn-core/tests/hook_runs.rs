@@ -135,11 +135,11 @@ fn the_hook_matrix_keeps_one_row_per_job_and_harness() {
     cleanup(&path);
     let mut store = Store::open(&path, "hook-runs-key").expect("open");
     assert!(store.hook_fired().unwrap().is_empty());
-    store.note_hook_fired("recall", "pi", 100).unwrap();
-    store.note_hook_fired("recall", "pi", 200).unwrap();
+    store.note_hook_fired("recall", "pi", 100, 0).unwrap();
+    store.note_hook_fired("recall", "pi", 200, 0).unwrap();
     // A clock stepped back keeps the later time but still counts.
-    store.note_hook_fired("recall", "pi", 150).unwrap();
-    store.note_hook_fired("capture", "claude", 300).unwrap();
+    store.note_hook_fired("recall", "pi", 150, 0).unwrap();
+    store.note_hook_fired("capture", "claude", 300, 0).unwrap();
     let rows: Vec<(String, String, i64, i64)> = store
         .hook_fired()
         .unwrap()

@@ -713,7 +713,11 @@ anamn forget <id> [--hard] [--json]
   `false` plus a `config_error` string when the file does not load),
   `fired` (one row per job and harness — `job`, `harness`, `last_at`,
   `count` — written each time `hook recall`, `capture`, `cue` or `settle`
-  runs past its switch; the harness is `ANAMN_HARNESS`, else `unknown`),
+  runs past its switch, at most once a minute per job and harness for
+  recall, capture and cue, and once per settle that ran, not one that was
+  rate-limited; the harness is `ANAMN_HARNESS` when it is a plain name of
+  up to 64 letters, digits, `.`, `_` or `-`, else `unknown`, and past 16
+  harnesses a new one is noted as `other`),
   and `settle` (`last_at` plus the stored `report`, or `null`). The human
   line reads `hooks: capture on, cue off; recall pi @<unix> x12, …;
   settle @<unix> (sync ran)`, or `never fired`. The matrix is local to

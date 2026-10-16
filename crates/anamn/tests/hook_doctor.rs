@@ -143,7 +143,8 @@ fn each_hook_notes_when_it_fired_for_its_harness() {
         vec![
             ("capture".into(), "claude".into(), 1),
             ("cue".into(), "claude".into(), 1),
-            ("recall".into(), "pi".into(), 2),
+            // Twice within a minute is one note.
+            ("recall".into(), "pi".into(), 1),
             ("recall".into(), "unknown".into(), 1),
             ("settle".into(), "hermes".into(), 1),
         ]
@@ -159,7 +160,7 @@ fn each_hook_notes_when_it_fired_for_its_harness() {
         "{line}"
     );
     assert!(
-        line.contains("recall pi @") && line.contains(" x2"),
+        line.contains("recall pi @") && line.contains(" x1"),
         "{line}"
     );
     assert!(line.ends_with("(sync sync-not-on)"), "{line}");
