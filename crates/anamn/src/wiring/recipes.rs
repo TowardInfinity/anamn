@@ -188,9 +188,9 @@ if __name__ == "__main__":
 /// The pi/omp extension: `before_agent_start` returns the run's system prompt
 /// with anamn's packed memory appended: as one more block on omp, whose
 /// prompt is a `string[]`, and as text on pi, whose prompt is a string
-/// (#287). `{HARNESS}` is replaced with the
-/// harness name, so one payload serves both (the loader maps the
-/// `@earendil-works/*` specifier onto the host's own copy).
+/// (#287). `{HARNESS}` is replaced with the harness name, so one payload
+/// serves both (the loader maps the `@earendil-works/*` specifier onto the
+/// host's own copy).
 const EXTENSION_TS: &str = r#"// Written by `anamn setup --install {HARNESS}`; `anamn setup --uninstall
 // {HARNESS}` removes it. Before each turn it asks the local anamn binary for
 // the memory that fits the prompt and appends it to the system prompt, using
