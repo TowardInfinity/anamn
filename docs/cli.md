@@ -802,6 +802,18 @@ anamn forget <id> [--hard] [--json]
   Hermes asks consent for the new (event, command) pair — a non-interactive
   gateway skips it unless `HERMES_ACCEPT_HOOKS=1`.
 
+  The pi/omp extension also cues (#323), once `[hooks] cue = true` turns
+  cues on (#321): on `tool_result` it runs `hook cue` with the tool's name,
+  its arguments (`input`) and, for a failed call only, the result text (at
+  most 4000 characters), waits at most 1.5 s, and appends what it prints to
+  the result as one `<anamn-cue>` text block, returning the result's
+  `structuredContent` with it so the host keeps it. A timeout, an error or
+  no output leaves the result as it was. A pi-subagents child, a call
+  another tool issued (`parentToolCallId`) and a result without a content
+  array are not cued. Hermes has no cue hook: its shell hooks cannot change
+  a tool's result. An install made before this does not cue:
+  `--uninstall` then `--install` to add it.
+
   pi and omp also get the tools: install adds an `anamn` server,
   `{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "<harness>"}}`,
   under `mcpServers` in `<agent-dir>/mcp.json`, creating the file when it is

@@ -432,14 +432,21 @@ const EXTENSION_TS: &str = r#"// Written by `anamn setup --install {HARNESS}`; `
 // the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
 // what the user asked to last or corrected, quarantined until promoted (once
-// `[hooks] capture = true` in anamn's config.toml turns capture on); and
-// when the session closes it starts `anamn hook settle` in the background.
+// `[hooks] capture = true` in anamn's config.toml turns capture on); after
+// a tool call it asks `anamn hook cue` for a memory cued by that command,
+// path or error and appends it to the tool's result (once `[hooks] cue =
+// true`); and when the session closes it starts `anamn hook settle` in the
+// background.
 // Nothing leaves the machine, and a missing store or key does nothing.
 import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const HARNESS = "{HARNESS}";
 const BUDGET = "1200";
+// A tool result waits at most this long for its cue.
+const CUE_TIMEOUT_MS = 1500;
+// The most error text a failed call sends to `hook cue`.
+const CUE_ERROR_CHARS = 4000;
 
 function anamnEnv(): Record<string, string> {
   const env = { ...process.env } as Record<string, string>;
@@ -522,6 +529,29 @@ export default function anamnRecall(pi: ExtensionAPI) {
       child.stdin?.end(JSON.stringify({ user, assistant: textOf(reply) }));
       child.unref();
     } catch {}
+  });
+
+  // Cue recall (A7): a memory cued by this call's command, path or error
+  // is appended to its result, once per session. Anything but a quick
+  // non-empty answer leaves the result as it was.
+  pi.on("tool_result", async (event) => {
+    if (process.env.PI_SUBAGENT_CHILD === "1" || event.parentToolCallId) return;
+    if (!Array.isArray(event.content)) return;
+    const payload: Record<string, unknown> = { tool: event.toolName, input: event.input ?? {} };
+    if (event.isError) payload.error = textOf(event).slice(0, CUE_ERROR_CHARS);
+    const done = spawnSync("anamn", ["hook", "cue"], {
+      encoding: "utf-8",
+      env: anamnEnv(),
+      input: JSON.stringify(payload),
+      maxBuffer: 1024 * 1024,
+      timeout: CUE_TIMEOUT_MS,
+    });
+    const cued = (done.stdout ?? "").trim();
+    if (done.status !== 0 || !cued) return;
+    return {
+      content: [...event.content, { type: "text" as const, text: `<anamn-cue>\n${cued}\n</anamn-cue>` }],
+      structuredContent: event.structuredContent,
+    };
   });
 
   pi.on("before_agent_start", async (event) => {
