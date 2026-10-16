@@ -1,0 +1,5 @@
+{
+  "mcp": {
+    "anamn": {"type": "local", "command": ["/opt/anamn/bin/anamn", "mcp"]}
+  }
+}

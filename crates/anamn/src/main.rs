@@ -2475,7 +2475,7 @@ fn setup_text(
         #   export ANAMN_HARNESS=codex  # plus ANAMN_SESSION=<id> when known\n\
         # Before planning: anamn --json context --budget 2000 -- \"<task>\"\n\
         # Durable decision: anamn remember --text \"…\" --facet project";
-    const OPENCODE: &str = "# target: opencode.json hooks or AGENTS.md\n\
+    const OPENCODE: &str = "# target: anamn setup --install opencode (MCP server in opencode.jsonc) or AGENTS.md\n\
         #   export ANAMN_HARNESS=opencode  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
         #   anamn remember --text \"…\" --facet project";

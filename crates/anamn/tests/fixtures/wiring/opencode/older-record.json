@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "created": true,
+  "harnesses": {
+    "opencode": {
+      "installed_at": 1792169701,
+      "binary": "/usr/local/bin/anamn",
+      "files": [
+        {
+          "path": "{ROOT}/.config/opencode/opencode.json",
+          "kind": "config",
+          "created": false,
+          "before_sha": "e466c676bfc2a312ed7b80e8331035761a0f9e9e2589ce6ad9384c8240245f25",
+          "added": ",\n    \"anamn-recall.md\"",
+          "sha": "0002bef6299d462ff0179a843134c9bd3807936897d4ccc246d68e711c131851"
+        },
+        {
+          "path": "{ROOT}/.config/opencode/opencode.json",
+          "kind": "config",
+          "created": false,
+          "before_sha": "0002bef6299d462ff0179a843134c9bd3807936897d4ccc246d68e711c131851",
+          "added": ",\n  \"mcp\": {\n    \"servers\": {\n      \"anamn\": {\"type\": \"local\", \"command\": [\"anamn\", \"mcp\"], \"environment\": {\"ANAMN_HARNESS\": \"opencode\"}}\n    }\n  }",
+          "sha": "0a7bd11c52a4375a76a7be0de813eefda95e3f0b5dedcd40c4725c62a7f71198"
+        },
+        {
+          "path": "{ROOT}/.config/opencode/anamn-recall.md",
+          "kind": "companion",
+          "created": true,
+          "before_sha": "",
+          "added": "",
+          "sha": "0ebe05ebd8af3abb907d9bd820a294ec95a36bfcfacfeae38425cae1a1b2aaad"
+        }
+      ],
+      "dirs": [
+        "{ROOT}/.config/anamn"
+      ]
+    }
+  }
+}

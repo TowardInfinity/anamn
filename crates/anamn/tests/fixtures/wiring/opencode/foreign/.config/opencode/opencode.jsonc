@@ -1,0 +1,8 @@
+{
+  "mcp": {
+    "servers": {
+      "anamn": {"type": "local", "command": ["/opt/anamn/bin/anamn", "mcp", "--read-only"]}
+    }
+  },
+  "share": "disabled"
+}

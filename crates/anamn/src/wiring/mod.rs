@@ -87,6 +87,10 @@ pub struct ConfigEntry {
     pub value: Value,
     /// The whole config, when there is none to splice. `{ITEM}` is replaced.
     pub fresh: &'static str,
+    /// Configs the harness reads beside this one, every path relative to the
+    /// root. A member of ours there would load twice, so install refuses an
+    /// anamn server it finds in one.
+    pub beside: &'static [&'static str],
 }
 
 impl Harness {
@@ -110,9 +114,6 @@ impl Harness {
 pub enum Value {
     /// The absolute path of one of the harness's [`OwnedFile`]s (its `path`).
     AbsPath(&'static str),
-    /// Just that file's name, when the harness resolves it relative to the
-    /// config.
-    FileName(&'static str),
     /// A JSON value written as it stands, `{HARNESS}` replaced: what an MCP
     /// server entry holds, since it runs the `anamn` binary, not a file of
     /// ours.
@@ -122,8 +123,6 @@ pub enum Value {
 /// How the config holds the entry.
 #[derive(Clone, Copy)]
 pub enum Wiring {
-    /// A list of scalars under a top-level key.
-    List(&'static str),
     /// A list of mappings under a nested key of a top-level mapping.
     Nested {
         key: &'static str,
@@ -139,7 +138,6 @@ impl Wiring {
     /// The YAML splice's shape; a member has none yet.
     fn entry(&self) -> Option<Entry<'_>> {
         match self {
-            Wiring::List(key) => Some(Entry::ScalarList { key }),
             Wiring::Nested { key, nested, .. } => Some(Entry::NestedList { key, nested }),
             Wiring::Member(_) => None,
         }
@@ -205,13 +203,6 @@ fn path_in(h: &Harness, rel: &str) -> Result<PathBuf, Error> {
 fn entry_value(h: &Harness, e: &ConfigEntry) -> Result<String, Error> {
     Ok(match e.value {
         Value::AbsPath(file) => path_in(h, file)?.display().to_string(),
-        Value::FileName(file) => {
-            let companion = path_in(h, file)?;
-            companion
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| companion.display().to_string())
-        }
         Value::Json(value) => value.replace("{HARNESS}", h.name),
     })
 }
@@ -227,8 +218,6 @@ fn file_bytes(h: &Harness, f: &OwnedFile) -> String {
 fn item_text(e: &ConfigEntry, value: &str) -> Option<String> {
     let literal = matches!(e.value, Value::Json(_));
     match (e.format, e.wiring, literal) {
-        (Format::Json | Format::Jsonc, Wiring::List(_), false) => Some(json_string(value)),
-        (Format::Yaml, Wiring::List(_), false) => Some(format!("\"{}\"", yaml_escape(value))),
         (Format::Yaml, Wiring::Nested { item_key, .. }, false) => {
             Some(format!("{item_key}: \"{}\"", yaml_escape(value)))
         }
@@ -409,6 +398,16 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
     let record = Record::load().map_err(Failure::new)?;
 
     if let Some(done) = record.harnesses.get(h.name) {
+        if let Some(old) = older_file(h, done).map_err(Failure::new)? {
+            return Err(refused(
+                h,
+                &format!(
+                    "{old} was wired by an older anamn, and {name} is wired differently \
+                     now; run --uninstall {name}, then --install {name} again",
+                    name = h.name
+                ),
+            ));
+        }
         return match drift(done)? {
             None => Ok(Decision::Wired),
             Some(why) => Err(refused(h, &why)),
@@ -473,6 +472,32 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
                 "this descriptor's entry shape does not fit its config format",
             )
         })?;
+        for other in e.beside {
+            let other = path_in(h, other).map_err(Failure::new)?;
+            let text = match std::fs::read_to_string(&other) {
+                Ok(text) => text,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(refused(
+                        h,
+                        &format!("{} cannot be read as UTF-8 text ({err})", other.display()),
+                    ));
+                }
+            };
+            if let Wiring::Member(path) = e.wiring {
+                splice::json_member_foreign(&text, path, MARKER).map_err(|why| {
+                    refused(
+                        h,
+                        &format!(
+                            "{}: {why}; {} reads it beside {}, so the server would load twice",
+                            other.display(),
+                            h.name,
+                            config.display()
+                        ),
+                    )
+                })?;
+            }
+        }
         let earlier = planned.iter().rev().find(|(p, _)| *p == config);
         let existing_config = match earlier.map_or_else(
             || std::fs::read_to_string(&config),
@@ -535,6 +560,34 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
     }))
 }
 
+/// A file the record holds that no step of `h` names any more: the harness
+/// was wired by a descriptor that has since changed (#300 moved opencode to
+/// `opencode.jsonc`), so its install is not this one's.
+fn older_file(h: &Harness, done: &Installed) -> Result<Option<String>, Error> {
+    let mut current: Vec<(FileKind, String)> = Vec::new();
+    for e in h.entries() {
+        current.push((
+            FileKind::Config,
+            path_in(h, e.config)?.display().to_string(),
+        ));
+    }
+    for f in h.files() {
+        current.push((
+            FileKind::Companion,
+            path_in(h, f.path)?.display().to_string(),
+        ));
+    }
+    Ok(done
+        .files
+        .iter()
+        .find(|f| {
+            !current
+                .iter()
+                .any(|(kind, path)| *kind == f.kind && *path == f.path)
+        })
+        .map(|f| f.path.clone()))
+}
+
 /// Another file beside `ours` whose name carries [`MARKER`] — a file, a
 /// directory or a dangling link, since the harness may follow any of them.
 fn other_anamn_file(ours: &Path) -> Result<Option<PathBuf>, Error> {
@@ -570,19 +623,13 @@ fn splice(e: &ConfigEntry, text: &str, item: &str) -> Result<Insert, splice::Ref
         (Format::Json | Format::Jsonc, Wiring::Member(path)) => {
             splice::json_member_insert(text, path, item, MARKER)
         }
-        (Format::Json | Format::Jsonc, _) => splice::json_insert(text, wiring_key(e), item, MARKER),
+        (Format::Json | Format::Jsonc, Wiring::Nested { .. }) => {
+            Err("anamn cannot add a list entry to a JSON config".to_string())
+        }
         (Format::Yaml, wiring) => match wiring.entry() {
             Some(entry) => splice::yaml_insert(text, entry, item, MARKER),
             None => Err("anamn cannot add a member to a YAML config yet".to_string()),
         },
-    }
-}
-
-fn wiring_key(e: &ConfigEntry) -> &str {
-    match e.wiring {
-        Wiring::List(key) => key,
-        Wiring::Member(path) => path.first().copied().unwrap_or_default(),
-        Wiring::Nested { key, .. } => key,
     }
 }
 
@@ -1410,10 +1457,16 @@ pub fn report() -> serde_json::Value {
                     })
                 })
                 .collect();
+            let beside: Vec<(Option<String>, String)> = h
+                .entries()
+                .flat_map(|e| e.beside)
+                .map(|rel| state_of(rel, &|path| config_state(done, path)))
+                .collect();
             let files: Vec<serde_json::Value> = configs
                 .iter()
                 .map(|row| (row, "config"))
                 .chain(companions.iter().map(|row| (row, "companion")))
+                .chain(beside.iter().map(|row| (row, "beside")))
                 .map(|((path, state), kind)| {
                     serde_json::json!({ "path": path, "kind": kind, "state": state })
                 })
@@ -1517,9 +1570,9 @@ mod tests {
                 // A file is loaded because an entry names it or because the
                 // harness loads its whole directory — never both, never
                 // neither.
-                let named = h.entries().any(
-                    |e| matches!(e.value, Value::AbsPath(p) | Value::FileName(p) if p == f.path),
-                );
+                let named = h
+                    .entries()
+                    .any(|e| matches!(e.value, Value::AbsPath(p) if p == f.path));
                 assert!(
                     named != f.loaded_dir,
                     "{}: {} must be loaded exactly one way",
@@ -1581,7 +1634,7 @@ mod tests {
     fn every_entry_names_its_own_file_and_no_file_shares_a_path() {
         for h in HARNESSES {
             for e in h.entries() {
-                if let Value::AbsPath(file) | Value::FileName(file) = e.value {
+                if let Value::AbsPath(file) = e.value {
                     assert!(
                         h.files().any(|f| f.path == file),
                         "{}: {} names {file}, which is not one of its files",
@@ -1631,8 +1684,8 @@ mod tests {
         }
         let entry = |name: &str| find(name).unwrap().entries().next().unwrap();
         assert_eq!(
-            item_text(entry("opencode"), "a.md").as_deref(),
-            Some("\"a.md\"")
+            item_text(entry("opencode"), "{}").as_deref(),
+            Some("\"anamn\": {}")
         );
         assert_eq!(
             item_text(entry("hermes"), "/tmp/a.py").as_deref(),
@@ -1670,7 +1723,7 @@ mod tests {
             ("omp", "mcp.json", &["mcpServers"][..]),
             (
                 "opencode",
-                "opencode/opencode.json",
+                "opencode/opencode.jsonc",
                 &["mcp", "servers"][..],
             ),
         ] {

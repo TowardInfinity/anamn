@@ -1,0 +1,7 @@
+{
+  "mcp": {
+    "servers": {
+      "memory": {"type": "local", "command": ["anamn", "mcp"]}
+    }
+  }
+}

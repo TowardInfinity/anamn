@@ -44,6 +44,7 @@ pub static HERMES: Harness = Harness {
             },
             value: Value::AbsPath("agent-hooks/anamn-recall.py"),
             fresh: "hooks:\n  pre_llm_call:\n    - command: \"{ITEM}\"\n",
+            beside: &[],
         }),
     ],
     note: "Hermes asks for consent the first time it runs a new (event, command) \
@@ -123,18 +124,25 @@ const MCP_SERVER: ConfigEntry = ConfigEntry {
         r#"{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "{HARNESS}"}}"#,
     ),
     fresh: "{\n  \"mcpServers\": {\n    \"anamn\": {ITEM}\n  }\n}\n",
+    beside: &[],
 };
 
-/// opencode — **evidence:** the owner's live
-/// `~/.config/opencode/opencode.json` (JSONC, with the comment "Deterministic
-/// memory instructions, loaded every session. Resolved relative to this
-/// file's directory"), which is exactly the `instructions` list this
-/// descriptor appends to. The MCP server goes in the same file (#293):
-/// opencode 2.0.26's own `opencode mcp add --global` writes a local server
-/// as `mcp.servers.<name>` with `type: "local"`, `command` as the whole argv
-/// and `environment`, and `opencode mcp list` in a throwaway config dir showed
-/// exactly the member below as connected. That command also reformats the
-/// rest of the file, which is why anamn splices the member instead.
+/// opencode — **evidence:** opencode 2.0.26 reads `opencode.json` and
+/// `opencode.jsonc` in its global config dir as two sources (`opencode debug
+/// config` lists both), and a local server declared only in the `.jsonc`
+/// connects in a throwaway config dir. Its own `opencode mcp add --global`
+/// writes a local server as `mcp.servers.<name>` with `type: "local"`,
+/// `command` as the whole argv and `environment`; that command also reformats
+/// the rest of the file, which is why anamn splices the member instead. The
+/// `.jsonc` is the file anamn wires (#300): `opencode.json` is often a link
+/// into a dotfiles checkout, and a server already there would load twice, so
+/// install refuses one it finds in it.
+///
+/// No recall step. opencode 2.0.26 does not load the config's `instructions`
+/// list: in a throwaway session only `AGENTS.md` reached the model's
+/// `core/instructions`, and files named in `instructions` never did, relative
+/// or absolute. It does inject an MCP server's `initialize` instructions
+/// (`core/mcp-guidance`), so the server carries the guidance.
 ///
 /// Do **not** guess a hook here. opencode's local plugin files load from the
 /// config dir's `plugin/` and `plugins/` (the owner's live `secretgate.js`,
@@ -143,37 +151,22 @@ const MCP_SERVER: ConfigEntry = ConfigEntry {
 /// version: the installed `@opencode-ai/plugin` 1.18.1 types say a plugin is
 /// `async (input) => Hooks`, while the working `secretgate.js` exports
 /// `{ id, setup }`. Wiring a hook on a shape we cannot verify would be a
-/// guess, so opencode gets the documented instruction-list wiring and a hook
-/// waits for a verified contract.
+/// guess, so a hook waits for a verified contract.
 pub static OPENCODE: Harness = Harness {
     name: "opencode",
     root_env: Some("XDG_CONFIG_HOME"),
     root: ".config",
-    steps: &[
-        Step::File(OwnedFile {
-            path: "opencode/anamn-recall.md",
-            body: OPENCODE_MD,
-            executable: false,
-            loaded_dir: false,
-        }),
-        Step::Entry(ConfigEntry {
-            config: "opencode/opencode.json",
-            format: Format::Jsonc,
-            wiring: Wiring::List("instructions"),
-            value: Value::FileName("opencode/anamn-recall.md"),
-            fresh: "{\n  \"instructions\": [\n    \"{ITEM}\"\n  ]\n}\n",
-        }),
-        Step::Entry(ConfigEntry {
-            config: "opencode/opencode.json",
-            format: Format::Jsonc,
-            wiring: Wiring::Member(&["mcp", "servers"]),
-            value: Value::Json(
-                r#"{"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "{HARNESS}"}}"#,
-            ),
-            fresh: "{\n  \"mcp\": {\n    \"servers\": {\n      \"anamn\": {ITEM}\n    }\n  }\n}\n",
-        }),
-    ],
-    note: "Restart opencode to load the instructions and the anamn MCP server.",
+    steps: &[Step::Entry(ConfigEntry {
+        config: "opencode/opencode.jsonc",
+        format: Format::Jsonc,
+        wiring: Wiring::Member(&["mcp", "servers"]),
+        value: Value::Json(
+            r#"{"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "{HARNESS}"}}"#,
+        ),
+        fresh: "{\n  \"mcp\": {\n    \"servers\": {\n      \"anamn\": {ITEM}\n    }\n  }\n}\n",
+        beside: &["opencode/opencode.json"],
+    })],
+    note: "Restart opencode to load the anamn MCP server.",
 };
 
 /// Hermes' `pre_llm_call` hook: the documented JSON wire protocol, in the
@@ -283,26 +276,4 @@ export default function anamnRecall(pi: ExtensionAPI) {
     return { systemPrompt: `${systemPrompt}\n\n${block}` };
   });
 }
-"#;
-
-/// opencode reads this file every session (its `instructions` list). It tells
-/// the model when a question is about memory, because the config's own key
-/// cannot run a hook (see the descriptor's note).
-const OPENCODE_MD: &str = r#"<!-- Written by `anamn setup --install opencode`; `anamn setup --uninstall
-     opencode` removes it. Loaded by opencode's `instructions` list. -->
-
-# anamn memory
-
-This machine keeps durable memory in anamn: local, encrypted, no account, no
-network call of its own.
-
-- When a task depends on a past decision, a convention, a preference, or a
-  quirk of this machine, ask anamn before planning:
-  `anamn context --budget 2000 -- "<task>"` (`--json` for the envelope).
-- When a durable fact appears — a decision, a convention, a preference, or a
-  non-obvious cause — store it:
-  `anamn remember --text "<fact>" --facet project`
-  (`--facet preference|convention|tech` as appropriate).
-- Never store chatter, progress notes, or a secret's value.
-- `anamn search -- "<terms>"` finds one memory; `anamn get <id>` prints it.
 "#;

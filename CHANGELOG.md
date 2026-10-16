@@ -36,11 +36,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory holds another anamn file, including a dangling link, which would
   run recall twice. `--uninstall` still takes back the entry an older
   install added (#295).
-- `anamn setup --install opencode` also registers `anamn mcp` as the `anamn`
-  server under `mcp.servers` in `opencode.json`, beside its instructions entry.
-  A descriptor can now hold several entries in one config: they are spliced
-  and recorded in step order, uninstall takes them back last first, and
-  `doctor` judges the file by all of them (#293).
+- `anamn setup --install opencode` registers `anamn mcp` as the `anamn`
+  server under `mcp.servers` in `opencode.jsonc`, and writes nothing else:
+  opencode 2 never loads a file named in the config's `instructions` list, so
+  the recall file and its entry are gone, and the server's `initialize`
+  instructions carry the guidance instead. `opencode.json`, which opencode
+  reads beside it and which is often a dotfiles link, is left alone, but
+  install refuses while it already holds an anamn server, and `doctor` lists
+  it as a `beside` row. A harness wired by an older descriptor is refused
+  until `--uninstall` has taken that wiring back. A descriptor can hold
+  several entries in one config: they are spliced and recorded in step
+  order, uninstall takes them back last first, and `doctor` judges the file
+  by all of them (#293, #300).
 - `anamn search --explain` and `anamn context --explain` report, per result, the
   retrieval arms that produced it, the additive score terms behind its rank, the
   non-additive effects that applied (`trust-partition`, `harness-preference`,

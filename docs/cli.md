@@ -655,7 +655,7 @@ anamn forget <id> [--hard] [--json]
   | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call` | `~/.hermes/agent-hooks/anamn-recall.py`  |
   | pi       | `<agent-dir>/mcp.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts` |
   | omp      | `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers`          | `<agent-dir>/extensions/anamn-recall.ts` |
-  | opencode | `$XDG_CONFIG_HOME/opencode/opencode.json` (`~/.config/opencode`), `instructions` | `~/.config/opencode/anamn-recall.md` |
+  | opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | none |
 
   pi and omp load every file in `<agent-dir>/extensions/`, so no config
   names the extension. pi's `settings.json` and omp's `config.yml` are left
@@ -672,16 +672,23 @@ anamn forget <id> [--hard] [--json]
   under `mcpServers` in `<agent-dir>/mcp.json`, creating the file when it is
   absent, so the model can `search` and `remember` on purpose through
   `anamn mcp`. That file holds only this entry of anamn's, and uninstall takes
-  it back out like any other. opencode gets the same server in its own
-  config, beside the instructions entry:
+  it back out like any other. A server already named `anamn`, or one whose
+  `command` runs anamn under another name, is refused, because the harness
+  would load the same tools twice.
+
+  opencode gets only the server:
   `{"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "opencode"}}`
-  under `mcp.servers`, the shape `opencode mcp add` writes. The two entries
-  are spliced in turn and recorded in that order, so uninstall takes them
-  back last first and the file comes back byte for byte. A server already
-  named `anamn`, or one whose `command` runs anamn under another name, is
-  refused, because the harness would load the same tools twice — for
-  opencode, straight under `mcp` as well, since it still loads that older
-  shape.
+  under `mcp.servers` in `opencode.jsonc`, the shape `opencode mcp add`
+  writes. opencode 2 reads `opencode.json` and `opencode.jsonc` side by
+  side, and `opencode.json` is often a link into a dotfiles checkout, so
+  anamn splices the `.jsonc` and leaves the `.json` alone — but refuses
+  while the `.json` already holds an anamn server (under `mcp.servers`, or
+  straight under `mcp`, the older shape it still loads), or names anamn and
+  does not parse. There is no recall file: opencode 2 does not load a file
+  named in the config's `instructions` list, while it does show the model
+  the server's own `initialize` instructions. An install made before this
+  recorded `opencode.json` and `anamn-recall.md`; `--uninstall opencode`
+  takes them back, and `--install` refuses until it has.
 
   Every harness's payload shells out to the local `anamn` binary
   (`anamn hook recall --budget 1200` on the turn's prompt); nothing else is
@@ -689,8 +696,7 @@ anamn forget <id> [--hard] [--json]
   Hermes asks for consent the first time it runs a new `(event, command)`
   pair: approve it in the session, or set `HERMES_ACCEPT_HOOKS=1` for
   non-interactive runs. pi and omp need a restart (`/reload`) to load the
-  extension and the MCP server; opencode needs one to reload its instructions
-  and the MCP server.
+  extension and the MCP server; opencode needs one to load the MCP server.
 
   What anamn will **never** write into a host config: a cloud URL, an
   account, a credential, or a telemetry endpoint. There is no key to
@@ -708,7 +714,7 @@ anamn forget <id> [--hard] [--json]
   installing once: the second run reports "already wired" and writes
   nothing.
 
-  Three refusals, each reported with `wiring-refused` and each leaving the
+  The refusals, each reported with `wiring-refused` and each leaving the
   file untouched (report, never merge):
 
   - a config that already holds an **anamn-named entry anamn did not write**
@@ -717,7 +723,9 @@ anamn forget <id> [--hard] [--json]
   - a config anamn **cannot read** (a JSON file that does not parse, a YAML
     line anamn cannot classify, a tab indent, a flow list, a duplicate key,
     a key that is not the list shape anamn adds to);
-  - a **file at anamn's own path** that is not ours.
+  - a **file at anamn's own path** that is not ours;
+  - a harness **wired by an older anamn** whose wiring has since changed —
+    `--uninstall` it, then `--install` again.
 
   Uninstall goes by the record, not by finding its text: it rewrites a
   config only while the file's bytes are the ones install left. It refuses
@@ -729,7 +737,8 @@ anamn forget <id> [--hard] [--json]
   removed or renamed by hand, or a config anamn created that you have since
   rewritten without it), uninstall reports it as already gone, leaves the
   file untouched, and removes the rest. A YAML list may sit at its key's own
-  indent (`extensions:` then `- a.ts`); anamn adds to it at that indent.
+  indent (`pre_llm_call:` then `- command: …`); anamn adds to it at that
+  indent.
 
   `setup --dry-run --install <harness>` (and `--dry-run --uninstall`) prints
   the exact bytes it would write and writes nothing — the same decision, no
@@ -744,7 +753,10 @@ anamn forget <id> [--hard] [--json]
   remove the entry by hand. A harness is wired by one or more steps — a file
   anamn owns, an entry in a config naming it — and the install and doctor
   JSON carry a `files` list with each step's path and kind (doctor adds its
-  state); `config`/`companion` stay the first of each. An Agent
+  state, and a `beside` row for a config the harness reads next to the one
+  anamn wires, such as opencode's `opencode.json`); `config`/`companion` stay
+  the first of each, and `companion` is `null` for a harness with no file of
+  anamn's. An Agent
   Plugins bundle (`setup --plugin <dir>`) is a later packet.
 - `mcp` serves the Model Context Protocol over stdio (one JSON-RPC message
   per line) for agent hosts that speak MCP. Tools: `search`, `get`,
