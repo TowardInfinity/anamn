@@ -50,25 +50,58 @@ pub struct Harness {
     pub root_env: Option<&'static str>,
     /// The root directory under `$HOME` when that variable is unset.
     pub root: &'static str,
-    /// The config file anamn splices, relative to the root.
-    pub config: &'static str,
-    /// The file anamn writes and owns, relative to the root.
-    pub companion: &'static str,
-    /// The config's format.
-    pub format: Format,
-    /// The entry that wires anamn.
-    pub wiring: Wiring,
-    /// What the entry names: the companion's absolute path, or just its file
-    /// name when the harness resolves it relative to the config.
-    pub names: Names,
-    /// The companion's bytes. `{HARNESS}` is replaced with the harness name.
-    pub companion_body: &'static str,
-    /// The whole config, when there is none to splice. `{ITEM}` is replaced.
-    pub fresh: &'static str,
-    /// Whether the companion must be executable.
-    pub executable: bool,
+    /// What install does, every path relative to the root. Files are written
+    /// before the config entries that name them, whatever their order here.
+    pub steps: &'static [Step],
     /// What the harness still needs after install (consent, a restart).
     pub note: &'static str,
+}
+
+/// One thing install does for a harness.
+pub enum Step {
+    /// A file anamn writes and owns.
+    File(OwnedFile),
+    /// An entry anamn splices into a config the harness owns.
+    Entry(ConfigEntry),
+}
+
+pub struct OwnedFile {
+    pub path: &'static str,
+    /// The file's bytes. `{HARNESS}` is replaced with the harness name.
+    pub body: &'static str,
+    pub executable: bool,
+}
+
+/// One entry in one config. A config holds at most one of anamn's entries:
+/// uninstall checks a spliced config against the whole file's sha, which a
+/// second splice into the same file would invalidate.
+pub struct ConfigEntry {
+    pub config: &'static str,
+    pub format: Format,
+    pub wiring: Wiring,
+    /// The [`OwnedFile`] (its `path`) the entry names.
+    pub file: &'static str,
+    /// What the entry names: the file's absolute path, or just its file name
+    /// when the harness resolves it relative to the config.
+    pub names: Names,
+    /// The whole config, when there is none to splice. `{ITEM}` is replaced.
+    pub fresh: &'static str,
+}
+
+impl Harness {
+    fn files(&self) -> impl Iterator<Item = &OwnedFile> {
+        self.steps.iter().filter_map(|s| match s {
+            Step::File(f) => Some(f),
+            Step::Entry(_) => None,
+        })
+    }
+
+    fn entries(&self) -> impl Iterator<Item = &ConfigEntry> {
+        self.steps.iter().filter_map(|s| match s {
+            Step::Entry(e) => Some(e),
+            Step::File(_) => None,
+        })
+    }
 }
 
 /// The companion's path shape inside the config entry.
@@ -149,17 +182,14 @@ fn root(h: &Harness) -> Result<PathBuf, Error> {
     Ok(home()?.join(h.root))
 }
 
-fn config_path(h: &Harness) -> Result<PathBuf, Error> {
-    root(h).map(|r| r.join(h.config))
+/// A step's path: `rel` under the harness's root.
+fn path_in(h: &Harness, rel: &str) -> Result<PathBuf, Error> {
+    root(h).map(|r| r.join(rel))
 }
 
-fn companion_path(h: &Harness) -> Result<PathBuf, Error> {
-    root(h).map(|r| r.join(h.companion))
-}
-
-/// The text the config entry names for this harness's companion.
-fn entry_value(h: &Harness, companion: &Path) -> String {
-    match h.names {
+/// The text a config entry names for the file it points at.
+fn entry_value(e: &ConfigEntry, companion: &Path) -> String {
+    match e.names {
         Names::AbsPath => companion.display().to_string(),
         Names::FileName => companion
             .file_name()
@@ -168,16 +198,16 @@ fn entry_value(h: &Harness, companion: &Path) -> String {
     }
 }
 
-/// The companion's bytes, with the descriptor's `{HARNESS}` filled in.
-fn companion_bytes(h: &Harness) -> String {
-    h.companion_body.replace("{HARNESS}", h.name)
+/// A file step's bytes, with the descriptor's `{HARNESS}` filled in.
+fn file_bytes(h: &Harness, f: &OwnedFile) -> String {
+    f.body.replace("{HARNESS}", h.name)
 }
 
 /// The config entry's item text for this format. `None` when a descriptor
 /// pairs a shape its format cannot hold — refused rather than guessed at, and
 /// pinned by the descriptor unit test so a shipped harness cannot be one.
-fn item_text(h: &Harness, value: &str) -> Option<String> {
-    match (h.format, h.wiring) {
+fn item_text(e: &ConfigEntry, value: &str) -> Option<String> {
+    match (e.format, e.wiring) {
         (Format::Json | Format::Jsonc, Wiring::List(_)) => Some(json_string(value)),
         (Format::Yaml, Wiring::List(_)) => Some(format!("\"{}\"", yaml_escape(value))),
         (Format::Yaml, Wiring::Nested { item_key, .. }) => {
@@ -203,12 +233,12 @@ fn yaml_escape(value: &str) -> String {
 }
 
 /// The config a harness gets when it has none.
-fn fresh_config(h: &Harness, value: &str) -> String {
-    let item = match h.format {
+fn fresh_config(e: &ConfigEntry, value: &str) -> String {
+    let item = match e.format {
         Format::Json | Format::Jsonc => json_escape(value),
         Format::Yaml => yaml_escape(value),
     };
-    h.fresh.replace("{ITEM}", &item)
+    e.fresh.replace("{ITEM}", &item)
 }
 
 // ------------------------------------------------------------------ record
@@ -333,9 +363,10 @@ enum Decision {
 }
 
 struct Plan {
-    harness: &'static Harness,
-    config: Patch,
-    companion: Companion,
+    /// One patch per config entry, in step order.
+    configs: Vec<Patch>,
+    /// One per file step, in step order.
+    companions: Vec<Companion>,
     /// Directories to create (recorded so uninstall can remove empty ones).
     dirs: Vec<PathBuf>,
 }
@@ -343,6 +374,7 @@ struct Plan {
 struct Companion {
     path: PathBuf,
     bytes: String,
+    executable: bool,
     /// false when an identical file is already there, which uninstall leaves.
     write: bool,
     /// The bytes were already on disk when we installed (so uninstall leaves
@@ -351,8 +383,6 @@ struct Companion {
 }
 
 fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
-    let config = config_path(h).map_err(Failure::new)?;
-    let companion = companion_path(h).map_err(Failure::new)?;
     let record = Record::load().map_err(Failure::new)?;
 
     if let Some(done) = record.harnesses.get(h.name) {
@@ -362,65 +392,85 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
         };
     }
 
-    let bytes = companion_bytes(h);
-    let already_ours = match std::fs::read(&companion) {
-        Ok(existing) => {
-            if existing == bytes.as_bytes() {
-                true
-            } else {
+    let mut companions = Vec::new();
+    for f in h.files() {
+        let path = path_in(h, f.path).map_err(Failure::new)?;
+        let bytes = file_bytes(h, f);
+        let already_ours = match std::fs::read(&path) {
+            Ok(existing) => {
+                if existing == bytes.as_bytes() {
+                    true
+                } else {
+                    return Err(refused(
+                        h,
+                        &format!(
+                            "{} already exists and is not ours (anamn did not write it); \
+                             move it aside if it is yours to keep",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(Failure::new(e.into())),
+        };
+        companions.push(Companion {
+            path,
+            bytes,
+            executable: f.executable,
+            write: !already_ours,
+            already_ours,
+        });
+    }
+
+    let mut configs = Vec::new();
+    for e in h.entries() {
+        let config = path_in(h, e.config).map_err(Failure::new)?;
+        let companion = path_in(h, e.file).map_err(Failure::new)?;
+        let value = entry_value(e, &companion);
+        let item = item_text(e, &value).ok_or_else(|| {
+            refused(
+                h,
+                "this descriptor's entry shape does not fit its config format",
+            )
+        })?;
+        let existing_config = match std::fs::read_to_string(&config) {
+            Ok(text) => Some(text),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
                 return Err(refused(
                     h,
-                    &format!(
-                        "{} already exists and is not ours (anamn did not write it); \
-                         move it aside if it is yours to keep",
-                        companion.display()
-                    ),
+                    &format!("{} cannot be read as UTF-8 text ({err})", config.display()),
                 ));
             }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(Failure::new(e.into())),
-    };
-
-    let value = entry_value(h, &companion);
-    let item = item_text(h, &value).ok_or_else(|| {
-        refused(
-            h,
-            "this descriptor's entry shape does not fit its config format",
-        )
-    })?;
-    let existing_config = match std::fs::read_to_string(&config) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => {
-            return Err(refused(
-                h,
-                &format!("{} cannot be read as UTF-8 text ({e})", config.display()),
-            ));
-        }
-    };
-    let patch = match &existing_config {
-        None => Patch::Create {
-            path: config.clone(),
-            bytes: fresh_config(h, &value),
-        },
-        Some(text) => {
-            let insert = splice(h, text, &item).map_err(|why| refused(h, &why))?;
-            Patch::Insert {
-                path: config.clone(),
-                before: text.clone(),
-                insert,
+        };
+        configs.push(match existing_config {
+            None => Patch::Create {
+                path: config,
+                bytes: fresh_config(e, &value),
+            },
+            Some(text) => {
+                let insert = splice(e, &text, &item).map_err(|why| refused(h, &why))?;
+                Patch::Insert {
+                    path: config,
+                    before: text,
+                    insert,
+                }
             }
-        }
-    };
+        });
+    }
+
     // Every directory that does not exist yet — the parents `create_dir_all`
     // will make as well as the leaves — so uninstall can take back the ones it
     // made and only those.
+    let record_file = record_path().map_err(Failure::new)?;
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for leaf in [config.parent(), companion.parent()]
-        .into_iter()
-        .flatten()
-        .chain(record_path().map_err(Failure::new)?.parent())
+    for leaf in configs
+        .iter()
+        .map(Patch::path)
+        .chain(companions.iter().map(|c| c.path.as_path()))
+        .chain([record_file.as_path()])
+        .filter_map(Path::parent)
     {
         for path in leaf.ancestors() {
             if path.exists() {
@@ -434,28 +484,22 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
     // Deepest first, so a parent is only removed once its children are gone.
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     Ok(Decision::Apply(Plan {
-        harness: h,
-        config: patch,
-        companion: Companion {
-            path: companion,
-            bytes,
-            write: !already_ours,
-            already_ours,
-        },
+        configs,
+        companions,
         dirs,
     }))
 }
 
-/// The splice for this descriptor's format.
-fn splice(h: &Harness, text: &str, item: &str) -> Result<Insert, splice::Refuse> {
-    match h.format {
-        Format::Json | Format::Jsonc => splice::json_insert(text, wiring_key(h), item, MARKER),
-        Format::Yaml => splice::yaml_insert(text, h.wiring.entry(), item, MARKER),
+/// The splice for this entry's format.
+fn splice(e: &ConfigEntry, text: &str, item: &str) -> Result<Insert, splice::Refuse> {
+    match e.format {
+        Format::Json | Format::Jsonc => splice::json_insert(text, wiring_key(e), item, MARKER),
+        Format::Yaml => splice::yaml_insert(text, e.wiring.entry(), item, MARKER),
     }
 }
 
-fn wiring_key(h: &Harness) -> &str {
-    match h.wiring {
+fn wiring_key(e: &ConfigEntry) -> &str {
+    match e.wiring {
         Wiring::List(key) => key,
         Wiring::Nested { key, .. } => key,
     }
@@ -581,13 +625,25 @@ fn refused(h: &Harness, why: &str) -> Failure {
 pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failure> {
     let plan = match plan_install(h)? {
         Decision::Wired => {
+            let shown = |rel: &str| -> Result<String, Failure> {
+                Ok(path_in(h, rel).map_err(Failure::new)?.display().to_string())
+            };
+            let configs = h
+                .entries()
+                .map(|e| shown(e.config))
+                .collect::<Result<Vec<_>, _>>()?;
+            let companions = h
+                .files()
+                .map(|f| shown(f.path))
+                .collect::<Result<Vec<_>, _>>()?;
             let report = serde_json::json!({
                 "harness": h.name,
                 "installed": false,
                 "dry_run": dry_run,
                 "reason": "already wired",
-                "config": config_path(h).map_err(Failure::new)?.display().to_string(),
-                "companion": companion_path(h).map_err(Failure::new)?.display().to_string(),
+                "config": configs.first(),
+                "companion": companions.first(),
+                "files": configs.iter().chain(&companions).collect::<Vec<_>>(),
             });
             crate::emit(json, &report, |r| {
                 format!("{}: already wired", r["harness"].as_str().unwrap_or("?"))
@@ -597,47 +653,57 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
         Decision::Apply(plan) => plan,
     };
 
-    let companion = &plan.companion;
-    let (config_action, added) = match &plan.config {
-        Patch::Create { bytes, .. } => ("create", bytes.clone()),
-        Patch::Insert { insert, .. } => ("insert", insert.text.clone()),
-    };
     if dry_run {
+        let configs: Vec<serde_json::Value> = plan
+            .configs
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "path": p.path().display().to_string(),
+                    "action": p.action(),
+                    "added": p.added(),
+                })
+            })
+            .collect();
+        let companions: Vec<serde_json::Value> = plan
+            .companions
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "path": c.path.display().to_string(),
+                    "action": if c.write { "write" } else { "present" },
+                    "bytes": c.bytes.len(),
+                })
+            })
+            .collect();
         let report = serde_json::json!({
             "harness": h.name,
             "installed": false,
             "dry_run": true,
-            "config": {
-                "path": plan.config.path().display().to_string(),
-                "action": config_action,
-                "added": added,
-            },
-            "companion": {
-                "path": companion.path.display().to_string(),
-                "action": if companion.write { "write" } else { "present" },
-                "bytes": companion.bytes.len(),
-            },
+            "config": configs.first(),
+            "companion": companions.first(),
+            "files": file_rows(&configs, &companions),
             "note": h.note,
         });
-        crate::emit(json, &report, |r| {
-            let mut out = format!(
-                "{}: dry run, wrote nothing\nwould {} {}",
-                h.name,
-                if config_action == "create" {
-                    "create"
-                } else {
-                    "add to"
-                },
-                r["config"]["path"].as_str().unwrap_or("?")
-            );
-            if config_action == "insert" {
-                out.push_str(&format!(":\n{}", indent(&added)));
+        crate::emit(json, &report, |_r| {
+            let mut out = format!("{}: dry run, wrote nothing", h.name);
+            for p in &plan.configs {
+                match p {
+                    Patch::Create { path, .. } => {
+                        out.push_str(&format!("\nwould create {}", path.display()))
+                    }
+                    Patch::Insert { path, insert, .. } => out.push_str(&format!(
+                        "\nwould add to {}:\n{}",
+                        path.display(),
+                        indent(&insert.text)
+                    )),
+                }
             }
-            if companion.write {
+            for c in plan.companions.iter().filter(|c| c.write) {
                 out.push_str(&format!(
                     "\nwould write {} ({} bytes)",
-                    r["companion"]["path"].as_str().unwrap_or("?"),
-                    r["companion"]["bytes"].as_u64().unwrap_or(0)
+                    c.path.display(),
+                    c.bytes.len()
                 ));
             }
             out.push_str(&format!("\n{}", h.note));
@@ -657,36 +723,40 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "anamn".to_string());
     let mut files = Vec::new();
-    match &plan.config {
-        Patch::Create { path, bytes } => files.push(InstalledFile {
-            path: path.display().to_string(),
-            kind: FileKind::Config,
-            created: true,
+    for patch in &plan.configs {
+        files.push(match patch {
+            Patch::Create { path, bytes } => InstalledFile {
+                path: path.display().to_string(),
+                kind: FileKind::Config,
+                created: true,
+                before_sha: String::new(),
+                added: String::new(),
+                sha: sha256_hex(bytes.as_bytes()),
+            },
+            Patch::Insert {
+                path,
+                before,
+                insert,
+            } => InstalledFile {
+                path: path.display().to_string(),
+                kind: FileKind::Config,
+                created: false,
+                before_sha: sha256_hex(before.as_bytes()),
+                added: insert.text.clone(),
+                sha: sha256_hex(insert.apply(before).as_bytes()),
+            },
+        });
+    }
+    for companion in &plan.companions {
+        files.push(InstalledFile {
+            path: companion.path.display().to_string(),
+            kind: FileKind::Companion,
+            created: !companion.already_ours,
             before_sha: String::new(),
             added: String::new(),
-            sha: sha256_hex(bytes.as_bytes()),
-        }),
-        Patch::Insert {
-            path,
-            before,
-            insert,
-        } => files.push(InstalledFile {
-            path: path.display().to_string(),
-            kind: FileKind::Config,
-            created: false,
-            before_sha: sha256_hex(before.as_bytes()),
-            added: insert.text.clone(),
-            sha: sha256_hex(insert.apply(before).as_bytes()),
-        }),
+            sha: sha256_hex(companion.bytes.as_bytes()),
+        });
     }
-    files.push(InstalledFile {
-        path: companion.path.display().to_string(),
-        kind: FileKind::Companion,
-        created: !companion.already_ours,
-        before_sha: String::new(),
-        added: String::new(),
-        sha: sha256_hex(companion.bytes.as_bytes()),
-    });
     let dirs: Vec<String> = plan.dirs.iter().map(|d| d.display().to_string()).collect();
     record.harnesses.insert(
         h.name.to_string(),
@@ -699,42 +769,51 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
     );
     record.save().map_err(Failure::new)?;
 
+    let configs: Vec<serde_json::Value> = plan
+        .configs
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "path": p.path().display().to_string(),
+                "action": p.action(),
+                "added_bytes": p.added().len(),
+            })
+        })
+        .collect();
+    let companions: Vec<serde_json::Value> = plan
+        .companions
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "path": c.path.display().to_string(),
+                "action": if c.write { "create" } else { "present" },
+            })
+        })
+        .collect();
     let report = serde_json::json!({
         "harness": h.name,
         "installed": true,
         "dry_run": false,
         "binary": std::env::current_exe().ok().map(|p| p.display().to_string()),
-        "config": {
-            "path": plan.config.path().display().to_string(),
-            "action": config_action,
-            "added_bytes": added.len(),
-        },
-        "companion": {
-            "path": companion.path.display().to_string(),
-            "action": if companion.write { "create" } else { "present" },
-        },
+        "config": configs.first(),
+        "companion": companions.first(),
+        "files": file_rows(&configs, &companions),
         "note": h.note,
     });
-    crate::emit(json, &report, |r| {
-        let mut out = if config_action == "create" {
-            format!(
-                "wired {}: created {}",
-                r["harness"].as_str().unwrap_or("?"),
-                r["config"]["path"].as_str().unwrap_or("?")
-            )
-        } else {
-            format!(
-                "wired {}: added {} bytes to {}",
-                r["harness"].as_str().unwrap_or("?"),
-                r["config"]["added_bytes"].as_u64().unwrap_or(0),
-                r["config"]["path"].as_str().unwrap_or("?")
-            )
-        };
-        if r["companion"]["action"] == "create" {
-            out.push_str(&format!(
-                "\nwrote {}",
-                r["companion"]["path"].as_str().unwrap_or("?")
-            ));
+    crate::emit(json, &report, |_r| {
+        let mut out = format!("wired {}", h.name);
+        for (i, p) in plan.configs.iter().enumerate() {
+            let what = match p {
+                Patch::Create { path, .. } => format!("created {}", path.display()),
+                Patch::Insert { path, insert, .. } => {
+                    format!("added {} bytes to {}", insert.text.len(), path.display())
+                }
+            };
+            out.push_str(if i == 0 { ": " } else { "\n" });
+            out.push_str(&what);
+        }
+        for c in plan.companions.iter().filter(|c| c.write) {
+            out.push_str(&format!("\nwrote {}", c.path.display()));
         }
         out.push_str(&format!("\n{}", h.note));
         out
@@ -742,10 +821,44 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
     Ok(())
 }
 
+/// The report's `files`: every step's row, tagged with its kind.
+fn file_rows(
+    configs: &[serde_json::Value],
+    companions: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    let tagged = |rows: &[serde_json::Value], kind: &str| -> Vec<serde_json::Value> {
+        rows.iter()
+            .map(|row| {
+                let mut row = row.clone();
+                row["kind"] = serde_json::Value::from(kind);
+                row
+            })
+            .collect()
+    };
+    let mut rows = tagged(configs, "config");
+    rows.extend(tagged(companions, "companion"));
+    rows
+}
+
 impl Patch {
     fn path(&self) -> &Path {
         match self {
             Patch::Create { path, .. } | Patch::Insert { path, .. } => path,
+        }
+    }
+
+    fn action(&self) -> &'static str {
+        match self {
+            Patch::Create { .. } => "create",
+            Patch::Insert { .. } => "insert",
+        }
+    }
+
+    /// The bytes install adds: the whole file it creates, or the spliced text.
+    fn added(&self) -> &str {
+        match self {
+            Patch::Create { bytes, .. } => bytes,
+            Patch::Insert { insert, .. } => &insert.text,
         }
     }
 }
@@ -757,43 +870,73 @@ fn indent(text: &str) -> String {
         .join("\n")
 }
 
-/// Write the plan: companion first (a config entry naming a file that is not
-/// there is the worse half-state), then the config.
+/// Write the plan: files first (a config entry naming a file that is not
+/// there is the worse half-state), then the configs. A write that fails
+/// takes back the files and configs written before it; the directories made
+/// for them stay, and the failing write itself may have left its file
+/// partly written.
 fn apply(plan: &Plan) -> Result<(), Error> {
     for dir in &plan.dirs {
         std::fs::create_dir_all(dir)?;
     }
-    if plan.companion.write {
-        std::fs::write(&plan.companion.path, &plan.companion.bytes)?;
-        if plan.harness.executable {
-            make_executable(&plan.companion.path)?;
-        }
-    }
-    match &plan.config {
-        Patch::Create { path, bytes } => {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
+    let mut written: Vec<&Path> = Vec::new();
+    for companion in plan.companions.iter().filter(|c| c.write) {
+        let wrote = std::fs::write(&companion.path, &companion.bytes).map_err(Error::from);
+        let wrote = wrote.and_then(|()| {
+            if companion.executable {
+                make_executable(&companion.path)
+            } else {
+                Ok(())
             }
-            std::fs::write(path, bytes)?;
+        });
+        if let Err(e) = wrote {
+            let _ = std::fs::remove_file(&companion.path);
+            take_back(&written, &[]);
+            return Err(e);
         }
-        Patch::Insert {
-            path,
-            before,
-            insert,
-        } => {
-            if std::fs::write(path, insert.apply(before)).is_err() {
-                // Do not leave a companion file that nothing points at.
-                if plan.companion.write {
-                    let _ = std::fs::remove_file(&plan.companion.path);
-                }
-                return Err(Error::Invalid(format!(
+        written.push(&companion.path);
+    }
+    let mut patched: Vec<&Patch> = Vec::new();
+    for patch in &plan.configs {
+        let wrote = match patch {
+            Patch::Create { path, bytes } => path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(path, bytes))
+                .map_err(Error::from),
+            Patch::Insert {
+                path,
+                before,
+                insert,
+            } => std::fs::write(path, insert.apply(before)).map_err(|_| {
+                Error::Invalid(format!(
                     "wiring: could not write {}; nothing was changed",
                     path.display()
-                )));
-            }
+                ))
+            }),
+        };
+        if let Err(e) = wrote {
+            // Do not leave a file that nothing points at, nor half a wiring.
+            take_back(&written, &patched);
+            return Err(e);
         }
+        patched.push(patch);
     }
     Ok(())
+}
+
+/// Undo a partial [`apply`]: restore each config it patched and remove each
+/// file it wrote. Best effort — it runs only on the way out of a failure.
+fn take_back(written: &[&Path], patched: &[&Patch]) {
+    for patch in patched.iter().rev() {
+        let _ = match patch {
+            Patch::Create { path, .. } => std::fs::remove_file(path),
+            Patch::Insert { path, before, .. } => std::fs::write(path, before),
+        };
+    }
+    for path in written {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(unix)]
@@ -1067,24 +1210,45 @@ pub fn report() -> serde_json::Value {
         .iter()
         .map(|h| {
             let done = installed.harnesses.get(h.name);
-            let config = config_path(h).ok();
-            let companion = companion_path(h).ok();
-            let config_state = config
-                .as_deref()
-                .map(|path| config_state(h, done, path))
-                .unwrap_or_else(|| "unknown".to_string());
-            let companion_state = companion
-                .as_deref()
-                .map(|path| companion_state(done, path, &companion_bytes(h)))
-                .unwrap_or_else(|| "unknown".to_string());
+            let state_of = |rel: &str, state: &dyn Fn(&Path) -> String| {
+                let path = path_in(h, rel).ok();
+                let state = path
+                    .as_deref()
+                    .map(state)
+                    .unwrap_or_else(|| "unknown".to_string());
+                (path.map(|p| p.display().to_string()), state)
+            };
+            let configs: Vec<(Option<String>, String)> = h
+                .entries()
+                .map(|e| state_of(e.config, &|path| config_state(done, path)))
+                .collect();
+            let companions: Vec<(Option<String>, String)> = h
+                .files()
+                .map(|f| {
+                    state_of(f.path, &|path| {
+                        companion_state(done, path, &file_bytes(h, f))
+                    })
+                })
+                .collect();
+            let files: Vec<serde_json::Value> = configs
+                .iter()
+                .map(|row| (row, "config"))
+                .chain(companions.iter().map(|row| (row, "companion")))
+                .map(|((path, state), kind)| {
+                    serde_json::json!({ "path": path, "kind": kind, "state": state })
+                })
+                .collect();
+            let (config, config_state) = configs.first().cloned().unwrap_or_default();
+            let (companion, companion_state) = companions.first().cloned().unwrap_or_default();
             serde_json::json!({
                 "name": h.name,
-                "wired": done.is_some() && config_state == "wired",
+                "wired": done.is_some() && configs.iter().all(|(_, state)| state == "wired"),
                 "recorded": done.is_some(),
-                "config": config.map(|p| p.display().to_string()),
+                "config": config,
                 "config_state": config_state,
-                "companion": companion.map(|p| p.display().to_string()),
+                "companion": companion,
                 "companion_state": companion_state,
+                "files": files,
             })
         })
         .collect();
@@ -1095,7 +1259,7 @@ pub fn report() -> serde_json::Value {
     })
 }
 
-fn config_state(h: &Harness, done: Option<&Installed>, path: &Path) -> String {
+fn config_state(done: Option<&Installed>, path: &Path) -> String {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return "absent".to_string(),
@@ -1117,7 +1281,6 @@ fn config_state(h: &Harness, done: Option<&Installed>, path: &Path) -> String {
     if text.to_lowercase().contains(MARKER) {
         return "foreign".to_string();
     }
-    let _ = h;
     "not-wired".to_string()
 }
 
@@ -1165,28 +1328,36 @@ mod tests {
         for h in HARNESSES {
             assert!(!names.contains(&h.name), "duplicate harness {}", h.name);
             names.push(h.name);
-            assert_eq!(
-                h.companion
-                    .split('/')
-                    .next_back()
-                    .map(|f| f.contains(COMPANION_STEM)),
-                Some(true),
-                "{}: the companion path must carry the maker's mark",
-                h.name
-            );
-            // Wiring never writes a URL or a credential into a host config.
-            for forbidden in ["http://", "https://", "api_key", "ANAMN_API_KEY", "token="] {
+            assert!(h.entries().next().is_some(), "{}: nothing wires it", h.name);
+            for f in h.files() {
+                assert_eq!(
+                    f.path
+                        .split('/')
+                        .next_back()
+                        .map(|name| name.contains(COMPANION_STEM)),
+                    Some(true),
+                    "{}: {} must carry the maker's mark",
+                    h.name,
+                    f.path
+                );
+                // Wiring never writes a URL or a credential into a host config.
+                for forbidden in ["http://", "https://", "api_key", "ANAMN_API_KEY", "token="] {
+                    assert!(
+                        !f.body.contains(forbidden),
+                        "{}: {} must not write {forbidden}",
+                        h.name,
+                        f.path
+                    );
+                }
+            }
+            for e in h.entries() {
                 assert!(
-                    !h.companion_body.contains(forbidden),
-                    "{}: the companion must not write {forbidden}",
-                    h.name
+                    e.fresh.contains("{ITEM}"),
+                    "{}: a fresh {} must place the item",
+                    h.name,
+                    e.config
                 );
             }
-            assert!(
-                h.fresh.contains("{ITEM}"),
-                "{}: a fresh config must place the item",
-                h.name
-            );
             assert!(
                 !h.note.is_empty(),
                 "{}: a note says what is left to do",
@@ -1196,20 +1367,52 @@ mod tests {
         assert_eq!(known(), "hermes, pi, omp, opencode");
     }
 
+    /// Install writes a file before the entry naming it, and uninstall can
+    /// only undo one splice per config exactly (its sha covers the whole
+    /// file), so every entry names a file step of its own harness and no two
+    /// steps share a path.
+    #[test]
+    fn every_entry_names_a_file_and_no_two_steps_share_a_path() {
+        for h in HARNESSES {
+            for e in h.entries() {
+                assert!(
+                    h.files().any(|f| f.path == e.file),
+                    "{}: {} names {}, which is not one of its files",
+                    h.name,
+                    e.config,
+                    e.file
+                );
+            }
+            let mut paths: Vec<&str> = Vec::new();
+            for path in h
+                .entries()
+                .map(|e| e.config)
+                .chain(h.files().map(|f| f.path))
+            {
+                assert!(!paths.contains(&path), "{}: two steps write {path}", h.name);
+                paths.push(path);
+            }
+        }
+    }
+
     #[test]
     fn json_and_yaml_items_are_quoted_for_their_format() {
         for h in HARNESSES {
-            assert!(
-                item_text(h, "/tmp/a-recall-file").is_some(),
-                "{}: the entry shape must fit the config format",
-                h.name
-            );
+            for e in h.entries() {
+                assert!(
+                    item_text(e, "/tmp/a-recall-file").is_some(),
+                    "{}: the entry shape must fit the config format",
+                    h.name
+                );
+            }
         }
-        let pi = find("pi").unwrap();
-        assert_eq!(item_text(pi, "/tmp/a.ts").as_deref(), Some("\"/tmp/a.ts\""));
-        let hermes = find("hermes").unwrap();
+        let entry = |name: &str| find(name).unwrap().entries().next().unwrap();
         assert_eq!(
-            item_text(hermes, "/tmp/a.py").as_deref(),
+            item_text(entry("pi"), "/tmp/a.ts").as_deref(),
+            Some("\"/tmp/a.ts\"")
+        );
+        assert_eq!(
+            item_text(entry("hermes"), "/tmp/a.py").as_deref(),
             Some("command: \"/tmp/a.py\"")
         );
     }
@@ -1221,7 +1424,7 @@ mod tests {
     #[test]
     fn the_extension_keeps_omp_prompt_blocks_apart() {
         for name in ["pi", "omp"] {
-            let body = find(name).unwrap().companion_body;
+            let body = find(name).unwrap().files().next().unwrap().body;
             assert!(
                 !body.contains("${event.systemPrompt}"),
                 "{name}: the prompt must not be interpolated into a string"
