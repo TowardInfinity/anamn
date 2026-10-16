@@ -115,6 +115,15 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 emit(json, &report, |_| String::new());
             }
         }
+        HookAction::Settle { every } => {
+            // Swallowed like capture: settle runs after the session, and a
+            // failure leaves the next one to try.
+            if let Some(report) = settle(*every)
+                && json
+            {
+                emit(json, &report, |_| String::new());
+            }
+        }
         HookAction::Install { hermes } => {
             let snippet = snippet(*hermes);
             let report = serde_json::json!({
@@ -283,6 +292,63 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
         })),
         _ => skipped("not created"),
     }
+}
+
+/// The `hook_runs` job `hook settle` claims.
+const SETTLE_JOB: &str = "settle";
+
+/// Consolidate after a session (A4). `None` when the store cannot be opened
+/// or the window claimed: the caller stays silent. Otherwise the report
+/// `--json` prints, also kept in `hook_runs` for `doctor`.
+fn settle(every_minutes: u64) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let path = Store::default_path().ok()?;
+    let (mut store, _) = Store::open_with_resolved_key(&path).ok()?;
+    let now = now_secs();
+    let every = i64::try_from(every_minutes)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(60);
+    if let Some(last_at) = store.claim_hook_run(SETTLE_JOB, now, every).ok()? {
+        return Some(json!({"settled": false, "reason": "rate-limited", "last_at": last_at}));
+    }
+
+    // Proposals only: settle never applies one. Quarantined captures stay
+    // quarantined until a human promotes them (#308); `maintain --apply`
+    // and `review` remain the owner's.
+    let proposals = maintain::maintain_proposals(&store, now, maintain::DEFAULT_STALE_SECS)
+        .map(|props| {
+            let mut counts = serde_json::Map::new();
+            for p in &props {
+                let kind = serde_json::to_value(p.kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let n = counts
+                    .get(&kind)
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                counts.insert(kind, json!(n + 1));
+            }
+            serde_json::Value::Object(counts)
+        })
+        .unwrap_or_else(|e| json!({"error": e.to_string()}));
+
+    let sync = match crate::commands::sync::sync_once(&mut store) {
+        Ok((report, warnings)) => json!({"ran": true, "report": report, "warnings": warnings}),
+        Err(f) if f.code == "sync-not-on" || f.code == "sync-off" => {
+            json!({"ran": false, "reason": f.code})
+        }
+        Err(f) => json!({"ran": false, "error": f.message}),
+    };
+
+    let report = json!({
+        "settled": true,
+        "at": now,
+        "proposals": proposals,
+        "sync": sync,
+    });
+    let _ = store.finish_hook_run(SETTLE_JOB, &report.to_string());
+    Some(report)
 }
 
 /// The wrapper a harness calls. `hook recall` is silent and safe by

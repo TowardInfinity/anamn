@@ -157,75 +157,32 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
             emit(json, &report, |_| "sync off".to_string());
         }
         SyncAction::Now => {
-            let url = store.sync_url().map_err(Failure::new)?;
-            let Some(url) = url else {
-                return Err(Failure::new(Error::SyncNotOn(
-                    "sync is not on (run: anamn sync on … or sync accept)".to_string(),
-                )));
-            };
-            if !store.sync_enabled().map_err(Failure::new)? {
-                return Err(Failure::new(Error::SyncOff("sync is off".to_string())));
+            let (report, warnings) = sync_once(store)?;
+            for w in &warnings {
+                eprintln!("anamn: warning: {w}");
             }
-            if anamn_sync::is_http_url(&url) {
-                // A device's own write key signs every request; the bearer
-                // is optional and only the owner's (#272).
-                let token = store.mailbox_token().map_err(Failure::new)?;
-                let key = store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
-                    Failure::new(Error::SyncCredentials(
-                        "missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
-                    ))
-                })?;
-                let (pushed, pulled, applied, skipped) =
-                    anamn_sync::http_sync_now(store, &url, token.as_deref(), &key)
-                        .map_err(Failure::new)?;
-                let report = serde_json::json!({
-                    "pushed": pushed,
-                    "pulled": pulled,
-                    "applied": applied,
-                    "skipped": skipped,
-                    "mailbox": url,
-                });
-                emit(json, &report, |r| {
+            emit(json, &report, |r| {
+                if r.get("skipped").is_some() {
                     format!(
                         "sync now: pushed {} pulled {} applied {} skipped {} ({})",
-                        r["pushed"], r["pulled"], r["applied"], r["skipped"], url
+                        r["pushed"],
+                        r["pulled"],
+                        r["applied"],
+                        r["skipped"],
+                        r["mailbox"].as_str().unwrap_or_default()
                     )
-                });
-            } else {
-                let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
-                let key = file_mailbox_key(store)?;
-                if key.is_none() {
-                    eprintln!(
-                        "anamn: warning: file:// mailbox events are unencrypted on disk; set ANAMN_MAILBOX_KEY on every device to encrypt them (#115)"
-                    );
-                }
-                let report = anamn_sync::sync_now_with_key(store, &dir, key.as_deref())
-                    .map_err(Failure::new)?;
-                if report.skipped_over_budget > 0 {
-                    eprintln!(
-                        "anamn: warning: {} mailbox file(s) skipped for exceeding {} bytes",
-                        report.skipped_over_budget,
-                        anamn_sync::MAX_MAILBOX_FILE_BYTES
-                    );
-                }
-                if report.skipped_undecryptable > 0 {
-                    eprintln!(
-                        "anamn: warning: {} mailbox file(s) did not decrypt; every device needs the same ANAMN_MAILBOX_KEY (#115)",
-                        report.skipped_undecryptable
-                    );
-                }
-                emit(json, &report, |r| {
+                } else {
                     format!(
                         "sync now: pushed {} pulled {} applied {} skipped_over_budget {} undecryptable {} ({})",
-                        r.pushed,
-                        r.pulled,
-                        r.applied,
-                        r.skipped_over_budget,
-                        r.skipped_undecryptable,
-                        r.mailbox
+                        r["pushed"],
+                        r["pulled"],
+                        r["applied"],
+                        r["skipped_over_budget"],
+                        r["skipped_undecryptable"],
+                        r["mailbox"].as_str().unwrap_or_default()
                     )
-                });
-            }
+                }
+            });
         }
         SyncAction::Invite { for_device } => {
             let url = store.sync_url().map_err(Failure::new)?.ok_or_else(|| {
@@ -655,4 +612,63 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
         }
     }
     Ok(())
+}
+
+/// One push/pull round with the configured mailbox: the report `sync now`
+/// prints, plus the warnings it would print. `hook settle` (A4) runs the
+/// same round silently and keeps the report.
+pub(crate) fn sync_once(store: &mut Store) -> Result<(serde_json::Value, Vec<String>), Failure> {
+    let url = store.sync_url().map_err(Failure::new)?;
+    let Some(url) = url else {
+        return Err(Failure::new(Error::SyncNotOn(
+            "sync is not on (run: anamn sync on … or sync accept)".to_string(),
+        )));
+    };
+    if !store.sync_enabled().map_err(Failure::new)? {
+        return Err(Failure::new(Error::SyncOff("sync is off".to_string())));
+    }
+    let mut warnings = Vec::new();
+    if anamn_sync::is_http_url(&url) {
+        // A device's own write key signs every request; the bearer
+        // is optional and only the owner's (#272).
+        let token = store.mailbox_token().map_err(Failure::new)?;
+        let key = store.mailbox_key().map_err(Failure::new)?.ok_or_else(|| {
+            Failure::new(Error::SyncCredentials(
+                "missing mailbox key (sync accept or ANAMN_MAILBOX_KEY)".to_string(),
+            ))
+        })?;
+        let (pushed, pulled, applied, skipped) =
+            anamn_sync::http_sync_now(store, &url, token.as_deref(), &key).map_err(Failure::new)?;
+        let report = serde_json::json!({
+            "pushed": pushed,
+            "pulled": pulled,
+            "applied": applied,
+            "skipped": skipped,
+            "mailbox": url,
+        });
+        return Ok((report, warnings));
+    }
+    let dir = anamn_sync::mailbox_dir_from_url(&url).map_err(Failure::new)?;
+    let key = file_mailbox_key(store)?;
+    if key.is_none() {
+        warnings.push(
+            "file:// mailbox events are unencrypted on disk; set ANAMN_MAILBOX_KEY on every device to encrypt them (#115)".to_string(),
+        );
+    }
+    let report =
+        anamn_sync::sync_now_with_key(store, &dir, key.as_deref()).map_err(Failure::new)?;
+    if report.skipped_over_budget > 0 {
+        warnings.push(format!(
+            "{} mailbox file(s) skipped for exceeding {} bytes",
+            report.skipped_over_budget,
+            anamn_sync::MAX_MAILBOX_FILE_BYTES
+        ));
+    }
+    if report.skipped_undecryptable > 0 {
+        warnings.push(format!(
+            "{} mailbox file(s) did not decrypt; every device needs the same ANAMN_MAILBOX_KEY (#115)",
+            report.skipped_undecryptable
+        ));
+    }
+    Ok((serde_json::json!(report), warnings))
 }

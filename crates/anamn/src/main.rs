@@ -935,6 +935,15 @@ enum HookAction {
         #[arg(long)]
         all: bool,
     },
+    /// Consolidate at session end: `maintain` proposals (dry-run, nothing
+    /// applied) and `sync now` when sync is on, at most once per window per
+    /// device. The report is kept for `doctor`. Silent with exit 0 on any
+    /// failure.
+    Settle {
+        /// Minutes a settle holds its window on this device.
+        #[arg(long, default_value_t = 30)]
+        every: u64,
+    },
     /// Print a wrapper that runs `hook recall` before each turn.
     Install {
         /// Emit the Hermes-shaped wrapper.

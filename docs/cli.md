@@ -40,6 +40,7 @@ anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
 anamn hook recall [--budget N] [<question>...] (plain text only)
 anamn hook capture [--all] [--json] (payload JSON on stdin)
+anamn hook settle [--every <minutes>] [--json]
 anamn hook install --hermes [--json]
 anamn mcp [--read-only] [--json]
 anamn entity [<name> <id>] [--drop] [--json]
@@ -602,6 +603,18 @@ anamn forget <id> [--hard] [--json]
   never breaks a turn — any failure prints nothing and exits 0 — and it
   prints only with `--json` (`stored`, `id`, `salience`; or `stored: false`
   with `reason` or `reinforced`).
+- `hook settle [--every <minutes>]` is the session-end consolidation step
+  (#316). It runs at most once per window per device (default 30 minutes;
+  the window is claimed atomically, so sessions ending together settle
+  once). It computes the `maintain` proposals and applies none of them:
+  nothing is tombstoned, moved or promoted, and quarantined captures stay
+  quarantined. When sync is on and enabled it runs one `sync now` round;
+  sync being off is recorded, a failed round is recorded with its error.
+  The report — `settled`, `at`, `proposals` (counts by kind), `sync`
+  (`ran` plus `report` and `warnings`, or `reason`/`error`) — is kept
+  on the device for `doctor`, and printed only with `--json`. Inside the
+  window it reports `settled: false, reason: "rate-limited"` with the
+  holder's `last_at`. Any failure prints nothing and exits 0.
 - `capture-turn` is the opt-in Hermes turn capture the `setup --hermes`
   hook calls: `--user` plus an optional `--assistant`, and the turn's
   `--agent-context`. `cron`, `subagent`, and `flush` turns are dropped and
