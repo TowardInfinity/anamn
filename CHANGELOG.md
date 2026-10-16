@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `anamn mcp` returns `instructions` in `initialize`, so a host that loads
   no recall of its own (opencode 2 ignores a config `instructions` file)
-  still tells the model when to call `context` and `remember` (#298).
+  still tells the model when to call `context` and `remember`. The text
+  leaves `remember` out when the server or its token cannot write (#298).
 - `anamn setup --install <harness>` and `--uninstall <harness>` wire and unwire
   anamn's recall hook in the harness's own config, for `hermes`, `pi`, `omp` and
   `opencode`, each a descriptor rather than a code path. Install records exactly

@@ -50,6 +50,12 @@ fn validate_token(opts: &Options) -> Result<Option<anamn_core::store::AuthToken>
     Ok(Some(auth))
 }
 
+/// Whether `remember` is hidden and refused: `--read-only`, or a token whose
+/// scope cannot write.
+fn writes_refused(opts: &Options, auth: Option<&anamn_core::store::AuthToken>) -> bool {
+    opts.read_only || auth.is_some_and(|a| !a.scope.can_write())
+}
+
 /// Serve MCP until stdin closes.
 pub fn run(opts: Options) -> Result<(), Failure> {
     let stdin = std::io::stdin();
@@ -106,13 +112,15 @@ fn handle_line(line: &str, opts: &Options) -> Option<Value> {
         return None;
     }
     let result = match method {
-        "initialize" => Ok(initialize_result(&msg, opts.read_only)),
+        // `initialize` never fails on the token: one that does not validate
+        // gets the read-only text, and every later call reports why.
+        "initialize" => Ok(initialize_result(
+            &msg,
+            validate_token(opts).map_or(true, |auth| writes_refused(opts, auth.as_ref())),
+        )),
         "ping" => validate_token(opts).map(|_| json!({})),
-        "tools/list" => validate_token(opts).map(|auth| {
-            let is_read_only =
-                opts.read_only || auth.as_ref().map(|a| !a.scope.can_write()).unwrap_or(false);
-            json!({ "tools": tool_defs(is_read_only) })
-        }),
+        "tools/list" => validate_token(opts)
+            .map(|auth| json!({ "tools": tool_defs(writes_refused(opts, auth.as_ref())) })),
         "tools/call" => call_tool(&msg, opts),
         other => Err((-32601, format!("method not found: {other}"))),
     };
@@ -185,8 +193,7 @@ fn call_tool(msg: &Value, opts: &Options) -> Result<Value, (i64, String)> {
             return Ok(tool_result(&msg, true));
         }
     };
-    let is_read_only =
-        opts.read_only || auth.as_ref().map(|a| !a.scope.can_write()).unwrap_or(false);
+    let is_read_only = writes_refused(opts, auth.as_ref());
 
     // A tool this server refuses (read-only) is a tool result, so the model
     // reads the reason; a tool it does not know is a request error.
