@@ -155,6 +155,10 @@ pub enum Value {
     /// server entry holds, since it runs the `anamn` binary, not a file of
     /// ours.
     Json(&'static str),
+    /// A YAML mapping's body written as it stands, `{HARNESS}` replaced, lines
+    /// joined by `\n`: an MCP server in a YAML config. YAML, not JSON rendered
+    /// to YAML, so its keys keep the order the harness's own writer uses.
+    Block(&'static str),
 }
 
 /// How the config holds the entry.
@@ -167,15 +171,17 @@ pub enum Wiring {
         item_key: &'static str,
     },
     /// A member named [`MARKER`] of the object at a key path: an MCP server
-    /// in `mcpServers`, or in `mcp.servers`.
+    /// in `mcpServers`, or in `mcp.servers`. In YAML the path is one
+    /// top-level key (Hermes' `mcp_servers`).
     Member(&'static [&'static str]),
 }
 
 impl Wiring {
-    /// The YAML splice's shape; a member has none yet.
+    /// The YAML splice's shape. A member deeper than one key has none.
     fn entry(&self) -> Option<Entry<'_>> {
         match self {
             Wiring::Nested { key, nested, .. } => Some(Entry::NestedList { key, nested }),
+            Wiring::Member([key]) => Some(Entry::Member { key }),
             Wiring::Member(_) => None,
         }
     }
@@ -241,7 +247,7 @@ fn path_in(h: &Harness, rel: &str) -> Result<PathBuf, Error> {
 fn entry_value(h: &Harness, e: &ConfigEntry) -> Result<String, Error> {
     Ok(match e.value {
         Value::AbsPath(file) => path_in(h, file)?.display().to_string(),
-        Value::Json(value) => value.replace("{HARNESS}", h.name),
+        Value::Json(value) | Value::Block(value) => value.replace("{HARNESS}", h.name),
     })
 }
 
@@ -254,13 +260,16 @@ fn file_bytes(h: &Harness, f: &OwnedFile) -> String {
 /// pairs a shape its format cannot hold — refused rather than guessed at, and
 /// pinned by the descriptor unit test so a shipped harness cannot be one.
 fn item_text(e: &ConfigEntry, value: &str) -> Option<String> {
-    let literal = matches!(e.value, Value::Json(_));
-    match (e.format, e.wiring, literal) {
-        (Format::Yaml, Wiring::Nested { item_key, .. }, false) => {
+    match (e.format, e.wiring, e.value) {
+        (Format::Yaml, Wiring::Nested { item_key, .. }, Value::AbsPath(_)) => {
             Some(format!("{item_key}: \"{}\"", yaml_escape(value)))
         }
-        (Format::Json | Format::Jsonc, Wiring::Member(_), true) => {
+        (Format::Json | Format::Jsonc, Wiring::Member(_), Value::Json(_)) => {
             Some(format!("{}: {value}", json_string(MARKER)))
+        }
+        (Format::Yaml, Wiring::Member([_]), Value::Block(_)) => {
+            let body: Vec<String> = value.split('\n').map(|l| format!("  {l}")).collect();
+            Some(format!("{MARKER}:\n{}", body.join("\n")))
         }
         _ => None,
     }
@@ -367,6 +376,12 @@ fn run(program: &Path, argv: &[String]) -> Result<(), Error> {
 /// The config a harness gets when it has none.
 fn fresh_config(e: &ConfigEntry, value: &str) -> String {
     let item = match (e.value, e.format) {
+        // The whole member block, laid out by the splice itself.
+        // The descriptor unit test pins both steps for every shipped entry.
+        (Value::Block(_), _) => item_text(e, value)
+            .and_then(|item| splice(e, "", &item).ok())
+            .map(|insert| insert.text)
+            .expect("a YAML member's block always splices into an empty file"),
         (Value::Json(_), _) => value.to_string(),
         (_, Format::Json | Format::Jsonc) => json_escape(value),
         (_, Format::Yaml) => yaml_escape(value),
@@ -1551,6 +1566,10 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
         };
         let mut rewritten = false;
         let mut remove = false;
+        // Every entry of ours the owner has to take out by hand, so a config
+        // holding two of them (Hermes' hook and server) names both at once
+        // rather than one per run.
+        let mut by_hand: Vec<String> = Vec::new();
         let steps = configs.iter().filter(|(_, f)| f.path == config).rev();
         for (entry, file) in steps {
             match recorded_state(&text, file) {
@@ -1565,19 +1584,16 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                     rewritten = true;
                 }
                 Recorded::Edited => {
-                    return Err(refused(
-                        h,
-                        &format!(
-                            "{} changed since install; anamn will not rewrite a file it did \
-                             not leave. Remove `{}` from it by hand, then run --uninstall again",
-                            path.display(),
-                            file.added.trim()
-                        ),
+                    by_hand.push(format!(
+                        "{} changed since install; anamn will not rewrite a file it did \
+                         not leave. Remove `{}` from it by hand, then run --uninstall again",
+                        path.display(),
+                        file.added.trim()
                     ));
                 }
                 Recorded::Changed => {
-                    let server = match entry.map(|e| e.wiring) {
-                        Some(Wiring::Member(members)) => Some(Some(members)),
+                    let server = match entry.map(|e| (e.format, e.wiring)) {
+                        Some((format, Wiring::Member(members))) => Some(Some((format, members))),
                         // An older descriptor's server, which no step names
                         // now: its record still says it added a member.
                         None if file.added.contains(&format!("{}:", json_string(MARKER))) => {
@@ -1587,35 +1603,46 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                     };
                     if let Some(members) = server {
                         let held = match members {
-                            Some(members) => names_our_server(&text, members),
+                            Some((Format::Yaml, [key])) => {
+                                match splice::yaml_member_named(&text, key, MARKER) {
+                                    Ok(held) => held,
+                                    Err(why) => {
+                                        by_hand.push(format!(
+                                            "{} changed since install and anamn cannot read it \
+                                             ({why}), so it cannot tell whether a server named \
+                                             {MARKER:?} is still there. Remove it by hand if so, \
+                                             fix the file, then run --uninstall again",
+                                            path.display()
+                                        ));
+                                        continue;
+                                    }
+                                }
+                            }
+                            Some((_, members)) => names_our_server(&text, members),
                             None => holds_our_member(&text),
                         };
                         if held {
                             // Our MCP server entry was edited, not removed:
                             // the harness still loads it.
-                            return Err(refused(
-                                h,
-                                &format!(
-                                    "{} changed since install and still holds a server named \
-                                     {MARKER:?}; anamn will not rewrite it. Remove that entry \
-                                     by hand, then run --uninstall again",
-                                    path.display()
-                                ),
+                            by_hand.push(format!(
+                                "{} changed since install and still holds a server named \
+                                 {MARKER:?}; anamn will not rewrite it. Remove that entry \
+                                 by hand, then run --uninstall again",
+                                path.display()
                             ));
+                            continue;
                         }
                     } else if let Some((name, line)) = companion_line(&text, done) {
                         // Our text is gone but the config still names our
                         // file: an edited entry the harness still loads, so
                         // removing that file would break it.
-                        return Err(refused(
-                            h,
-                            &format!(
-                                "{} changed since install and still names anamn's file; anamn \
-                                 will not rewrite it. Remove the reference to `{name}` (in \
-                                 `{line}`) by hand, then run --uninstall again",
-                                path.display()
-                            ),
+                        by_hand.push(format!(
+                            "{} changed since install and still names anamn's file; anamn \
+                             will not rewrite it. Remove the reference to `{name}` (in \
+                             `{line}`) by hand, then run --uninstall again",
+                            path.display()
                         ));
+                        continue;
                     }
                     // Nothing of this step is in the file any more (removed or
                     // renamed by hand, or a file anamn created that is now
@@ -1637,6 +1664,9 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                     ));
                 }
             }
+        }
+        if !by_hand.is_empty() {
+            return Err(refused(h, &by_hand.join("; ")));
         }
         if remove {
             // The whole file goes, so no step of it is "left".
@@ -2055,7 +2085,7 @@ mod tests {
                 }
             }
             for e in h.entries() {
-                if let Value::Json(value) = e.value {
+                if let Value::Json(value) | Value::Block(value) = e.value {
                     for forbidden in ["http://", "https://", "api_key", "ANAMN_API_KEY", "token="] {
                         assert!(
                             !value.contains(forbidden),
@@ -2233,6 +2263,29 @@ mod tests {
             let held = path.iter().fold(&fresh, |v, k| &v[*k]);
             assert_eq!(held["anamn"], parsed, "{name}");
         }
+    }
+
+    /// Hermes reads its servers from `mcp_servers` in the same config.yaml
+    /// its hook is in (#304): one server named `anamn`, run as `anamn mcp`,
+    /// attributed to hermes, spliced after the hook entry.
+    #[test]
+    fn hermes_registers_the_anamn_mcp_server_in_its_config() {
+        let h = find("hermes").unwrap();
+        let configs: Vec<&str> = h.entries().map(|e| e.config).collect();
+        assert_eq!(configs, ["config.yaml", "config.yaml"]);
+        let server = h
+            .entries()
+            .find(|e| matches!(e.wiring, Wiring::Member(p) if p == ["mcp_servers"]))
+            .expect("hermes: no MCP server entry");
+        assert!(server.format == Format::Yaml);
+        let value = entry_value(h, server).unwrap();
+        let ours =
+            "anamn:\n  command: anamn\n  args:\n    - mcp\n  env:\n    ANAMN_HARNESS: hermes";
+        assert_eq!(item_text(server, &value).as_deref(), Some(ours));
+        assert_eq!(
+            fresh_config(server, &value),
+            "mcp_servers:\n  anamn:\n    command: anamn\n    args:\n      - mcp\n    env:\n      ANAMN_HARNESS: hermes\n"
+        );
     }
 
     /// Claude Code's server goes through `claude mcp add-json --scope user`

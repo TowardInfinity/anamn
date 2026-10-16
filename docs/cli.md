@@ -652,7 +652,7 @@ anamn forget <id> [--hard] [--json]
 
   | harness  | config anamn splices                                | file anamn owns                            |
   | ---      | ---                                                | ---                                        |
-  | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call` | `~/.hermes/agent-hooks/anamn-recall.py`  |
+  | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call` and `mcp_servers` | `~/.hermes/agent-hooks/anamn-recall.py`  |
   | pi       | `<agent-dir>/mcp.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts` |
   | omp      | `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers`          | `<agent-dir>/extensions/anamn-recall.ts` |
   | opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | none |
@@ -703,6 +703,30 @@ anamn forget <id> [--hard] [--json]
   does not parse. If `claude` fails, install reports its words and records
   nothing. Recall stays with your own Claude Code hooks.
 
+  Hermes gets the server in the same `config.yaml` as its hook, as a
+  member of the top-level `mcp_servers` mapping, in the shape
+  `hermes mcp add` writes:
+
+  ```yaml
+  mcp_servers:
+    anamn:
+      command: anamn
+      args:
+        - mcp
+      env:
+        ANAMN_HARNESS: hermes
+  ```
+
+  anamn splices it after the last server already there, at their indent, or
+  adds the block at the end of the file. `hermes mcp add` would write the
+  same thing, but it asks on stdin, launches the server to list its tools and
+  stamps `_config_version`, so anamn does not run it. A server already named
+  `anamn`, or one whose `command` (with its `args`, behind `env` or `npx`)
+  runs anamn under another name, is refused, as is an `mcp_servers` written
+  inline (`{}`) or as a list. A config that changed since install is
+  refused with every entry of ours that is still in it, so one hand edit
+  clears both.
+
   Every recall hook (hermes, pi, omp) shells out to the local `anamn` binary
   (`anamn hook recall --budget 1200` on the turn's prompt); nothing else is
   written, and a missing key or an unreachable store injects nothing.
@@ -710,7 +734,7 @@ anamn forget <id> [--hard] [--json]
   pair: approve it in the session, or set `HERMES_ACCEPT_HOOKS=1` for
   non-interactive runs. pi and omp need a restart (`/reload`) to load the
   extension and the MCP server; opencode and Claude Code need one to load the
-  MCP server.
+  MCP server, and Hermes a new session (or `/reload-mcp`).
 
   What anamn will **never** write into a host config: a cloud URL, an
   account, a credential, or a telemetry endpoint. There is no key to

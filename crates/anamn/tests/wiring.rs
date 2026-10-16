@@ -490,8 +490,8 @@ fn an_older_record_for_a_config_no_step_names_keeps_its_guard() {
     assert!(companion.exists(), "the file the edited entry loads stays");
 }
 
-/// pi, omp and opencode each load one MCP server per name, so a second anamn
-/// server would hand the model every tool twice (#291, #293). An `anamn`
+/// pi, omp, opencode and hermes each load one MCP server per name, so a second
+/// anamn server would hand the model every tool twice (#291, #293, #304). An `anamn`
 /// server anamn did not write, or one that runs anamn under another name, is
 /// refused, and nothing is written — not even the recall steps. opencode's
 /// `mcp-named` case is the older shape, straight under `mcp`, which it still
@@ -502,7 +502,7 @@ fn a_foreign_anamn_mcp_server_is_refused() {
     let named = "a server named \"anamn\"";
     let renamed = "already runs anamn as \"memory\"";
     let mut cases: Vec<(&str, &str, &str)> = Vec::new();
-    for harness in ["pi", "omp", "opencode"] {
+    for harness in ["pi", "omp", "opencode", "hermes"] {
         cases.push((harness, "mcp-named", named));
         cases.push((harness, "mcp-renamed", renamed));
     }
@@ -544,17 +544,33 @@ fn a_foreign_anamn_mcp_server_is_refused() {
 /// it rather than saying it was already removed — and leaves it as edited.
 #[test]
 fn uninstall_reports_an_edited_mcp_server() {
-    for (harness, config) in [
-        ("pi", ".pi/agent/mcp.json"),
-        ("opencode", ".config/opencode/opencode.jsonc"),
+    for (harness, config, from, to) in [
+        (
+            "pi",
+            ".pi/agent/mcp.json",
+            "\"mcp\"]",
+            "\"mcp\", \"--read-only\"]",
+        ),
+        (
+            "opencode",
+            ".config/opencode/opencode.jsonc",
+            "\"mcp\"]",
+            "\"mcp\", \"--read-only\"]",
+        ),
+        (
+            "hermes",
+            ".hermes/config.yaml",
+            "      - mcp\n",
+            "      - mcp\n      - --read-only\n",
+        ),
     ] {
         let (_guard, path) = seeded(harness, "before");
         let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
         assert_eq!(code, 0, "{harness}: {out}{err}");
         let mcp = path.join(config);
-        let edited = std::fs::read_to_string(&mcp)
-            .expect("config")
-            .replace("\"mcp\"]", "\"mcp\", \"--read-only\"]");
+        let text = std::fs::read_to_string(&mcp).expect("config");
+        assert!(text.contains(from), "{harness}: {text}");
+        let edited = text.replace(from, to);
         std::fs::write(&mcp, &edited).expect("edit");
 
         let (code, out, err) = anamn(&path, &["setup", "--uninstall", harness]);
@@ -770,6 +786,10 @@ fn uninstall_reports_a_hand_edited_entry_and_does_not_revert_it() {
     assert!(
         err.contains("\"~/.hermes/agent-hooks/anamn-recall.py\""),
         "the report names the line to remove: {err}"
+    );
+    assert!(
+        err.contains("ANAMN_HARNESS: hermes"),
+        "and the server beside it, in the same report (#304): {err}"
     );
     assert_eq!(
         std::fs::read_to_string(&config).expect("config"),
@@ -1058,7 +1078,13 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
         let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
         assert_eq!(code, 0, "{nl:?}: {out}{err}");
         let after = std::fs::read_to_string(&config).expect("config");
-        let lines: Vec<&str> = after.split(nl).collect();
+        // The server goes in a new top-level block after a blank line; the
+        // hook's list is what this case is about.
+        let (hooks, server) = after
+            .split_once(&format!("{nl}{nl}mcp_servers:{nl}"))
+            .unwrap_or_else(|| panic!("{nl:?}: the server block follows: {after:?}"));
+        assert!(server.contains("ANAMN_HARNESS: hermes"), "{after:?}");
+        let lines: Vec<&str> = hooks.split(nl).collect();
         assert_eq!(
             lines.len(),
             4,
@@ -1071,10 +1097,6 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
         assert!(
             lines[3].starts_with("    - command: \"") && lines[3].ends_with("anamn-recall.py\""),
             "{nl:?}: the new item is its own list item: {after:?}"
-        );
-        assert!(
-            !after.ends_with(nl),
-            "{nl:?}: the file still ends as it did"
         );
 
         let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
@@ -1140,16 +1162,23 @@ fn uninstall_refuses_a_config_rewritten_since_install() {
         "the restored file is not rewritten"
     );
 
-    // The owner takes our entry out by hand; the rest of their edit stays.
-    let by_hand: String = restored
+    // The owner takes the hook out by hand but not the server: uninstall
+    // still refuses, and names the server that is left.
+    let hook_gone: String = restored
         .lines()
         .filter(|l| !l.contains("pre_llm_call") && !l.contains("anamn-recall"))
         .map(|l| format!("{l}\n"))
         .collect();
-    assert!(
-        !by_hand.contains("anamn-recall"),
-        "entry removed: {by_hand}"
-    );
+    std::fs::write(&config, &hook_gone).expect("remove the hook by hand");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
+    assert_eq!(code, 1, "our server is still there: {out}{err}");
+    assert!(err.contains("ANAMN_HARNESS: hermes"), "{err}");
+
+    // Then the server too; the rest of their edit stays.
+    let ours = "  anamn:\n    command: anamn\n    args:\n      - mcp\n    env:\n      ANAMN_HARNESS: hermes\n";
+    assert!(hook_gone.contains(ours), "{hook_gone}");
+    let by_hand = hook_gone.replacen(ours, "", 1);
+    assert!(!by_hand.contains("anamn"), "entries removed: {by_hand}");
     std::fs::write(&config, &by_hand).expect("remove by hand");
 
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);

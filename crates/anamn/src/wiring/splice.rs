@@ -13,7 +13,8 @@
 //!   a list of strings is refused with a reason rather than guessed at.
 //! * **YAML** — no YAML parser is in the dependency tree and none is added,
 //!   so only the block shape anamn understands is spliced: `key:` with
-//!   children at one indent, block list items, and nothing inline. A tab
+//!   children at one indent, block list items or mapping members, and
+//!   nothing inline at the key anamn adds to. A tab
 //!   indent, a flow collection (`[a, b]`), a duplicate key, or a child indent
 //!   that changes mid-block is refused.
 //!
@@ -47,6 +48,10 @@ pub enum Entry<'a> {
     /// A mapping key holding a list of mappings, e.g. Hermes'
     /// `hooks:\n  pre_llm_call:\n    - command: "…"`.
     NestedList { key: &'a str, nested: &'a str },
+    /// A mapping member named after the marker under a top-level key, e.g.
+    /// Hermes' `mcp_servers:\n  anamn:\n    command: anamn`. The item is the
+    /// member's whole block at relative indent, lines joined by `\n`.
+    Member { key: &'a str },
 }
 
 /// A refusal carries the reason a human needs: what was found in the config
@@ -547,8 +552,9 @@ pub fn strip_jsonc(text: &str) -> String {
 
 /// Insert an item under the top-level `key` of a block-style YAML file.
 ///
-/// `item` is the text that follows `- ` (`"<path>"` for a scalar list, or
-/// `command: "<path>"` for a list of mappings). `marker` is the word that
+/// For a list, `item` is the text that follows `- ` (`"<path>"` for a scalar
+/// list, or `command: "<path>"` for a list of mappings). For a member, it is
+/// the member's block (see [`Entry::Member`]). `marker` is the word that
 /// marks anamn's own entries: an entry already under the key that names anamn
 /// but is not this one is refused, never merged.
 pub fn yaml_insert(
@@ -577,8 +583,12 @@ pub fn yaml_insert(
     match top.first() {
         None => {
             // A new top-level block, at the end of the file.
-            let Entry::NestedList { nested, .. } = entry;
-            let block = format!("{key}:{nl}  {nested}:{nl}    - {item}{nl}");
+            let block = match entry {
+                Entry::NestedList { nested, .. } => {
+                    format!("{key}:{nl}  {nested}:{nl}    - {item}{nl}")
+                }
+                Entry::Member { .. } => format!("{key}:{nl}{}{nl}", indented(item, 2, nl)),
+            };
             let blank_tail = text.is_empty()
                 || text.ends_with("\n\n")
                 || (nl == "\r\n" && text.ends_with("\n\r\n"));
@@ -602,7 +612,12 @@ pub fn yaml_insert(
             }
             let (parent_end, child_indent) = key_block(&lines, line);
             let children = child_lines(&lines, line, parent_end, child_indent)?;
-            let Entry::NestedList { nested, .. } = entry;
+            let nested = match entry {
+                Entry::NestedList { nested, .. } => nested,
+                Entry::Member { .. } => {
+                    return member_after(text, &lines, line, &children, child_indent, item, marker);
+                }
+            };
             for &c in &children {
                 if lines[c].item {
                     return Err(format!(
@@ -688,8 +703,138 @@ fn child_lines(
 }
 
 fn entry_key<'a>(entry: &Entry<'a>) -> &'a str {
-    let Entry::NestedList { key, .. } = entry;
-    key
+    match entry {
+        Entry::NestedList { key, .. } | Entry::Member { key } => key,
+    }
+}
+
+/// Our member after the last of `children`, the members of the top-level key
+/// at `line`, refusing a member that is anamn's server under a name or a
+/// shape anamn did not write — the YAML twin of the JSON member check.
+fn member_after(
+    text: &str,
+    lines: &[Line],
+    line: usize,
+    children: &[usize],
+    child_indent: usize,
+    item: &str,
+    marker: &str,
+) -> Result<Insert, Refuse> {
+    let nl = newline_of(text);
+    let key = lines[line].key.as_deref().unwrap_or_default();
+    for &c in children {
+        let Some(name) = lines[c].key.as_deref() else {
+            return Err(format!(
+                "`{key}` is a list, not a mapping anamn can add a server to"
+            ));
+        };
+        if name.to_lowercase().contains(marker) {
+            return Err(format!(
+                "`{key}` already holds a server named {name:?} that anamn did not write; \
+                 remove it or keep it and skip wiring"
+            ));
+        }
+        // A flow mapping, an anchor or an alias has no block lines to read
+        // what it runs from, so it is refused rather than passed as foreign.
+        if lines[c].value.starts_with(['{', '[', '&', '*', '!']) {
+            return Err(format!(
+                "`{key}` holds a server {name:?} written inline ({}), so anamn cannot tell \
+                 whether it runs anamn; write it as a block, then run --install again",
+                lines[c].value
+            ));
+        }
+        let argv = member_argv(lines, c);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        if runs(&argv, marker) {
+            return Err(format!(
+                "`{key}` already runs anamn as {name:?} ({:?}), which anamn did not \
+                 write; remove it or keep it and skip wiring",
+                argv.join(" ")
+            ));
+        }
+    }
+    Ok(place(
+        text,
+        lines,
+        children.last().copied().unwrap_or(line),
+        nl,
+        indented(item, child_indent, nl),
+    ))
+}
+
+/// What a YAML server member runs: its `command` split on whitespace, then
+/// its `args` (a block list or a flow list of plain or quoted scalars).
+fn member_argv(lines: &[Line], member: usize) -> Vec<String> {
+    let end = entry_end(lines, member);
+    let own = |k: &str| {
+        (member + 1..end).find(|&i| {
+            lines[i].key.as_deref() == Some(k)
+                && !lines[i].item
+                && lines[i].indent > lines[member].indent
+        })
+    };
+    let mut argv: Vec<String> = own("command")
+        .map(|i| scalar(&lines[i].value))
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    if let Some(i) = own("args") {
+        let flow = lines[i].value.trim();
+        if let Some(inner) = flow.strip_prefix('[').and_then(|f| f.strip_suffix(']')) {
+            argv.extend(inner.split(',').map(scalar).filter(|a| !a.is_empty()));
+        } else {
+            for l in &lines[i + 1..entry_end(lines, i)] {
+                if l.item {
+                    let raw = l.raw.trim_start_matches('-');
+                    argv.push(scalar(strip_comment(raw)));
+                }
+            }
+        }
+    }
+    argv
+}
+
+/// A plain or quoted YAML scalar's text, quotes removed.
+fn scalar(raw: &str) -> String {
+    let raw = raw.trim();
+    for q in ['"', '\''] {
+        if let Some(inner) = raw.strip_prefix(q).and_then(|r| r.strip_suffix(q)) {
+            return inner.to_string();
+        }
+    }
+    raw.to_string()
+}
+
+/// `block` (lines joined by `\n`) with every line indented by `by` spaces,
+/// joined by `nl`.
+fn indented(block: &str, by: usize, nl: &str) -> String {
+    block
+        .split('\n')
+        .map(|l| format!("{}{l}", pad(by)))
+        .collect::<Vec<_>>()
+        .join(nl)
+}
+
+/// Whether the top-level `key` of a YAML config holds a member named
+/// `marker` — our server, edited rather than removed. A file the splicer
+/// cannot read is an error, not a no: the server may still be in it.
+pub fn yaml_member_named(text: &str, key: &str, marker: &str) -> Result<bool, Refuse> {
+    let lines = yaml_lines(text)?;
+    for (i, _) in lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.indent == 0 && l.key.as_deref() == Some(key))
+    {
+        let (end, indent) = key_block(&lines, i);
+        if child_lines(&lines, i, end, indent)?
+            .iter()
+            .any(|&c| lines[c].key.as_deref() == Some(marker))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The item indent when the block has no children of its own: the indent the
@@ -712,8 +857,8 @@ fn block_child_indent(lines: &[Line], line: usize, end: usize) -> usize {
 }
 
 /// Insert `body` (one or more lines, without a final newline) as new lines
-/// right after the last non-blank line of `line`'s own block, so they read as
-/// part of it.
+/// right after the last line of `line`'s own block that is neither blank nor
+/// a comment, so they read as part of it.
 ///
 /// After a terminated line the body goes in front of the next line and carries
 /// its own trailing newline. After the file's last line when it has no
@@ -724,7 +869,7 @@ fn block_child_indent(lines: &[Line], line: usize, end: usize) -> usize {
 fn place(text: &str, lines: &[Line], line: usize, nl: &str, body: String) -> Insert {
     let end = entry_end(lines, line);
     let mut last = if end > line + 1 { end - 1 } else { line };
-    while last > line && lines[last].blank {
+    while last > line && (lines[last].blank || lines[last].comment) {
         last -= 1;
     }
     let anchor = &lines[last];
@@ -787,11 +932,16 @@ fn compact_list(lines: &[Line], key: usize) -> Option<usize> {
     end
 }
 
-/// The first index of the line after the child block of `line`.
+/// The first index of the line after the child block of `line`. A comment
+/// does not end a block whatever its indent (YAML ignores it), so a server
+/// after `# note` at column 0 is still under its key.
 fn block_end(lines: &[Line], line: usize) -> usize {
     let own = lines[line].indent;
     let mut end = line + 1;
     for (i, l) in lines.iter().enumerate().skip(line + 1) {
+        if l.comment {
+            continue;
+        }
         if l.blank {
             end = i + 1;
             continue;
@@ -1337,5 +1487,136 @@ mod tests {
             nested: "pre_llm_call",
         };
         assert!(yaml(before, entry, "command: \"/new\"").is_err());
+    }
+
+    const SERVERS: Entry<'static> = Entry::Member { key: "mcp_servers" };
+
+    /// The member as `item_text` writes it: relative indent, `\n` between
+    /// lines, no final newline.
+    const OURS: &str = "anamn:\n  command: anamn\n  args:\n    - mcp";
+
+    #[test]
+    fn yaml_member_adds_a_new_top_level_key_at_the_end_of_the_file() {
+        let before = "model:\n  default: x\n";
+        let insert = yaml(before, SERVERS, OURS).unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "model:\n  default: x\n\nmcp_servers:\n  anamn:\n    command: anamn\n    args:\n      - mcp\n"
+        );
+        assert_eq!(insert.apply(before).replacen(&insert.text, "", 1), before);
+        let fresh = yaml("", SERVERS, OURS).unwrap();
+        assert_eq!(
+            fresh.text,
+            "mcp_servers:\n  anamn:\n    command: anamn\n    args:\n      - mcp\n"
+        );
+    }
+
+    #[test]
+    fn yaml_member_goes_after_the_last_server_at_its_indent() {
+        let before = "mcp_servers:\n    scarf:\n        command: /x/scarf   # theirs\n        args:\n          - '--home'\n\nhooks: {}\n";
+        let insert = yaml(before, SERVERS, OURS).unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "mcp_servers:\n    scarf:\n        command: /x/scarf   # theirs\n        args:\n          - '--home'\n    anamn:\n      command: anamn\n      args:\n        - mcp\n\nhooks: {}\n"
+        );
+        assert_eq!(insert.apply(before).replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_member_fills_an_empty_block_key_and_keeps_crlf() {
+        let before = "mcp_servers:\r\nmodel: x\r\n";
+        let insert = yaml(before, SERVERS, OURS).unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "mcp_servers:\r\n  anamn:\r\n    command: anamn\r\n    args:\r\n      - mcp\r\nmodel: x\r\n"
+        );
+    }
+
+    #[test]
+    fn yaml_member_refuses_our_server_under_its_name_or_another() {
+        let named = "mcp_servers:\n  anamn:\n    command: /me/anamn-dev\n";
+        let err = yaml(named, SERVERS, OURS).unwrap_err();
+        assert!(err.contains("a server named \"anamn\""), "{err}");
+        for runs in [
+            "mcp_servers:\n  memory:\n    command: \"/opt/homebrew/bin/anamn\"\n",
+            "mcp_servers:\n  memory:\n    command: env\n    args:\n      - ANAMN_HARNESS=x\n      - anamn\n",
+            "mcp_servers:\n  memory:\n    command: npx\n    args: [anamn, mcp]\n",
+        ] {
+            let err = yaml(runs, SERVERS, OURS).unwrap_err();
+            assert!(
+                err.contains("already runs anamn as \"memory\""),
+                "{runs}: {err}"
+            );
+        }
+        // An argument naming anamn is not running it.
+        let checkout =
+            "mcp_servers:\n  docs:\n    command: node\n    args:\n      - /src/anamn/docs.js\n";
+        assert!(yaml(checkout, SERVERS, OURS).is_ok());
+    }
+
+    #[test]
+    fn yaml_member_refuses_shapes_it_cannot_add_to() {
+        for (text, why) in [
+            ("mcp_servers: {}\n", "inline value"),
+            ("mcp_servers:\n  - name: x\n", "is a list"),
+            (
+                "mcp_servers:\n  a: 1\nmcp_servers:\n  b: 2\n",
+                "appears 2 times",
+            ),
+        ] {
+            let err = yaml(text, SERVERS, OURS).unwrap_err();
+            assert!(err.contains(why), "{text:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn yaml_member_named_finds_our_server_only_under_its_key() {
+        let named = |text: &str| yaml_member_named(text, "mcp_servers", MARKER);
+        assert_eq!(named("mcp_servers:\n  anamn:\n    command: x\n"), Ok(true));
+        assert_eq!(
+            named("mcp_servers:\n  other:\n    command: anamn\n"),
+            Ok(false)
+        );
+        assert_eq!(named("hooks:\n  anamn:\n    x: 1\n"), Ok(false));
+        assert_eq!(
+            named("mcp_servers:\n  other:\n    anamn:\n      x: 1\n"),
+            Ok(false)
+        );
+        // Past a comment at the key's own indent, still under the key.
+        assert_eq!(
+            named("mcp_servers:\n  a:\n    command: x\n# note\n  anamn:\n    command: y\n"),
+            Ok(true)
+        );
+        // What the splicer cannot read is not an answer of no (#304 review).
+        assert!(named("mcp_servers:\n  a:\n    command: x\n anamn:\n").is_err());
+        assert!(named("mcp_servers:\n\tanamn:\n").is_err());
+    }
+
+    #[test]
+    fn yaml_member_sees_servers_past_a_comment_at_the_keys_indent() {
+        let before = "mcp_servers:\n  a:\n    command: x\n# note\n  b:\n    command: /bin/anamn\n";
+        let err = yaml(before, SERVERS, OURS).unwrap_err();
+        assert!(err.contains("already runs anamn as \"b\""), "{err}");
+        // And it goes after the last server, before a trailing comment.
+        let before =
+            "mcp_servers:\n  a:\n    command: x\n# note\n  b:\n    command: y\n# end\n\nmodel: x\n";
+        let insert = yaml(before, SERVERS, OURS).unwrap();
+        assert_eq!(
+            insert.apply(before),
+            "mcp_servers:\n  a:\n    command: x\n# note\n  b:\n    command: y\n  anamn:\n    command: anamn\n    args:\n      - mcp\n# end\n\nmodel: x\n"
+        );
+        assert_eq!(insert.apply(before).replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn yaml_member_refuses_a_server_written_inline() {
+        for text in [
+            "mcp_servers:\n  mem: {command: \"/opt/bin/anamn\", args: [mcp]}\n",
+            "mcp_servers:\n  mem: *shared\n",
+            "mcp_servers:\n  mem: &shared\n    command: x\n",
+        ] {
+            let err = yaml(text, SERVERS, OURS).unwrap_err();
+            assert!(err.contains("written inline"), "{text:?}: {err}");
+        }
     }
 }
