@@ -347,6 +347,41 @@ fn a_foreign_anamn_entry_is_refused() {
     }
 }
 
+/// pi and omp each load one MCP server per name, so a second anamn server
+/// would hand the model every tool twice (#291). An `anamn` server anamn did
+/// not write, or one that runs anamn under another name, is refused, and
+/// nothing is written — not even the recall steps.
+#[test]
+fn a_foreign_anamn_mcp_server_is_refused() {
+    for harness in ["pi", "omp"] {
+        for (case, why) in [
+            ("mcp-named", "a server named \"anamn\""),
+            ("mcp-renamed", "already runs anamn as \"memory\""),
+        ] {
+            let (_guard, path) = seeded(harness, case);
+            let before = tree(&path);
+            let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+            assert_eq!(code, 1, "{}: {out}{err}", tag(harness, case));
+            assert!(
+                err.contains("wiring-refused"),
+                "{}: {err}",
+                tag(harness, case)
+            );
+            assert!(
+                err.contains(why),
+                "{}: the report names what it found ({why:?}): {err}",
+                tag(harness, case)
+            );
+            assert_eq!(
+                tree(&path),
+                before,
+                "{}: nothing may be written",
+                tag(harness, case)
+            );
+        }
+    }
+}
+
 /// A config anamn cannot read is refused the same way — never rewritten into
 /// a shape it likes.
 #[test]

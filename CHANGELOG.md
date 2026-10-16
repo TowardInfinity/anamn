@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its record: a config that changed since install is reported, never
   rewritten. `--dry-run` writes nothing, and
   `doctor` reports the wiring state (#256).
+- `anamn setup --install pi` and `--install omp` also register `anamn mcp` as
+  the `anamn` server in the harness's `mcp.json`, attributed with
+  `ANAMN_HARNESS`, so the model gets anamn's tools from anamn itself. A server
+  already named `anamn`, or one that runs anamn under another name, is refused
+  rather than loaded twice (#291).
 - `anamn search --explain` and `anamn context --explain` report, per result, the
   retrieval arms that produced it, the additive score terms behind its rank, the
   non-additive effects that applied (`trust-partition`, `harness-preference`,

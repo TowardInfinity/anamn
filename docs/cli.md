@@ -657,13 +657,22 @@ anamn forget <id> [--hard] [--json]
   | omp      | `<agent-dir>/config.yml` (`~/.omp/agent`), `extensions`          | `<agent-dir>/extensions/anamn-recall.ts` |
   | opencode | `$XDG_CONFIG_HOME/opencode/opencode.json` (`~/.config/opencode`), `instructions` | `~/.config/opencode/anamn-recall.md` |
 
+  pi and omp also get the tools: install adds an `anamn` server,
+  `{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "<harness>"}}`,
+  under `mcpServers` in `<agent-dir>/mcp.json`, creating the file when it is
+  absent, so the model can `search` and `remember` on purpose through
+  `anamn mcp`. That file holds only this entry of anamn's, and uninstall takes
+  it back out like any other. A server already named `anamn`, or one whose
+  `command` runs anamn under another name, is refused, because the harness
+  would load the same tools twice.
+
   Every harness's payload shells out to the local `anamn` binary
   (`anamn hook recall --budget 1200` on the turn's prompt); nothing else is
   written, and a missing key or an unreachable store injects nothing.
   Hermes asks for consent the first time it runs a new `(event, command)`
   pair: approve it in the session, or set `HERMES_ACCEPT_HOOKS=1` for
   non-interactive runs. pi and omp need a restart (`/reload`) to load the
-  extension; opencode needs one to reload its instructions.
+  extension and the MCP server; opencode needs one to reload its instructions.
 
   What anamn will **never** write into a host config: a cloud URL, an
   account, a credential, or a telemetry endpoint. There is no key to

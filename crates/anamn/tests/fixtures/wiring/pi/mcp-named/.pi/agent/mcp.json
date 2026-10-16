@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "anamn": {"command": "/opt/anamn/bin/anamn", "args": ["mcp", "--read-only"]}
+  }
+}

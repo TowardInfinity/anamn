@@ -59,6 +59,7 @@ pub type Refuse = String;
 // ---------------------------------------------------------------- JSON/JSONC
 
 /// Where a top-level member sits in a JSON object.
+#[derive(Clone, Copy)]
 struct Member {
     start: usize,
     value_start: usize,
@@ -71,32 +72,11 @@ struct Member {
 /// under the key that names anamn but is not what we are about to write is
 /// refused, never merged.
 pub fn json_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<Insert, Refuse> {
-    let bare = strip_jsonc(text);
-    let parsed: serde_json::Value = serde_json::from_str(&bare)
-        .map_err(|e| format!("the config does not parse as JSON: {e}"))?;
-    let root = match parsed {
-        serde_json::Value::Object(map) => map,
-        _ => return Err("the config's top level is not a JSON object".to_string()),
-    };
-    let open = first_structural(text, b'{')
-        .ok_or_else(|| "the config's top level is not a JSON object".to_string())?;
-    let close = matching(text, open, b'{', b'}')
-        .ok_or_else(|| "the config's top-level object is not closed".to_string())?;
+    let root = json_root(text, key)?;
     let nl = newline_of(text);
-    let members = json_members(text, open, close)?;
-    let found: Vec<&Member> = members
-        .iter()
-        .filter(|m| json_key(text, m.start).as_deref() == Some(key))
-        .collect();
-    if found.len() > 1 {
-        return Err(format!(
-            "`{key}` appears {} times at the top level",
-            found.len()
-        ));
-    }
-    match found.first() {
+    match root.found {
         Some(m) => {
-            let list = match root.get(key) {
+            let list = match root.map.get(key) {
                 Some(serde_json::Value::Array(list)) => list,
                 Some(_) => {
                     return Err(format!(
@@ -144,22 +124,140 @@ pub fn json_insert(text: &str, key: &str, item: &str, marker: &str) -> Result<In
             }
             Err(format!("`{key}` does not hold a JSON array"))
         }
-        None => {
-            // A new member, before the root's closing brace, one level in
-            // from the brace's own line.
-            let member_indent = format!("{}  ", line_prefix(text, close));
-            let member = format!("\"{key}\": [{nl}{member_indent}  {item}{nl}{member_indent}]");
-            if members.is_empty() {
-                Ok(Insert {
-                    at: open + 1,
-                    text: format!("{nl}{member_indent}{member}{nl}{}", line_prefix(text, open)),
-                })
-            } else {
-                Ok(Insert {
-                    at: last_item_end(text, close),
-                    text: format!(",{nl}{member_indent}{member}"),
-                })
-            }
+        None => Ok(new_member(text, &root, key, ('[', ']'), item)),
+    }
+}
+
+/// Insert `item` (a `"name": value` member, already serialised) into the
+/// object under the top-level `key`, or add that key to the root object when
+/// it is absent.
+///
+/// The foreign check is the duplicate-name check: a member already named
+/// after `marker`, or one whose `command` runs it under another name, means
+/// the harness would load the same server twice, so it is refused. An
+/// argument naming `marker` does not count — a server rooted in a checkout of
+/// that name is not running it.
+pub fn json_member_insert(
+    text: &str,
+    key: &str,
+    item: &str,
+    marker: &str,
+) -> Result<Insert, Refuse> {
+    let root = json_root(text, key)?;
+    let nl = newline_of(text);
+    let Some(m) = root.found else {
+        return Ok(new_member(text, &root, key, ('{', '}'), item));
+    };
+    let members = match root.map.get(key) {
+        Some(serde_json::Value::Object(members)) => members,
+        _ => {
+            return Err(format!(
+                "`{key}` is not a JSON object (anamn only adds a member to one)"
+            ));
+        }
+    };
+    for (name, value) in members {
+        if name.to_lowercase().contains(marker) {
+            return Err(format!(
+                "`{key}` already holds a server named {name:?} that anamn did not write; \
+                 remove it or keep it and skip wiring"
+            ));
+        }
+        let command = value.get("command").and_then(|c| c.as_str()).unwrap_or("");
+        if command.to_lowercase().contains(marker) {
+            return Err(format!(
+                "`{key}` already runs anamn as {name:?} ({command:?}), which anamn did not \
+                 write; remove it or keep it and skip wiring"
+            ));
+        }
+    }
+    let at = m.value_start;
+    if !text[at..].starts_with('{') {
+        return Err(format!("`{key}` does not hold a JSON object"));
+    }
+    let end = matching(text, at, b'{', b'}')
+        .ok_or_else(|| format!("the `{key}` object is not closed"))?;
+    // Members sit one level in from the brace's own line.
+    let item_indent = format!("{}  ", line_prefix(text, end));
+    if members.is_empty() {
+        let here = line_prefix(text, at);
+        return Ok(Insert {
+            at: at + 1,
+            text: format!("{nl}{item_indent}{item}{nl}{here}"),
+        });
+    }
+    Ok(Insert {
+        at: last_item_end(text, end),
+        text: format!(",{nl}{item_indent}{item}"),
+    })
+}
+
+/// A config's root object, and where its member `key` sits.
+struct Root {
+    map: serde_json::Map<String, serde_json::Value>,
+    open: usize,
+    close: usize,
+    empty: bool,
+    found: Option<Member>,
+}
+
+fn json_root(text: &str, key: &str) -> Result<Root, Refuse> {
+    let bare = strip_jsonc(text);
+    let parsed: serde_json::Value = serde_json::from_str(&bare)
+        .map_err(|e| format!("the config does not parse as JSON: {e}"))?;
+    let map = match parsed {
+        serde_json::Value::Object(map) => map,
+        _ => return Err("the config's top level is not a JSON object".to_string()),
+    };
+    let open = first_structural(text, b'{')
+        .ok_or_else(|| "the config's top level is not a JSON object".to_string())?;
+    let close = matching(text, open, b'{', b'}')
+        .ok_or_else(|| "the config's top-level object is not closed".to_string())?;
+    let members = json_members(text, open, close)?;
+    let found: Vec<Member> = members
+        .iter()
+        .copied()
+        .filter(|m| json_key(text, m.start).as_deref() == Some(key))
+        .collect();
+    if found.len() > 1 {
+        return Err(format!(
+            "`{key}` appears {} times at the top level",
+            found.len()
+        ));
+    }
+    Ok(Root {
+        map,
+        open,
+        close,
+        empty: members.is_empty(),
+        found: found.first().copied(),
+    })
+}
+
+/// A new member `"key": <open>item<close>`, before the root's closing brace,
+/// one level in from the brace's own line.
+fn new_member(
+    text: &str,
+    root: &Root,
+    key: &str,
+    (open, close): (char, char),
+    item: &str,
+) -> Insert {
+    let nl = newline_of(text);
+    let member_indent = format!("{}  ", line_prefix(text, root.close));
+    let member = format!("\"{key}\": {open}{nl}{member_indent}  {item}{nl}{member_indent}{close}");
+    if root.empty {
+        Insert {
+            at: root.open + 1,
+            text: format!(
+                "{nl}{member_indent}{member}{nl}{}",
+                line_prefix(text, root.open)
+            ),
+        }
+    } else {
+        Insert {
+            at: last_item_end(text, root.close),
+            text: format!(",{nl}{member_indent}{member}"),
         }
     }
 }
@@ -901,6 +999,68 @@ mod tests {
         assert!(err.contains("not a JSON array"), "{err}");
         let err = json("{\n  \"a\": [1, 2]\n}\n", "a", "\"x\"").unwrap_err();
         assert!(err.contains("not strings"), "{err}");
+    }
+
+    const SERVER: &str = "\"anamn\": {\"command\": \"anamn\", \"args\": [\"mcp\"]}";
+
+    fn member(text: &str) -> Result<Insert, Refuse> {
+        json_member_insert(text, "mcpServers", SERVER, MARKER)
+    }
+
+    #[test]
+    fn json_adds_a_member_after_the_last_one() {
+        let before =
+            "{\n  \"mcpServers\": {\n    \"fs\": {\"command\": \"npx\"}\n  },\n  \"b\": 2\n}\n";
+        let insert = member(before).unwrap();
+        assert_eq!(insert.text, format!(",\n    {SERVER}"));
+        let after = insert.apply(before);
+        let parsed: serde_json::Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(parsed["mcpServers"]["anamn"]["args"][0], "mcp");
+        assert_eq!(parsed["mcpServers"]["fs"]["command"], "npx");
+        assert_eq!(after.replacen(&insert.text, "", 1), before);
+    }
+
+    #[test]
+    fn json_fills_an_empty_object_on_its_own_lines() {
+        let before = "{\n  \"$schema\": \"x\",\n  \"mcpServers\": {}\n}\n";
+        let after = member(before).unwrap().apply(before);
+        assert_eq!(
+            after,
+            format!("{{\n  \"$schema\": \"x\",\n  \"mcpServers\": {{\n    {SERVER}\n  }}\n}}\n")
+        );
+    }
+
+    #[test]
+    fn json_creates_a_missing_object() {
+        let before = "{\n  \"a\": 1\n}\n";
+        let after = member(before).unwrap().apply(before);
+        assert_eq!(
+            after,
+            format!("{{\n  \"a\": 1,\n  \"mcpServers\": {{\n    {SERVER}\n  }}\n}}\n")
+        );
+        let after = member("{}").unwrap().apply("{}");
+        assert_eq!(
+            after,
+            format!("{{\n  \"mcpServers\": {{\n    {SERVER}\n  }}\n}}")
+        );
+    }
+
+    #[test]
+    fn json_refuses_an_anamn_member_it_did_not_write() {
+        let err = member("{\"mcpServers\": {\"anamn\": {\"command\": \"x\"}}}").unwrap_err();
+        assert!(err.contains("a server named \"anamn\""), "{err}");
+        let err = member("{\"mcpServers\": {\"mem\": {\"command\": \"/bin/anamn\"}}}").unwrap_err();
+        assert!(err.contains("already runs anamn as \"mem\""), "{err}");
+        // An argument naming anamn is not a server running it: a filesystem
+        // server rooted in an anamn checkout is fine.
+        let fine = "{\"mcpServers\": {\"fs\": {\"command\": \"npx\", \"args\": [\"~/anamn\"]}}}";
+        assert!(member(fine).is_ok());
+    }
+
+    #[test]
+    fn json_refuses_a_key_that_is_not_an_object() {
+        let err = member("{\"mcpServers\": []}").unwrap_err();
+        assert!(err.contains("not a JSON object"), "{err}");
     }
 
     #[test]
