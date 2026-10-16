@@ -127,9 +127,9 @@ pub enum Wiring {
         nested: &'static str,
         item_key: &'static str,
     },
-    /// A member named [`MARKER`] of the object under a top-level key: an MCP
-    /// server in `mcpServers`.
-    Member(&'static str),
+    /// A member named [`MARKER`] of the object at a key path: an MCP server
+    /// in `mcpServers`, or in `mcp.servers`.
+    Member(&'static [&'static str]),
 }
 
 impl Wiring {
@@ -443,7 +443,10 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
         });
     }
 
+    // Entries that share a config splice in turn: each one into the text the
+    // one before it leaves.
     let mut configs = Vec::new();
+    let mut planned: Vec<(PathBuf, String)> = Vec::new();
     for e in h.entries() {
         let config = path_in(h, e.config).map_err(Failure::new)?;
         let value = entry_value(h, e).map_err(Failure::new)?;
@@ -453,7 +456,11 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
                 "this descriptor's entry shape does not fit its config format",
             )
         })?;
-        let existing_config = match std::fs::read_to_string(&config) {
+        let earlier = planned.iter().rev().find(|(p, _)| *p == config);
+        let existing_config = match earlier.map_or_else(
+            || std::fs::read_to_string(&config),
+            |(_, text)| Ok(text.clone()),
+        ) {
             Ok(text) => Some(text),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => {
@@ -463,20 +470,22 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
                 ));
             }
         };
-        configs.push(match existing_config {
+        let patch = match existing_config {
             None => Patch::Create {
-                path: config,
+                path: config.clone(),
                 bytes: fresh_config(e, &value),
             },
             Some(text) => {
                 let insert = splice(e, &text, &item).map_err(|why| refused(h, &why))?;
                 Patch::Insert {
-                    path: config,
+                    path: config.clone(),
                     before: text,
                     insert,
                 }
             }
-        });
+        };
+        planned.push((config, patch.after()));
+        configs.push(patch);
     }
 
     // Every directory that does not exist yet — the parents `create_dir_all`
@@ -512,8 +521,8 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
 /// The splice for this entry's format.
 fn splice(e: &ConfigEntry, text: &str, item: &str) -> Result<Insert, splice::Refuse> {
     match (e.format, e.wiring) {
-        (Format::Json | Format::Jsonc, Wiring::Member(key)) => {
-            splice::json_member_insert(text, key, item, MARKER)
+        (Format::Json | Format::Jsonc, Wiring::Member(path)) => {
+            splice::json_member_insert(text, path, item, MARKER)
         }
         (Format::Json | Format::Jsonc, _) => splice::json_insert(text, wiring_key(e), item, MARKER),
         (Format::Yaml, wiring) => match wiring.entry() {
@@ -525,7 +534,8 @@ fn splice(e: &ConfigEntry, text: &str, item: &str) -> Result<Insert, splice::Ref
 
 fn wiring_key(e: &ConfigEntry) -> &str {
     match e.wiring {
-        Wiring::List(key) | Wiring::Member(key) => key,
+        Wiring::List(key) => key,
+        Wiring::Member(path) => path.first().copied().unwrap_or_default(),
         Wiring::Nested { key, .. } => key,
     }
 }
@@ -562,6 +572,20 @@ fn recorded_state(text: &str, file: &InstalledFile) -> Recorded {
     }
 }
 
+/// How a config stands against every step that wrote it, in step order: the
+/// last one decides, and each earlier one only has to still be there once (a
+/// created file's step has no text of its own). `None` when no step did.
+fn steps_state(text: &str, steps: &[&InstalledFile]) -> Option<Recorded> {
+    let (last, earlier) = steps.split_last()?;
+    let intact = earlier
+        .iter()
+        .all(|f| f.created || occurrences(text, &f.added) == 1);
+    Some(match recorded_state(text, last) {
+        Recorded::Ours | Recorded::Edited if !intact => Recorded::Changed,
+        state => state,
+    })
+}
+
 /// Why an installed harness is no longer exactly what the record says.
 fn drift(done: &Installed) -> Result<Option<String>, Failure> {
     for file in &done.files {
@@ -584,9 +608,14 @@ fn drift(done: &Installed) -> Result<Option<String>, Failure> {
             }
             FileKind::Config => {
                 let text = String::from_utf8_lossy(&text);
+                let steps: Vec<&InstalledFile> = done
+                    .files
+                    .iter()
+                    .filter(|f| f.kind == FileKind::Config && f.path == file.path)
+                    .collect();
                 if !matches!(
-                    recorded_state(&text, file),
-                    Recorded::Ours | Recorded::Edited
+                    steps_state(&text, &steps),
+                    Some(Recorded::Ours | Recorded::Edited)
                 ) {
                     return Ok(Some(format!(
                         "our entry in {} changed since install; unwire or restore it first",
@@ -622,16 +651,24 @@ fn companion_line<'a>(text: &'a str, done: &Installed) -> Option<(String, &'a st
         })
 }
 
-/// Whether a JSON config still holds a member named [`MARKER`] one level
-/// down — an MCP server entry of ours that was edited rather than removed.
-fn names_our_server(text: &str) -> bool {
-    let Ok(serde_json::Value::Object(root)) = serde_json::from_str(&splice::strip_jsonc(text))
+/// Whether a JSON config still holds a member named [`MARKER`] in an object
+/// along `path` — an MCP server entry of ours that was edited rather than
+/// removed.
+fn names_our_server(text: &str, path: &[&str]) -> bool {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(text))
     else {
         return false;
     };
-    root.values()
-        .filter_map(|v| v.as_object())
-        .any(|members| members.contains_key(MARKER))
+    for key in path {
+        match value.get_mut(*key).map(serde_json::Value::take) {
+            Some(serde_json::Value::Object(members)) if members.contains_key(MARKER) => {
+                return true;
+            }
+            Some(next @ serde_json::Value::Object(_)) => value = next,
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn occurrences(text: &str, needle: &str) -> usize {
@@ -891,6 +928,14 @@ impl Patch {
         }
     }
 
+    /// The config's text once this patch is written.
+    fn after(&self) -> String {
+        match self {
+            Patch::Create { bytes, .. } => bytes.clone(),
+            Patch::Insert { before, insert, .. } => insert.apply(before),
+        }
+    }
+
     /// The bytes install adds: the whole file it creates, or the spliced text.
     fn added(&self) -> &str {
         match self {
@@ -995,10 +1040,10 @@ fn make_executable(_path: &Path) -> Result<(), Error> {
 /// One thing an uninstall will do.
 enum Undo {
     RemoveFile(PathBuf),
+    /// The config with every entry of ours taken out.
     Rewrite {
         path: PathBuf,
-        before: String,
-        added: String,
+        after: String,
     },
 }
 
@@ -1022,119 +1067,139 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
 
     let mut undos = Vec::new();
     let mut left = Vec::new();
-    for file in &done.files {
-        let path = PathBuf::from(&file.path);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => Some(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+    // A config can hold several of our entries, one per step that names it,
+    // recorded in step order: take them back last first, each from the text
+    // the one after it left, and write the file once.
+    let configs: Vec<(Option<&ConfigEntry>, &InstalledFile)> = done
+        .files
+        .iter()
+        .filter(|f| f.kind == FileKind::Config)
+        .enumerate()
+        .map(|(i, f)| (h.entries().nth(i), f))
+        .collect();
+    let mut paths: Vec<&str> = Vec::new();
+    for (_, file) in &configs {
+        if !paths.contains(&file.path.as_str()) {
+            paths.push(&file.path);
+        }
+    }
+    for config in paths {
+        let path = PathBuf::from(config);
+        let mut text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(Failure::new(e.into())),
         };
-        match file.kind {
-            FileKind::Companion => match &text {
-                None => {}
-                Some(text) => {
-                    if !file.created {
-                        // It was there before we installed: it is not ours to
-                        // remove.
-                        left.push(format!(
-                            "{} (it was already there when we installed)",
-                            path.display()
-                        ));
-                    } else if sha256_hex(text.as_bytes()) != file.sha {
+        let mut rewritten = false;
+        let mut remove = false;
+        let steps = configs.iter().filter(|(_, f)| f.path == config).rev();
+        for (entry, file) in steps {
+            match recorded_state(&text, file) {
+                // A config anamn created goes as a whole once the steps after
+                // it are taken back and it is exactly what install left.
+                Recorded::Ours if file.created => remove = true,
+                // The record, not a text match, decides: only the bytes
+                // install left are rewritten.
+                Recorded::Ours => {
+                    // Exact: the text install inserted, and nothing else.
+                    text = text.replacen(&file.added, "", 1);
+                    rewritten = true;
+                }
+                Recorded::Edited => {
+                    return Err(refused(
+                        h,
+                        &format!(
+                            "{} changed since install; anamn will not rewrite a file it did \
+                             not leave. Remove `{}` from it by hand, then run --uninstall again",
+                            path.display(),
+                            file.added.trim()
+                        ),
+                    ));
+                }
+                Recorded::Changed => {
+                    let server = match entry.map(|e| e.wiring) {
+                        Some(Wiring::Member(members)) => Some(members),
+                        _ => None,
+                    };
+                    if let Some(members) = server {
+                        if names_our_server(&text, members) {
+                            // Our MCP server entry was edited, not removed:
+                            // the harness still loads it.
+                            return Err(refused(
+                                h,
+                                &format!(
+                                    "{} changed since install and still holds a server named \
+                                     {MARKER:?}; anamn will not rewrite it. Remove that entry \
+                                     by hand, then run --uninstall again",
+                                    path.display()
+                                ),
+                            ));
+                        }
+                    } else if let Some((name, line)) = companion_line(&text, done) {
+                        // Our text is gone but the config still names our
+                        // file: an edited entry the harness still loads, so
+                        // removing that file would break it.
                         return Err(refused(
                             h,
                             &format!(
-                                "{} changed since install; anamn will not delete a file it \
-                                 cannot recognise",
+                                "{} changed since install and still names anamn's file; anamn \
+                                 will not rewrite it. Remove the reference to `{name}` (in \
+                                 `{line}`) by hand, then run --uninstall again",
                                 path.display()
                             ),
                         ));
-                    } else {
-                        undos.push(Undo::RemoveFile(path));
+                    }
+                    // Nothing of this step is in the file any more (removed or
+                    // renamed by hand, or a file anamn created that is now
+                    // someone else's), so there is nothing to take back, and
+                    // the file is not touched for it.
+                    let gone = format!("{} (our entry was already removed)", path.display());
+                    if !left.contains(&gone) {
+                        left.push(gone);
                     }
                 }
-            },
-            FileKind::Config => match &text {
-                None => {}
-                Some(text) => {
-                    if file.created && sha256_hex(text.as_bytes()) == file.sha {
-                        undos.push(Undo::RemoveFile(path));
-                    } else {
-                        match recorded_state(text, file) {
-                            // The record, not a text match, decides: only the
-                            // bytes install left are rewritten.
-                            Recorded::Ours => undos.push(Undo::Rewrite {
-                                path,
-                                before: text.clone(),
-                                added: file.added.clone(),
-                            }),
-                            Recorded::Edited => {
-                                return Err(refused(
-                                    h,
-                                    &format!(
-                                        "{} changed since install; anamn will not rewrite a \
-                                         file it did not leave. Remove `{}` from it by hand, \
-                                         then run --uninstall again",
-                                        path.display(),
-                                        file.added.trim()
-                                    ),
-                                ));
-                            }
-                            Recorded::Changed => {
-                                if let Some((name, line)) = companion_line(text, done) {
-                                    // Our text is gone but the config still
-                                    // names our file: an edited entry the
-                                    // harness still loads, so removing that
-                                    // file would break it.
-                                    return Err(refused(
-                                        h,
-                                        &format!(
-                                            "{} changed since install and still names anamn's \
-                                             file; anamn will not rewrite it. Remove the reference \
-                                             to `{name}` (in `{line}`) by hand, then run \
-                                             --uninstall again",
-                                            path.display()
-                                        ),
-                                    ));
-                                }
-                                if names_our_server(text) {
-                                    // Our MCP server entry was edited, not
-                                    // removed: the harness still loads it.
-                                    return Err(refused(
-                                        h,
-                                        &format!(
-                                            "{} changed since install and still holds a server \
-                                             named {MARKER:?}; anamn will not rewrite it. Remove \
-                                             that entry by hand, then run --uninstall again",
-                                            path.display()
-                                        ),
-                                    ));
-                                }
-                                // Nothing in the file is ours any more (removed
-                                // or renamed by hand, or a file anamn created
-                                // that is now someone else's), so there is
-                                // nothing to take back, and the file is not
-                                // touched.
-                                left.push(format!(
-                                    "{} (our entry was already removed)",
-                                    path.display()
-                                ));
-                            }
-                            Recorded::Duplicated => {
-                                return Err(refused(
-                                    h,
-                                    &format!(
-                                        "our entry appears {} times in {}; remove the extras \
-                                         by hand",
-                                        occurrences(text, &file.added),
-                                        path.display()
-                                    ),
-                                ));
-                            }
-                        }
-                    }
+                Recorded::Duplicated => {
+                    return Err(refused(
+                        h,
+                        &format!(
+                            "our entry appears {} times in {}; remove the extras by hand",
+                            occurrences(&text, &file.added),
+                            path.display()
+                        ),
+                    ));
                 }
-            },
+            }
+        }
+        if remove {
+            undos.push(Undo::RemoveFile(path));
+        } else if rewritten {
+            undos.push(Undo::Rewrite { path, after: text });
+        }
+    }
+    for file in done.files.iter().filter(|f| f.kind == FileKind::Companion) {
+        let path = PathBuf::from(&file.path);
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(Failure::new(e.into())),
+        };
+        if !file.created {
+            // It was there before we installed: it is not ours to remove.
+            left.push(format!(
+                "{} (it was already there when we installed)",
+                path.display()
+            ));
+        } else if sha256_hex(&text) != file.sha {
+            return Err(refused(
+                h,
+                &format!(
+                    "{} changed since install; anamn will not delete a file it cannot \
+                     recognise",
+                    path.display()
+                ),
+            ));
+        } else {
+            undos.push(Undo::RemoveFile(path));
         }
     }
 
@@ -1171,15 +1236,8 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             Undo::RemoveFile(path) => {
                 std::fs::remove_file(path).map_err(|e| Failure::new(e.into()))?
             }
-            Undo::Rewrite {
-                path,
-                before,
-                added,
-                ..
-            } => {
-                // Exact: the text install inserted, and nothing else.
-                let after = before.replacen(added, "", 1);
-                std::fs::write(path, after).map_err(|e| Failure::new(e.into()))?;
+            Undo::Rewrite { path, after } => {
+                std::fs::write(path, after).map_err(|e| Failure::new(e.into()))?
             }
         }
     }
@@ -1315,13 +1373,17 @@ fn config_state(done: Option<&Installed>, path: &Path) -> String {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return "absent".to_string(),
         Err(_) => return "unreadable".to_string(),
     };
-    if let Some(done) = done
-        && let Some(file) = done
-            .files
-            .iter()
-            .find(|f| f.kind == FileKind::Config && f.path == path.display().to_string())
-    {
-        return match recorded_state(&text, file) {
+    let shown = path.display().to_string();
+    let steps: Vec<&InstalledFile> = done
+        .map(|done| {
+            done.files
+                .iter()
+                .filter(|f| f.kind == FileKind::Config && f.path == shown)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(state) = steps_state(&text, &steps) {
+        return match state {
             Recorded::Ours => "wired".to_string(),
             Recorded::Edited => "wired-edited".to_string(),
             Recorded::Changed => "changed".to_string(),
@@ -1432,7 +1494,7 @@ mod tests {
     /// file), so an entry that names a file names a file step of its own
     /// harness, and no two steps share a path.
     #[test]
-    fn every_entry_names_its_own_file_and_no_two_steps_share_a_path() {
+    fn every_entry_names_its_own_file_and_no_file_shares_a_path() {
         for h in HARNESSES {
             for e in h.entries() {
                 if let Value::AbsPath(file) | Value::FileName(file) = e.value {
@@ -1444,14 +1506,29 @@ mod tests {
                     );
                 }
             }
+            // Entries may share a config (they splice into it in turn), but
+            // a file of ours is written whole, so it shares a path with
+            // nothing — and entries sharing a config agree on its format.
             let mut paths: Vec<&str> = Vec::new();
-            for path in h
-                .entries()
-                .map(|e| e.config)
-                .chain(h.files().map(|f| f.path))
-            {
+            for path in h.files().map(|f| f.path) {
                 assert!(!paths.contains(&path), "{}: two steps write {path}", h.name);
                 paths.push(path);
+            }
+            for e in h.entries() {
+                assert!(
+                    !paths.contains(&e.config),
+                    "{}: {} is both a config and a file of ours",
+                    h.name,
+                    e.config
+                );
+                assert!(
+                    h.entries()
+                        .filter(|o| o.config == e.config)
+                        .all(|o| o.format == e.format),
+                    "{}: the entries in {} disagree on its format",
+                    h.name,
+                    e.config
+                );
             }
         }
     }
@@ -1503,26 +1580,43 @@ mod tests {
     /// `anamn`, attributed to the harness that runs it, and a valid JSON value
     /// whatever the harness's name.
     #[test]
-    fn pi_and_omp_register_the_anamn_mcp_server() {
-        for name in ["pi", "omp"] {
+    fn pi_omp_and_opencode_register_the_anamn_mcp_server() {
+        for (name, config, path) in [
+            ("pi", "mcp.json", &["mcpServers"][..]),
+            ("omp", "mcp.json", &["mcpServers"][..]),
+            (
+                "opencode",
+                "opencode/opencode.json",
+                &["mcp", "servers"][..],
+            ),
+        ] {
             let h = find(name).unwrap();
             let server = h
                 .entries()
-                .find(|e| matches!(e.wiring, Wiring::Member("mcpServers")))
+                .find(|e| matches!(e.wiring, Wiring::Member(p) if p == path))
                 .unwrap_or_else(|| panic!("{name}: no MCP server entry"));
-            assert_eq!(server.config, "mcp.json", "{name}");
+            assert_eq!(server.config, config, "{name}");
             let value = entry_value(h, server).unwrap();
             let parsed: serde_json::Value = serde_json::from_str(&value).unwrap();
-            assert_eq!(parsed["command"], "anamn", "{name}");
-            assert_eq!(parsed["args"], serde_json::json!(["mcp"]), "{name}");
-            assert_eq!(parsed["env"]["ANAMN_HARNESS"], name, "{name}");
+            // opencode takes the whole argv as `command` and calls the
+            // environment `environment`; pi and omp split them.
+            let (argv, env) = if name == "opencode" {
+                assert_eq!(parsed["type"], "local", "{name}");
+                (parsed["command"].clone(), &parsed["environment"])
+            } else {
+                assert_eq!(parsed["args"], serde_json::json!(["mcp"]), "{name}");
+                (serde_json::json!(["anamn", "mcp"]), &parsed["env"])
+            };
+            assert_eq!(argv, serde_json::json!(["anamn", "mcp"]), "{name}");
+            assert_eq!(env["ANAMN_HARNESS"], name, "{name}");
             assert_eq!(
                 item_text(server, &value).as_deref(),
                 Some(format!("\"anamn\": {value}").as_str())
             );
             let fresh: serde_json::Value =
                 serde_json::from_str(&fresh_config(server, &value)).unwrap();
-            assert_eq!(fresh["mcpServers"]["anamn"], parsed, "{name}");
+            let held = path.iter().fold(&fresh, |v, k| &v[*k]);
+            assert_eq!(held["anamn"], parsed, "{name}");
         }
     }
 

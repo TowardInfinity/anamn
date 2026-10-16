@@ -227,6 +227,7 @@ const CASES: &[(&str, &str, &str)] = &[
     ("pi", "append", "append-after"),
     ("omp", "before", "after"),
     ("opencode", "before", "after"),
+    ("opencode", "append", "append-after"),
     ("hermes", "", "fresh"),
     ("pi", "", "fresh"),
     ("omp", "", "fresh"),
@@ -347,13 +348,15 @@ fn a_foreign_anamn_entry_is_refused() {
     }
 }
 
-/// pi and omp each load one MCP server per name, so a second anamn server
-/// would hand the model every tool twice (#291). An `anamn` server anamn did
-/// not write, or one that runs anamn under another name, is refused, and
-/// nothing is written — not even the recall steps.
+/// pi, omp and opencode each load one MCP server per name, so a second anamn
+/// server would hand the model every tool twice (#291, #293). An `anamn`
+/// server anamn did not write, or one that runs anamn under another name, is
+/// refused, and nothing is written — not even the recall steps. opencode's
+/// `mcp-named` case is the older shape, straight under `mcp`, which it still
+/// loads.
 #[test]
 fn a_foreign_anamn_mcp_server_is_refused() {
-    for harness in ["pi", "omp"] {
+    for harness in ["pi", "omp", "opencode"] {
         for (case, why) in [
             ("mcp-named", "a server named \"anamn\""),
             ("mcp-renamed", "already runs anamn as \"memory\""),
@@ -386,23 +389,101 @@ fn a_foreign_anamn_mcp_server_is_refused() {
 /// it rather than saying it was already removed — and leaves it as edited.
 #[test]
 fn uninstall_reports_an_edited_mcp_server() {
-    let (_guard, path) = seeded("pi", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
-    assert_eq!(code, 0, "{out}{err}");
-    let mcp = path.join(".pi/agent/mcp.json");
-    let edited = std::fs::read_to_string(&mcp).expect("mcp.json").replace(
-        "\"args\": [\"mcp\"]",
-        "\"args\": [\"mcp\", \"--read-only\"]",
-    );
-    std::fs::write(&mcp, &edited).expect("edit");
+    for (harness, config) in [
+        ("pi", ".pi/agent/mcp.json"),
+        ("opencode", ".config/opencode/opencode.json"),
+    ] {
+        let (_guard, path) = seeded(harness, "before");
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        let mcp = path.join(config);
+        let edited = std::fs::read_to_string(&mcp)
+            .expect("config")
+            .replace("\"mcp\"]", "\"mcp\", \"--read-only\"]");
+        std::fs::write(&mcp, &edited).expect("edit");
 
-    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
-    assert_eq!(code, 1, "an edited server is refused: {out}{err}");
-    assert!(
-        err.contains("still holds a server named \"anamn\""),
-        "{err}"
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", harness]);
+        assert_eq!(
+            code, 1,
+            "{harness}: an edited server is refused: {out}{err}"
+        );
+        assert!(
+            err.contains("still holds a server named \"anamn\""),
+            "{harness}: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&mcp).expect("config"),
+            edited,
+            "{harness}"
+        );
+    }
+}
+
+/// opencode's instructions and its MCP server share one config. With the
+/// server taken out by hand, uninstall does not get stuck: it names our other
+/// entry to remove, which anamn will not rewrite in a file it did not leave,
+/// and once that is gone too it leaves the file as the owner made it.
+#[test]
+fn a_hand_removed_mcp_server_does_not_leave_uninstall_stuck() {
+    let (_guard, path) = seeded("opencode", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".config/opencode/opencode.json");
+    let companion = path.join(".config/opencode/anamn-recall.md");
+    let wired = std::fs::read_to_string(&config).expect("config");
+    let server = wired.find("  \"mcp\"").expect("the server member");
+    let without_server = format!("{}}}\n", &wired[..server]);
+    std::fs::write(&config, &without_server).expect("remove the server");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "opencode"]);
+    assert_eq!(code, 1, "the instructions entry is still ours: {out}{err}");
+    assert!(err.contains("\"anamn-recall.md\""), "names it: {err}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        without_server
     );
-    assert_eq!(std::fs::read_to_string(&mcp).expect("mcp.json"), edited);
+    assert!(companion.exists(), "the file the entry loads stays");
+
+    let theirs = without_server.replace(",\n    \"anamn-recall.md\"", "");
+    std::fs::write(&config, &theirs).expect("remove the entry");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "opencode"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("already removed"), "{out}");
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), theirs);
+    assert!(!companion.exists(), "our file goes");
+    assert!(!path.join(".config/anamn/wiring.json").exists());
+}
+
+/// Every harness `doctor` reports as wired right after install — every config
+/// row, including a config that two steps wrote in turn.
+#[test]
+fn doctor_reports_every_harness_wired_after_install() {
+    for harness in harness_names() {
+        for case in ["before", ""] {
+            let (_guard, path) = seeded(&harness, case);
+            let (code, out, err) = anamn(&path, &["setup", "--install", &harness]);
+            assert_eq!(code, 0, "{}: {out}{err}", tag(&harness, case));
+            let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+            assert_eq!(code, 0, "{err}");
+            let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+            let row = env["data"]["wiring"]["harnesses"]
+                .as_array()
+                .expect("harnesses")
+                .iter()
+                .find(|h| h["name"] == harness.as_str())
+                .expect("reported")
+                .clone();
+            assert_eq!(row["wired"], true, "{}: {row}", tag(&harness, case));
+            for file in row["files"].as_array().expect("files") {
+                let want = if file["kind"] == "config" {
+                    "wired"
+                } else {
+                    "ours"
+                };
+                assert_eq!(file["state"], want, "{}: {file}", tag(&harness, case));
+            }
+        }
+    }
 }
 
 /// A config anamn cannot read is refused the same way — never rewritten into

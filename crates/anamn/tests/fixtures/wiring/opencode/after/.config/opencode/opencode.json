@@ -9,5 +9,10 @@
     "anamn-recall.md"
   ],
 
-  "plugin": ["@prevalentware/opencode-goal-plugin"]
+  "plugin": ["@prevalentware/opencode-goal-plugin"],
+  "mcp": {
+    "servers": {
+      "anamn": {"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "opencode"}}
+    }
+  }
 }
