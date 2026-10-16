@@ -7,6 +7,7 @@ pub mod keystore;
 pub mod maintain;
 pub mod portable;
 pub mod recommend;
+pub mod salience;
 pub mod scrub;
 pub mod sketch;
 pub mod store;

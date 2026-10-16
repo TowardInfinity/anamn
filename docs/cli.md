@@ -39,6 +39,7 @@ anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--
 anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
 anamn hook recall [--budget N] [<question>...] (plain text only)
+anamn hook capture [--all] [--json] (payload JSON on stdin)
 anamn hook install --hermes [--json]
 anamn mcp [--read-only] [--json]
 anamn entity [<name> <id>] [--drop] [--json]
@@ -572,8 +573,32 @@ anamn forget <id> [--hard] [--json]
   the log keeps one row per body, so a memory served every turn only
   refreshes its time. The write waits at most 150 ms on another writer's
   lock, and a refused write is swallowed: the pack still prints (#310).
+  With `ANAMN_SESSION` set it also keeps the scrubbed prompt as the
+  session's latest turn (local, one row per session, dropped after 24 h)
+  for `hook capture` to pair with the reply (#312).
   `hook install --hermes` prints the wrapper that calls it before each
   turn (and, commented, the session-end `capture-turn` retain).
+- `hook capture [--all]` is the turn-end encoder (#312). It reads the
+  harness's payload as JSON on stdin — the user turn from `user`, `prompt`
+  or `user_message`; the reply from `assistant`, `last_assistant_message`
+  or `assistant_response`; the session from `session` or `session_id`,
+  else `ANAMN_SESSION` — and, when the payload has no user turn, takes the
+  prompt `hook recall` kept for the session (Claude Code's `Stop` carries
+  only the reply). A taken prompt is gone, so a turn is captured once.
+  Only salient turns are stored: an explicit request to keep something
+  ("remember", "always", "from now on", "I prefer", …) or a correction
+  ("no, …", "that's wrong", "not what I asked", …); `--all` stores every
+  primary turn. A turn with `agent_id` (a subagent) or an `agent_context`
+  other than `primary` is skipped, as is a user turn over 4000 chars. The
+  body is the user's words, plus the first 600 chars of the reply for a
+  correction, redacted by the secret scrubber. Rows are quarantined
+  `experience` memories tagged `capture` and `salience:<explicit|correction>`
+  with `import:capture harness:<h> session:<s>` provenance; `promote` to
+  use. A turn that near-duplicates a live memory is not stored: it is
+  recorded in the serve log as reuse of that memory. Like `hook recall` it
+  never breaks a turn — any failure prints nothing and exits 0 — and it
+  prints only with `--json` (`stored`, `id`, `salience`; or `stored: false`
+  with `reason` or `reinforced`).
 - `capture-turn` is the opt-in Hermes turn capture the `setup --hermes`
   hook calls: `--user` plus an optional `--assistant`, and the turn's
   `--agent-context`. `cron`, `subagent`, and `flush` turns are dropped and
