@@ -52,12 +52,15 @@ function textOf(m: { content?: unknown } | undefined): string {
 export default function anamnRecall(pi: ExtensionAPI) {
   let lastPrompt = "";
   let ranTurn = false;
+  // `hook cue` answered `cue off`: no more cue calls this session.
+  let cueOff = false;
 
   // A new or closed session has no turn in flight: a prompt left by a run
   // that never ended must not pair with a later run's reply.
   pi.on("session_start", async () => {
     lastPrompt = "";
     ranTurn = false;
+    cueOff = false;
   });
   pi.on("session_shutdown", async (event) => {
     lastPrompt = "";
@@ -105,25 +108,45 @@ export default function anamnRecall(pi: ExtensionAPI) {
 
   // Cue recall (A7): a memory cued by this call's command, path or error
   // is appended to its result, once per session. Anything but a quick
-  // non-empty answer leaves the result as it was.
-  pi.on("tool_result", async (event) => {
-    if (process.env.PI_SUBAGENT_CHILD === "1" || event.parentToolCallId) return;
-    if (!Array.isArray(event.content)) return;
-    const payload: Record<string, unknown> = { tool: event.toolName, input: event.input ?? {} };
-    if (event.isError) payload.error = textOf(event).slice(0, CUE_ERROR_CHARS);
-    const done = spawnSync("anamn", ["hook", "cue"], {
-      encoding: "utf-8",
-      env: anamnEnv(),
-      input: JSON.stringify(payload),
-      maxBuffer: 1024 * 1024,
-      timeout: CUE_TIMEOUT_MS,
-    });
-    const cued = (done.stdout ?? "").trim();
-    if (done.status !== 0 || !cued) return;
-    return {
-      content: [...event.content, { type: "text" as const, text: `<anamn-cue>\n${cued}\n</anamn-cue>` }],
-      structuredContent: event.structuredContent,
-    };
+  // non-empty answer leaves the result as it was, and a `cue off` answer
+  // stops asking until the next session.
+  pi.on("tool_result", async (event, ctx) => {
+    try {
+      if (cueOff || process.env.PI_SUBAGENT_CHILD === "1" || event.parentToolCallId) return;
+      if (!Array.isArray(event.content)) return;
+      const input = (event.input ?? {}) as Record<string, unknown>;
+      const payload: Record<string, unknown> = { tool: event.toolName, input };
+      if (event.isError) payload.error = textOf(event).slice(0, CUE_ERROR_CHARS);
+      const named = ["command", "path", "file_path", "paths"].some((k) => input[k] !== undefined);
+      if (!named && payload.error === undefined) return;
+      // The host process has no session env; the session manager knows it.
+      const session = (ctx as { sessionManager?: { getSessionId?: () => unknown } })?.sessionManager?.getSessionId?.();
+      if (typeof session === "string" && session) payload.session = session;
+      const done = spawnSync("anamn", ["hook", "cue", "--json"], {
+        encoding: "utf-8",
+        env: anamnEnv(),
+        input: JSON.stringify(payload),
+        maxBuffer: 1024 * 1024,
+        timeout: CUE_TIMEOUT_MS,
+      });
+      if (done.status !== 0 || !done.stdout) return;
+      const data = JSON.parse(done.stdout)?.data;
+      if (data?.reason === "cue off") {
+        cueOff = true;
+        return;
+      }
+      const bodies = (Array.isArray(data?.served) ? data.served : [])
+        .map((s: { body?: unknown }) => (typeof s?.body === "string" ? s.body : ""))
+        .filter((b: string) => b)
+        .join("\n");
+      if (!bodies) return;
+      return {
+        content: [...event.content, { type: "text" as const, text: `<anamn-cue>\n${bodies}\n</anamn-cue>` }],
+        structuredContent: event.structuredContent,
+      };
+    } catch {
+      return;
+    }
   });
 
   pi.on("before_agent_start", async (event) => {

@@ -803,14 +803,17 @@ anamn forget <id> [--hard] [--json]
   gateway skips it unless `HERMES_ACCEPT_HOOKS=1`.
 
   The pi/omp extension also cues (#323), once `[hooks] cue = true` turns
-  cues on (#321): on `tool_result` it runs `hook cue` with the tool's name,
-  its arguments (`input`) and, for a failed call only, the result text (at
-  most 4000 characters), waits at most 1.5 s, and appends what it prints to
-  the result as one `<anamn-cue>` text block, returning the result's
+  cues on (#321): on `tool_result` it runs `hook cue --json` with the
+  tool's name, its arguments (`input`), the session id from pi's session
+  manager and, for a failed call only, the result text (at most 4000
+  characters), waits at most 1.5 s, and appends the served bodies to the
+  result as one `<anamn-cue>` text block, returning the result's
   `structuredContent` with it so the host keeps it. A timeout, an error or
-  no output leaves the result as it was. A pi-subagents child, a call
-  another tool issued (`parentToolCallId`) and a result without a content
-  array are not cued. Hermes has no cue hook: its shell hooks cannot change
+  nothing served leaves the result as it was; a `cue off` answer stops the
+  calls until the next session. A call whose arguments name no `command`
+  or path and that did not fail, a pi-subagents child, a call another tool
+  issued (`parentToolCallId`) and a result without a content array are not
+  cued. Hermes has no cue hook: its shell hooks cannot change
   a tool's result. An install made before this does not cue:
   `--uninstall` then `--install` to add it.
 
