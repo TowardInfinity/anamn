@@ -378,6 +378,50 @@ fn a_second_anamn_extension_in_the_loaded_directory_is_refused() {
     }
 }
 
+/// An install from before #295 recorded pi's settings.json entry ahead of the
+/// MCP server. Uninstall pairs that record with no step rather than with the
+/// one now at its index, so a hand-edited entry that still names the
+/// extension is refused, and the extension it loads stays.
+#[test]
+fn an_older_record_for_a_config_no_step_names_keeps_its_guard() {
+    let (_guard, path) = seeded("pi", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let settings = path.join(".pi/agent/settings.json");
+    let companion = path.join(".pi/agent/extensions/anamn-recall.ts");
+    let edited = "{\n  \"extensions\": [\"~/.pi/agent/extensions/anamn-recall.ts\"]\n}\n";
+    std::fs::write(&settings, edited).expect("edit");
+
+    let record_path = path.join(".config/anamn/wiring.json");
+    let mut record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&record_path).expect("record"))
+            .expect("json");
+    let files = record["harnesses"]["pi"]["files"]
+        .as_array_mut()
+        .expect("files");
+    let at = files
+        .iter()
+        .position(|f| f["kind"] == "config")
+        .expect("a config record");
+    files.insert(
+        at,
+        serde_json::json!({
+            "path": settings.display().to_string(),
+            "kind": "config",
+            "created": false,
+            "before_sha": "",
+            "added": format!("\"{}\"", companion.display()),
+            "sha": "0",
+        }),
+    );
+    std::fs::write(&record_path, record.to_string()).expect("record");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 1, "a hand-edited old entry is refused: {out}{err}");
+    assert!(err.contains("still names anamn's file"), "{err}");
+    assert!(companion.exists(), "the file the edited entry loads stays");
+}
+
 /// pi, omp and opencode each load one MCP server per name, so a second anamn
 /// server would hand the model every tool twice (#291, #293). An `anamn`
 /// server anamn did not write, or one that runs anamn under another name, is

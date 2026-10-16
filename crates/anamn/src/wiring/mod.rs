@@ -1126,12 +1126,26 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
     // A config can hold several of our entries, one per step that names it,
     // recorded in step order: take them back last first, each from the text
     // the one after it left, and write the file once.
-    let configs: Vec<(Option<&ConfigEntry>, &InstalledFile)> = done
+    // Each record is paired with the step for the same config, in order: a
+    // record from an older recipe whose config no step names any more (pi's
+    // settings.json) pairs with none, rather than with whichever step now
+    // sits at its index.
+    let records: Vec<&InstalledFile> = done
         .files
         .iter()
         .filter(|f| f.kind == FileKind::Config)
+        .collect();
+    let configs: Vec<(Option<&ConfigEntry>, &InstalledFile)> = records
+        .iter()
         .enumerate()
-        .map(|(i, f)| (h.entries().nth(i), f))
+        .map(|(i, f)| {
+            let nth = records[..i].iter().filter(|r| r.path == f.path).count();
+            let entry = h
+                .entries()
+                .filter(|e| Path::new(&f.path).ends_with(e.config))
+                .nth(nth);
+            (entry, *f)
+        })
         .collect();
     let mut paths: Vec<&str> = Vec::new();
     for (_, file) in &configs {

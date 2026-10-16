@@ -661,9 +661,11 @@ anamn forget <id> [--hard] [--json]
   names the extension. pi's `settings.json` and omp's `config.yml` are left
   alone; they are often shared between machines, where one machine's
   absolute path would read as foreign on the next. Because that directory is
-  loaded whole, install refuses while it holds another file whose name
-  carries `anamn` (a hand-made extension, or a dangling link to one), since
-  recall would run twice.
+  loaded whole, install refuses while it holds another entry whose name
+  carries `anamn` (a hand-made extension, a directory, or a dangling link to
+  one), since recall would run twice. Rename or remove a backup you keep
+  there. An install made before this still has its `settings.json` /
+  `config.yml` entry in the record, and `--uninstall` takes it back.
 
   pi and omp also get the tools: install adds an `anamn` server,
   `{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "<harness>"}}`,
