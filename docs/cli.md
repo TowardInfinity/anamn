@@ -776,6 +776,13 @@ anamn forget <id> [--hard] [--json]
   | opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | none |
   | claude   | `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | none |
 
+  The pi/omp extension adds recall to each run from `before_agent_start` as
+  a hidden custom message (`customType: "anamn-context"`, `display:
+  false`), which pi sends to the model as a user turn and omp as a
+  developer turn. It never rewrites the system prompt, so the host's prompt
+  cache keeps its prefix from turn to turn (#328). The messages stay in the
+  session's transcript.
+
   pi and omp load every file in `<agent-dir>/extensions/`, so no config
   names the extension. pi's `settings.json` and omp's `config.yml` are left
   alone; they are often shared between machines, where one machine's

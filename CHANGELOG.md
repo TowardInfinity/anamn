@@ -142,6 +142,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The pi/omp extension adds recall to each run as a hidden message instead
+  of appending it to the system prompt, which changed every turn and so
+  missed the host's prompt cache on every request. An existing install
+  picks it up after `anamn setup --uninstall` then `--install` (#328).
 - `anamn hook recall` records the rows it injects in the local serve log, as
   `context --record` does, so lifecycle counts automatic recall as reuse:
   a memory every harness injects no longer decays on `quiet-session` as if

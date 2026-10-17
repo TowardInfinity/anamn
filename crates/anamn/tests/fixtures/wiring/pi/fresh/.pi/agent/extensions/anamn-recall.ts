@@ -1,7 +1,7 @@
 // Written by `anamn setup --install pi`; `anamn setup --uninstall
 // pi` removes it. Before each turn it asks the local anamn binary for
-// the memory that fits the prompt and appends it to the system prompt, using
-// the documented `before_agent_start` return shape; when the run ends it
+// the memory that fits the prompt and adds it to the run as a hidden
+// message, using the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
 // what the user asked to last or corrected, quarantined until promoted (once
 // `[hooks] capture = true` in anamn's config.toml turns capture on); after
@@ -160,11 +160,10 @@ export default function anamnRecall(pi: ExtensionAPI) {
     );
     const memories = (done.stdout ?? "").trim();
     if (done.status !== 0 || !memories) return;
-    const block = `<anamn-context>\n${memories}\n</anamn-context>`;
-    // omp passes the prompt as blocks (string[]), pi as one string.
-    const systemPrompt: unknown = event.systemPrompt;
-    if (Array.isArray(systemPrompt)) return { systemPrompt: [...systemPrompt, block] };
-    if (typeof systemPrompt !== "string") return;
-    return { systemPrompt: `${systemPrompt}\n\n${block}` };
+    // A hidden message beside the prompt, not a rewritten system prompt:
+    // the block changes every turn, and the system prompt heads every
+    // request, so changing it would miss the host's prompt cache each time.
+    const content = `<anamn-context>\n${memories}\n</anamn-context>`;
+    return { message: { customType: "anamn-context", content, display: false } };
   });
 }

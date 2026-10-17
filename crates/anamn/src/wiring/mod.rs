@@ -2202,22 +2202,24 @@ mod tests {
         );
     }
 
-    /// omp hands `before_agent_start` its system prompt as `string[]` and pi
-    /// as a string (#287): interpolating it would join omp's blocks with
-    /// commas, so the extension appends a block to an array and text to a
-    /// string.
+    /// Recall rides in as a hidden custom message, never a rewritten system
+    /// prompt (#328): the block changes every turn, and a system prompt that
+    /// changes every turn misses the host's prompt cache on every request.
+    /// pi 1.3.0 (`BeforeAgentStartEventResult.message`) and omp 18.11.2
+    /// (`emitBeforeAgentStart` collects `message`) both take this shape.
     #[test]
-    fn the_extension_keeps_omp_prompt_blocks_apart() {
+    fn the_extension_injects_recall_as_a_message_not_the_system_prompt() {
         for name in ["pi", "omp"] {
             let body = find(name).unwrap().files().next().unwrap().body;
             assert!(
-                !body.contains("${event.systemPrompt}"),
-                "{name}: the prompt must not be interpolated into a string"
+                !body.contains("systemPrompt"),
+                "{name}: the extension must not touch the system prompt"
             );
             assert!(
-                body.contains("Array.isArray(systemPrompt)")
-                    && body.contains("[...systemPrompt, block]"),
-                "{name}: an array prompt gets one more block"
+                body.contains(r#"customType: "anamn-context""#)
+                    && body.contains("display: false")
+                    && body.contains("return { message: {"),
+                "{name}: recall is a hidden message"
             );
         }
     }
