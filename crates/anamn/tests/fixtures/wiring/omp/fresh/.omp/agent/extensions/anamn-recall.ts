@@ -1,7 +1,7 @@
 // Written by `anamn setup --install omp`; `anamn setup --uninstall
 // omp` removes it. Before each turn it asks the local anamn binary for
-// the memory that fits the prompt and appends it to the system prompt, using
-// the documented `before_agent_start` return shape; when the run ends it
+// the memory that fits the prompt and adds it to the run as a hidden
+// message, using the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
 // what the user asked to last or corrected, quarantined until promoted (once
 // `[hooks] capture = true` in anamn's config.toml turns capture on); after
@@ -54,6 +54,17 @@ export default function anamnRecall(pi: ExtensionAPI) {
   let ranTurn = false;
   // `hook cue` answered `cue off`: no more cue calls this session.
   let cueOff = false;
+  // Recall rides in the transcript and is re-sent every turn, so a memory
+  // already added this session is not added again. Whatever drops earlier
+  // messages from the context (compaction, moving in the session tree, a
+  // switch) forgets them too.
+  let injected = new Set<string>();
+  const forgetInjected = async () => {
+    injected = new Set<string>();
+  };
+  pi.on("session_compact", forgetInjected);
+  pi.on("session_tree", forgetInjected);
+  pi.on("session_switch", forgetInjected);
 
   // A new or closed session has no turn in flight: a prompt left by a run
   // that never ended must not pair with a later run's reply.
@@ -61,6 +72,7 @@ export default function anamnRecall(pi: ExtensionAPI) {
     lastPrompt = "";
     ranTurn = false;
     cueOff = false;
+    injected = new Set<string>();
   });
   pi.on("session_shutdown", async (event) => {
     lastPrompt = "";
@@ -155,16 +167,30 @@ export default function anamnRecall(pi: ExtensionAPI) {
     if (!prompt) return;
     const done = spawnSync(
       "anamn",
-      ["hook", "recall", "--budget", BUDGET, "--", prompt],
+      ["--json", "hook", "recall", "--budget", BUDGET, "--", prompt],
       { encoding: "utf-8", env: anamnEnv(), maxBuffer: 4 * 1024 * 1024, timeout: 10_000 },
     );
-    const memories = (done.stdout ?? "").trim();
-    if (done.status !== 0 || !memories) return;
-    const block = `<anamn-context>\n${memories}\n</anamn-context>`;
-    // omp passes the prompt as blocks (string[]), pi as one string.
-    const systemPrompt: unknown = event.systemPrompt;
-    if (Array.isArray(systemPrompt)) return { systemPrompt: [...systemPrompt, block] };
-    if (typeof systemPrompt !== "string") return;
-    return { systemPrompt: `${systemPrompt}\n\n${block}` };
+    const out = (done.stdout ?? "").trim();
+    if (done.status !== 0 || !out) return;
+    let memories = "";
+    try {
+      const items = JSON.parse(out)?.data?.items;
+      if (!Array.isArray(items)) return;
+      const fresh = items.filter(
+        (i: { id?: unknown; body?: unknown }) =>
+          typeof i?.id === "string" && typeof i?.body === "string" && !injected.has(i.id),
+      );
+      for (const i of fresh) injected.add(i.id);
+      memories = fresh.map((i: { body: string }) => i.body).join("\n");
+    } catch {
+      // An anamn older than `hook recall --json` prints the bare bodies.
+      memories = out;
+    }
+    if (!memories) return;
+    // A hidden message beside the prompt, not a rewritten system prompt:
+    // the block changes every turn, and the system prompt heads every
+    // request, so changing it would miss the host's prompt cache each time.
+    const content = `<anamn-context>\n${memories}\n</anamn-context>`;
+    return { message: { customType: "anamn-context", content, display: false } };
   });
 }

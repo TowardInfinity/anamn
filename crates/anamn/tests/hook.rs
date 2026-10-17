@@ -78,6 +78,57 @@ fn hook_recall_injects_the_matching_pack() {
     let _ = std::fs::remove_file(&db);
 }
 
+/// `--json` (#328) gives each injected memory's id beside its body, so the
+/// pi/omp extension can skip what it already added to the session; an
+/// abstention still prints nothing at all.
+#[test]
+fn hook_recall_json_names_each_memory_and_abstains_silently() {
+    let db = tmp_db();
+    let r = run(
+        &db,
+        Some("hook-key"),
+        &[
+            "--json",
+            "remember",
+            "--text",
+            "bramblewick lantern decision",
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let id = serde_json::from_str::<serde_json::Value>(&r.stdout).unwrap()["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let r = run(
+        &db,
+        Some("hook-key"),
+        &["--json", "hook", "recall", "--", "bramblewick lantern"],
+    );
+    assert_eq!((r.code, r.stderr.as_str()), (0, ""));
+    let v: serde_json::Value = serde_json::from_str(&r.stdout).expect("one envelope");
+    assert_eq!(v["ok"], true);
+    assert_eq!(
+        v["data"]["items"],
+        serde_json::json!([{"id": id, "body": "bramblewick lantern decision"}])
+    );
+
+    let r = run(
+        &db,
+        Some("hook-key"),
+        &["--json", "hook", "recall", "--", "zzzzqqqq"],
+    );
+    assert_eq!((r.code, r.stdout.as_str(), r.stderr.as_str()), (0, "", ""));
+    let r = run(
+        &db,
+        None,
+        &["--json", "hook", "recall", "--", "bramblewick"],
+    );
+    assert_eq!((r.code, r.stdout.as_str(), r.stderr.as_str()), (0, "", ""));
+
+    let _ = std::fs::remove_file(&db);
+}
+
 #[test]
 fn hook_recall_injects_nothing_when_nothing_matches() {
     let db = tmp_db();

@@ -38,7 +38,7 @@ anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] 
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
-anamn hook recall [--budget N] [<question>...] (plain text only)
+anamn hook recall [--budget N] [<question>...] (plain text; --json: ids and bodies)
 anamn hook capture [--all] [--json] (payload JSON on stdin)
 anamn hook cue [--json] (tool payload JSON on stdin)
 anamn hook settle [--every <minutes>] [--json]
@@ -594,7 +594,9 @@ anamn forget <id> [--hard] [--json]
   missing key, an unreadable store, a corrupt file or an endpoint error
   all print nothing and exit 0, so a hook can never break a turn. With
   no question it reads stdin only when stdin is piped, never blocking an
-  interactive turn. Output is plain text only (no `--json`), and the
+  interactive turn. Output is plain text; `--json` (#328) prints one
+  envelope whose `data.items` is `[{id, body}]` instead, and still nothing
+  at all on an abstention or a failure. The
   wrapper redirects stderr: a keystore-unavailable warning may still
   reach stderr, never stdout. It opens no listener and needs no key of
   its own beyond the store's.
@@ -775,6 +777,16 @@ anamn forget <id> [--hard] [--json]
   | omp      | `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers`          | `<agent-dir>/extensions/anamn-recall.ts` |
   | opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | none |
   | claude   | `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | none |
+
+  The pi/omp extension adds recall to each run from `before_agent_start` as
+  a hidden custom message (`customType: "anamn-context"`, `display:
+  false`), which pi sends to the model as a user turn and omp as a
+  developer turn. It never rewrites the system prompt, so the host's prompt
+  cache keeps its prefix from turn to turn (#328). The messages stay in the
+  session's transcript and go to the model on every later turn, so the
+  extension asks `hook recall --json` for ids and adds only memories it has
+  not added this session; compaction, a move in the session tree, a session
+  switch and a new session make it add them again.
 
   pi and omp load every file in `<agent-dir>/extensions/`, so no config
   names the extension. pi's `settings.json` and omp's `config.yml` are left

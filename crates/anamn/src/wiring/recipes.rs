@@ -123,11 +123,13 @@ pub static HERMES: Harness = Harness {
 /// files…") — so no `settings.json` entry names it (#295): that file is
 /// often shared between machines, and an absolute path of one machine's in
 /// it reads as a foreign entry on the next. `extensions.md` also documents a
-/// default-export factory taking `ExtensionAPI`,
-/// and that returning `systemPrompt` from `before_agent_start` replaces the
-/// run's system prompt. The owner's hand-written `extensions/anamn.ts`
-/// (symlinked into omp as well) was the working precedent the payload
-/// follows, and is exactly the second anamn file install now refuses.
+/// default-export factory taking `ExtensionAPI`, and that
+/// `before_agent_start` may return a `message` added to the run
+/// (`BeforeAgentStartEventResult` in 1.3.0's `types.d.ts`; `messages.js`
+/// hands a custom message to the model as a user turn). The owner's
+/// hand-written `extensions/anamn.ts` (symlinked into omp as well) was the
+/// working precedent the payload follows, and is exactly the second anamn
+/// file install now refuses.
 pub static PI: Harness = Harness {
     name: "pi",
     root_env: Some("PI_CODING_AGENT_DIR"),
@@ -408,12 +410,13 @@ if __name__ == "__main__":
     main()
 "#;
 
-/// The pi/omp extension: `before_agent_start` returns the run's system prompt
-/// with anamn's packed memory appended: as one more block on omp, whose
-/// prompt is a `string[]`, and as text on pi, whose prompt is a string
-/// (#287). `{HARNESS}` is replaced with the harness name, so one payload
-/// serves both (the loader maps the `@earendil-works/*` specifier onto the
-/// host's own copy).
+/// The pi/omp extension: `before_agent_start` returns anamn's packed memory
+/// as a hidden custom message (`display: false`), which pi sends as a user
+/// turn and omp 18.11.2 as a developer turn; it never rewrites the system
+/// prompt, so the host's prompt cache keeps its prefix (#328, replacing the
+/// #287 append). `{HARNESS}` is replaced with the harness name, so one
+/// payload serves both (the loader maps the `@earendil-works/*` specifier
+/// onto the host's own copy).
 ///
 /// Capture (A3): `agent_end` carries the run's `messages` on both hosts (pi's
 /// `AgentEndEvent`; omp adds `willContinue`, true when a retry follows, so
@@ -428,8 +431,8 @@ if __name__ == "__main__":
 /// several sessions closing together to one run.
 const EXTENSION_TS: &str = r#"// Written by `anamn setup --install {HARNESS}`; `anamn setup --uninstall
 // {HARNESS}` removes it. Before each turn it asks the local anamn binary for
-// the memory that fits the prompt and appends it to the system prompt, using
-// the documented `before_agent_start` return shape; when the run ends it
+// the memory that fits the prompt and adds it to the run as a hidden
+// message, using the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
 // what the user asked to last or corrected, quarantined until promoted (once
 // `[hooks] capture = true` in anamn's config.toml turns capture on); after
@@ -482,6 +485,17 @@ export default function anamnRecall(pi: ExtensionAPI) {
   let ranTurn = false;
   // `hook cue` answered `cue off`: no more cue calls this session.
   let cueOff = false;
+  // Recall rides in the transcript and is re-sent every turn, so a memory
+  // already added this session is not added again. Whatever drops earlier
+  // messages from the context (compaction, moving in the session tree, a
+  // switch) forgets them too.
+  let injected = new Set<string>();
+  const forgetInjected = async () => {
+    injected = new Set<string>();
+  };
+  pi.on("session_compact", forgetInjected);
+  pi.on("session_tree", forgetInjected);
+  pi.on("session_switch", forgetInjected);
 
   // A new or closed session has no turn in flight: a prompt left by a run
   // that never ended must not pair with a later run's reply.
@@ -489,6 +503,7 @@ export default function anamnRecall(pi: ExtensionAPI) {
     lastPrompt = "";
     ranTurn = false;
     cueOff = false;
+    injected = new Set<string>();
   });
   pi.on("session_shutdown", async (event) => {
     lastPrompt = "";
@@ -583,17 +598,31 @@ export default function anamnRecall(pi: ExtensionAPI) {
     if (!prompt) return;
     const done = spawnSync(
       "anamn",
-      ["hook", "recall", "--budget", BUDGET, "--", prompt],
+      ["--json", "hook", "recall", "--budget", BUDGET, "--", prompt],
       { encoding: "utf-8", env: anamnEnv(), maxBuffer: 4 * 1024 * 1024, timeout: 10_000 },
     );
-    const memories = (done.stdout ?? "").trim();
-    if (done.status !== 0 || !memories) return;
-    const block = `<anamn-context>\n${memories}\n</anamn-context>`;
-    // omp passes the prompt as blocks (string[]), pi as one string.
-    const systemPrompt: unknown = event.systemPrompt;
-    if (Array.isArray(systemPrompt)) return { systemPrompt: [...systemPrompt, block] };
-    if (typeof systemPrompt !== "string") return;
-    return { systemPrompt: `${systemPrompt}\n\n${block}` };
+    const out = (done.stdout ?? "").trim();
+    if (done.status !== 0 || !out) return;
+    let memories = "";
+    try {
+      const items = JSON.parse(out)?.data?.items;
+      if (!Array.isArray(items)) return;
+      const fresh = items.filter(
+        (i: { id?: unknown; body?: unknown }) =>
+          typeof i?.id === "string" && typeof i?.body === "string" && !injected.has(i.id),
+      );
+      for (const i of fresh) injected.add(i.id);
+      memories = fresh.map((i: { body: string }) => i.body).join("\n");
+    } catch {
+      // An anamn older than `hook recall --json` prints the bare bodies.
+      memories = out;
+    }
+    if (!memories) return;
+    // A hidden message beside the prompt, not a rewritten system prompt:
+    // the block changes every turn, and the system prompt heads every
+    // request, so changing it would miss the host's prompt cache each time.
+    const content = `<anamn-context>\n${memories}\n</anamn-context>`;
+    return { message: { customType: "anamn-context", content, display: false } };
   });
 }
 "#;
