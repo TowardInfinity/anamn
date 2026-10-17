@@ -3,7 +3,6 @@
     "filesystem": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
-    },
-    "anamn": {"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "pi"}}
+    }
   }
 }

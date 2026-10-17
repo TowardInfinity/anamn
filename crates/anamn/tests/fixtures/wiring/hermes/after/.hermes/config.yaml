@@ -10,12 +10,6 @@ mcp_servers:
     args:
       - '--hermes-home'   # quoted
     enabled: true
-  anamn:
-    command: anamn
-    args:
-      - mcp
-    env:
-      ANAMN_HARNESS: hermes
 hooks:
   post_tool_call:
     - command: "~/bin/notify.sh"

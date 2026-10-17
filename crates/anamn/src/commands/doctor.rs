@@ -101,18 +101,32 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
                 .find(|f| f["state"] != "ours" && state != "wired")?["path"]
                 .as_str()
         });
+        // The MCP server is opt-in (#306), so say when it is there.
+        if state == "wired" && h["surfaces"]["mcp"].as_bool() == Some(true) {
+            part.push_str(" with mcp");
+        }
         if let Some(path) = path
             && state != "not-wired"
             && state != "absent"
         {
             part.push_str(&format!(" ({path})"));
         }
+        let companion_is_skill = h["companion"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("/anamn-memory/SKILL.md"));
         if state == "wired"
+            && !companion_is_skill
             && let Some(c) = h["companion_state"].as_str()
             && c != "ours"
             && !c.is_empty()
         {
             part.push_str(&format!(", companion {c}"));
+        }
+        if state == "wired"
+            && let Some(s) = h["surfaces"]["skill"].as_str()
+            && s != "ours"
+        {
+            part.push_str(&format!(", skill {s}"));
         }
         parts.push(part);
     }
@@ -187,6 +201,30 @@ mod tests {
         assert_eq!(
             wiring_line(&w),
             "claude wired (/c), pi wired (/p), companion foreign"
+        );
+    }
+
+    #[test]
+    fn a_wired_harness_names_its_server_and_a_skill_that_is_not_ours() {
+        let skill = "/h/.claude/skills/anamn-memory/SKILL.md";
+        let w = json!({"harnesses": [
+            {"name": "pi", "config_state": "wired", "config": "/p", "companion_state": "ours",
+             "surfaces": {"skill": "ours", "mcp": true}},
+            // A config still wired is judged on its own; the skill beside it
+            // is named.
+            {"name": "hermes", "config_state": "wired", "config": "/y",
+             "companion": "/h/.hermes/agent-hooks/anamn-recall.py", "companion_state": "ours",
+             "surfaces": {"skill": "changed", "mcp": false}},
+            // With no config, the skill is the file the state comes from.
+            {"name": "claude", "config_state": "changed", "config": null,
+             "companion": skill, "companion_state": "changed",
+             "files": [{"path": skill, "state": "changed"}],
+             "surfaces": {"skill": "changed", "mcp": false}},
+        ]});
+        assert_eq!(
+            wiring_line(&w),
+            "pi wired with mcp (/p), hermes wired (/y), skill changed, \
+             claude changed (/h/.claude/skills/anamn-memory/SKILL.md)"
         );
     }
 

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn setup --install <harness>` writes the `anamn-memory` usage skill
+  into each harness's skills directory (hermes, pi, omp, opencode,
+  claude): one `SKILL.md` that teaches `context`, `search`/`get`/`history`,
+  `remember` with facets, `supersede`, the JSON envelope and the exit codes.
+  A skill of that name anamn did not write is refused where the harness
+  would load both. `doctor --json` reports `surfaces.skill` and
+  `surfaces.mcp` (#306).
 - `anamn setup --install launchd|systemd` writes a daily settle job — a
   launchd plist in anamn's data directory, or a systemd user service and
   timer — and prints the commands that load it. Nothing is loaded for
@@ -148,6 +155,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The MCP server is opt-in: `setup --install <harness>` wires the hooks
+  and the skill, and `--install <harness> --mcp` adds the server too. An
+  existing install keeps its server, and `--install` again adds the skill;
+  `--mcp` over an install without the server is refused — `--uninstall`
+  then `--install --mcp` (#306).
 - The pi/omp extension adds recall to each run as a hidden message instead
   of appending it to the system prompt, which changed every turn and so
   missed the host's prompt cache on every request. The message stays in the

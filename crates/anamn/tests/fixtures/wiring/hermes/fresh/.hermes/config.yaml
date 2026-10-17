@@ -5,11 +5,3 @@ hooks:
     - command: "@@HOME@@/.hermes/agent-hooks/anamn-capture.py"
   on_session_finalize:
     - command: "@@HOME@@/.hermes/agent-hooks/anamn-settle.py"
-
-mcp_servers:
-  anamn:
-    command: anamn
-    args:
-      - mcp
-    env:
-      ANAMN_HARNESS: hermes

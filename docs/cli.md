@@ -78,7 +78,7 @@ anamn sync revoke <device-id> [--json]
 anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
 anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
-anamn setup [--dry-run] [--install <harness>|--uninstall <harness>] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
+anamn setup [--dry-run] [--install <harness> [--mcp]|--uninstall <harness>] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
 anamn token create --name <n> --scope read|write|admin [--ttl 30d] [--window 09:00-19:00] [--harness H] [--json]
 anamn token list [--json]
 anamn token revoke <name> [--json]
@@ -761,7 +761,8 @@ anamn forget <id> [--hard] [--json]
   the OMH plugin tools.
 - `setup --install <harness>` wires a harness: it writes anamn's entries
   into the harness's **own** config — a recall hook and the file it names,
-  an MCP server, or both, per the table below. `setup --uninstall <harness>`
+  the `anamn-memory` usage skill, and, with `--mcp`, an MCP server, per the
+  table below. `setup --uninstall <harness>`
   takes exactly that back out. Wiring needs no store, no key and no network —
   it is a config patch, so it works on a machine that has never run anamn.
 
@@ -773,13 +774,37 @@ anamn forget <id> [--hard] [--json]
 
   | harness  | config anamn splices                                | file anamn owns                            |
   | ---      | ---                                                | ---                                        |
-  | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call`, `hooks.post_llm_call`, `hooks.on_session_finalize` and `mcp_servers` | `~/.hermes/agent-hooks/anamn-recall.py`, `anamn-capture.py`, `anamn-settle.py` |
-  | pi       | `<agent-dir>/mcp.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts` |
-  | omp      | `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers`          | `<agent-dir>/extensions/anamn-recall.ts` |
-  | opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | none |
-  | claude   | `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | none |
+  | hermes   | `$HERMES_HOME/config.yaml` (`~/.hermes`), `hooks.pre_llm_call`, `hooks.post_llm_call`, `hooks.on_session_finalize`, and with `--mcp` `mcp_servers` | `~/.hermes/agent-hooks/anamn-recall.py`, `anamn-capture.py`, `anamn-settle.py`; `~/.hermes/skills/anamn-memory/SKILL.md` |
+  | pi       | with `--mcp`, `<agent-dir>/mcp.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts`, `<agent-dir>/skills/anamn-memory/SKILL.md` |
+  | omp      | with `--mcp`, `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts`, `<agent-dir>/skills/anamn-memory/SKILL.md` |
+  | opencode | with `--mcp`, `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | `$XDG_CONFIG_HOME/opencode/skills/anamn-memory/SKILL.md` |
+  | claude   | with `--mcp`, `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | `$CLAUDE_CONFIG_DIR/skills/anamn-memory/SKILL.md` (`~/.claude`) |
   | launchd  | none                                               | `$XDG_DATA_HOME/anamn/launchd/anamn-settle.plist` (`~/.local/share`) |
   | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
+
+  The usage skill (#306) is one `SKILL.md`, the same bytes for every
+  harness, that teaches the agent the CLI: `context` before planning,
+  `search`/`get`/`history` to look things up, `remember` with a facet for a
+  durable fact, `supersede` to correct one, the JSON envelope and the exit
+  codes. Each harness loads it from its own skills directory, so it is the
+  surface every harness gets; the MCP server is opt-in with `--mcp`, which
+  only a harness with a server takes (`--mcp` on `launchd` or `systemd` is
+  refused). A skill directory named `anamn-memory` that anamn did not write
+  — a copy or a link from dotfiles — is refused, at the native path and at
+  each path the harness also reads skills from (`~/.agents/skills` for pi;
+  `~/.claude/skills` and `~/.agents/skills` for omp and opencode), where
+  two skills of one name would collide; an identical copy there is the same
+  skill and is left alone. Remove or rename yours, then run `--install`
+  again.
+
+  An install made before the skill keeps its MCP server: `--install` again
+  adds the skill and nothing else, and `--uninstall` still takes the server
+  back. Adding the server to a harness wired without it is refused with the
+  way through — `--uninstall`, then `--install --mcp` — rather than a
+  second, partial install. `doctor --json` reports each harness's
+  `surfaces`: `skill` (the skill file's state, or null) and `mcp` (whether
+  the server is wired); the human line says `with mcp`, and names a skill
+  that is not as anamn wrote it.
 
   The pi/omp extension adds recall to each run from `before_agent_start` as
   a hidden custom message (`customType: "anamn-context"`, `display:
