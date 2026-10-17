@@ -500,3 +500,113 @@ fn capture_is_off_until_the_config_turns_it_on() {
     let report = capture(&db, &[], turn);
     assert_eq!(report["stored"], true, "{report}");
 }
+
+/// Run one of the plugin's hook commands as Claude Code does, through `sh`
+/// with the payload on stdin; `PATH` holds only the system dirs, so
+/// `anamn` resolves through the `~/.local/bin` the command puts first.
+fn run_hook(home: &Path, db: &Path, command: &str, stdin: &str) -> (i32, String, String) {
+    let mut child = Command::new("sh")
+        .args(["-c", command])
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("ANAMN_DB", db)
+        .env("ANAMN_TEST_KEYSTORE", "off")
+        .env("ANAMN_TEST_KEY", KEY)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn sh");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+/// The Claude plugin's hooks (#333), run from the bundle `setup` writes
+/// exactly as written: the prompt recalls, the turn's end captures it, and
+/// the session's end settles without holding the close.
+#[test]
+fn the_claude_plugin_hooks_run_as_written() {
+    let db = tmp_db("plugin");
+    let home = common::dir("anamn-capture-hook-plugin-home");
+    let bin_dir = home.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    std::os::unix::fs::symlink(bin(), bin_dir.join("anamn")).expect("link anamn");
+    let (code, out, err) = run_env(
+        &db,
+        Some(KEY),
+        &[("HOME", home.to_str().expect("utf-8 home"))],
+        &["setup", "--install", "claude-plugin"],
+        "",
+    );
+    assert_eq!(code, 0, "install: {err}{out}");
+    let hooks: Value = serde_json::from_slice(
+        &std::fs::read(home.join(".local/share/anamn/claude-plugin/hooks/hooks.json"))
+            .expect("the bundle's hooks"),
+    )
+    .expect("JSON");
+    let command = |event: &str| {
+        hooks["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
+            .expect(event)
+            .to_string()
+    };
+    let (code, _out, err) = run_env(
+        &db,
+        Some(KEY),
+        &[],
+        &["remember", "--text", "The plugin hooks run through sh"],
+        "",
+    );
+    assert_eq!(code, 0, "{err}");
+
+    let submit = json!({
+        "session_id": "s-plugin",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Always check that the plugin hooks run through sh",
+    });
+    let (code, out, err) = run_hook(
+        &home,
+        &db,
+        &command("UserPromptSubmit"),
+        &submit.to_string(),
+    );
+    assert_eq!(code, 0, "recall: {err}{out}");
+    assert_eq!(out, "The plugin hooks run through sh\n", "{err}");
+
+    let stop = json!({
+        "session_id": "s-plugin",
+        "hook_event_name": "Stop",
+        "last_assistant_message": "Noted.",
+    });
+    let before = live_count(&db);
+    let (code, out, err) = run_hook(&home, &db, &command("Stop"), &stop.to_string());
+    assert_eq!(code, 0, "capture: {err}{out}");
+    assert!(out.is_empty() && err.is_empty(), "{out:?} {err:?}");
+    assert_eq!(
+        live_count(&db),
+        before + 1,
+        "the stashed prompt is captured"
+    );
+
+    let end = json!({"session_id": "s-plugin", "hook_event_name": "SessionEnd"});
+    let started = std::time::Instant::now();
+    let (code, out, err) = run_hook(&home, &db, &command("SessionEnd"), &end.to_string());
+    assert_eq!(code, 0, "settle: {err}{out}");
+    assert!(out.is_empty() && err.is_empty(), "{out:?} {err:?}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "settle is detached"
+    );
+}
