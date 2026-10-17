@@ -278,8 +278,8 @@ make linux       # dist tarball
 make windows     # mingw zip (optional)
 ```
 
-GitHub Actions (private Free): one `ubuntu-latest` job, 12 min cap, no
-Windows/macOS runners, no artifacts.
+GitHub Actions (private Free): every job runs on one self-hosted macOS/arm64
+runner (no hosted minutes), plus a Windows compile check; no artifacts.
 
 ## Contributing
 

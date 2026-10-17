@@ -11,7 +11,7 @@ Instructions for coding agents working in this repo.
 
 - Local-first: all local ops work offline with no LLM/embedding keys.
   Never add a provider client crate — `deny.toml` bans them and CI
-  (`make ci` / GitHub Actions ubuntu-only) must stay green.
+  (`make ci` / GitHub Actions on the self-hosted mac-1 runner) must stay green.
 - Device store is authoritative; sync cloud is ciphertext + metadata.
 - No plans, ADRs, transcripts, tokens, or `.dev.vars` in this repo.
   Allowed docs: `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md` (generated —

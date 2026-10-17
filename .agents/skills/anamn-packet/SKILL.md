@@ -70,8 +70,10 @@ what the gate runs, prints the row-level diff when it is stale).
   harness-sensitive CLI tests. The `env -u` above removes them.
 - **`cargo-deny` must be installed** for the bans gate (`cargo install
   cargo-deny`; CI uses `taiki-e/install-action`).
-- CI is **ubuntu-only** (`.github/workflows/test.yml`) and is the authoritative
-  gate per `AGENTS.md`; a green CI run settles what a local run cannot.
+- CI runs on the **self-hosted mac-1 runner** (`.github/workflows/test.yml`;
+  hosted minutes are not used) and is the authoritative gate per `AGENTS.md`;
+  a green CI run settles what a local run cannot. There is no Linux test job:
+  Linux-only paths are proven on a1 by hand.
 
 Never point the CLI at the owner's store — always a throwaway
 `ANAMN_DB=<tmpdir>/a.db` (see the `anamn-cli` skill).
