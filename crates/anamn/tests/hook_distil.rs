@@ -213,23 +213,57 @@ fn without_a_named_llm_nothing_is_sent_and_the_turn_is_verbatim() {
 }
 
 #[test]
+fn a_model_alone_or_empty_names_do_not_name_an_llm() {
+    let db = common::file("anamn-distil-empty");
+    // `resolve_extract` skips empty strings and falls back to the default
+    // remote preset; the hook must treat them as no LLM at all.
+    config(
+        &db,
+        "[extract]\nprovider = \"\"\nbase_url = \"\"\nmodel = \"stub\"\n",
+    );
+    let r = capture(&db, correction());
+    assert_eq!(r["stored"], json!(true), "{r}");
+    assert_eq!(r["distilled"], json!("no llm configured"), "{r}");
+}
+
+#[test]
 fn an_unreachable_llm_stores_the_turn_verbatim_and_silently() {
     let db = common::file("anamn-distil-down");
-    // A port nothing listens on: the connection is refused at once.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("addr")
-        .port();
+    // Bound but never accepted: the request hangs until the hook's own
+    // timeout, and the port stays ours so no parallel stub can take it.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     config(&db, &llm_config(&format!("http://127.0.0.1:{port}/v1")));
+    let start = std::time::Instant::now();
     let (code, out, err) = run(&db, &["hook", "capture"], &correction().to_string());
     assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(8),
+        "distil is bounded: {:?}",
+        start.elapsed()
+    );
     let r = capture(
         &db,
         json!({"user": "No, the gate runs serially, not in parallel"}),
     );
     assert_eq!(r["distilled"], json!("llm unreachable"), "{r}");
     assert_eq!(r["stored"], json!(true), "{r}");
+    drop(listener);
+}
+
+#[test]
+fn a_secret_in_the_reply_is_scrubbed_from_the_fact() {
+    let db = common::file("anamn-distil-scrub");
+    let (url, _) = stub("CI uses the token ghp_abcdefghijklmnopqrstuvwxyz0123456789.");
+    config(&db, &llm_config(&url));
+    let r = capture(&db, correction());
+    assert_eq!(r["distilled"], json!(true), "{r}");
+    let body = get(&db, r["id"].as_str().expect("id"))["body"]
+        .as_str()
+        .expect("body")
+        .to_string();
+    assert!(!body.contains("ghp_abcdef"), "{body}");
+    assert!(body.contains("[redacted:github]"), "{body}");
 }
 
 #[test]

@@ -67,8 +67,11 @@ pub fn hook_enabled(job: &str) -> bool {
 /// `doctor` go by this instead, so nothing is sent unless the user chose
 /// where (#343).
 pub fn extract_named(file: &FileConfig) -> bool {
-    file.extract.provider.is_some()
-        || file.extract.base_url.is_some()
+    // Empty strings name nothing: `resolve_extract` skips them and falls
+    // back to the default (remote) preset, which a hook must never reach.
+    let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+    set(&file.extract.provider)
+        || set(&file.extract.base_url)
         || ["ANAMN_EXTRACT_PROVIDER", "ANAMN_EXTRACT_BASE_URL"]
             .iter()
             .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
