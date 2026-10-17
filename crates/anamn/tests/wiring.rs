@@ -209,10 +209,12 @@ fn bytes_and_mode(tree: &BTreeMap<String, File>) -> BTreeMap<String, (Vec<u8>, u
 /// `~/.local/share/anamn`, which is not wiring.
 fn without_store(tree: &BTreeMap<String, File>) -> BTreeMap<String, File> {
     tree.iter()
-        // The store is anamn's own; the launchd plist beside it is wiring.
+        // The store is anamn's own; the launchd plist and the Claude plugin
+        // beside it are wiring.
         .filter(|(rel, _)| {
             !rel.starts_with(".local/share/anamn/")
                 || rel.starts_with(".local/share/anamn/launchd/")
+                || rel.starts_with(".local/share/anamn/claude-plugin/")
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
@@ -226,10 +228,12 @@ fn visible(root: &Path) -> BTreeMap<String, (Vec<u8>, u32)> {
     bytes_and_mode(&tree(root))
         .into_iter()
         .filter(|(rel, _)| !rel.ends_with("anamn/wiring.json"))
-        // The store is anamn's own; the launchd plist beside it is wiring.
+        // The store is anamn's own; the launchd plist and the Claude plugin
+        // beside it are wiring.
         .filter(|(rel, _)| {
             !rel.starts_with(".local/share/anamn/")
                 || rel.starts_with(".local/share/anamn/launchd/")
+                || rel.starts_with(".local/share/anamn/claude-plugin/")
         })
         .collect()
 }
@@ -310,6 +314,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("opencode", "append", "append-after", &["--mcp"]),
     ("claude", "before", "after", &[]),
     ("claude", "before", "mcp-after", &["--mcp"]),
+    ("claude-plugin", "before", "after", &[]),
     ("launchd", "before", "after", &[]),
     ("systemd", "before", "after", &[]),
     ("hermes", "", "fresh", &[]),
@@ -317,6 +322,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("omp", "", "fresh", &[]),
     ("opencode", "", "fresh", &[]),
     ("claude", "", "fresh", &[]),
+    ("claude-plugin", "", "fresh", &[]),
     ("launchd", "", "fresh", &[]),
     ("systemd", "", "fresh", &[]),
     ("hermes", "", "mcp-fresh", &["--mcp"]),
@@ -783,7 +789,7 @@ fn doctor_reports_every_harness_wired_after_install() {
                 assert_eq!(file["state"], want, "{}: {file}", tag(&harness, case));
             }
             // The skill is the default surface; the server is opt-in (#306).
-            let skill = if takes_mcp(&harness) {
+            let skill = if skill_path(&harness).is_some() {
                 serde_json::json!("ours")
             } else {
                 serde_json::Value::Null
@@ -905,7 +911,8 @@ fn dry_run_writes_nothing() {
         assert!(
             out.contains("anamn-recall")
                 || out.contains("\"anamn\": {")
-                || out.contains("anamn-settle"),
+                || out.contains("anamn-settle")
+                || out.contains("anamn-memory"),
             "{harness}: the preview names the entry: {out}"
         );
         assert!(
@@ -1820,7 +1827,10 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
         );
         assert!(claude_runs(&path).is_empty(), "{harness}: no claude run");
     }
-    assert_eq!(with_skill, 5, "hermes, pi, omp, opencode and claude");
+    assert_eq!(
+        with_skill, 6,
+        "hermes, pi, omp, opencode, claude and the claude plugin"
+    );
 
     // Without `claude` on PATH at all, the skill alone still installs.
     let (_guard, path) = seeded("claude", "before");
@@ -1867,7 +1877,7 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
 /// like the other setup flags that do not go together, and writes nothing.
 #[test]
 fn mcp_for_a_harness_without_a_server_is_refused() {
-    for harness in ["launchd", "systemd"] {
+    for harness in ["claude-plugin", "launchd", "systemd"] {
         let (_guard, path) = seeded(harness, "");
         let (code, out, err) = anamn(&path, &["setup", "--install", harness, "--mcp"]);
         assert_eq!(code, 1, "{harness}: {out}{err}");
@@ -2097,5 +2107,32 @@ fn a_dangling_link_where_the_skill_goes_is_refused() {
             !path.join(".config/anamn/wiring.json").exists(),
             "{link}: nothing recorded"
         );
+    }
+}
+
+/// The Claude plugin carries the skill `claude` writes (#333), so the two
+/// are never wired at once: each refuses while the other is recorded, names
+/// the way through, and writes nothing.
+#[test]
+fn the_claude_plugin_and_claude_are_wired_one_at_a_time() {
+    for (first, second) in [("claude", "claude-plugin"), ("claude-plugin", "claude")] {
+        let (_guard, path) = seeded("claude", "before");
+        let (code, out, err) = anamn(&path, &["setup", "--install", first]);
+        assert_eq!(code, 0, "{first}: {out}{err}");
+        let once = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", second]);
+        assert_eq!(code, 1, "{second} previewed over {first}: {out}{err}");
+        assert!(err.contains("wiring-refused"), "{second} previewed: {err}");
+        let (code, out, err) = anamn(&path, &["setup", "--install", second]);
+        assert_eq!(code, 1, "{second} over {first}: {out}{err}");
+        assert!(
+            err.contains("wiring-refused") && err.contains(&format!("--uninstall {first}")),
+            "{second} over {first}: {err}"
+        );
+        assert_eq!(tree(&path), once, "{second} over {first}: nothing written");
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", first]);
+        assert_eq!(code, 0, "{first}: {out}{err}");
+        let (code, out, err) = anamn(&path, &["setup", "--install", second]);
+        assert_eq!(code, 0, "{second} once {first} is gone: {out}{err}");
     }
 }

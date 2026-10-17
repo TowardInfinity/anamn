@@ -912,3 +912,102 @@ pub static CLAUDE: Harness = Harness {
     note: "Restart Claude Code to load the anamn-memory skill (and, with --mcp, the anamn \
            MCP server).",
 };
+
+/// Claude Code's native extension form (#333): a plugin carrying the usage
+/// skill and the hooks pi, omp and hermes get from their extensions —
+/// recall on `UserPromptSubmit`, capture on `Stop`, settle on `SessionEnd`.
+/// Written under anamn's data dir and never loaded: the owner points
+/// `claude --plugin-dir` at it, or links it into `~/.claude/skills`. It
+/// carries the skill `claude` writes, so the two are never wired at once.
+pub static CLAUDE_PLUGIN: Harness = Harness {
+    name: "claude-plugin",
+    root_env: Some("XDG_DATA_HOME"),
+    root: ".local/share",
+    steps: &[
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "anamn/claude-plugin/.claude-plugin/plugin.json",
+            body: CLAUDE_PLUGIN_JSON,
+            executable: false,
+            loaded: Loaded::Owner,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "anamn/claude-plugin/hooks/hooks.json",
+            body: CLAUDE_PLUGIN_HOOKS,
+            executable: false,
+            loaded: Loaded::Owner,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "anamn/claude-plugin/skills/anamn-memory/SKILL.md",
+            body: SKILL_MD,
+            executable: false,
+            loaded: Loaded::Owner,
+        }),
+    ],
+    note: "Written, not loaded. For one session: `claude --plugin-dir \
+           \"${XDG_DATA_HOME:-$HOME/.local/share}/anamn/claude-plugin\"`. For every \
+           session, link it where Claude Code loads plugins from (it is your machine's \
+           to change): `ln -s \"${XDG_DATA_HOME:-$HOME/.local/share}/anamn/claude-plugin\" \
+           ~/.claude/skills/anamn`, and remove the link before `--uninstall \
+           claude-plugin`. Turn capture on with `[hooks] capture = true` in anamn's \
+           config.toml (`anamn config-path`).",
+};
+
+/// The plugin's manifest: the name Claude Code shows (`anamn@…`), and
+/// nothing a validator would have to fetch.
+const CLAUDE_PLUGIN_JSON: &str = r#"{
+  "name": "anamn",
+  "description": "anamn long-term memory: recall before each prompt, capture the turns worth keeping once capture is on, settle when a session ends, and the anamn-memory skill. Written by anamn setup --install claude-plugin.",
+  "author": {
+    "name": "anamn"
+  }
+}
+"#;
+
+/// The plugin's hooks. Each puts `~/.local/bin` first on `PATH`, as the
+/// Hermes scripts do; recall reads Claude's payload for the prompt and its
+/// session; settle starts detached so the close never waits on it.
+const CLAUDE_PLUGIN_HOOKS: &str = r#"{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=claude anamn hook recall --payload",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=claude anamn hook capture",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=claude nohup anamn hook settle >/dev/null 2>&1 &",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+
+/// Targets that carry the same surface, so at most one of each pair is wired
+/// at a time: the plugin's skill is the one `claude` writes (#333).
+pub(super) const EXCLUSIVE: &[(&str, &str)] = &[("claude", "claude-plugin")];

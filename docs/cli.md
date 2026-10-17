@@ -38,7 +38,7 @@ anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] 
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
-anamn hook recall [--budget N] [<question>...] (plain text; --json: ids and bodies)
+anamn hook recall [--budget N] [--payload|<question>...] (plain text; --json: ids and bodies)
 anamn hook capture [--all] [--json] (payload JSON on stdin)
 anamn hook cue [--json] (tool payload JSON on stdin)
 anamn hook settle [--every <minutes>] [--json]
@@ -587,7 +587,7 @@ anamn forget <id> [--hard] [--json]
   as the other importers. A missing `git`, a directory that is not a
   repository, and an empty repository are reported distinctly; nothing is
   sent over the network.
-- `hook recall [--budget N] [<question>...]` is the **programmatic**
+- `hook recall [--budget N] [--payload|<question>...]` is the **programmatic**
   pre-turn injector (#206): it packs the question (argv, else stdin) with
   the same offline ranker as `context` and prints the packed bodies as
   plain text, nothing else. It is safe by construction — abstention, a
@@ -608,7 +608,11 @@ anamn forget <id> [--hard] [--json]
   With `ANAMN_SESSION` set it also keeps the scrubbed prompt as the
   session's latest turn (local, one row per session, dropped after 24 h)
   for `hook capture` to pair with the reply (#312), only while capture is
-  on (#320).
+  on (#320). With `--payload` (#333) stdin is a harness payload instead of
+  the question: the question is its `prompt` and, when `ANAMN_SESSION` is
+  unset, the session is its `session_id` — Claude Code's
+  `UserPromptSubmit`. A payload that is not JSON or has no string `prompt`
+  prints nothing.
   `hook install --hermes` prints the wrapper that calls it before each
   turn (and, commented, the session-end `capture-turn` retain).
 - `hook capture [--all]` is the turn-end encoder (#312), off until
@@ -766,8 +770,9 @@ anamn forget <id> [--hard] [--json]
   takes exactly that back out. Wiring needs no store, no key and no network —
   it is a config patch, so it works on a machine that has never run anamn.
 
-  The harnesses are `hermes`, `pi`, `omp`, `opencode` and `claude`, plus two
-  daily settle timers, `launchd` and `systemd`, and each is a
+  The harnesses are `hermes`, `pi`, `omp`, `opencode`, `claude` and
+  `claude-plugin`, plus two daily settle timers, `launchd` and `systemd`,
+  and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
   owns, and how to recognise an entry it did not write), so the next harness
   is a descriptor plus its fixtures rather than a new code path:
@@ -779,6 +784,7 @@ anamn forget <id> [--hard] [--json]
   | omp      | with `--mcp`, `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts`, `<agent-dir>/skills/anamn-memory/SKILL.md` |
   | opencode | with `--mcp`, `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | `$XDG_CONFIG_HOME/opencode/skills/anamn-memory/SKILL.md` |
   | claude   | with `--mcp`, `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | `$CLAUDE_CONFIG_DIR/skills/anamn-memory/SKILL.md` (`~/.claude`) |
+  | claude-plugin | none                                          | `$XDG_DATA_HOME/anamn/claude-plugin/` (`~/.local/share`): `.claude-plugin/plugin.json`, `hooks/hooks.json`, `skills/anamn-memory/SKILL.md` |
   | launchd  | none                                               | `$XDG_DATA_HOME/anamn/launchd/anamn-settle.plist` (`~/.local/share`) |
   | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
 
@@ -882,6 +888,22 @@ anamn forget <id> [--hard] [--json]
   manager has no access to), it settles nothing, and that `hooks` report
   shows the last run that did. A run is stopped after 30 minutes under
   systemd.
+
+  `--install claude-plugin` (#333) writes a Claude Code plugin that makes
+  anamn active in Claude Code: on `UserPromptSubmit` it runs `hook recall
+  --payload` (the recall becomes the turn's context), on `Stop` `hook
+  capture`, and on `SessionEnd` `hook settle`, detached under `nohup` (best
+  effort: a host that kills the hook's process group skips that settle,
+  and the next one catches up), each with
+  `ANAMN_HARNESS=claude` and `~/.local/bin` first on `PATH`; it carries the
+  same usage skill. Like a timer it is written, not loaded: install prints
+  `claude --plugin-dir <dir>` for one session and the `ln -s` into
+  `~/.claude/skills/anamn` that loads it in every session — the owner's to
+  run, and to remove before `--uninstall claude-plugin`. anamn never runs
+  `claude plugin install`. It and `claude` both carry the skill, so each
+  refuses while the other is wired. It takes no `--mcp` and does not cue
+  yet. A `SessionStart` hook of your own that runs `anamn context` injects
+  alongside the plugin's recall; drop one.
 
   The pi/omp extension also cues (#323), once `[hooks] cue = true` turns
   cues on (#321): on `tool_result` it runs `hook cue --json` with the

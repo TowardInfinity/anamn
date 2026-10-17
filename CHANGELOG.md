@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn setup --install claude-plugin` writes a Claude Code plugin under
+  anamn's data directory: hooks that recall on `UserPromptSubmit`, capture
+  on `Stop` and settle on `SessionEnd`, plus the usage skill. It is not
+  loaded for you; install prints the `--plugin-dir` and link commands. It
+  and `--install claude` refuse each other. `anamn hook recall --payload`
+  reads the question and session from a harness payload on stdin (#333).
 - `anamn setup --install <harness>` writes the `anamn-memory` usage skill
   into each harness's skills directory (hermes, pi, omp, opencode,
   claude): one `SKILL.md` that teaches `context`, `search`/`get`/`history`,
