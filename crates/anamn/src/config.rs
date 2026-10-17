@@ -206,6 +206,10 @@ pub struct ExtractFile {
     /// `chat` (default) or `responses`; explicit, never sniffed from the
     /// model name (P4f, #158).
     pub protocol: Option<String>,
+    /// Tailnet hosts (IPv4 in 100.64.0.0/10) an LLM step may reach over
+    /// cleartext `http://` (#340): WireGuard carries the payload, and only a
+    /// host named here is accepted. Never a default.
+    pub allow_hosts: Option<Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -215,6 +219,8 @@ pub struct ExtractSettings {
     pub base_url: String,
     pub api_key: Option<String>,
     pub protocol: Protocol,
+    /// `[extract] allow_hosts`, validated: each one a tailnet IPv4 (#340).
+    pub allow_hosts: Vec<String>,
 }
 
 impl fmt::Debug for ExtractSettings {
@@ -225,6 +231,7 @@ impl fmt::Debug for ExtractSettings {
             .field("base_url", &self.base_url)
             .field("api_key", &self.api_key.as_ref().map(|_| "…"))
             .field("protocol", &self.protocol)
+            .field("allow_hosts", &self.allow_hosts)
             .finish()
     }
 }
@@ -410,13 +417,42 @@ pub fn resolve_extract(
     // The scheme guard lives in `extract::complete` (one place, covers
     // keyless calls too and every caller); nothing to check here.
 
+    let allow_hosts = match env_opt("ANAMN_EXTRACT_ALLOW_HOSTS") {
+        Some(list) => list
+            .split(',')
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty())
+            .collect(),
+        None => file.extract.allow_hosts.clone().unwrap_or_default(),
+    };
+    for host in &allow_hosts {
+        if !is_tailnet_ipv4(host) {
+            return Err(Error::Invalid(format!(
+                "extract: allow_hosts entry `{host}` is not a tailnet address (an IPv4 in 100.64.0.0/10)"
+            )));
+        }
+    }
+
     Ok(ExtractSettings {
         provider,
         model,
         base_url,
         api_key,
         protocol,
+        allow_hosts,
     })
+}
+
+/// Whether `host` is written as an IPv4 address in the tailnet's CGNAT range
+/// 100.64.0.0/10 — the only hosts `allow_hosts` may name (#340).
+pub fn is_tailnet_ipv4(host: &str) -> bool {
+    match host.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => {
+            let [a, b, _, _] = ip.octets();
+            a == 100 && (64..128).contains(&b) && ip.to_string() == host
+        }
+        Err(_) => false,
+    }
 }
 
 struct Preset {
@@ -471,6 +507,27 @@ fn first_nonempty(vals: impl IntoIterator<Item = Option<String>>) -> Option<Stri
 
 #[cfg(test)]
 mod tests {
+
+    /// #340: an `allow_hosts` entry must be a tailnet IPv4 written plainly.
+    #[test]
+    fn tailnet_ipv4_is_the_cgnat_range_only() {
+        for ok in ["100.64.0.1", "100.110.92.31", "100.127.255.254"] {
+            assert!(is_tailnet_ipv4(ok), "{ok}");
+        }
+        for bad in [
+            "100.63.255.255",
+            "100.128.0.1",
+            "10.0.0.1",
+            "198.51.100.7",
+            "100.110.092.31",
+            "mac-1",
+            "100.110.92.31:11434",
+            "",
+        ] {
+            assert!(!is_tailnet_ipv4(bad), "{bad}");
+        }
+    }
+
     use super::*;
 
     /// Resolution reads the process environment, which every test in this

@@ -729,6 +729,12 @@ anamn forget <id> [--hard] [--json]
   line reads `hooks: capture on, cue off; recall pi @<unix> x12, …;
   settle @<unix> (sync ran)`, or `never fired`. The matrix is local to
   this device and never synced.
+  `llm` names the endpoint the LLM steps would call (`provider`, `model`,
+  `base_url`) and the `transport` class the guard gives it, sending nothing
+  (#340); `{"configured": false}` when neither `[extract]` nor its env vars
+  name a provider or base URL. The human line reads
+  `llm: ollama gemma3:4b at http://100.110.92.31:11434/v1 (tailnet)`, and a
+  `refused` base names `allow_hosts` as the fix.
   `doctor --vault DIR` adds read-only vault-side note checks (dangling
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
   `doctor --rebuild-fts` drops and rebuilds the full-text index from the
@@ -1181,11 +1187,19 @@ anamn forget <id> [--hard] [--json]
   checking a config before spending a call (#173).
   Non-loopback `http://` is refused with **or without** a key: the memory
   text and the prompt must not travel in the clear (`extract-error` /
-  `reflect-error`, exit 1). POST times out at 30s.
+  `reflect-error`, exit 1), except to a tailnet host named in
+  `[extract] allow_hosts = ["100.x.y.z"]`, which WireGuard carries (#340).
+  `ANAMN_EXTRACT_ALLOW_HOSTS` (comma-separated) replaces the file's list
+  when set and non-empty. Each entry must be an IPv4 in 100.64.0.0/10,
+  written plainly — not a hostname or MagicDNS name. Anything else is a
+  config error that stops every LLM step, `https://` ones included, so the
+  list cannot widen the guard past the tailnet. The semantic embedder does
+  not read the list. POST times out at 30s.
   The preview runs that same transport guard, so it cannot promise a call
   the real path refuses (#262): the class it reports is `loopback`
-  (cleartext `http://` to `127.0.0.1`, `localhost` or `::1`) or `public-tls`
-  (`https://`), and a `refused` base exits 1 with the *same* code and
+  (cleartext `http://` to `127.0.0.1`, `localhost` or `::1`), `tailnet`
+  (a listed `allow_hosts` host) or `public-tls` (`https://`), and a
+  `refused` base exits 1 with the *same* code and
   message the real call produces (`refused` is named in the message). The
   human line is
   `dry run: POST <endpoint> (<protocol>) model <m> (key set|unset) transport=<class>`.
@@ -1256,8 +1270,8 @@ anamn forget <id> [--hard] [--json]
   is `timeout`, and any other transport failure is `transport-error`.
   The numbers stay internal (never published). It is opt-in and local: the
   command runs only when asked, opens no store, and its base URL goes
-  through the shared guard, so `http://` is loopback-only and a remote host
-  needs `https://`. Live runs:
+  through the shared guard, so `http://` is loopback-only (or a listed
+  `allow_hosts` tailnet host) and a remote host needs `https://`. Live runs:
   `anamn bench --provider ollama --model gemma3:4b --base-url http://127.0.0.1:11434/v1`
   or, for the local Apple rung, `anamn bench --provider apple-fm --model system`
   (add `--task extraction --attempts 1 --timeout-secs 10` to keep a slow

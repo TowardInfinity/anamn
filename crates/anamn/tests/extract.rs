@@ -282,7 +282,8 @@ fn extract_to(
     .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
     .env("ANAMN_TEST_KEY", "wp-extract-key")
     .env_remove("ANAMN_KEY")
-    .env_remove("ANAMN_LLM_API_KEY");
+    .env_remove("ANAMN_LLM_API_KEY")
+    .env_remove("ANAMN_EXTRACT_ALLOW_HOSTS");
     if dry_run {
         cmd.arg("--dry-run");
     }
@@ -386,6 +387,114 @@ fn dry_run_refuses_the_transport_the_call_refuses() {
         preview_elapsed < std::time::Duration::from_secs(5),
         "preview must refuse before any request, took {preview_elapsed:?}"
     );
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #340: a tailnet host named in `[extract] allow_hosts` is accepted over
+/// cleartext as `tailnet`; an unlisted one is refused as before, and an entry
+/// outside 100.64.0.0/10 is a config error rather than a silent widening. The
+/// preview never dials (TEST-NET-free: the dry run sends nothing).
+#[test]
+fn allow_hosts_admits_a_listed_tailnet_host() {
+    let db = tmp_db();
+    let cfg = db.with_extension("cfg").join("anamn");
+    std::fs::create_dir_all(&cfg).expect("cfg dir");
+    let toml = cfg.join("config.toml");
+    std::fs::write(&toml, "[extract]\nallow_hosts = [\"100.110.92.31\"]\n").expect("config");
+
+    let out = extract_to(
+        &db,
+        "http://100.110.92.31:11434/v1",
+        None,
+        true,
+        EXTRACT_TEXT,
+    );
+    let env: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("envelope");
+    assert!(out.status.success(), "{env}");
+    assert_eq!(env["data"]["transport"], "tailnet", "{env}");
+
+    let out = extract_to(
+        &db,
+        "http://100.110.92.32:11434/v1",
+        None,
+        true,
+        EXTRACT_TEXT,
+    );
+    assert!(!out.status.success(), "an unlisted tailnet host is refused");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("transport: refused"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    std::fs::write(&toml, "[extract]\nallow_hosts = [\"198.51.100.7\"]\n").expect("config");
+    let out = extract_to(&db, "http://198.51.100.7/v1", None, true, EXTRACT_TEXT);
+    assert!(!out.status.success(), "a public host is never allowed");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("not a tailnet address"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let _ = std::fs::remove_dir_all(db.with_extension("cfg"));
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #340: `ANAMN_EXTRACT_ALLOW_HOSTS` replaces the file's list (comma
+/// separated, spaces trimmed), and a bad entry there is the same config error.
+#[test]
+fn allow_hosts_env_replaces_the_file_list() {
+    let db = tmp_db();
+    let cfg = db.with_extension("cfg").join("anamn");
+    std::fs::create_dir_all(&cfg).expect("cfg dir");
+    std::fs::write(
+        cfg.join("config.toml"),
+        "[extract]\nallow_hosts = [\"100.64.0.9\"]\n",
+    )
+    .expect("config");
+    let preview = |base: &str, env: &str| {
+        let out = Command::new(bin())
+            .args([
+                "extract",
+                "--json",
+                "--dry-run",
+                "--provider",
+                "ollama",
+                "--model",
+                "m",
+                "--base-url",
+                base,
+                "--text",
+                EXTRACT_TEXT,
+            ])
+            .env("ANAMN_DB", &db)
+            .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+            .env("ANAMN_TEST_KEY", "wp-extract-key")
+            .env("ANAMN_EXTRACT_ALLOW_HOSTS", env)
+            .env_remove("ANAMN_KEY")
+            .env_remove("ANAMN_LLM_API_KEY")
+            .output()
+            .expect("extract");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    let (ok, out) = preview("http://100.110.92.31/v1", " 100.110.92.31 , 100.64.0.1,");
+    assert!(ok && out.contains("\"tailnet\""), "{out}");
+    let (ok, out) = preview("http://100.64.0.9/v1", "100.110.92.31");
+    assert!(
+        !ok && out.contains("transport: refused"),
+        "the env list replaces the file's: {out}"
+    );
+    let (ok, out) = preview("http://100.64.0.9/v1", "");
+    assert!(
+        ok && out.contains("\"tailnet\""),
+        "an empty env value falls back to the file: {out}"
+    );
+    let (ok, out) = preview("https://api.example.com/v1", "mac-1");
+    assert!(!ok && out.contains("not a tailnet address"), "{out}");
+    let _ = std::fs::remove_dir_all(db.with_extension("cfg"));
     let _ = std::fs::remove_file(&db);
 }
 

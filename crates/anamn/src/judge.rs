@@ -228,6 +228,7 @@ fn probe_apple(model_override: Option<String>) -> Result<AppleProbe, Error> {
         base_url: base,
         api_key: None,
         protocol: config::Protocol::ChatCompletions,
+        allow_hosts: Vec::new(),
     }))
 }
 
@@ -266,6 +267,7 @@ fn probe_ollama(model_override: Option<String>) -> Result<Option<ExtractSettings
         base_url: format!("{base}/v1"),
         api_key: None,
         protocol: config::Protocol::ChatCompletions,
+        allow_hosts: Vec::new(),
     }))
 }
 

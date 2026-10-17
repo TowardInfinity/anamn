@@ -44,7 +44,9 @@ pub fn note_system_prompt() -> &'static str {
 /// The transport a base URL selects, under the same predicate the guard
 /// enforces: `https://` is `public-tls` (the scheme authenticates the peer
 /// and the payload is not readable in transit), cleartext `http://` to an
-/// exact-loopback host is `loopback`, and everything else is `refused`.
+/// exact-loopback host is `loopback`, cleartext to a tailnet host named in
+/// `[extract] allow_hosts` is `tailnet` (#340), and everything else is
+/// `refused`.
 /// Named so a `--dry-run` preview can print it and a refusal can carry it
 /// (#262): a preview that promises a POST the call refuses is worse than no
 /// preview.
@@ -52,6 +54,7 @@ pub fn note_system_prompt() -> &'static str {
 pub enum TransportClass {
     Loopback,
     PublicTls,
+    Tailnet,
     Refused,
 }
 
@@ -60,6 +63,7 @@ impl TransportClass {
         match self {
             TransportClass::Loopback => "loopback",
             TransportClass::PublicTls => "public-tls",
+            TransportClass::Tailnet => "tailnet",
             TransportClass::Refused => "refused",
         }
     }
@@ -68,16 +72,41 @@ impl TransportClass {
 /// Classify the transport for a base URL. The split is exact by
 /// construction: `anamn_sync::tls_or_loopback` accepts `https://…` or
 /// cleartext to an exact-loopback host, so the two accepted classes are the
-/// whole accepted set (pinned by the unit test below).
-pub fn transport_class(base_url: &str) -> TransportClass {
+/// whole accepted set (pinned by the unit test below). `allow` adds one more:
+/// cleartext to a host it names exactly, which must be a tailnet IPv4 (#340).
+pub fn transport_class(base_url: &str, allow: &[String]) -> TransportClass {
     if !anamn_sync::tls_or_loopback(base_url) {
-        return TransportClass::Refused;
+        return match cleartext_host(base_url) {
+            Some(host)
+                if crate::config::is_tailnet_ipv4(host) && allow.iter().any(|a| a == host) =>
+            {
+                TransportClass::Tailnet
+            }
+            _ => TransportClass::Refused,
+        };
     }
     if base_url.trim().to_ascii_lowercase().starts_with("https://") {
         TransportClass::PublicTls
     } else {
         TransportClass::Loopback
     }
+}
+
+/// The host of a cleartext `http://host[:port][/path]` URL, or `None` for any
+/// other scheme or a URL carrying userinfo. No prefix tricks: the host is the
+/// whole authority up to the port.
+fn cleartext_host(base_url: &str) -> Option<&str> {
+    let trimmed = base_url.trim();
+    let rest = trimmed
+        .get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        .map(|_| &trimmed[7..])?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return None;
+    }
+    let host = authority.split(':').next().unwrap_or("");
+    (!host.is_empty()).then_some(host)
 }
 
 /// The closed set of outcomes one model call can have. The transport path
@@ -180,14 +209,22 @@ impl CallFailure {
 pub(crate) fn guard_base_url(
     ns_transport: &str,
     base_url: &str,
+    allow: &[String],
 ) -> Result<TransportClass, CallFailure> {
-    let class = transport_class(base_url);
+    let class = transport_class(base_url, allow);
     if class == TransportClass::Refused {
+        // Only the LLM steps read `[extract] allow_hosts`; the semantic
+        // embedder never does, so it is not offered there (#340).
+        let tailnet = if ns_transport == "semantic" {
+            ""
+        } else {
+            ", or a tailnet host listed in [extract] allow_hosts"
+        };
         return Err(CallFailure::new(
             CallClass::TransportRefused,
             ns_transport,
             format!(
-                "refuse cleartext HTTP to a non-loopback host ({base_url}); use https:// or a loopback address (transport: {})",
+                "refuse cleartext HTTP to a non-loopback host ({base_url}); use https:// or a loopback address{tailnet} (transport: {})",
                 class.as_str()
             ),
         ));
@@ -221,7 +258,7 @@ pub(crate) fn complete_classified(
     temperature: Option<f64>,
     timeout: std::time::Duration,
 ) -> Result<String, CallFailure> {
-    guard_base_url(ns_transport, &settings.base_url)?;
+    guard_base_url(ns_transport, &settings.base_url, &settings.allow_hosts)?;
     match settings.protocol {
         Protocol::ChatCompletions => {
             let url = endpoint(settings);
@@ -460,14 +497,14 @@ mod tests {
     /// exact-loopback host — the same predicate the sync transport uses.
     #[test]
     fn guard_accepts_https_and_exact_loopback_only() {
-        assert!(guard_base_url("extract", "https://api.example.com/v1").is_ok());
-        assert!(guard_base_url("extract", "http://127.0.0.1:8080").is_ok());
-        assert!(guard_base_url("extract", "http://localhost:9").is_ok());
-        assert!(guard_base_url("extract", "http://[::1]:9").is_ok());
-        assert!(guard_base_url("extract", "http://198.51.100.7").is_err());
-        assert!(guard_base_url("extract", "http://127.0.0.1.evil.com").is_err());
-        assert!(guard_base_url("extract", "http://user@127.0.0.1").is_err());
-        assert!(guard_base_url("extract", "file:///tmp/x").is_err());
+        assert!(guard_base_url("extract", "https://api.example.com/v1", &[]).is_ok());
+        assert!(guard_base_url("extract", "http://127.0.0.1:8080", &[]).is_ok());
+        assert!(guard_base_url("extract", "http://localhost:9", &[]).is_ok());
+        assert!(guard_base_url("extract", "http://[::1]:9", &[]).is_ok());
+        assert!(guard_base_url("extract", "http://198.51.100.7", &[]).is_err());
+        assert!(guard_base_url("extract", "http://127.0.0.1.evil.com", &[]).is_err());
+        assert!(guard_base_url("extract", "http://user@127.0.0.1", &[]).is_err());
+        assert!(guard_base_url("extract", "file:///tmp/x", &[]).is_err());
     }
 
     /// #262: the accepted/refused split and the class names are the same
@@ -489,8 +526,8 @@ mod tests {
         for (url, want) in matrix {
             // The class is the guard's own split: accepted classes are the
             // ones the guard returns, `refused` is the one it rejects.
-            let guard = guard_base_url("extract", url);
-            assert_eq!(transport_class(url), want, "{url}");
+            let guard = guard_base_url("extract", url, &[]);
+            assert_eq!(transport_class(url, &[]), want, "{url}");
             match want {
                 TransportClass::Refused => {
                     let failure = guard.expect_err("refused URL");
@@ -506,6 +543,54 @@ mod tests {
         }
     }
 
+    /// #340: `allow_hosts` admits cleartext to exactly the tailnet hosts it
+    /// names, and nothing else — not an unlisted tailnet host, not a listed
+    /// name smuggled past the authority, not a public address listed anyway.
+    #[test]
+    fn allow_hosts_admits_only_the_listed_tailnet_host() {
+        let allow = vec!["100.110.92.31".to_string(), "198.51.100.7".to_string()];
+        let matrix = [
+            ("http://100.110.92.31:11434/v1", TransportClass::Tailnet),
+            ("HTTP://100.110.92.31:11434/v1", TransportClass::Tailnet),
+            ("http://100.110.92.31", TransportClass::Tailnet),
+            ("http://100.110.92.32:11434/v1", TransportClass::Refused),
+            ("http://100.110.92.31.evil.com/v1", TransportClass::Refused),
+            ("http://user@100.110.92.31/v1", TransportClass::Refused),
+            ("http://evil.com/100.110.92.31", TransportClass::Refused),
+            ("http://100.110.92.31.", TransportClass::Refused),
+            ("http://100.110.92.31\\@evil.com", TransportClass::Refused),
+            ("http://100.110.92.31#@evil.com", TransportClass::Tailnet),
+            ("http://100.110.92.31?@evil.com", TransportClass::Tailnet),
+            ("http://[::ffff:100.110.92.31]/v1", TransportClass::Refused),
+            ("http://100.110.092.31/v1", TransportClass::Refused),
+            // Listed, but outside 100.64.0.0/10: the list never widens the
+            // guard past the tailnet.
+            ("http://198.51.100.7/v1", TransportClass::Refused),
+            ("https://100.110.92.31/v1", TransportClass::PublicTls),
+            ("http://127.0.0.1:9", TransportClass::Loopback),
+        ];
+        for (url, want) in matrix {
+            assert_eq!(transport_class(url, &allow), want, "{url}");
+            let guard = guard_base_url("extract", url, &allow);
+            match want {
+                TransportClass::Refused => assert!(guard.is_err(), "{url}"),
+                _ => assert_eq!(guard.expect("accepted"), want, "{url}"),
+            }
+        }
+        assert_eq!(
+            transport_class("http://100.110.92.31:11434/v1", &[]),
+            TransportClass::Refused,
+            "no list, no tailnet"
+        );
+        let semantic =
+            guard_base_url("semantic", "http://100.110.92.31/v1", &[]).expect_err("refused");
+        assert!(
+            !semantic.error.to_string().contains("allow_hosts"),
+            "the embedder cannot use the list, so it is not offered: {}",
+            semantic.error
+        );
+    }
+
     /// #262: the guard's failure is the transport-refused class, and the
     /// classification reaches a caller without a request being attempted
     /// (TEST-NET-2 would sit on the 30s timeout).
@@ -517,6 +602,7 @@ mod tests {
             base_url: "http://198.51.100.7:11434".to_string(),
             api_key: None,
             protocol: Protocol::ChatCompletions,
+            allow_hosts: Vec::new(),
         };
         let started = std::time::Instant::now();
         let failure = complete_classified(
