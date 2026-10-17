@@ -869,3 +869,143 @@ fn doctor_reports_the_migration_instant_on_a_pre_packet_bank_and_only_there() {
         "no boundary to report: {out}"
     );
 }
+
+/// #310: a serve by the pre-turn hook is reuse evidence, exactly like
+/// `context --record`. Before it, a memory every harness injected daily
+/// still read as never reused and decayed on `quiet-session`.
+#[test]
+fn hook_recall_serve_is_reuse_evidence() {
+    let db = tmp_db("hook-serve");
+    let served = remember(&db, SERVED_BODY);
+    let aged = remember(&db, AGED_BODY);
+
+    let (code, out, err) = run(
+        &db,
+        &[
+            "hook",
+            "recall",
+            "--budget",
+            "400",
+            "--",
+            "marrowgate cistern",
+        ],
+    );
+    assert_eq!(code, 0, "hook recall: {err}{out}");
+    assert!(
+        out.contains("marrowgate cistern"),
+        "the hook injected the row: {out:?}"
+    );
+    assert!(err.is_empty(), "a hook says nothing: {err:?}");
+
+    let now = now_secs();
+    let conn = raw(&db);
+    for id in [&served, &aged] {
+        assert_eq!(set_written(&conn, id, now - AGED), 1, "age {id}");
+    }
+    assert_eq!(
+        set_served(&conn, &served, now - 2 * DAY),
+        1,
+        "the hook recorded the row it served"
+    );
+    assert_eq!(
+        set_served(&conn, &aged, now - 2 * DAY),
+        0,
+        "the hook recorded only what it packed"
+    );
+    drop(conn);
+
+    let mut want: Vec<MoveKey> = vec![
+        (
+            served.clone(),
+            "working".into(),
+            "long-term".into(),
+            "reuse-evidence".into(),
+        ),
+        (
+            aged.clone(),
+            "working".into(),
+            "episodic".into(),
+            "quiet-session".into(),
+        ),
+    ];
+    want.sort();
+    assert_eq!(proposed_moves(&maintain(&db)), want);
+}
+
+/// #310: the serve-log write is best effort. A store that refuses the
+/// insert still gets its pack injected, silently, with exit 0.
+#[test]
+fn hook_recall_injects_even_when_the_serve_log_refuses() {
+    let db = tmp_db("hook-serve-refused");
+    let served = remember(&db, SERVED_BODY);
+    let conn = raw(&db);
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_serve BEFORE INSERT ON serve_log
+         BEGIN SELECT RAISE(ABORT, 'serve log refused'); END;",
+    )
+    .expect("install the refusing trigger");
+    drop(conn);
+
+    let (code, out, err) = run(
+        &db,
+        &[
+            "hook",
+            "recall",
+            "--budget",
+            "400",
+            "--",
+            "marrowgate cistern",
+        ],
+    );
+    assert_eq!(code, 0, "hook recall: {err}{out}");
+    assert!(
+        out.contains("marrowgate cistern"),
+        "the pack is still injected: {out:?}"
+    );
+    assert!(err.is_empty(), "a hook says nothing: {err:?}");
+
+    let conn = raw(&db);
+    assert_eq!(
+        set_served(&conn, &served, now_secs()),
+        0,
+        "the refused write left no row"
+    );
+}
+
+/// #310 review: another writer holding the store's write lock (a long
+/// `maintain --apply`, a sync) must not stall the turn for the store's
+/// usual 5 s busy wait. The pack prints and the hook exits promptly.
+#[test]
+fn hook_recall_does_not_wait_out_a_held_write_lock() {
+    let db = tmp_db("hook-serve-locked");
+    remember(&db, SERVED_BODY);
+    let conn = raw(&db);
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .expect("hold the write lock");
+
+    let started = std::time::Instant::now();
+    let (code, out, err) = run(
+        &db,
+        &[
+            "hook",
+            "recall",
+            "--budget",
+            "400",
+            "--",
+            "marrowgate cistern",
+        ],
+    );
+    let took = started.elapsed();
+    conn.execute_batch("ROLLBACK").expect("release the lock");
+
+    assert_eq!(code, 0, "hook recall: {err}{out}");
+    assert!(
+        out.contains("marrowgate cistern"),
+        "the pack is still injected: {out:?}"
+    );
+    assert!(err.is_empty(), "a hook says nothing: {err:?}");
+    assert!(
+        took < std::time::Duration::from_millis(2_500),
+        "the hook waited {took:?} on a held lock"
+    );
+}
