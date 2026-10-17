@@ -112,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two stores opened at the same moment as a process's first SQLite use no
+  longer fail on Linux with "An error occurred with PRAGMA key or rekey"
+  (SQLCipher: "sqlcipher not initialized"). SQLite marks itself initialised
+  before SQLCipher's own init finishes; `Store::open` now runs that
+  initialisation to completion once per process before keying (#364).
 - `anamn update` replaces the running binary, symlinks resolved, instead of
   `<dir>/anamn`. Behind a wrapper script (`anamn` execing `anamn.bin`) it
   used to overwrite the wrapper and leave the real binary stale; it now

@@ -865,6 +865,29 @@ fn new_ulid() -> String {
         .to_string()
 }
 
+/// Finishes SQLite's process-wide initialisation, SQLCipher's part included,
+/// on one thread before any store is keyed. `sqlite3_initialize` marks SQLite
+/// initialised *before* it runs SQLCipher's extra init (which seeds OpenSSL's
+/// RNG on Linux), so a second thread opening at the same moment returned
+/// early and failed `PRAGMA key` with "sqlcipher not initialized".
+fn sqlcipher_ready() {
+    static READY: std::sync::Once = std::sync::Once::new();
+    READY.call_once(|| {
+        // Keying an in-memory connection succeeds only once SQLCipher's init
+        // has finished, so it confirms readiness even if another caller had
+        // already started the initialisation. Bounded: on a persistent
+        // failure the real open below reports the error as before.
+        for _ in 0..1000 {
+            let keyed =
+                Connection::open_in_memory().and_then(|c| c.pragma_update(None, "key", "ready"));
+            if keyed.is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
+}
+
 impl Store {
     /// Open (creating if needed) the encrypted store at `path` with `key`.
     ///
@@ -891,6 +914,7 @@ impl Store {
         // (P5c, #142).
         #[cfg(unix)]
         set_owner_only_umask();
+        sqlcipher_ready();
         let conn = Connection::open(path)?;
         // Key must be set before any other database use.
         conn.pragma_update(None, "key", key)?;
