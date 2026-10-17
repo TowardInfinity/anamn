@@ -450,11 +450,15 @@ anamn forget <id> [--hard] [--json]
   one**, any of the three flags switches `search` to an explicit listing of
   the live rows in range (a plain SQL scan, no full-text match) and, unlike
   the bare `*` dump, `--limit`/`--offset` apply after filtering. A bad
-  duration, or `--since` later than `--until`, is a usage error (exit 2).
+  duration is a usage error (exit 2); `--since` later than `--until` is
+  refused as `invalid` (exit 1).
   The flags are refused with `--as-of` and `--sketch`; `--sort` is also
-  refused with `--recency-half-life`, `--fusion` and `--weight`. The
+  refused with `--recency-half-life`, `--fusion` and `--weight`, and a text
+  query with `--sort recent` is refused (exit 1) when `[search] fusion`
+  names a mode in config.toml; a time listing of `*` ignores that mode. The
   `--json` envelope is unchanged. The MCP `search` tool takes the same
-  `since`, `until` and `sort` strings.
+  `since`, `until` and `sort` (`since`/`until` also as a JSON number, read
+  as a unix timestamp).
   `--sketch` ranks by the offline binary embedding instead of BM25: every
   current row carries a 256-bit SimHash of its body's token bigrams
   (computed on write, local-only), and the query's sketch orders them by

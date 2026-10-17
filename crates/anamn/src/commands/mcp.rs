@@ -304,7 +304,13 @@ fn tool_argv(name: &str, args: &Value, read_only: bool) -> Result<Vec<String>, S
                 ("until", "--until"),
                 ("sort", "--sort"),
             ] {
-                if let Some(t) = text(key) {
+                // A unix timestamp may arrive as a JSON number; never drop
+                // it and run unfiltered.
+                let value = match obj.get(key) {
+                    Some(Value::Number(n)) => Some(n.to_string()),
+                    _ => text(key),
+                };
+                if let Some(t) = value {
                     flag(&mut v, name, &t);
                 }
             }

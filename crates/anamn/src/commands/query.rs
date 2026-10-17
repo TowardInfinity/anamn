@@ -163,8 +163,13 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
     // the invocation. Compare the config's own fields, not `fusion.is_some()`.
     if fusion.is_some() && (fusion_from_flags || file.search.fusion.is_some()) {
         let mut unranked: Vec<&str> = Vec::new();
-        if query.trim() == "*" || (timeline && query.trim().is_empty()) {
+        // A time-bounded `*` or empty query is a listing, not a ranking: a
+        // file fusion has nothing to apply to and is simply not applied.
+        if query.trim() == "*" && !timeline {
             unranked.push("`*` returns the whole live set unranked");
+        }
+        if newest_first && !(query.trim() == "*" || query.trim().is_empty()) {
+            unranked.push("--sort recent orders by time alone");
         }
         if sketch {
             unranked.push("--sketch ranks by Hamming distance alone");

@@ -168,7 +168,7 @@ fn since_after_until_is_refused() {
     let db = common::file("anamn-since-empty-range.db");
     remember(&db, "anything");
     let r = run(&db, &["search", "--since", "1d", "--until", "2d", "*"]);
-    assert_ne!(r.code, 0);
+    assert_eq!(r.code, 1, "{}", r.stderr);
     assert!(r.stderr.contains("after --until"), "{}", r.stderr);
 }
 
@@ -180,4 +180,20 @@ fn the_time_flags_are_refused_with_as_of_and_sketch() {
     assert_eq!(r.code, 2, "{}", r.stderr);
     let r = run(&db, &["search", "--since", "1d", "--sketch", "x"]);
     assert_eq!(r.code, 2, "{}", r.stderr);
+}
+
+#[test]
+fn a_file_fusion_mode_never_blocks_a_time_listing() {
+    let db = common::file("anamn-since-fusion.db");
+    remember(&db, "a fused heron");
+    let cfg = db.with_extension("cfg").join("anamn");
+    std::fs::create_dir_all(&cfg).expect("cfg dir");
+    std::fs::write(cfg.join("config.toml"), "[search]\nfusion = \"rrf\"\n").expect("cfg");
+    let r = run(&db, &["search", "--json", "--since", "1d", "*"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("heron"), "{}", r.stdout);
+    let r = run(&db, &["search", "--sort", "recent", "heron"]);
+    assert_eq!(r.code, 1, "a ranked query cannot honour both: {}", r.stderr);
+    assert!(r.stderr.contains("--sort recent"), "{}", r.stderr);
+    std::fs::remove_dir_all(db.with_extension("cfg")).ok();
 }
