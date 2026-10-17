@@ -1834,6 +1834,27 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
     assert_eq!(visible(&path), expected("claude", "after", &path));
     let (code, out, err) = anamn_with(
         &path,
+        &["doctor", "--json"],
+        &[("PATH", "/usr/bin:/bin")],
+        &[],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let rows = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses");
+    let row = rows.iter().find(|h| h["name"] == "claude").expect("claude");
+    assert_eq!(row["wired"], true, "{row}");
+    assert_eq!(row["surfaces"]["mcp"], false, "{row}");
+    // A target with no server never reports one, wired or not.
+    for timer in rows
+        .iter()
+        .filter(|h| h["name"] == "launchd" || h["name"] == "systemd")
+    {
+        assert_eq!(timer["surfaces"]["mcp"], false, "{timer}");
+    }
+    let (code, out, err) = anamn_with(
+        &path,
         &["setup", "--uninstall", "claude"],
         &[("PATH", "/usr/bin:/bin")],
         &[],
@@ -1974,16 +1995,28 @@ fn a_skill_anamn_did_not_write_is_refused() {
         assert_eq!(tree(&path), before, "{harness}: nothing written");
     }
 
-    // pi also reads ~/.agents/skills: a different skill there collides.
+    // Each harness also reads skills from other homes: a different skill of
+    // the name there collides.
+    for (harness, dir) in [
+        ("pi", ".agents"),
+        ("omp", ".agents"),
+        ("omp", ".claude"),
+        ("opencode", ".agents"),
+        ("opencode", ".claude"),
+    ] {
+        let (_guard, path) = seeded(harness, "before");
+        let beside = path.join(dir).join("skills/anamn-memory/SKILL.md");
+        std::fs::create_dir_all(beside.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&beside, "---\nname: anamn-memory\n---\nmine\n").expect("beside");
+        let before = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 1, "{harness} {dir}: {out}{err}");
+        assert!(err.contains("collide"), "{harness} {dir}: {err}");
+        assert_eq!(tree(&path), before, "{harness} {dir}: nothing written");
+    }
     let (_guard, path) = seeded("pi", "before");
     let beside = path.join(".agents/skills/anamn-memory/SKILL.md");
     std::fs::create_dir_all(beside.parent().expect("parent")).expect("mkdir");
-    std::fs::write(&beside, "---\nname: anamn-memory\n---\nmine\n").expect("beside");
-    let before = tree(&path);
-    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
-    assert_eq!(code, 1, "{out}{err}");
-    assert!(err.contains("collide"), "{err}");
-    assert_eq!(tree(&path), before, "nothing written");
 
     // The same bytes beside are the same skill: install goes ahead, and
     // uninstall leaves the copy it did not write.
@@ -1994,4 +2027,75 @@ fn a_skill_anamn_did_not_write_is_refused() {
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(tree(&path), before, "the copy beside is left alone");
+}
+
+/// The skill claude got from an older anamn is still anamn's, though the
+/// recipe's bytes have moved on: omp, which reads `~/.claude/skills` beside
+/// its own, installs over it rather than calling it a collision.
+#[test]
+fn a_skill_an_older_anamn_wrote_beside_is_not_a_collision() {
+    let (_guard, path) = seeded("omp", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    // Rewind claude's skill to other bytes, recorded as what anamn wrote.
+    let skill = path.join(".claude/skills/anamn-memory/SKILL.md");
+    let older = b"---\nname: anamn-memory\ndescription: older\n---\nolder\n";
+    std::fs::write(&skill, older).expect("older skill");
+    let record_path = path.join(".config/anamn/wiring.json");
+    let text = std::fs::read_to_string(&record_path).expect("record");
+    let mut record: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let sha = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(older)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    for f in record["harnesses"]["claude"]["files"]
+        .as_array_mut()
+        .expect("files")
+    {
+        if f["path"].as_str().is_some_and(|p| p.ends_with("SKILL.md")) {
+            f["sha"] = serde_json::json!(sha);
+        }
+    }
+    std::fs::write(
+        &record_path,
+        serde_json::to_vec_pretty(&record).expect("json"),
+    )
+    .expect("rewind record");
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+/// A link to nothing where the skill goes — the file or its directory, as a
+/// removed dotfiles checkout leaves — is refused by name, never written
+/// through.
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_where_the_skill_goes_is_refused() {
+    for link in [
+        ".pi/agent/skills/anamn-memory/SKILL.md",
+        ".pi/agent/skills/anamn-memory",
+    ] {
+        let (_guard, path) = seeded("pi", "before");
+        let at = path.join(link);
+        std::fs::create_dir_all(at.parent().expect("parent")).expect("mkdir");
+        std::os::unix::fs::symlink(path.join("gone"), &at).expect("link");
+        let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+        assert_eq!(code, 1, "{link}: {out}{err}");
+        assert!(
+            err.contains("wiring-refused") && err.contains("a link to nothing"),
+            "{link}: {err}"
+        );
+        assert!(
+            !path.join("gone").exists(),
+            "{link}: nothing written through it"
+        );
+        assert!(
+            !path.join(".config/anamn/wiring.json").exists(),
+            "{link}: nothing recorded"
+        );
+    }
 }

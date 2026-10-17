@@ -55,7 +55,8 @@ your shell tool; `--json` gives one envelope per call.
   anamn --json remember --text "The sync worker builds with wrangler 4" --facet tech --tag sync
   ```
 
-  Facets: `project` (the default), `preference`, `tech`, `global`, `idea`.
+  Common facets: `project` (the default), `preference`, `tech`, `global`,
+  `idea`; any other name works too.
 
 - **A fact that changed.** Replace it rather than adding a second one.
 
@@ -180,9 +181,9 @@ pub static HERMES: Harness = Harness {
     ],
     note: "Hermes asks for consent the first time it runs a new (event, command) \
            pair: approve it in the session, or export HERMES_ACCEPT_HOOKS=1 for \
-           non-interactive runs. Start a new session to load the anamn-memory skill \
-           (and, with --mcp, /reload-mcp loads the anamn MCP server). Turn capture on with `[hooks] capture = true` in \
-           anamn's config.toml (`anamn config-path`).",
+           non-interactive runs. Start a new session to load the anamn-memory skill; \
+           with --mcp, /reload-mcp loads the anamn MCP server. Turn capture on with \
+           `[hooks] capture = true` in anamn's config.toml (`anamn config-path`).",
 };
 
 /// pi — **evidence:** the installed pi package's own docs, read on this

@@ -695,7 +695,7 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
         if missing.is_empty() {
             return Ok(Decision::Wired);
         }
-        let companions = plan_companions(h, missing)?;
+        let companions = plan_companions(h, missing, &record)?;
         let dirs = new_dirs(companions.iter().map(|c| c.path.as_path()))?;
         return Ok(Decision::Apply(Plan {
             extends: true,
@@ -707,7 +707,7 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
         }));
     }
 
-    let companions = plan_companions(h, h.files().collect())?;
+    let companions = plan_companions(h, h.files().collect(), &record)?;
     let configs = plan_configs(h, mcp)?;
     let clis = plan_clis(h, mcp)?;
     let dirs = new_dirs(
@@ -727,13 +727,64 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
 }
 
 /// One companion per file step, refused when a file there is not ours.
-fn plan_companions(h: &Harness, files: Vec<&OwnedFile>) -> Result<Vec<Companion>, Failure> {
+/// The bytes at `path`, `None` when nothing is there — or, as a refusal
+/// reason, why what is there cannot be a file of ours: a link to nothing
+/// (the file or its directory), a directory, or a path through a file.
+fn existing(path: &Path) -> Result<Option<Vec<u8>>, Result<String, Error>> {
+    for p in [Some(path), path.parent()].into_iter().flatten() {
+        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+            && std::fs::metadata(p).is_err()
+        {
+            return Err(Ok(format!(
+                "{} is a link to nothing; remove it, then run --install again",
+                p.display()
+            )));
+        }
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::IsADirectory | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Err(Ok(format!(
+                "{} is in the way ({e}); move it aside, then run --install again",
+                path.display()
+            )))
+        }
+        Err(e) => Err(Err(e.into())),
+    }
+}
+
+fn plan_companions(
+    h: &Harness,
+    files: Vec<&OwnedFile>,
+    record: &Record,
+) -> Result<Vec<Companion>, Failure> {
+    let read = |path: &Path| {
+        existing(path).map_err(|why| match why {
+            Ok(why) => refused(h, &why),
+            Err(e) => Failure::new(e),
+        })
+    };
+    // A skill an older anamn wrote for another harness is still ours, though
+    // the recipe's bytes have moved on since.
+    let recorded: Vec<&str> = record
+        .harnesses
+        .values()
+        .flat_map(|done| &done.files)
+        .filter(|r| r.kind == FileKind::Companion)
+        .map(|r| r.sha.as_str())
+        .collect();
     let mut companions = Vec::new();
     for f in files {
         let path = file_path(h, f).map_err(Failure::new)?;
         let bytes = file_bytes(h, f);
-        let already_ours = match std::fs::read(&path) {
-            Ok(existing) => {
+        let already_ours = match read(&path)? {
+            Some(existing) => {
                 if existing == bytes.as_bytes() {
                     true
                 } else {
@@ -747,16 +798,17 @@ fn plan_companions(h: &Harness, files: Vec<&OwnedFile>) -> Result<Vec<Companion>
                     ));
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(Failure::new(e.into())),
+            None => false,
         };
         if let Loaded::Skill { beside } = f.loaded {
             let home = home().map_err(Failure::new)?;
             for rel in beside {
                 let other = home.join(rel);
-                match std::fs::read(&other) {
-                    Ok(existing) if existing == bytes.as_bytes() => {}
-                    Ok(_) => {
+                match read(&other)? {
+                    Some(existing)
+                        if existing == bytes.as_bytes()
+                            || recorded.contains(&sha256_hex(&existing).as_str()) => {}
+                    Some(_) => {
                         return Err(refused(
                             h,
                             &format!(
@@ -769,8 +821,7 @@ fn plan_companions(h: &Harness, files: Vec<&OwnedFile>) -> Result<Vec<Companion>
                             ),
                         ));
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(Failure::new(e.into())),
+                    None => {}
                 }
             }
         }
@@ -1423,10 +1474,13 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         // dirs stay deepest first so uninstall empties children first.
         Some(done) if plan.extends => {
             done.files.extend(files);
-            done.dirs.extend(dirs);
+            for dir in dirs {
+                if !done.dirs.contains(&dir) {
+                    done.dirs.push(dir);
+                }
+            }
             done.dirs
                 .sort_by_key(|d| std::cmp::Reverse(Path::new(d).components().count()));
-            done.dirs.dedup();
             done.mcp = Some(done.has_mcp());
         }
         _ => {
@@ -2063,7 +2117,7 @@ pub fn report() -> serde_json::Value {
             let done = installed.harnesses.get(h.name);
             // A wired harness is judged on what install added (#306); an
             // unwired one on every surface, so a hand-wired server is named.
-            let mcp = done.is_none_or(Installed::has_mcp);
+            let mcp = h.has_mcp() && done.is_none_or(Installed::has_mcp);
             let state_at = |path: Option<PathBuf>, state: &dyn Fn(&Path) -> String| {
                 let state = path
                     .as_deref()

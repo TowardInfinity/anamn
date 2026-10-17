@@ -160,7 +160,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing install keeps its server, and `--install` again adds the skill;
   `--mcp` over an install without the server is refused — `--uninstall`
   then `--install --mcp` (#306).
-
 - The pi/omp extension adds recall to each run as a hidden message instead
   of appending it to the system prompt, which changed every turn and so
   missed the host's prompt cache on every request. The message stays in the

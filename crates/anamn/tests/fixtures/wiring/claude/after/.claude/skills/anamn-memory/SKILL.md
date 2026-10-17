@@ -35,7 +35,8 @@ your shell tool; `--json` gives one envelope per call.
   anamn --json remember --text "The sync worker builds with wrangler 4" --facet tech --tag sync
   ```
 
-  Facets: `project` (the default), `preference`, `tech`, `global`, `idea`.
+  Common facets: `project` (the default), `preference`, `tech`, `global`,
+  `idea`; any other name works too.
 
 - **A fact that changed.** Replace it rather than adding a second one.
 

@@ -210,14 +210,21 @@ mod tests {
         let w = json!({"harnesses": [
             {"name": "pi", "config_state": "wired", "config": "/p", "companion_state": "ours",
              "surfaces": {"skill": "ours", "mcp": true}},
-            {"name": "claude", "config_state": "wired", "config": null,
+            // A config still wired is judged on its own; the skill beside it
+            // is named.
+            {"name": "hermes", "config_state": "wired", "config": "/y",
+             "companion": "/h/.hermes/agent-hooks/anamn-recall.py", "companion_state": "ours",
+             "surfaces": {"skill": "changed", "mcp": false}},
+            // With no config, the skill is the file the state comes from.
+            {"name": "claude", "config_state": "changed", "config": null,
              "companion": skill, "companion_state": "changed",
              "files": [{"path": skill, "state": "changed"}],
              "surfaces": {"skill": "changed", "mcp": false}},
         ]});
         assert_eq!(
             wiring_line(&w),
-            "pi wired with mcp (/p), claude wired, skill changed"
+            "pi wired with mcp (/p), hermes wired (/y), skill changed, \
+             claude changed (/h/.claude/skills/anamn-memory/SKILL.md)"
         );
     }
 
