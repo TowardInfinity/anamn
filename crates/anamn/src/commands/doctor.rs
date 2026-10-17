@@ -75,6 +75,7 @@ pub fn run(
             ));
         }
         out.push_str(&format!("\nwiring: {}", wiring_line(&r.wiring)));
+        out.push_str(&format!("\nhooks: {}", hooks_line(&r.hooks)));
         out
     });
     Ok(())
@@ -100,6 +101,7 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
         if state == "wired"
             && let Some(c) = h["companion_state"].as_str()
             && c != "ours"
+            && !c.is_empty()
         {
             part.push_str(&format!(", companion {c}"));
         }
@@ -109,4 +111,103 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
         parts.push("record unreadable".to_string());
     }
     parts.join(", ")
+}
+
+/// One human line for the hooks report (A12): `capture on, cue off; recall
+/// pi @1790000000 x12, capture claude @1790000100 x3; settle @1790000200
+/// (sync ran)`. A config that fails to load is named first.
+fn hooks_line(hooks: &serde_json::Value) -> String {
+    let on = |k: &str| {
+        if hooks["switches"][k].as_bool().unwrap_or(false) {
+            "on"
+        } else {
+            "off"
+        }
+    };
+    let mut out = String::new();
+    if let Some(e) = hooks["config_error"].as_str() {
+        out.push_str(&format!("config.toml does not load ({e}), so "));
+    }
+    out.push_str(&format!("capture {}, cue {}", on("capture"), on("cue")));
+    let fired: Vec<String> = hooks["fired"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            format!(
+                "{} {} @{} x{}",
+                f["job"].as_str().unwrap_or("?"),
+                f["harness"].as_str().unwrap_or("?"),
+                f["last_at"],
+                f["count"]
+            )
+        })
+        .collect();
+    if fired.is_empty() {
+        out.push_str("; never fired");
+    } else {
+        out.push_str(&format!("; {}", fired.join(", ")));
+    }
+    if let Some(at) = hooks["settle"]["last_at"].as_i64() {
+        let sync = &hooks["settle"]["report"]["sync"];
+        let state = if sync["ran"].as_bool() == Some(true) {
+            "sync ran".to_string()
+        } else if let Some(r) = sync["reason"].as_str() {
+            format!("sync {r}")
+        } else if sync["error"].is_string() {
+            "sync failed".to_string()
+        } else {
+            "no report".to_string()
+        };
+        out.push_str(&format!("; settle @{at} ({state})"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_wired_harness_without_companions_names_none() {
+        let w = json!({"harnesses": [
+            {"name": "claude", "config_state": "wired", "config": "/c", "companion_state": ""},
+            {"name": "pi", "config_state": "wired", "config": "/p", "companion_state": "foreign"},
+        ]});
+        assert_eq!(
+            wiring_line(&w),
+            "claude wired (/c), pi wired (/p), companion foreign"
+        );
+    }
+
+    #[test]
+    fn the_hooks_line_names_each_fired_job_and_the_settle_outcome() {
+        let h = json!({
+            "switches": {"capture": true, "cue": false},
+            "fired": [
+                {"job": "recall", "harness": "pi", "last_at": 10, "count": 12},
+                {"job": "settle", "harness": "hermes", "last_at": 20, "count": 1},
+            ],
+            "settle": {"last_at": 20, "report": {"sync": {"ran": true}}},
+        });
+        assert_eq!(
+            hooks_line(&h),
+            "capture on, cue off; recall pi @10 x12, settle hermes @20 x1; settle @20 (sync ran)"
+        );
+        let failed = json!({"switches": {}, "fired": [],
+            "settle": {"last_at": 5, "report": {"sync": {"error": "offline"}}}});
+        assert_eq!(
+            hooks_line(&failed),
+            "capture off, cue off; never fired; settle @5 (sync failed)"
+        );
+        let bare = json!({"switches": {}, "fired": [], "settle": {"last_at": 5, "report": null}});
+        assert!(hooks_line(&bare).ends_with("(no report)"));
+        let bad =
+            json!({"config_error": "unknown key", "switches": {}, "fired": [], "settle": null});
+        assert_eq!(
+            hooks_line(&bad),
+            "config.toml does not load (unknown key), so capture off, cue off; never fired"
+        );
+    }
 }

@@ -75,9 +75,7 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                     // The stash only serves capture, so it is kept only
                     // when capture is on (#320).
                     let session = env_session().filter(|_| crate::config::hook_enabled("capture"));
-                    if (session.is_some() || !served.is_empty())
-                        && store.set_busy_timeout(SERVE_LOG_WAIT).is_ok()
-                    {
+                    if store.set_busy_timeout(SERVE_LOG_WAIT).is_ok() {
                         // A2: keep the prompt for the session's turn-end
                         // `hook capture`, whose payload may lack it (Claude's
                         // `Stop`). Scrubbed before it touches disk.
@@ -93,6 +91,9 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                         if !served.is_empty() {
                             let _ = store.record_served(&served, now_secs());
                         }
+                        // A12: the matrix `doctor` prints, after the turn's
+                        // own writes; a read, and a write once a minute.
+                        note_fired(&mut store, "recall", FIRED_NOTE_GAP_SECS);
                     }
                 }
             }
@@ -164,6 +165,35 @@ const CAPTURE_MAX_CHARS: usize = 4000;
 /// The most payload a capture reads: a turn-end event is a few KB, and a
 /// pipe that never closes must not grow without bound.
 const PAYLOAD_MAX_BYTES: u64 = 1 << 20;
+
+/// How often a per-call hook (recall, capture, cue) notes that it fired:
+/// at most once a minute per harness, so the matrix costs a turn or a tool
+/// call a read, not a write.
+const FIRED_NOTE_GAP_SECS: i64 = 60;
+
+/// Note that `job` fired for the calling harness (A12), best effort: the
+/// caller has already bounded the lock wait, and a hook never fails on it.
+fn note_fired(store: &mut Store, job: &str, min_gap_secs: i64) {
+    let harness = fired_harness(caller_harness(None).as_deref());
+    let _ = store.note_hook_fired(job, &harness, now_secs(), min_gap_secs);
+}
+
+/// The harness name the matrix keeps. Self-asserted like provenance, and
+/// printed by `doctor`, so anything but a short plain name (control
+/// characters, escapes, spaces) is `unknown`.
+fn fired_harness(name: Option<&str>) -> String {
+    match name.map(str::trim) {
+        Some(h)
+            if !h.is_empty()
+                && h.len() <= 64
+                && h.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) =>
+        {
+            h.to_string()
+        }
+        _ => "unknown".to_string(),
+    }
+}
 
 /// Write a hook's text to stdout in one go, ignoring a failure: a host
 /// that closed the pipe (a timeout) must not see a panic on stderr or a
@@ -250,6 +280,8 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     let path = Store::default_path().ok()?;
     let (mut store, _) = Store::open_with_resolved_key(&path).ok()?;
     store.set_busy_timeout(SERVE_LOG_WAIT).ok()?;
+    // A12: the matrix `doctor` prints.
+    note_fired(&mut store, "capture", FIRED_NOTE_GAP_SECS);
 
     // The payload's own prompt wins; otherwise the one `hook recall`
     // stashed for this session. Taken either way, so a turn is captured
@@ -451,14 +483,17 @@ fn cue(payload: &serde_json::Value) -> Option<serde_json::Value> {
         }
         hits.push((mem, cue.tag()));
     }
+    // Every write from here waits SERVE_LOG_WAIT at most: a tool call is
+    // not held behind another writer.
+    store.set_busy_timeout(SERVE_LOG_WAIT).ok()?;
+    // A12: the matrix `doctor` prints; a read, and a write once a minute.
+    note_fired(&mut store, "cue", FIRED_NOTE_GAP_SECS);
     let matched = hits.len();
     if matched == 0 {
         return Some(json!({"served": [], "matched": 0}));
     }
 
-    // Claim before printing, under SERVE_LOG_WAIT: a tool call waits on
-    // another writer at most that long, and a failed claim prints nothing.
-    store.set_busy_timeout(SERVE_LOG_WAIT).ok()?;
+    // Claim before printing: a failed claim prints nothing.
     let ids: Vec<String> = hits.iter().map(|(m, _)| m.id.clone()).collect();
     let claimed = store
         .claim_cue_serves(&session, &ids, now, CUE_MAX_SERVED)
@@ -501,6 +536,8 @@ fn settle(every_minutes: u64) -> Option<serde_json::Value> {
     if let Some(last_at) = store.claim_hook_run(SETTLE_JOB, now, every).ok()? {
         return Some(json!({"settled": false, "reason": "rate-limited", "last_at": last_at}));
     }
+    // Every settle that ran: its own window already spaces them.
+    note_fired(&mut store, SETTLE_JOB, 0);
 
     // Proposals only: settle never applies one. Quarantined captures stay
     // quarantined until a human promotes them (#308); `maintain --apply`

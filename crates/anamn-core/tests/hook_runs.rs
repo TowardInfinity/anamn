@@ -128,3 +128,67 @@ fn a_run_that_never_finished_frees_its_window() {
     drop(store);
     cleanup(&path);
 }
+
+#[test]
+fn the_hook_matrix_keeps_one_row_per_job_and_harness() {
+    let path = common::file("anamn-hook-fired");
+    cleanup(&path);
+    let mut store = Store::open(&path, "hook-runs-key").expect("open");
+    assert!(store.hook_fired().unwrap().is_empty());
+    store.note_hook_fired("recall", "pi", 100, 0).unwrap();
+    store.note_hook_fired("recall", "pi", 200, 0).unwrap();
+    // A clock stepped back keeps the later time but still counts.
+    store.note_hook_fired("recall", "pi", 150, 0).unwrap();
+    store.note_hook_fired("capture", "claude", 300, 0).unwrap();
+    let rows: Vec<(String, String, i64, i64)> = store
+        .hook_fired()
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.job, r.harness, r.last_at, r.count))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("capture".into(), "claude".into(), 300, 1),
+            ("recall".into(), "pi".into(), 200, 3),
+        ]
+    );
+    cleanup(&path);
+}
+
+#[test]
+fn a_note_inside_the_gap_writes_nothing_and_a_late_one_counts() {
+    let path = common::file("anamn-hook-fired-gap");
+    cleanup(&path);
+    let mut store = Store::open(&path, "hook-runs-key").expect("open");
+    assert!(store.note_hook_fired("cue", "pi", 1_000, 60).unwrap());
+    assert!(!store.note_hook_fired("cue", "pi", 1_059, 60).unwrap());
+    assert!(store.note_hook_fired("cue", "pi", 1_060, 60).unwrap());
+    // A clock stepped back is noted (keeping the later time), not skipped.
+    assert!(store.note_hook_fired("cue", "pi", 500, 60).unwrap());
+    let row = &store.hook_fired().unwrap()[0];
+    assert_eq!((row.last_at, row.count), (1_060, 3));
+    cleanup(&path);
+}
+
+#[test]
+fn past_the_harness_cap_a_new_harness_is_noted_as_other() {
+    let path = common::file("anamn-hook-fired-cap");
+    cleanup(&path);
+    let mut store = Store::open(&path, "hook-runs-key").expect("open");
+    for i in 0..anamn_core::store::HOOK_FIRED_MAX_HARNESSES {
+        store
+            .note_hook_fired("recall", &format!("h{i:02}"), 1, 0)
+            .unwrap();
+    }
+    store.note_hook_fired("recall", "fresh", 2, 0).unwrap();
+    store.note_hook_fired("recall", "fresher", 3, 0).unwrap();
+    // A harness already in the matrix keeps its own row for a new job.
+    store.note_hook_fired("cue", "h00", 4, 0).unwrap();
+    let rows = store.hook_fired().unwrap();
+    let other = rows.iter().find(|r| r.harness == "other").expect("other");
+    assert_eq!((other.job.as_str(), other.count), ("recall", 2));
+    assert!(rows.iter().any(|r| r.job == "cue" && r.harness == "h00"));
+    assert!(!rows.iter().any(|r| r.harness.starts_with("fresh")));
+    cleanup(&path);
+}

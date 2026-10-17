@@ -668,7 +668,7 @@ anamn forget <id> [--hard] [--json]
   window rather than on every session close. The report — `settled`,
   `at`, `proposals` (counts by kind), `sync` (`ran` plus `report` and
   `warnings`, or `reason`/`error`) — is stored on the device in the local
-  `hook_runs` table (no command reads it yet; `doctor` will, A12), and
+  `hook_runs` table (`doctor` shows the last one under `hooks.settle`), and
   printed only with `--json`. Inside the
   window it reports `settled: false, reason: "rate-limited"` with the
   holder's `last_at`. Any failure prints nothing and exits 0.
@@ -708,6 +708,21 @@ anamn forget <id> [--hard] [--json]
   also prints `lifecycle backfilled: <unix>` (JSON `lifecycle.backfilled_at`)
   — the instant the tiers were derived, and the boundary `--as-of` state
   above; a store that always had the column omits the line.
+  `hooks` shows whether the automatic hooks work: `switches` (the
+  `[hooks]` `capture` and `cue` values `config.toml` resolves to, both
+  `false` plus a `config_error` string when the file does not load),
+  `fired` (one row per job and harness — `job`, `harness`, `last_at`,
+  `count` — written each time `hook recall`, `capture`, `cue` or `settle`
+  runs past its switch, at most once a minute per job and harness for
+  recall, capture and cue, and once per settle that ran, not one that was
+  rate-limited (a capture that then stores nothing still counts, since
+  the hook ran); the harness is `ANAMN_HARNESS` when it is a plain name of
+  up to 64 letters, digits, `.`, `_` or `-`, else `unknown`, and past 16
+  harnesses a new one is noted as `other`),
+  and `settle` (`last_at` plus the stored `report`, or `null`). The human
+  line reads `hooks: capture on, cue off; recall pi @<unix> x12, …;
+  settle @<unix> (sync ran)`, or `never fired`. The matrix is local to
+  this device and never synced.
   `doctor --vault DIR` adds read-only vault-side note checks (dangling
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
   `doctor --rebuild-fts` drops and rebuilds the full-text index from the

@@ -31,7 +31,7 @@ use rusqlite::{Connection, Result as SqliteResult, Transaction};
 mod cues;
 pub use cues::CUE_SERVED_TTL_SECS;
 mod hook_runs;
-pub use hook_runs::UNFINISHED_CLAIM_SECS;
+pub use hook_runs::{HOOK_FIRED_MAX_HARNESSES, HookFired, UNFINISHED_CLAIM_SECS};
 pub mod lifecycle;
 mod query;
 mod sync;
@@ -1763,6 +1763,15 @@ CREATE TABLE IF NOT EXISTS hook_runs(
     job TEXT PRIMARY KEY,
     last_at INTEGER NOT NULL,
     detail TEXT
+);
+-- Local-only hook matrix (A12, active memory): when each hook last fired
+-- for each harness, and how often, for `doctor`. Never synced.
+CREATE TABLE IF NOT EXISTS hook_fired(
+    job TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    last_at INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (job, harness)
 );
 -- Local-only cue serve marks (A7, active memory): which cued memory
 -- `hook cue` served to which session, so a cue fires once per session.
