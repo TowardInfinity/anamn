@@ -196,6 +196,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `anamn setup --install` over an install made by an older anamn that
+  lacks an entry the recipe now wires (hermes from before capture and
+  settle) is refused and names `--uninstall` then `--install`. It used to
+  write the new hook scripts, never splice the entries that run them, and
+  print `wired`. `doctor` reports such an install `outdated` (#336).
 - `anamn doctor` no longer prints a stray `companion ,` when a wiring
   check has no companion files (#326).
 - A cleartext `--semantic` embeddings base on a non-loopback host is refused before
