@@ -619,10 +619,12 @@ anamn forget <id> [--hard] [--json]
   today", "anything you remembered recently", "what did I tell you last
   session", "what did we do yesterday", "this week") packs the newest
   live rows instead (J5, #344), newest first, within the budget and at
-  most 8 rows. It needs a time phrase and a recall word (what, did,
-  remember, told, ...), so "fix the test today" is not one; the window is
-  1 day for today, recently, lately, tonight, earlier, last session and
-  last time, 2 days for yesterday, 7 days for this/last/past week, the
+  most 8 rows. It needs a time phrase and a phrase addressed to memory
+  (remember, recall, saved, stored, did we, have we, we decided, I told
+  you, recap, catch me up, ...); a bare question word is not one, so "which
+  test failed today" and "fix the test today" stay topical. The window is
+  1 day for today, recently, lately, this morning and last session, 2 days
+  for yesterday, 7 days for this/last/past week, the
   last few days and the other day (the widest phrase wins). Imported
   (quarantined) and foreign rows and rows outside their validity window
   are never served by this path; a topical match still wins as before.

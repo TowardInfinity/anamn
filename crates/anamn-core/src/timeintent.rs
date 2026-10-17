@@ -18,16 +18,11 @@ const DAY: i64 = 86_400;
 const WINDOWS: &[(&str, i64)] = &[
     ("today", 1),
     ("recently", 1),
-    ("recent", 1),
     ("lately", 1),
-    ("just now", 1),
     ("this morning", 1),
-    ("tonight", 1),
-    ("earlier", 1),
     ("last session", 1),
     ("previous session", 1),
     ("last conversation", 1),
-    ("last time", 1),
     ("yesterday", 2),
     ("this week", 7),
     ("last week", 7),
@@ -37,29 +32,31 @@ const WINDOWS: &[(&str, i64)] = &[
     ("the other day", 7),
 ];
 
-/// Words that make the prompt a request to be reminded.
+/// Phrases that address memory itself. Generic question words (`what`,
+/// `which`, `did`) are not here: "which test failed today" asks about the
+/// code, not about what was remembered, and would otherwise inject recent
+/// rows into an ordinary coding turn (#344 review).
 const ASKS: &[&str] = &[
-    "what",
-    "which",
-    "did",
     "remember",
     "remembered",
     "recall",
-    "told",
-    "tell",
-    "said",
+    "memories",
     "saved",
-    "save",
     "stored",
     "noted",
-    "memories",
-    "memory",
-    "notes",
-    "anything",
-    "discussed",
-    "decided",
-    "learned",
-    "know",
+    "did we",
+    "have we",
+    "we discussed",
+    "we decided",
+    "we agreed",
+    "we talked",
+    "we worked on",
+    "i told you",
+    "did i tell",
+    "did i say",
+    "did i ask",
+    "i asked you",
+    "you learned",
     "recap",
     "catch me up",
     "catch up",
@@ -97,6 +94,8 @@ mod tests {
             ("recap last week", 7),
             ("what did we save today and yesterday", 2),
             ("Do you remember what I said the other day?", 7),
+            ("catch me up on this morning", 1),
+            ("what have we stored lately", 1),
         ] {
             assert_eq!(recall_window_secs(p), Some(days * DAY), "{p}");
         }
@@ -110,6 +109,12 @@ mod tests {
             "fix the flaky test today",
             "run the migration this week",
             "what does yesterdays mean here",
+            "which test failed today",
+            "did you run it earlier",
+            "what's wrong with yesterday's migration",
+            "fix the memory leak introduced recently",
+            "save the file and add a recently-used list",
+            "what did the test output say this morning",
             "",
         ] {
             assert_eq!(recall_window_secs(p), None, "{p}");
