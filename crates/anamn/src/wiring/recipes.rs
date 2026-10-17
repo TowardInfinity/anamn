@@ -46,6 +46,29 @@ pub static HERMES: Harness = Harness {
             fresh: "hooks:\n  pre_llm_call:\n    - command: \"{ITEM}\"\n",
             beside: &[],
         }),
+        // Capture (A3): `post_llm_call` fires once per successful,
+        // non-interrupted turn with `user_message` and `assistant_response`
+        // in `extra` (the hooks doc's "Shipped plugin-hook catalog"; shell
+        // hooks run on every plugin-hook event). Its own script, so each
+        // entry names one file the record owns.
+        Step::File(OwnedFile {
+            path: "agent-hooks/anamn-capture.py",
+            body: HERMES_CAPTURE_SCRIPT,
+            executable: true,
+            loaded_dir: false,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "config.yaml",
+            format: Format::Yaml,
+            wiring: Wiring::Nested {
+                key: "hooks",
+                nested: "post_llm_call",
+                item_key: "command",
+            },
+            value: Value::AbsPath("agent-hooks/anamn-capture.py"),
+            fresh: "hooks:\n  post_llm_call:\n    - command: \"{ITEM}\"\n",
+            beside: &[],
+        }),
         // The tools (#304): Hermes reads stdio servers from `mcp_servers` in
         // the same file. Its own `hermes mcp add` writes this shape and keeps
         // the rest of the file, but asks on stdin, launches the server to list
@@ -245,18 +268,93 @@ if __name__ == "__main__":
     main()
 "#;
 
+/// Hermes' `post_llm_call` hook (A3): hands `anamn hook capture` the turn as
+/// a small JSON object rather than the raw payload, whose
+/// `conversation_history` can run to megabytes. Prints nothing; Hermes
+/// ignores an observer's output.
+const HERMES_CAPTURE_SCRIPT: &str = r#"#!/usr/bin/env python3
+# Written by `anamn setup --install hermes`; `anamn setup --uninstall hermes`
+# removes it. Hermes runs this after every successful turn (post_llm_call):
+# it passes the user message and the reply to `anamn hook capture`, which
+# keeps only what the user asked to last or corrected, quarantined until
+# promoted. Any failure is silent, so a turn never breaks.
+import json
+import os
+import subprocess
+import sys
+
+
+def text(value):
+    # A multimodal user_message is the list of content parts as sent: keep
+    # its text parts.
+    if isinstance(value, list):
+        value = "\n".join(
+            p.get("text", "") for p in value
+            if isinstance(p, dict) and p.get("type") == "text" and isinstance(p.get("text"), str)
+        )
+    return value.strip() if isinstance(value, str) else ""
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        return
+    if not isinstance(payload, dict):
+        return
+    extra = payload.get("extra")
+    extra = extra if isinstance(extra, dict) else {}
+    user = text(extra.get("user_message"))
+    if not user:
+        return
+    turn = {"user": user, "assistant": text(extra.get("assistant_response"))}
+    context = text(extra.get("agent_context"))
+    if context:
+        turn["agent_context"] = context
+    env = dict(os.environ)
+    env["ANAMN_HARNESS"] = "hermes"
+    session = payload.get("session_id")
+    if isinstance(session, str) and session:
+        turn["session"] = session
+    try:
+        subprocess.run(
+            ["anamn", "hook", "capture"],
+            input=json.dumps(turn),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env=env,
+        )
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    main()
+"#;
+
 /// The pi/omp extension: `before_agent_start` returns the run's system prompt
 /// with anamn's packed memory appended: as one more block on omp, whose
 /// prompt is a `string[]`, and as text on pi, whose prompt is a string
 /// (#287). `{HARNESS}` is replaced with the harness name, so one payload
 /// serves both (the loader maps the `@earendil-works/*` specifier onto the
 /// host's own copy).
+///
+/// Capture (A3): `agent_end` carries the run's `messages` on both hosts (pi's
+/// `AgentEndEvent`; omp adds `willContinue`, true when a retry follows, so
+/// that run is not over). The prompt comes from `before_agent_start`, the
+/// reply from the last assistant message's text blocks — never tool results,
+/// which hold file contents. A pi-subagents child runs with
+/// `PI_SUBAGENT_CHILD=1` and loads this file too; its turns are skipped. The
+/// capture runs detached, so the run's end never waits on it.
 const EXTENSION_TS: &str = r#"// Written by `anamn setup --install {HARNESS}`; `anamn setup --uninstall
 // {HARNESS}` removes it. Before each turn it asks the local anamn binary for
 // the memory that fits the prompt and appends it to the system prompt, using
-// the documented `before_agent_start` return shape. Nothing leaves the
-// machine, and a missing store or key injects nothing.
-import { spawnSync } from "node:child_process";
+// the documented `before_agent_start` return shape; when the run ends it
+// hands the prompt and the reply to `anamn hook capture`, which keeps only
+// what the user asked to last or corrected, quarantined until promoted.
+// Nothing leaves the machine, and a missing store or key does nothing.
+import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const HARNESS = "{HARNESS}";
@@ -271,9 +369,65 @@ function anamnEnv(): Record<string, string> {
   return env;
 }
 
+function lastReply(messages: unknown): { role?: unknown; content?: unknown; stopReason?: unknown } | undefined {
+  if (!Array.isArray(messages)) return undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i] as { role?: unknown; content?: unknown; stopReason?: unknown };
+    if (m?.role === "assistant") return m;
+  }
+  return undefined;
+}
+
+function textOf(m: { content?: unknown } | undefined): string {
+  if (!m) return "";
+  if (typeof m.content === "string") return m.content.trim();
+  if (!Array.isArray(m.content)) return "";
+  return m.content
+      .filter((b: { type?: unknown }) => b?.type === "text")
+      .map((b: { text?: unknown }) => (typeof b.text === "string" ? b.text : ""))
+      .join("\n")
+      .trim();
+}
+
 export default function anamnRecall(pi: ExtensionAPI) {
+  let lastPrompt = "";
+
+  // A new or closed session has no turn in flight: a prompt left by a run
+  // that never ended must not pair with a later run's reply.
+  pi.on("session_start", async () => {
+    lastPrompt = "";
+  });
+  pi.on("session_shutdown", async () => {
+    lastPrompt = "";
+  });
+
+  pi.on("agent_end", async (event) => {
+    if (!lastPrompt || process.env.PI_SUBAGENT_CHILD === "1") return;
+    // A run omp will retry, or one that ended in an error, is not over:
+    // the prompt waits for the run that finishes it. An aborted run is
+    // dropped with its prompt.
+    if ((event as { willContinue?: unknown }).willContinue === true) return;
+    const reply = lastReply(event.messages);
+    if (reply?.stopReason === "error") return;
+    const user = lastPrompt;
+    lastPrompt = "";
+    if (reply?.stopReason === "aborted") return;
+    try {
+      const child = spawn("anamn", ["hook", "capture"], {
+        env: anamnEnv(),
+        stdio: ["pipe", "ignore", "ignore"],
+        detached: true,
+      });
+      child.on("error", () => {});
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(JSON.stringify({ user, assistant: textOf(reply) }));
+      child.unref();
+    } catch {}
+  });
+
   pi.on("before_agent_start", async (event) => {
     const prompt = typeof event.prompt === "string" ? event.prompt.trim() : "";
+    lastPrompt = prompt;
     if (!prompt) return;
     const done = spawnSync(
       "anamn",

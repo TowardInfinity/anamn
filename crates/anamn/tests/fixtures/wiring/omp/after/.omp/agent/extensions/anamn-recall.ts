@@ -1,9 +1,11 @@
 // Written by `anamn setup --install omp`; `anamn setup --uninstall
 // omp` removes it. Before each turn it asks the local anamn binary for
 // the memory that fits the prompt and appends it to the system prompt, using
-// the documented `before_agent_start` return shape. Nothing leaves the
-// machine, and a missing store or key injects nothing.
-import { spawnSync } from "node:child_process";
+// the documented `before_agent_start` return shape; when the run ends it
+// hands the prompt and the reply to `anamn hook capture`, which keeps only
+// what the user asked to last or corrected, quarantined until promoted.
+// Nothing leaves the machine, and a missing store or key does nothing.
+import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const HARNESS = "omp";
@@ -18,9 +20,65 @@ function anamnEnv(): Record<string, string> {
   return env;
 }
 
+function lastReply(messages: unknown): { role?: unknown; content?: unknown; stopReason?: unknown } | undefined {
+  if (!Array.isArray(messages)) return undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i] as { role?: unknown; content?: unknown; stopReason?: unknown };
+    if (m?.role === "assistant") return m;
+  }
+  return undefined;
+}
+
+function textOf(m: { content?: unknown } | undefined): string {
+  if (!m) return "";
+  if (typeof m.content === "string") return m.content.trim();
+  if (!Array.isArray(m.content)) return "";
+  return m.content
+      .filter((b: { type?: unknown }) => b?.type === "text")
+      .map((b: { text?: unknown }) => (typeof b.text === "string" ? b.text : ""))
+      .join("\n")
+      .trim();
+}
+
 export default function anamnRecall(pi: ExtensionAPI) {
+  let lastPrompt = "";
+
+  // A new or closed session has no turn in flight: a prompt left by a run
+  // that never ended must not pair with a later run's reply.
+  pi.on("session_start", async () => {
+    lastPrompt = "";
+  });
+  pi.on("session_shutdown", async () => {
+    lastPrompt = "";
+  });
+
+  pi.on("agent_end", async (event) => {
+    if (!lastPrompt || process.env.PI_SUBAGENT_CHILD === "1") return;
+    // A run omp will retry, or one that ended in an error, is not over:
+    // the prompt waits for the run that finishes it. An aborted run is
+    // dropped with its prompt.
+    if ((event as { willContinue?: unknown }).willContinue === true) return;
+    const reply = lastReply(event.messages);
+    if (reply?.stopReason === "error") return;
+    const user = lastPrompt;
+    lastPrompt = "";
+    if (reply?.stopReason === "aborted") return;
+    try {
+      const child = spawn("anamn", ["hook", "capture"], {
+        env: anamnEnv(),
+        stdio: ["pipe", "ignore", "ignore"],
+        detached: true,
+      });
+      child.on("error", () => {});
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(JSON.stringify({ user, assistant: textOf(reply) }));
+      child.unref();
+    } catch {}
+  });
+
   pi.on("before_agent_start", async (event) => {
     const prompt = typeof event.prompt === "string" ? event.prompt.trim() : "";
+    lastPrompt = prompt;
     if (!prompt) return;
     const done = spawnSync(
       "anamn",
