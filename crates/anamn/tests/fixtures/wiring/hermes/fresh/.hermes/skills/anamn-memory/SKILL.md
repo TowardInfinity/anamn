@@ -3,6 +3,19 @@ name: anamn-memory
 description: Long-term memory across sessions and agents, through the anamn CLI. Use it at the start of a task to recall what is known (`anamn --json context`), to look something up (`search`, `get`, `history`), and to keep a durable fact the user will want later — a preference, a convention, a quirk, a lesson learned (`remember`).
 ---
 
+**Commands** (add `--json` for one envelope per call):
+
+```sh
+anamn search --since 1d --sort recent '*'
+anamn search -- "words to find"
+anamn remember --text "..." --facet preference
+anamn supersede <id> --text "..."
+anamn forget <id>
+```
+
+In order: what was saved lately, look something up, keep a durable fact,
+replace a fact that changed, drop one (`--hard` erases it for good).
+
 # anamn memory
 
 <!-- Written by anamn's `setup` (install); its uninstall removes it. -->

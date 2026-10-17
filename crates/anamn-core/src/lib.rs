@@ -12,6 +12,7 @@ pub mod salience;
 pub mod scrub;
 pub mod sketch;
 pub mod store;
+pub mod timeintent;
 
 /// WP0 smoke helper. Returns a static greeting so `cargo test` has
 /// something to assert before the domain exists.

@@ -98,7 +98,7 @@ fn starts_with_no(lower: &str) -> bool {
 
 /// `phrase` occurs in `text` with no letter or digit glued to either end,
 /// so "never" matches "never push" but not "nevertheless".
-fn has_phrase(text: &str, phrase: &str) -> bool {
+pub(crate) fn has_phrase(text: &str, phrase: &str) -> bool {
     let mut from = 0;
     while let Some(i) = text[from..].find(phrase) {
         let start = from + i;

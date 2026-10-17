@@ -23,7 +23,9 @@ struct Out {
 
 fn run(db: &std::path::Path, key: Option<&str>, args: &[&str]) -> Out {
     let mut cmd = Command::new(bin());
-    cmd.args(args).env("ANAMN_DB", db);
+    cmd.args(args)
+        .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"));
     match key {
         Some(k) => {
             cmd.env("ANAMN_TEST_KEY", k);
@@ -221,5 +223,126 @@ fn hook_install_prints_a_wrapper() {
             .contains("hook recall")
     );
 
+    let _ = std::fs::remove_file(&db);
+}
+
+fn recall(db: &std::path::Path, prompt: &str) -> Out {
+    run(db, Some("hook-key"), &["hook", "recall", "--", prompt])
+}
+
+fn remember(db: &std::path::Path, text: &str) {
+    let r = run(db, Some("hook-key"), &["remember", "--text", text]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+}
+
+/// J5 (#344): a time-scoped prompt with no topical match packs the newest
+/// rows first instead of abstaining.
+#[test]
+fn hook_recall_time_prompt_packs_recent_rows_newest_first() {
+    let db = tmp_db();
+    remember(&db, "older heron note");
+    // `updated_at` has one-second resolution.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    remember(&db, "newer plover note");
+
+    for prompt in [
+        "what did we save today",
+        "anything you remembered recently?",
+        "what did I tell you last session",
+        "what did we do yesterday",
+        "what did we decide this week",
+    ] {
+        let r = recall(&db, prompt);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        assert_eq!(
+            r.stdout, "newer plover note\nolder heron note\n",
+            "{prompt}"
+        );
+        assert_eq!(r.stderr, "");
+    }
+    let _ = std::fs::remove_file(&db);
+}
+
+/// A prompt with no time phrase abstains as before, and a topical hit wins
+/// over the time fallback even when the prompt names a time.
+#[test]
+fn hook_recall_time_fallback_leaves_topical_prompts_alone() {
+    let db = tmp_db();
+    remember(&db, "bramblewick lantern decision");
+    remember(&db, "unrelated plover note");
+
+    let r = recall(&db, "zzzzqqqq");
+    assert_eq!((r.code, r.stdout.as_str()), (0, ""));
+    // Names a time but asks for nothing from memory.
+    let r = recall(&db, "zzzzqqqq today");
+    assert_eq!((r.code, r.stdout.as_str()), (0, ""));
+    let r = recall(&db, "bramblewick lantern");
+    assert_eq!(r.stdout, "bramblewick lantern decision\n");
+    let r = recall(
+        &db,
+        "what did we decide about the bramblewick lantern today",
+    );
+    assert_eq!(r.stdout, "bramblewick lantern decision\n");
+    let _ = std::fs::remove_file(&db);
+}
+
+/// The time path never serves a quarantined (imported) row.
+#[test]
+fn hook_recall_time_prompt_skips_quarantined_rows() {
+    let db = tmp_db();
+    let vault = db.with_extension("vault");
+    std::fs::create_dir_all(&vault).expect("vault");
+    std::fs::write(vault.join("note.md"), "# t\n\nquarantined osprey import\n").expect("note");
+    let r = run(
+        &db,
+        Some("hook-key"),
+        &["import-md", vault.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // Only the import exists: nothing is served.
+    let r = recall(&db, "what did we save today");
+    assert_eq!((r.code, r.stdout.as_str()), (0, ""));
+    remember(&db, "trusted curlew note");
+    let r = recall(&db, "what did we save today");
+    assert_eq!(r.stdout, "trusted curlew note\n");
+    let _ = std::fs::remove_dir_all(&vault);
+    let _ = std::fs::remove_file(&db);
+}
+
+/// A time-scoped serve lands in the serve log like any recall serve.
+#[test]
+fn hook_recall_time_prompt_records_the_serve() {
+    let db = tmp_db();
+    remember(&db, "served kestrel note");
+    let plain = db.with_extension("plain.json");
+    let r = run(
+        &db,
+        Some("hook-key"),
+        &[
+            "export",
+            "--plaintext",
+            "--confirm",
+            "--out",
+            plain.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let skip = |db: &std::path::Path| {
+        let r = run(
+            db,
+            Some("hook-key"),
+            &["import", "--json", "--skip-served", plain.to_str().unwrap()],
+        );
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        serde_json::from_str::<serde_json::Value>(&r.stdout).unwrap()["data"]["skipped_served"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(skip(&db), 0, "nothing served yet");
+    let r = recall(&db, "what did we save today");
+    assert_eq!(r.stdout, "served kestrel note\n");
+    assert_eq!(skip(&db), 1, "the recent serve is in the serve log");
+    let _ = std::fs::remove_file(&plain);
     let _ = std::fs::remove_file(&db);
 }
