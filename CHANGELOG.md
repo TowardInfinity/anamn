@@ -39,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `session.text.ended` events; the v1 `experimental.*` hook names do not
   exist there). An existing opencode install keeps working: run `--install
   opencode` again (or `setup --refresh`) to add the plugin,
-  then `opencode service restart`. `--mcp` is unchanged.
+  then `opencode service restart`. Steered and queued prompts are paired with
+  their own replies, subagent sessions are skipped, and `--mcp` is unchanged.
 - `hook recall` answers a time-scoped prompt ("what did we save today",
   "anything you remembered recently", "what did I tell you last session",
   "what did we do yesterday", "this week") by packing the newest live rows,

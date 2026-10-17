@@ -1096,8 +1096,22 @@ fn plan_companions(
                 }
             }
         }
+        // opencode 2.0.26 loads `plugin/` and `plugins/` alike (both ran in a
+        // throwaway config), so an anamn file in the sibling counts too.
+        let sibling = (h.name == "opencode")
+            .then(|| {
+                path.parent()?
+                    .parent()
+                    .map(|c| c.join("plugins").join("anamn.js"))
+            })
+            .flatten();
         if f.loaded == Loaded::Dir
-            && let Some(other) = other_anamn_file(&path).map_err(Failure::new)?
+            && let Some(other) = other_anamn_file(&path)
+                .and_then(|o| match (o, &sibling) {
+                    (None, Some(s)) => other_anamn_file(s),
+                    (o, _) => Ok(o),
+                })
+                .map_err(Failure::new)?
         {
             return Err(refused(
                 h,

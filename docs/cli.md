@@ -1100,28 +1100,44 @@ anamn forget <id> [--hard] [--json]
   `anamn` server in `/mcp`.
 
   opencode gets the plugin `opencode/plugin/anamn.js` (J8, #347; opencode
-  2.0.26 loads every file in its config directory's `plugin/`) and, with
-  `--mcp`, the server. The plugin is `export default { id: "anamn", setup }`
-  and does four jobs, each by running the local `anamn` with
-  `ANAMN_HARNESS=opencode` and `ANAMN_SESSION=<opencode session id>`:
-  recall — on each prompt it runs `anamn --json hook recall --budget 1200`
-  and pushes the memory, wrapped in `<anamn-context>`, onto the turn's
-  system prompt (the `context` hook); capture — when a turn succeeds
-  (`session.execution.succeeded`) it pipes `{"user", "assistant"}` (the
-  prompt and the last assistant message's text) to `anamn hook capture`,
-  detached, and drops the prompt of an interrupted turn; compaction — it
-  pushes the same memory onto a compaction's system prompt, recalling for the
-  last user message when the turn's memory is spent; settle — five minutes
-  after a turn, or when opencode unloads the plugin, it starts `anamn hook
-  settle`, detached, once per burst of turns. A subagent's session (one with
-  a `parentID`) is skipped. Every failure is swallowed and the calls time out
-  (recall at 10 s), so a missing store or key does nothing. Capture follows
-  `[hooks] capture` as for the other harnesses. Tool-call cues are not wired.
-  Restart opencode (`opencode service restart`) after install. An install
-  from before the plugin keeps working: `--install opencode` again adds the
-  plugin and nothing else (`--uninstall opencode`, then `--install opencode`
-  also works and is the way to a clean slate). A second `anamn*` file in
-  `plugin/` is refused, since both would run.
+  2.0.26 loads every file in its config directory's `plugin/` and
+  `plugins/`) and, with `--mcp`, the server. The plugin is
+  `export default { id: "anamn", setup }` and does four jobs, each by running
+  the local `anamn` with `ANAMN_HARNESS=opencode` and
+  `ANAMN_SESSION=<opencode session id>`:
+
+  - recall: on each prompt it runs `anamn --json hook recall --budget 1200`
+    (the prompt cut to 8 KB on the command line, 10 s timeout) and adds the
+    bodies, wrapped in `<anamn-context>`, to the system prompt of **every
+    model call** in that run (opencode rebuilds the system prompt each call,
+    so the block is not carried over from one call to the next);
+  - capture: when a run succeeds (`session.execution.succeeded`) it pipes
+    `{"user", "assistant"}` to `anamn hook capture`, detached and one at a
+    time, for each prompt of the run, paired with the last assistant message
+    that followed it. A message steered into a running run is its own
+    exchange (sent only when a reply follows it) and adds no memory: the run
+    keeps its first prompt's. A prompt queued behind a running one waits and
+    opens the next run with its own memory. A run that fails or is
+    interrupted is not captured and its prompts are dropped;
+  - compaction: the same memory is added to a compaction's system prompt
+    (recalled for the last user message when the run's is spent);
+  - settle: five minutes after a run (`ANAMN_OPENCODE_IDLE_MS` changes it),
+    or when opencode unloads the plugin, it starts `anamn hook settle`,
+    detached, once per burst of runs.
+
+  A subagent's session (one with a `parentID`) is skipped: known from its
+  `session.created` event, or, for one created before the plugin loaded,
+  from `session.get` on the first prompt the plugin meets in the session. If
+  that lookup fails the session is treated as a root, which is the one gap.
+  Every failure is swallowed and a missing `anamn`, store or key adds
+  nothing; capture follows `[hooks] capture` as for the other harnesses.
+  Tool-call cues are not wired. The plugin finds `anamn` in `~/.local/bin`
+  as well as `PATH` (not on Windows). Restart opencode (`opencode service
+  restart`) after install. An install from before the plugin keeps working:
+  `--install opencode` again adds the plugin and nothing else
+  (`--uninstall opencode`, then `--install opencode` also works and is the
+  way to a clean slate). A second `anamn*` file in `plugin/` or `plugins/`
+  is refused, since both would run.
 
   opencode's server, with `--mcp`:
   `{"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "opencode"}}`
