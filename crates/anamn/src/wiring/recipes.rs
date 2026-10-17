@@ -627,6 +627,135 @@ export default function anamnRecall(pi: ExtensionAPI) {
 }
 "#;
 
+/// The daily settle timer on macOS (A4, #330) — **evidence:** `man launchd`
+/// (`~/Library/LaunchAgents` holds "per-user agents provided by the user",
+/// which launchd loads at login) and `man launchd.plist` (`Program` must be
+/// an absolute path; `ProgramArguments` goes to execvp; `StartCalendarInterval`
+/// runs a missed time on wake). So install writes the plist into anamn's own
+/// data directory, where nothing loads it, and the note prints the commands
+/// that do: writing it into `LaunchAgents` would turn it on at the next login.
+/// The job runs `/bin/sh -c`, which expands `$HOME` for the `PATH` that finds
+/// the `~/.local/bin` wrapper and Homebrew's anamn. The plist carries no
+/// DOCTYPE (wiring writes no URL, and `plutil` needs none), and its comment no
+/// `--`, which XML forbids there.
+pub static LAUNCHD: Harness = Harness {
+    name: "launchd",
+    root_env: Some("XDG_DATA_HOME"),
+    root: ".local/share",
+    steps: &[Step::File(OwnedFile {
+        path: "anamn/launchd/anamn-settle.plist",
+        body: LAUNCHD_PLIST,
+        executable: false,
+        loaded_dir: false,
+    })],
+    note: "Written, not loaded. To run it daily from now on (it is your machine's \
+           to start): `P=\"${XDG_DATA_HOME:-$HOME/.local/share}/anamn/launchd/anamn-settle.plist\"; \
+           cp \"$P\" ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) \
+           ~/Library/LaunchAgents/anamn-settle.plist`. Before `--uninstall launchd`: \
+           `launchctl bootout gui/$(id -u)/anamn-settle; rm ~/Library/LaunchAgents/anamn-settle.plist`.",
+};
+
+const LAUNCHD_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by anamn's `setup` (install launchd); its uninstall removes it.
+Once a day it runs `anamn hook settle`: maintenance
+proposals (never applied) and a sync round when sync is on. Nothing loads it
+until you link it into ~/Library/LaunchAgents and bootstrap it. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>anamn-settle</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/usr/bin:/bin" exec anamn hook settle</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>ANAMN_HARNESS</key>
+		<string>timer</string>
+	</dict>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>4</integer>
+		<key>Minute</key>
+		<integer>17</integer>
+	</dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>/dev/null</string>
+</dict>
+</plist>
+"#;
+
+/// The daily settle timer on Linux (A4, #330) — **evidence:** `systemd.unit(5)`
+/// (user units live in `$XDG_CONFIG_HOME/systemd/user`, and a unit there does
+/// nothing until `systemctl --user enable` or `start`), `systemd.timer(5)`
+/// (`Persistent=true` runs a time missed while the machine was off) and
+/// `systemd.unit(5)`'s specifiers (`%h` is the user's home, so the unit holds
+/// no `$`, which systemd would expand itself). Install writes both units and
+/// never runs `systemctl`.
+pub static SYSTEMD: Harness = Harness {
+    name: "systemd",
+    root_env: Some("XDG_CONFIG_HOME"),
+    root: ".config",
+    steps: &[
+        Step::File(OwnedFile {
+            path: "systemd/user/anamn-settle.service",
+            body: SYSTEMD_SERVICE,
+            executable: false,
+            loaded_dir: false,
+        }),
+        Step::File(OwnedFile {
+            path: "systemd/user/anamn-settle.timer",
+            body: SYSTEMD_TIMER,
+            executable: false,
+            loaded_dir: false,
+        }),
+    ],
+    note: "Written, not enabled. To run it daily from now on (it is your machine's to \
+           start): `systemctl --user daemon-reload && systemctl --user enable --now \
+           anamn-settle.timer`. Before `--uninstall systemd`: `systemctl --user disable \
+           --now anamn-settle.timer`.",
+};
+
+const SYSTEMD_SERVICE: &str = "# Written by `anamn setup --install systemd`; `anamn setup --uninstall
+# systemd` removes it. Run by anamn-settle.timer once a day: maintenance
+# proposals (never applied) and a sync round when sync is on.
+[Unit]
+Description=anamn settle: maintenance proposals and a sync round
+
+[Service]
+Type=oneshot
+Environment=ANAMN_HARNESS=timer
+ExecStart=/bin/sh -c 'PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin exec anamn hook settle'
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=null
+StandardError=null
+";
+
+const SYSTEMD_TIMER: &str = "# Written by `anamn setup --install systemd`; `anamn setup --uninstall
+# systemd` removes it. Nothing runs until `systemctl --user enable --now
+# anamn-settle.timer`.
+[Unit]
+Description=anamn settle once a day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+";
+
 /// Claude Code — **evidence:** `claude mcp --help` and a throwaway `HOME` on
 /// Claude Code 2.1.301 (#302). `claude mcp add-json --scope user <name> <json>`
 /// stores the JSON exactly as given under `mcpServers` in `~/.claude.json`

@@ -765,7 +765,8 @@ anamn forget <id> [--hard] [--json]
   takes exactly that back out. Wiring needs no store, no key and no network —
   it is a config patch, so it works on a machine that has never run anamn.
 
-  The harnesses are `hermes`, `pi`, `omp`, `opencode` and `claude`, and each is a
+  The harnesses are `hermes`, `pi`, `omp`, `opencode` and `claude`, plus two
+  daily settle timers, `launchd` and `systemd`, and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
   owns, and how to recognise an entry it did not write), so the next harness
   is a descriptor plus its fixtures rather than a new code path:
@@ -777,6 +778,8 @@ anamn forget <id> [--hard] [--json]
   | omp      | `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers`          | `<agent-dir>/extensions/anamn-recall.ts` |
   | opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | none |
   | claude   | `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | none |
+  | launchd  | none                                               | `$XDG_DATA_HOME/anamn/launchd/anamn-settle.plist` (`~/.local/share`) |
+  | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
 
   The pi/omp extension adds recall to each run from `before_agent_start` as
   a hidden custom message (`customType: "anamn-context"`, `display:
@@ -828,6 +831,25 @@ anamn forget <id> [--hard] [--json]
   before this does not settle: `--uninstall` then `--install` to add it, and
   Hermes asks consent for the new (event, command) pair — a non-interactive
   gateway skips it unless `HERMES_ACCEPT_HOOKS=1`.
+
+  A device whose sessions rarely close cleanly can settle on a clock
+  instead (#330). `--install launchd` and `--install systemd` write a
+  daily job that runs `hook settle` with `ANAMN_HARNESS=timer` (so
+  `doctor` names it), at low priority and with its output discarded; its
+  `PATH` puts `~/.local/bin` first. Neither is loaded: install writes the
+  files and prints the commands that start the job, because a job that
+  runs on its own is the owner's to start. launchd loads
+  `~/Library/LaunchAgents` at every login, so anamn never writes there —
+  the plist lives in anamn's data directory and is copied in by the
+  printed `cp` and `launchctl bootstrap`. The systemd units go to
+  `~/.config/systemd/user`, which is inert until `systemctl --user enable
+  --now anamn-settle.timer` (`OnCalendar=daily`, up to an hour's random
+  delay, a missed run made up at the next boot). Stop the job before
+  `--uninstall` (the note prints `launchctl bootout` and the `rm` of the
+  copy, or `systemctl --user disable --now`); uninstall takes back only
+  the files it wrote. `doctor` judges a timer by those files — `absent`,
+  `wired`, or `changed` once edited — and cannot see whether it is loaded;
+  its `hooks` report shows when the timer last settled.
 
   The pi/omp extension also cues (#323), once `[hooks] cue = true` turns
   cues on (#321): on `tool_result` it runs `hook cue --json` with the

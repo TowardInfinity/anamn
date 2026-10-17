@@ -201,6 +201,8 @@ pub static HARNESSES: &[&Harness] = &[
     &recipes::OMP,
     &recipes::OPENCODE,
     &recipes::CLAUDE,
+    &recipes::LAUNCHD,
+    &recipes::SYSTEMD,
 ];
 
 /// The descriptor for `name`, if anamn can wire that harness.
@@ -1923,11 +1925,28 @@ pub fn report() -> serde_json::Value {
                     serde_json::json!({ "path": path, "kind": kind, "state": state })
                 })
                 .collect();
-            let (config, config_state) = configs.first().cloned().unwrap_or_default();
+            let (config, config_state) = configs.first().cloned().unwrap_or_else(|| {
+                // A target that is only files (the settle timers, #330) has
+                // no config to judge: its files say whether it is wired.
+                let state = if companions.iter().all(|(_, s)| s == "absent") {
+                    "absent"
+                } else if done.is_some() && companions.iter().all(|(_, s)| s == "ours") {
+                    "wired"
+                } else {
+                    companions
+                        .iter()
+                        .map(|(_, s)| s.as_str())
+                        .find(|s| *s != "ours")
+                        .unwrap_or("unknown")
+                };
+                (None, state.to_string())
+            });
             let (companion, companion_state) = companions.first().cloned().unwrap_or_default();
             serde_json::json!({
                 "name": h.name,
-                "wired": done.is_some() && configs.iter().all(|(_, state)| state == "wired"),
+                "wired": done.is_some()
+                    && configs.iter().all(|(_, state)| state == "wired")
+                    && (!configs.is_empty() || companions.iter().all(|(_, s)| s == "ours")),
                 "recorded": done.is_some(),
                 "config": config,
                 "config_state": config_state,
@@ -2047,8 +2066,12 @@ mod tests {
         for h in HARNESSES {
             assert!(!names.contains(&h.name), "duplicate harness {}", h.name);
             names.push(h.name);
+            // Something wires it: an entry, a CLI, or — for a target that
+            // is only files the owner loads (the settle timers, #330) — a
+            // file.
+            let wired_by_config = h.entries().next().is_some() || h.clis().next().is_some();
             assert!(
-                h.entries().next().is_some() || h.clis().next().is_some(),
+                wired_by_config || h.files().next().is_some(),
                 "{}: nothing wires it",
                 h.name
             );
@@ -2060,7 +2083,11 @@ mod tests {
                     .entries()
                     .any(|e| matches!(e.value, Value::AbsPath(p) if p == f.path));
                 assert!(
-                    named != f.loaded_dir,
+                    if wired_by_config {
+                        named != f.loaded_dir
+                    } else {
+                        !f.loaded_dir
+                    },
                     "{}: {} must be loaded exactly one way",
                     h.name,
                     f.path
@@ -2132,7 +2159,10 @@ mod tests {
                 h.name
             );
         }
-        assert_eq!(known(), "hermes, pi, omp, opencode, claude");
+        assert_eq!(
+            known(),
+            "hermes, pi, omp, opencode, claude, launchd, systemd"
+        );
     }
 
     /// Install writes a file before the entry naming it, and uninstall can

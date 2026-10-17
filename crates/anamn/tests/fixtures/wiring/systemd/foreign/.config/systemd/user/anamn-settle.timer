@@ -1,0 +1,5 @@
+[Unit]
+Description=A settle timer written by hand
+
+[Timer]
+OnCalendar=hourly

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn setup --install launchd|systemd` writes a daily settle job — a
+  launchd plist in anamn's data directory, or a systemd user service and
+  timer — and prints the commands that load it. Nothing is loaded for
+  you, and nothing is written to `~/Library/LaunchAgents`. `doctor`
+  reports the timer as `absent`, `wired` or `changed` (#330).
 - `anamn doctor` reports the automatic hooks under `hooks`: the `[hooks]`
   switches (and why `config.toml` does not load, if it does not), when
   `recall`, `capture`, `cue` and `settle` last fired for each harness and
