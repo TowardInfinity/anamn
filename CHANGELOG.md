@@ -29,6 +29,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   salience gate is unchanged (#335, #346). Existing pi and omp installs get
   the steered capture, and pi the `exposure` key, after `anamn setup
   --refresh`.
+- `anamn setup --install opencode` writes `plugin/anamn.js` into opencode's
+  config directory (J8, #347): recall into each turn's system prompt,
+  capture when a turn succeeds, recall into compaction, and settle after an
+  idle spell or when the plugin unloads, all with harness `opencode`.
+  Written against opencode 2.0.26's plugin API, proven in a throwaway
+  config (`export default { id, setup }`, `session.hook` `prompt` /
+  `context` / `compaction`, the `session.execution.*` and
+  `session.text.ended` events; the v1 `experimental.*` hook names do not
+  exist there). An existing opencode install keeps working: run `--install
+  opencode` again (or `setup --refresh`) to add the plugin,
+  then `opencode service restart`. Steered and queued prompts are paired with
+  their own replies, subagent sessions are skipped, and `--mcp` is unchanged.
 - `hook recall` answers a time-scoped prompt ("what did we save today",
   "anything you remembered recently", "what did I tell you last session",
   "what did we do yesterday", "this week") by packing the newest live rows,
