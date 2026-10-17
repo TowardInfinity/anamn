@@ -2744,3 +2744,110 @@ fn an_install_missing_a_newer_entry_is_outdated_and_refused() {
         assert!(text.contains(event), "{event}: {text}");
     }
 }
+
+/// Drives the installed extension under node with a fake host and a fake
+/// `anamn` that logs what `hook capture` reads on stdin. The messages follow
+/// the shape pi 1.3.0's agent loop hands `agent_end` (`newMessages` in
+/// `pi-agent-core/dist/agent-loop.js`): the opening user prompt, assistant
+/// and tool-result messages, and a user message steered in mid-run.
+const DRIVER: &str = r#"
+const handlers = {};
+const pi = { on: (name, fn) => { handlers[name] = fn; } };
+const mod = await import(process.argv[2]);
+mod.default(pi);
+const text = (t) => [{ type: "text", text: t }];
+const user = (t) => ({ role: "user", content: typeof t === "string" ? t : text(t[0]) });
+const assistant = (t, extra = {}) => ({ role: "assistant", content: text(t), stopReason: "stop", ...extra });
+const run = async (prompt, messages, extra = {}) => {
+  await handlers.before_agent_start({ prompt });
+  await handlers.agent_end({ messages, ...extra });
+};
+await handlers.session_start({});
+// Run 1: an opening prompt with one steered message.
+await run("use postgres for the store", [
+  user("use postgres for the store"),
+  { role: "custom", customType: "anamn-context", content: "memory", display: false },
+  assistant("ok, postgres"),
+  { role: "toolResult", toolName: "read", content: text("FILE CONTENTS") },
+  user(["from now on, use pnpm"]),
+  assistant("ok, pnpm"),
+]);
+// Run 2: omp's retry run is skipped whole.
+await run("retry me", [user("retry me"), assistant("half")], { willContinue: true });
+// Run 3: no steering is the one-pair case it was before.
+await run("plain prompt", [user("plain prompt"), assistant("plain reply")]);
+await new Promise((r) => setTimeout(r, 1500));
+"#;
+
+#[test]
+fn the_extension_sends_the_opening_prompt_and_each_steered_message_once() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: no node on PATH");
+        return;
+    }
+    let guard = home("steered-capture");
+    let path = guard.to_path_buf();
+    let bin_dir = path.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    std::fs::create_dir_all(path.join("captures")).expect("captures dir");
+    let fake = bin_dir.join("anamn");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$2\" = capture ]; then cat > \"$HOME/captures/$$\"; fi\nexit 0\n",
+    )
+    .expect("fake anamn");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let ext = path.join("anamn-recall.ts");
+    std::fs::copy(
+        fixtures().join("pi/fresh/.pi/agent/extensions/anamn-recall.ts"),
+        &ext,
+    )
+    .expect("the extension fixture");
+    let driver = path.join("driver.mjs");
+    std::fs::write(&driver, DRIVER).expect("driver");
+    let out = Command::new("node")
+        .arg(&driver)
+        .arg(&ext)
+        .env("HOME", &path)
+        .env_remove("PI_SUBAGENT_CHILD")
+        .output()
+        .expect("run node");
+    assert!(
+        out.status.success(),
+        "driver: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // One file per `hook capture` run, so concurrent children cannot interleave.
+    let log: Vec<String> = std::fs::read_dir(path.join("captures"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut got: Vec<(String, String)> = log
+        .iter()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).expect("capture stdin is JSON");
+            (
+                v["user"].as_str().unwrap().to_string(),
+                v["assistant"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    got.sort();
+    let want: Vec<(String, String)> = [
+        ("from now on, use pnpm", "ok, pnpm"),
+        ("plain prompt", "plain reply"),
+        ("use postgres for the store", "ok, postgres"),
+    ]
+    .iter()
+    .map(|(u, a)| (u.to_string(), a.to_string()))
+    .collect();
+    assert_eq!(got, want, "log: {log:?}");
+}

@@ -239,7 +239,7 @@ pub static PI: Harness = Harness {
                 beside: &[".agents/skills/anamn-memory/SKILL.md"],
             },
         }),
-        Step::Entry(MCP_SERVER),
+        Step::Entry(PI_MCP_SERVER),
     ],
     note: "Restart pi (or run /reload) to load the extension and the anamn-memory skill \
            (and, with --mcp, the anamn MCP server). \
@@ -306,6 +306,22 @@ const MCP_SERVER: ConfigEntry = ConfigEntry {
     fresh: "{\n  \"mcpServers\": {\n    \"anamn\": {ITEM}\n  }\n}\n",
     beside: &[],
     mcp: true,
+};
+
+/// pi's copy of [`MCP_SERVER`] adds `"exposure": "direct"` (J7, #346) —
+/// **evidence:** pi 1.3.0, `docs/mcp.md` under
+/// `~/.pi/agent/install/releases/1.3.0/node_modules/@earendil-works/pi-coding-agent/`:
+/// the `mcpServers` entry fields (line 70) take `exposure`, and "Control tool
+/// exposure" (line 189) makes `codemode` the default, where a server's tools
+/// are callable from codemode scripts "but neither declared to the model nor
+/// listed", while `direct` is "declared to the model like a built-in tool".
+/// anamn's few, often-used tools belong in the second. omp 18.11.3 has no
+/// such key (see the omp note in `docs/cli.md`), so its entry is unchanged.
+const PI_MCP_SERVER: ConfigEntry = ConfigEntry {
+    value: Value::Json(
+        r#"{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "{HARNESS}"}, "exposure": "direct"}"#,
+    ),
+    ..MCP_SERVER
 };
 
 /// opencode — **evidence:** opencode 2.0.26 reads `opencode.json` and
@@ -552,7 +568,9 @@ if __name__ == "__main__":
 /// `AgentEndEvent`; omp adds `willContinue`, true when a retry follows, so
 /// that run is not over). The prompt comes from `before_agent_start`, the
 /// reply from the last assistant message's text blocks — never tool results,
-/// which hold file contents. A pi-subagents child runs with
+/// which hold file contents. A user message steered into the run is also in
+/// `messages` (#335): each one after the opening prompt is sent too, paired
+/// with the assistant reply that followed it. A pi-subagents child runs with
 /// `PI_SUBAGENT_CHILD=1` and loads this file too; its turns are skipped. The
 /// capture runs detached, so the run's end never waits on it.
 ///
@@ -610,6 +628,31 @@ function textOf(m: { content?: unknown } | undefined): string {
       .trim();
 }
 
+type Msg = { role?: unknown; content?: unknown; stopReason?: unknown };
+
+// The run's exchanges: the opening prompt first, then every other user message
+// in `messages` (one steered in while the run was underway), each paired with
+// the last assistant message before the next user message. The opening prompt
+// is the user message whose text is the `before_agent_start` prompt, else the
+// run's first message; it is sent once, with the prompt as the host gave it.
+function turnsOf(messages: unknown, opening: string): { user: string; reply?: Msg }[] {
+  const list = (Array.isArray(messages) ? messages : []) as Msg[];
+  const isUser = (m: Msg | undefined) => m?.role === "user";
+  let open = list.findIndex((m) => isUser(m) && textOf(m) === opening);
+  if (open < 0 && isUser(list[0])) open = 0;
+  const turns: { user: string; reply?: Msg }[] = [{ user: opening }];
+  let current = turns[0];
+  list.forEach((m, i) => {
+    if (isUser(m) && i !== open) {
+      current = { user: textOf(m) };
+      if (current.user) turns.push(current);
+    } else if (m?.role === "assistant") {
+      current.reply = m;
+    }
+  });
+  return turns;
+}
+
 export default function anamnRecall(pi: ExtensionAPI) {
   let lastPrompt = "";
   let ranTurn = false;
@@ -663,20 +706,24 @@ export default function anamnRecall(pi: ExtensionAPI) {
     if ((event as { willContinue?: unknown }).willContinue === true) return;
     const reply = lastReply(event.messages);
     if (reply?.stopReason === "error") return;
-    const user = lastPrompt;
+    const opening = lastPrompt;
     lastPrompt = "";
     if (reply?.stopReason === "aborted") return;
-    try {
-      const child = spawn("anamn", ["hook", "capture"], {
-        env: anamnEnv(),
-        stdio: ["pipe", "ignore", "ignore"],
-        detached: true,
-      });
-      child.on("error", () => {});
-      child.stdin?.on("error", () => {});
-      child.stdin?.end(JSON.stringify({ user, assistant: textOf(reply) }));
-      child.unref();
-    } catch {}
+    // The opening prompt, then each message steered into the run (#335), each
+    // with the reply that followed it.
+    for (const turn of turnsOf(event.messages, opening)) {
+      try {
+        const child = spawn("anamn", ["hook", "capture"], {
+          env: anamnEnv(),
+          stdio: ["pipe", "ignore", "ignore"],
+          detached: true,
+        });
+        child.on("error", () => {});
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(JSON.stringify({ user: turn.user, assistant: textOf(turn.reply) }));
+        child.unref();
+      } catch {}
+    }
   });
 
   // Cue recall (A7): a memory cued by this call's command, path or error

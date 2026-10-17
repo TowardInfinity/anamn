@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- pi's `anamn` MCP entry (`setup --install pi --mcp`) carries `"exposure":
+  "direct"`, so pi declares anamn's tools to the model instead of leaving
+  them to `codemode` scripts, pi's default for an MCP server. omp 18.11.3 has
+  no equivalent (`mcp.discoveryMode` is not a live setting there); documented
+  in `docs/cli.md`, the omp entry is unchanged (#346).
+- The pi/omp extension also sends each user message steered into a run to
+  `hook capture`, paired with the reply that followed it. The opening prompt
+  is still sent once, a `willContinue` retry run is still skipped, and the
+  salience gate is unchanged (#335, #346).
 - `hook recall` answers a time-scoped prompt ("what did we save today",
   "anything you remembered recently", "what did I tell you last session",
   "what did we do yesterday", "this week") by packing the newest live rows,

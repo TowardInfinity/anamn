@@ -49,6 +49,31 @@ function textOf(m: { content?: unknown } | undefined): string {
       .trim();
 }
 
+type Msg = { role?: unknown; content?: unknown; stopReason?: unknown };
+
+// The run's exchanges: the opening prompt first, then every other user message
+// in `messages` (one steered in while the run was underway), each paired with
+// the last assistant message before the next user message. The opening prompt
+// is the user message whose text is the `before_agent_start` prompt, else the
+// run's first message; it is sent once, with the prompt as the host gave it.
+function turnsOf(messages: unknown, opening: string): { user: string; reply?: Msg }[] {
+  const list = (Array.isArray(messages) ? messages : []) as Msg[];
+  const isUser = (m: Msg | undefined) => m?.role === "user";
+  let open = list.findIndex((m) => isUser(m) && textOf(m) === opening);
+  if (open < 0 && isUser(list[0])) open = 0;
+  const turns: { user: string; reply?: Msg }[] = [{ user: opening }];
+  let current = turns[0];
+  list.forEach((m, i) => {
+    if (isUser(m) && i !== open) {
+      current = { user: textOf(m) };
+      if (current.user) turns.push(current);
+    } else if (m?.role === "assistant") {
+      current.reply = m;
+    }
+  });
+  return turns;
+}
+
 export default function anamnRecall(pi: ExtensionAPI) {
   let lastPrompt = "";
   let ranTurn = false;
@@ -102,20 +127,24 @@ export default function anamnRecall(pi: ExtensionAPI) {
     if ((event as { willContinue?: unknown }).willContinue === true) return;
     const reply = lastReply(event.messages);
     if (reply?.stopReason === "error") return;
-    const user = lastPrompt;
+    const opening = lastPrompt;
     lastPrompt = "";
     if (reply?.stopReason === "aborted") return;
-    try {
-      const child = spawn("anamn", ["hook", "capture"], {
-        env: anamnEnv(),
-        stdio: ["pipe", "ignore", "ignore"],
-        detached: true,
-      });
-      child.on("error", () => {});
-      child.stdin?.on("error", () => {});
-      child.stdin?.end(JSON.stringify({ user, assistant: textOf(reply) }));
-      child.unref();
-    } catch {}
+    // The opening prompt, then each message steered into the run (#335), each
+    // with the reply that followed it.
+    for (const turn of turnsOf(event.messages, opening)) {
+      try {
+        const child = spawn("anamn", ["hook", "capture"], {
+          env: anamnEnv(),
+          stdio: ["pipe", "ignore", "ignore"],
+          detached: true,
+        });
+        child.on("error", () => {});
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(JSON.stringify({ user: turn.user, assistant: textOf(turn.reply) }));
+        child.unref();
+      } catch {}
+    }
   });
 
   // Cue recall (A7): a memory cued by this call's command, path or error

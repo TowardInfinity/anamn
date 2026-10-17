@@ -3389,6 +3389,32 @@ mod tests {
         }
     }
 
+    /// pi's MCP default is `codemode` (docs/mcp.md, pi 1.3.0): a server's tools
+    /// are reachable only through codemode scripts, never declared to the
+    /// model. anamn's tools are few and used often, so the pi entry asks for
+    /// `direct` (J7, #346). omp 18.11.3 has no such key, so its entry stays
+    /// bare.
+    #[test]
+    fn only_the_pi_server_entry_declares_its_tools_directly() {
+        for name in ["pi", "omp"] {
+            let h = find(name).unwrap();
+            let server = h
+                .entries()
+                .find(|e| matches!(e.wiring, Wiring::Member(p) if p == ["mcpServers"]))
+                .unwrap();
+            let parsed: serde_json::Value =
+                serde_json::from_str(&entry_value(h, server).unwrap()).unwrap();
+            if name == "pi" {
+                assert_eq!(parsed["exposure"], "direct");
+            } else {
+                assert!(
+                    parsed.get("exposure").is_none(),
+                    "omp takes no exposure key"
+                );
+            }
+        }
+    }
+
     /// Hermes reads its servers from `mcp_servers` in the same config.yaml
     /// its hook is in (#304): one server named `anamn`, run as `anamn mcp`,
     /// attributed to hermes, spliced after the hook entry.
