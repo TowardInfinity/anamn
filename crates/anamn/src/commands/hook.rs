@@ -4,7 +4,10 @@
 //! or a dead endpoint must inject nothing and exit 0, never break the
 //! caller's turn.
 
-use anamn_core::store::{Store, now_secs};
+use anamn_core::maintain;
+use anamn_core::salience::{self, Salience};
+use anamn_core::scrub::ScrubMode;
+use anamn_core::store::{NewMemory, Store, WriteResult, now_secs};
 
 use crate::{Failure, HookAction, caller_harness, emit, recommend};
 
@@ -33,39 +36,83 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 question.join(" ")
             };
             let prompt = prompt.trim().to_string();
-            if !prompt.is_empty() && *budget > 0 {
+            if !prompt.is_empty() {
                 // Any failure — no key, unreadable store, abstention —
                 // injects nothing. Success prints the bare bodies the
                 // caller can paste into the prompt.
                 if let Ok(path) = Store::default_path()
                     && let Ok((mut store, _)) = Store::open_with_resolved_key(&path)
                 {
-                    let prefer = caller_harness(None);
-                    if let Ok(pack) =
-                        recommend::context_with(&store, &prompt, *budget, None, prefer.as_deref())
+                    // The pack reads under the store's own busy wait, so a
+                    // writer's lock delays recall rather than emptying it.
+                    let mut served: Vec<(String, String)> = Vec::new();
+                    if *budget > 0 {
+                        let prefer = caller_harness(None);
+                        if let Ok(pack) = recommend::context_with(
+                            &store,
+                            &prompt,
+                            *budget,
+                            None,
+                            prefer.as_deref(),
+                        ) {
+                            for item in &pack.items {
+                                println!("{}", item.memory.body);
+                            }
+                            served = pack
+                                .items
+                                .iter()
+                                .map(|i| (i.memory.id.clone(), i.stored_body.clone()))
+                                .collect();
+                        }
+                    }
+                    // The writes come after the pack is out, each best-effort
+                    // under SERVE_LOG_WAIT: another writer's lock (a long
+                    // `maintain --apply`, a sync) costs the turn at most that,
+                    // not the store's 5 s busy wait.
+                    let session = env_session();
+                    if (session.is_some() || !served.is_empty())
+                        && store.set_busy_timeout(SERVE_LOG_WAIT).is_ok()
                     {
-                        for item in &pack.items {
-                            println!("{}", item.memory.body);
+                        // A2: keep the prompt for the session's turn-end
+                        // `hook capture`, whose payload may lack it (Claude's
+                        // `Stop`). Scrubbed before it touches disk.
+                        if let Some(session) = session {
+                            let clean = anamn_core::scrub::scrub(&prompt, ScrubMode::Redact).text;
+                            let _ = store.stash_prompt(&session, &clean, now_secs());
                         }
                         // #310: a hook serve is reuse evidence, the same
                         // serve log `context --record` writes, so the
                         // lifecycle rules see automatic recall as use. The
                         // log upserts one row per body, so a memory served
                         // every turn refreshes its time and never piles up.
-                        // A failed write is swallowed: the pack is out.
-                        // Another writer's lock (a long `maintain --apply`,
-                        // a sync) costs the turn at most SERVE_LOG_WAIT, not
-                        // the store's 5 s busy wait.
-                        let served: Vec<(String, String)> = pack
-                            .items
-                            .iter()
-                            .map(|i| (i.memory.id.clone(), i.stored_body.clone()))
-                            .collect();
-                        if !served.is_empty() && store.set_busy_timeout(SERVE_LOG_WAIT).is_ok() {
+                        if !served.is_empty() {
                             let _ = store.record_served(&served, now_secs());
                         }
                     }
                 }
+            }
+        }
+        HookAction::Capture { all } => {
+            // Swallowed like recall: a missing key, an unreadable store or
+            // a malformed payload stores nothing, prints nothing (unless
+            // --json asked for the report) and exits 0.
+            let mut raw = String::new();
+            use std::io::{IsTerminal as _, Read as _};
+            if std::io::stdin().is_terminal()
+                || std::io::stdin()
+                    .take(PAYLOAD_MAX_BYTES)
+                    .read_to_string(&mut raw)
+                    .is_err()
+            {
+                return Ok(());
+            }
+            let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                return Ok(());
+            };
+            if let Some(report) = capture(&payload, *all)
+                && json
+            {
+                emit(json, &report, |_| String::new());
             }
         }
         HookAction::Install { hermes } => {
@@ -80,6 +127,162 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// The longest reply excerpt a correction (or an `--all` turn) keeps: enough
+/// to say what the assistant got right after being corrected, not the whole
+/// answer.
+const REPLY_EXCERPT_CHARS: usize = 600;
+
+/// The longest user turn a capture keeps: a pasted log is not a memory.
+const CAPTURE_MAX_CHARS: usize = 4000;
+
+/// The most payload a capture reads: a turn-end event is a few KB, and a
+/// pipe that never closes must not grow without bound.
+const PAYLOAD_MAX_BYTES: u64 = 1 << 20;
+
+/// A session id as one provenance token: whitespace becomes `_`, so a
+/// session can never smuggle a `harness:` token in, capped at 128 chars.
+fn clean_session(raw: &str) -> Option<String> {
+    let s: String = raw
+        .trim()
+        .chars()
+        .map(|c| if c.is_whitespace() { '_' } else { c })
+        .take(128)
+        .collect();
+    (!s.is_empty()).then_some(s)
+}
+
+/// The session `ANAMN_SESSION` names, if any.
+fn env_session() -> Option<String> {
+    std::env::var("ANAMN_SESSION")
+        .ok()
+        .and_then(|s| clean_session(&s))
+}
+
+/// The first non-empty string among `keys` of `payload`.
+fn field(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .filter_map(|k| payload.get(*k)?.as_str())
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Encode one turn (A2). `None` when the store cannot be opened or written:
+/// the caller stays silent. Otherwise the report `--json` prints.
+fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let skipped = |reason: &str| Some(json!({"stored": false, "reason": reason}));
+
+    // Only the primary agent's turns: a Claude subagent's `SubagentStop`
+    // carries `agent_id`, and harnesses that run cron or flush turns name
+    // them in `agent_context` (never retain those, #62).
+    if payload.get("agent_id").is_some_and(|v| !v.is_null()) {
+        return skipped("subagent");
+    }
+    if let Some(ctx) = field(payload, &["agent_context"]) {
+        let ctx = ctx.to_ascii_lowercase();
+        if ctx != "primary" {
+            return skipped(&format!("agent_context={ctx}"));
+        }
+    }
+
+    let payload_session =
+        field(payload, &["session", "session_id"]).and_then(|s| clean_session(&s));
+    let env = env_session();
+    let session = payload_session.clone().or_else(|| env.clone());
+    let path = Store::default_path().ok()?;
+    let (mut store, _) = Store::open_with_resolved_key(&path).ok()?;
+    store.set_busy_timeout(SERVE_LOG_WAIT).ok()?;
+
+    // The payload's own prompt wins; otherwise the one `hook recall`
+    // stashed for this session. Taken either way, so a turn is captured
+    // once and a stale prompt never pairs with a later reply.
+    // The payload's session first, then `ANAMN_SESSION` (the key `hook
+    // recall` stashed under), so a wrapper that sets the env to something
+    // other than the harness's own id still pairs.
+    let mut stashed = None;
+    for key in [payload_session.as_deref(), env.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if stashed.is_none() {
+            stashed = store.take_prompt(key, now_secs()).ok()?;
+        }
+    }
+    let Some(user) = field(payload, &["user", "prompt", "user_message"]).or(stashed) else {
+        return skipped("no user turn");
+    };
+    let salience = salience::assess(&user);
+    if salience.is_none() && !all {
+        return skipped("not salient");
+    }
+    if user.chars().count() > CAPTURE_MAX_CHARS {
+        return skipped("oversize");
+    }
+
+    // An explicit instruction is the user's own words; a correction keeps
+    // the start of the reply, which is where the corrected fact lands.
+    // Each part is scrubbed whole before the reply is cut, so a cut can
+    // never leave a secret's prefix the scrubber no longer recognises.
+    let mut body = anamn_core::scrub::scrub(&user, ScrubMode::Redact).text;
+    if salience != Some(Salience::Explicit)
+        && let Some(reply) = field(
+            payload,
+            &["assistant", "last_assistant_message", "assistant_response"],
+        )
+    {
+        let reply = anamn_core::scrub::scrub(&reply, ScrubMode::Redact).text;
+        let excerpt: String = reply.chars().take(REPLY_EXCERPT_CHARS).collect();
+        body = format!("{body}\n\n{excerpt}");
+    }
+
+    // Reinforce rather than duplicate: saying it again is retrieval
+    // practice, recorded in the serve log the lifecycle rules read (#310).
+    if let Some((id, similarity)) =
+        maintain::near_duplicate_of(&store, &body, maintain::DUP_JACCARD_THRESHOLD).ok()?
+    {
+        let stored_body = store.get(&id).ok()?.body;
+        store
+            .record_served(&[(id.clone(), stored_body)], now_secs())
+            .ok()?;
+        return Some(json!({
+            "stored": false,
+            "reinforced": id,
+            "similarity": similarity,
+        }));
+    }
+
+    let mut tags = vec!["capture".to_string()];
+    if let Some(s) = salience {
+        tags.push(format!("salience:{}", s.name()));
+    }
+    // `import:` keeps the row quarantined until a human promotes it (#308);
+    // the harness and session tokens say where it came from.
+    let provenance = match crate::compose_provenance(None, session.as_deref()) {
+        Some(p) => format!("import:capture {p}"),
+        None => "import:capture".to_string(),
+    };
+    match store
+        .remember(NewMemory {
+            id: None,
+            body,
+            facets: vec!["experience".to_string()],
+            tags,
+            provenance: Some(provenance),
+            valid_from: None,
+            valid_to: None,
+        })
+        .ok()?
+    {
+        WriteResult::Created(mem) => Some(json!({
+            "stored": true,
+            "id": mem.id,
+            "salience": salience.map(Salience::name),
+        })),
+        _ => skipped("not created"),
+    }
 }
 
 /// The wrapper a harness calls. `hook recall` is silent and safe by

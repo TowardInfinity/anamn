@@ -1,0 +1,385 @@
+//! A2 of the active-memory plan: `anamn hook capture`, the harness-neutral
+//! turn-end encoder. It reads the harness's own JSON payload on stdin,
+//! keeps only turns that pass the salience gate, stores them quarantined
+//! and scrubbed, reinforces a memory it would duplicate instead of adding
+//! one, and — like `hook recall` — never breaks a turn.
+//!
+//! The Claude Code payloads below are the field shapes captured from a real
+//! `claude -p` run with `Stop`/`UserPromptSubmit` hooks on 2026-10-17:
+//! `Stop` carries `session_id` and `last_assistant_message` but no prompt,
+//! which is why `hook recall` stashes the prompt for the session.
+
+mod common;
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+const KEY: &str = "test-key-wp1a";
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_anamn"))
+}
+
+fn tmp_db(tag: &str) -> common::TempPath {
+    common::file(&format!("anamn-capture-hook-{tag}"))
+}
+
+/// Run with `stdin` piped in and the harness env the caller sets; every
+/// other caller env scrubbed.
+fn run_env(
+    db: &Path,
+    key: Option<&str>,
+    env: &[(&str, &str)],
+    args: &[&str],
+    stdin: &str,
+) -> (i32, String, String) {
+    let mut cmd = Command::new(bin());
+    cmd.args(args)
+        .env("ANAMN_DB", db)
+        .env("ANAMN_TEST_KEYSTORE", "off")
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        .env_remove("ANAMN_KEY")
+        .env_remove("ANAMN_HARNESS")
+        .env_remove("ANAMN_SESSION")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    match key {
+        Some(k) => cmd.env("ANAMN_TEST_KEY", k),
+        None => cmd.env_remove("ANAMN_TEST_KEY"),
+    };
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn anamn");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn capture(db: &Path, env: &[(&str, &str)], payload: Value) -> Value {
+    let (code, out, err) = run_env(
+        db,
+        Some(KEY),
+        env,
+        &["hook", "capture", "--json"],
+        &payload.to_string(),
+    );
+    assert_eq!(code, 0, "hook capture: {err}{out}");
+    assert!(err.is_empty(), "a hook says nothing on stderr: {err:?}");
+    let env: Value = serde_json::from_str(&out).expect("JSON envelope");
+    env["data"].clone()
+}
+
+fn get(db: &Path, id: &str) -> Value {
+    let (code, out, err) = run_env(db, Some(KEY), &[], &["get", "--json", id], "");
+    assert_eq!(code, 0, "get: {err}{out}");
+    serde_json::from_str::<Value>(&out).expect("JSON")["data"].clone()
+}
+
+fn profile(db: &Path) -> Value {
+    let (code, out, err) = run_env(db, Some(KEY), &[], &["profile", "--json"], "");
+    assert_eq!(code, 0, "profile: {err}{out}");
+    serde_json::from_str::<Value>(&out).expect("JSON")["data"].clone()
+}
+
+fn live_count(db: &Path) -> usize {
+    profile(db)["live"].as_u64().expect("profile reports live") as usize
+}
+
+#[test]
+fn an_explicit_turn_is_stored_quarantined_and_tagged() {
+    let db = tmp_db("explicit");
+    let r = capture(
+        &db,
+        &[("ANAMN_HARNESS", "claude")],
+        json!({
+            "session_id": "s-explicit",
+            "prompt": "From now on, always squash-merge pull requests in this repo",
+            "last_assistant_message": "Understood: squash merges only.",
+        }),
+    );
+    assert_eq!(r["stored"], json!(true), "{r}");
+    assert_eq!(r["salience"], json!("explicit"), "{r}");
+    let m = get(&db, r["id"].as_str().expect("id"));
+    let body = m["body"].as_str().expect("body");
+    assert!(body.contains("always squash-merge"), "{body}");
+    assert!(
+        !body.contains("Understood"),
+        "an explicit turn keeps the user's words, not the acknowledgement: {body}"
+    );
+    let prov = m["provenance"].as_str().expect("provenance");
+    for token in ["import:capture", "harness:claude", "session:s-explicit"] {
+        assert!(
+            prov.split_whitespace().any(|t| t == token),
+            "{token} in {prov}"
+        );
+    }
+    let tags: Vec<&str> = m["tags"]
+        .as_array()
+        .expect("tags")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        tags.contains(&"capture") && tags.contains(&"salience:explicit"),
+        "{tags:?}"
+    );
+    // Quarantined: an import-tier row until a human promotes it (#308).
+    assert_eq!(profile(&db)["by_tier"]["imported"], json!(1));
+}
+
+#[test]
+fn a_correction_keeps_the_reply_for_context() {
+    let db = tmp_db("correction");
+    let r = capture(
+        &db,
+        &[],
+        json!({
+            "user": "No, the key lives in db.key on a1, not in the shell",
+            "assistant": "Right — a1 reads ~/.config/anamn/db.key through the wrapper.",
+        }),
+    );
+    assert_eq!(r["salience"], json!("correction"), "{r}");
+    let body = get(&db, r["id"].as_str().expect("id"))["body"]
+        .as_str()
+        .expect("body")
+        .to_string();
+    assert!(
+        body.contains("db.key on a1") && body.contains("through the wrapper"),
+        "{body}"
+    );
+}
+
+#[test]
+fn an_ordinary_turn_is_not_stored_unless_all() {
+    let db = tmp_db("ordinary");
+    let payload = json!({
+        "user": "run the tests and fix whatever fails",
+        "assistant": "All 412 tests pass.",
+    });
+    let r = capture(&db, &[], payload.clone());
+    assert_eq!(r["stored"], json!(false), "{r}");
+    assert_eq!(r["reason"], json!("not salient"), "{r}");
+    assert_eq!(live_count(&db), 0);
+
+    let (code, out, err) = run_env(
+        &db,
+        Some(KEY),
+        &[],
+        &["hook", "capture", "--all", "--json"],
+        &payload.to_string(),
+    );
+    assert_eq!(code, 0, "{err}{out}");
+    let v: Value = serde_json::from_str(&out).expect("JSON");
+    assert_eq!(v["data"]["stored"], json!(true), "{out}");
+}
+
+#[test]
+fn claude_stop_pairs_with_the_prompt_recall_stashed() {
+    let db = tmp_db("stash");
+    let session = [("ANAMN_HARNESS", "claude"), ("ANAMN_SESSION", "s-stop")];
+    // UserPromptSubmit: the recall hook sees the prompt (and has nothing
+    // to inject on an empty store).
+    let (code, out, err) = run_env(
+        &db,
+        Some(KEY),
+        &session,
+        &[
+            "hook",
+            "recall",
+            "--budget",
+            "400",
+            "--",
+            "Always run the gate with env -u ANAMN_HARNESS",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "recall: {err}{out}");
+    assert!(
+        out.is_empty() && err.is_empty(),
+        "nothing to inject: {out:?} {err:?}"
+    );
+
+    // Stop: no prompt in the payload, only the reply.
+    let stop = json!({
+        "session_id": "s-stop",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "Noted.",
+    });
+    let r = capture(&db, &[("ANAMN_HARNESS", "claude")], stop.clone());
+    assert_eq!(r["stored"], json!(true), "{r}");
+    let body = get(&db, r["id"].as_str().expect("id"))["body"]
+        .as_str()
+        .expect("body")
+        .to_string();
+    assert!(body.contains("env -u ANAMN_HARNESS"), "{body}");
+
+    // The stash is taken: a second Stop for the same turn stores nothing.
+    let again = capture(&db, &[("ANAMN_HARNESS", "claude")], stop);
+    assert_eq!(again["stored"], json!(false), "{again}");
+    assert_eq!(again["reason"], json!("no user turn"), "{again}");
+}
+
+#[test]
+fn subagent_and_non_primary_turns_are_skipped() {
+    let db = tmp_db("subagent");
+    let explicit = "Always prefer the worktree over the main checkout";
+    let r = capture(
+        &db,
+        &[],
+        json!({"user": explicit, "agent_id": "a-123", "assistant": "ok"}),
+    );
+    assert_eq!(r["stored"], json!(false), "{r}");
+    assert_eq!(r["reason"], json!("subagent"), "{r}");
+    let r = capture(
+        &db,
+        &[],
+        json!({"user": explicit, "agent_context": "cron", "assistant": "ok"}),
+    );
+    assert_eq!(r["stored"], json!(false), "{r}");
+    assert_eq!(r["reason"], json!("agent_context=cron"), "{r}");
+    assert_eq!(live_count(&db), 0);
+}
+
+#[test]
+fn a_repeated_fact_reinforces_instead_of_duplicating() {
+    let db = tmp_db("repeat");
+    let say = json!({"user": "Always use pnpm for node projects here", "assistant": "ok"});
+    let first = capture(&db, &[], say.clone());
+    assert_eq!(first["stored"], json!(true), "{first}");
+    let second = capture(&db, &[], say);
+    assert_eq!(second["stored"], json!(false), "{second}");
+    assert_eq!(second["reinforced"], first["id"], "{second}");
+    assert_eq!(live_count(&db), 1);
+}
+
+#[test]
+fn secrets_are_redacted_before_storing() {
+    let db = tmp_db("scrub");
+    let r = capture(
+        &db,
+        &[],
+        json!({"user": "Always use the token ghp_abcdefghijklmnopqrstuvwxyz0123456789 for CI"}),
+    );
+    assert_eq!(r["stored"], json!(true), "{r}");
+    let body = get(&db, r["id"].as_str().expect("id"))["body"]
+        .as_str()
+        .expect("body")
+        .to_string();
+    assert!(!body.contains("ghp_abcdef"), "{body}");
+    assert!(body.contains("[redacted:github]"), "{body}");
+}
+
+#[test]
+fn a_broken_store_or_payload_never_breaks_the_turn() {
+    let db = tmp_db("broken");
+    // No key at all.
+    let (code, out, err) = run_env(
+        &db,
+        None,
+        &[],
+        &["hook", "capture"],
+        r#"{"user": "Always remember this"}"#,
+    );
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    // Not JSON.
+    let (code, out, _) = run_env(&db, Some(KEY), &[], &["hook", "capture"], "not json {");
+    assert_eq!((code, out.as_str()), (0, ""));
+    // Without --json a stored capture is silent too.
+    let (code, out, err) = run_env(
+        &db,
+        Some(KEY),
+        &[],
+        &["hook", "capture"],
+        r#"{"user": "Always keep hooks silent on stdout"}"#,
+    );
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+}
+
+#[test]
+fn the_stash_pairs_under_the_env_session_when_the_payload_names_another() {
+    let db = tmp_db("mismatch");
+    // A wrapper that keys recall on its own id, not the harness's.
+    let (code, _, err) = run_env(
+        &db,
+        Some(KEY),
+        &[("ANAMN_SESSION", "wrapper-id")],
+        &[
+            "hook",
+            "recall",
+            "--budget",
+            "0",
+            "--",
+            "Always rebase before the final gate run",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "{err}");
+    let r = capture(
+        &db,
+        &[("ANAMN_SESSION", "wrapper-id")],
+        json!({"session_id": "harness-id", "last_assistant_message": "ok"}),
+    );
+    assert_eq!(
+        r["stored"],
+        json!(true),
+        "budget 0 still stashes, env key pairs: {r}"
+    );
+}
+
+#[test]
+fn a_session_id_cannot_smuggle_a_provenance_token() {
+    let db = tmp_db("spoof");
+    let r = capture(
+        &db,
+        &[],
+        json!({"session_id": "x harness:claude", "user": "Always keep provenance tokens clean"}),
+    );
+    let prov = get(&db, r["id"].as_str().expect("id"))["provenance"]
+        .as_str()
+        .expect("provenance")
+        .to_string();
+    assert!(
+        !prov.split_whitespace().any(|t| t == "harness:claude"),
+        "{prov}"
+    );
+    assert!(prov.contains("session:x_harness:claude"), "{prov}");
+}
+
+#[test]
+fn an_oversize_turn_and_a_split_secret_are_not_stored_raw() {
+    let db = tmp_db("oversize");
+    let long = format!("Always {}", "x ".repeat(2100));
+    let r = capture(&db, &[], json!({"user": long}));
+    assert_eq!(r["reason"], json!("oversize"), "{r}");
+
+    // A secret straddling the 600-char reply cut is redacted, not cut.
+    let reply = format!(
+        "{} ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        "y".repeat(580)
+    );
+    let r = capture(
+        &db,
+        &[],
+        json!({"user": "No, that token belongs in the CI secret", "assistant": reply}),
+    );
+    let body = get(&db, r["id"].as_str().expect("id"))["body"]
+        .as_str()
+        .expect("body")
+        .to_string();
+    assert!(!body.contains("ghp_"), "{body}");
+}

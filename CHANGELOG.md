@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn hook capture` encodes a finished turn from the harness's own JSON
+  payload on stdin, so memory is captured without the agent deciding to.
+  An offline salience gate keeps only explicit requests ("always", "from
+  now on", "remember", …) and corrections ("no, …", "that's wrong", …);
+  the rest is dropped unless `--all`. Rows are scrubbed and quarantined
+  (`import:capture`, tags `capture` and `salience:<kind>`), a repeat is
+  recorded as reuse of the memory it duplicates instead of a new row, and
+  subagent and non-primary turns are skipped. `hook recall` keeps the
+  session's scrubbed prompt for it, since Claude Code's `Stop` payload has
+  only the reply. Any failure is silent with exit 0 (#312).
+
 - `anamn setup --install hermes` also registers the `anamn` MCP server, as a
   member of `mcp_servers` in the same `config.yaml` as its recall hook, in
   the shape `hermes mcp add` writes, so Hermes gets the tools as well as

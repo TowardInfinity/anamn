@@ -33,6 +33,7 @@ mod query;
 mod sync;
 pub mod token;
 mod trust;
+mod turns;
 
 pub use token::{AuthToken, Scope, TokenAuditLogEntry};
 
@@ -1727,6 +1728,14 @@ CREATE TABLE IF NOT EXISTS entity_aliases(
     memory_id TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (entity, memory_id)
+);
+-- Local-only turn stash (A2, active memory): the latest prompt of each
+-- session, taken by `hook capture`. Additive and created on every open, so
+-- it needs no `user_version` step and an older binary still opens the file.
+CREATE TABLE IF NOT EXISTS turn_prompts(
+    session TEXT PRIMARY KEY,
+    prompt TEXT NOT NULL,
+    stashed_at INTEGER NOT NULL
 );
 -- Local-only serve log (#201 item 2): the body hashes a context pack
 -- served, so a later import can refuse to re-ingest them. One row per

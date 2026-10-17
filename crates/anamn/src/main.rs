@@ -925,6 +925,16 @@ enum HookAction {
         /// when omitted.
         question: Vec<String>,
     },
+    /// Encode a finished turn from the harness's JSON payload on stdin
+    /// (`user`/`prompt`, `assistant`/`last_assistant_message`, `session_id`).
+    /// Keeps only salient turns (an explicit "remember/always/from now on"
+    /// or a correction), scrubbed and quarantined; a repeat reinforces the
+    /// memory it duplicates. Silent with exit 0 on any failure.
+    Capture {
+        /// Store every primary turn, not only salient ones.
+        #[arg(long)]
+        all: bool,
+    },
     /// Print a wrapper that runs `hook recall` before each turn.
     Install {
         /// Emit the Hermes-shaped wrapper.
