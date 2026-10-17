@@ -934,6 +934,11 @@ enum HookAction {
         /// Character budget for the injected pack.
         #[arg(long, default_value_t = 1200)]
         budget: usize,
+        /// Read stdin as the host's JSON payload (`prompt`, `session_id`),
+        /// as Claude Code's `UserPromptSubmit` sends it, instead of as the
+        /// prompt's bare text.
+        #[arg(long, conflicts_with = "question")]
+        payload: bool,
         /// The turn prompt (or the latest user message). Read from stdin
         /// when omitted.
         question: Vec<String>,

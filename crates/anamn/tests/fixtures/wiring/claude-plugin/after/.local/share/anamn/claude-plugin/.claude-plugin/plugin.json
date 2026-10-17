@@ -1,0 +1,7 @@
+{
+  "name": "anamn",
+  "description": "anamn long-term memory: recall before each prompt, capture what you ask it to keep, settle when a session ends, and the anamn-memory skill. Written by anamn setup --install claude-plugin.",
+  "author": {
+    "name": "anamn"
+  }
+}

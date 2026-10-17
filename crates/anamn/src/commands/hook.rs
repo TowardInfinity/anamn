@@ -19,8 +19,18 @@ const SERVE_LOG_WAIT: std::time::Duration = std::time::Duration::from_millis(150
 /// errors are JSON-emission ones the caller reports.
 pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
     match action {
-        HookAction::Recall { budget, question } => {
-            let prompt = if question.is_empty() {
+        HookAction::Recall {
+            budget,
+            payload,
+            question,
+        } => {
+            // The host's session, when its payload names one (#333).
+            let mut payload_session = None;
+            let prompt = if *payload {
+                let payload = read_payload().unwrap_or_default();
+                payload_session = field(&payload, &["session_id"]).and_then(|s| clean_session(&s));
+                field(&payload, &["prompt"]).unwrap_or_default()
+            } else if question.is_empty() {
                 // Never block an interactive turn: only read stdin when it
                 // is piped (W4 review).
                 use std::io::IsTerminal as _;
@@ -93,7 +103,9 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                     // not the store's 5 s busy wait.
                     // The stash only serves capture, so it is kept only
                     // when capture is on (#320).
-                    let session = env_session().filter(|_| crate::config::hook_enabled("capture"));
+                    let session = env_session()
+                        .or(payload_session)
+                        .filter(|_| crate::config::hook_enabled("capture"));
                     if store.set_busy_timeout(SERVE_LOG_WAIT).is_ok() {
                         // A2: keep the prompt for the session's turn-end
                         // `hook capture`, whose payload may lack it (Claude's

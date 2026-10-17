@@ -252,6 +252,64 @@ fn claude_stop_pairs_with_the_prompt_recall_stashed() {
     assert_eq!(again["reason"], json!("no user turn"), "{again}");
 }
 
+/// The Claude plugin's `UserPromptSubmit` hook (#333) pipes Claude's own
+/// payload: `hook recall --payload` recalls on its `prompt`, not on the JSON
+/// text, and stashes it under its `session_id` — no `ANAMN_SESSION` needed —
+/// so `Stop` pairs with it.
+#[test]
+fn recall_reads_claudes_payload_and_stashes_under_its_session() {
+    let db = tmp_db("payload");
+    let (code, _out, err) = run_env(
+        &db,
+        Some(KEY),
+        &[],
+        &[
+            "remember",
+            "--text",
+            "The gate runs with env -u ANAMN_HARNESS",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "{err}");
+    let submit = json!({
+        "session_id": "s-payload",
+        "transcript_path": "/tmp/t.jsonl",
+        "cwd": "/tmp",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Always run the gate with env -u ANAMN_HARNESS",
+    });
+    let (code, out, err) = run_env(
+        &db,
+        Some(KEY),
+        &[("ANAMN_HARNESS", "claude")],
+        &["hook", "recall", "--payload", "--budget", "400"],
+        &submit.to_string(),
+    );
+    assert_eq!(code, 0, "recall: {err}{out}");
+    assert!(err.is_empty(), "{err:?}");
+    assert_eq!(
+        out, "The gate runs with env -u ANAMN_HARNESS\n",
+        "the bodies, plain"
+    );
+
+    let stop = json!({
+        "session_id": "s-payload",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "Noted.",
+    });
+    let r = capture(&db, &[("ANAMN_HARNESS", "claude")], stop);
+    assert_eq!(r["stored"], json!(true), "the stash pairs: {r}");
+
+    // A payload that is not JSON, or has no prompt, recalls nothing and
+    // breaks nothing.
+    for bad in ["not json", "{}", "{\"prompt\": 3}", "[]"] {
+        let (code, out, err) = run_env(&db, Some(KEY), &[], &["hook", "recall", "--payload"], bad);
+        assert_eq!(code, 0, "{bad}: {err}");
+        assert!(out.is_empty() && err.is_empty(), "{bad}: {out:?} {err:?}");
+    }
+}
+
 #[test]
 fn subagent_and_non_primary_turns_are_skipped() {
     let db = tmp_db("subagent");

@@ -251,6 +251,7 @@ pub static HARNESSES: &[&Harness] = &[
     &recipes::OMP,
     &recipes::OPENCODE,
     &recipes::CLAUDE,
+    &recipes::CLAUDE_PLUGIN,
     &recipes::LAUNCHD,
     &recipes::SYSTEMD,
 ];
@@ -707,6 +708,25 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
         }));
     }
 
+    for (a, b) in recipes::EXCLUSIVE {
+        let other = if h.name == *a {
+            b
+        } else if h.name == *b {
+            a
+        } else {
+            continue;
+        };
+        if record.harnesses.contains_key(*other) {
+            return Err(refused(
+                h,
+                &format!(
+                    "{other} is wired and carries the same anamn-memory skill; run \
+                     --uninstall {other} first, then --install {name}",
+                    name = h.name
+                ),
+            ));
+        }
+    }
     let companions = plan_companions(h, h.files().collect(), &record)?;
     let configs = plan_configs(h, mcp)?;
     let clis = plan_clis(h, mcp)?;
@@ -2152,7 +2172,12 @@ pub fn report() -> serde_json::Value {
             let skill = h
                 .files()
                 .zip(&companions)
-                .find(|(f, _)| matches!(f.loaded, Loaded::Skill { .. }))
+                // The plugin's copy (#333) is the owner's to load, but a skill all
+                // the same.
+                .find(|(f, _)| {
+                    matches!(f.loaded, Loaded::Skill { .. })
+                        || f.path.ends_with("/anamn-memory/SKILL.md")
+                })
                 .map(|(_, (_, state))| state.clone());
             let beside: Vec<(Option<String>, String)> = h
                 .entries_with(mcp)
@@ -2316,6 +2341,74 @@ mod tests {
     /// on: `anamn-recall`, `anamn-capture` (#314), `anamn-settle` (#318).
     const COMPANION_STEM: &str = "anamn-";
 
+    /// The Claude plugin (#333) is a manifest Claude Code reads and hooks
+    /// that each run a command the CLI takes: recall on the prompt, capture
+    /// at the turn's end, settle detached at the session's.
+    #[test]
+    fn the_claude_plugin_runs_only_what_the_cli_takes() {
+        let h = &recipes::CLAUDE_PLUGIN;
+        let body = |tail: &str| {
+            h.files()
+                .find(|f| f.path.ends_with(tail))
+                .map(|f| f.body)
+                .expect(tail)
+        };
+        let manifest: serde_json::Value =
+            serde_json::from_str(body("/plugin.json")).expect("the manifest is JSON");
+        assert_eq!(manifest["name"], "anamn");
+        assert_eq!(
+            body("/SKILL.md"),
+            recipes::SKILL_MD,
+            "the #306 skill, byte for byte"
+        );
+        let hooks: serde_json::Value =
+            serde_json::from_str(body("/hooks.json")).expect("the hooks are JSON");
+        let events = hooks["hooks"].as_object().expect("hooks by event");
+        let mut seen = Vec::new();
+        for (event, groups) in events {
+            for hook in groups
+                .as_array()
+                .expect("groups")
+                .iter()
+                .flat_map(|g| g["hooks"].as_array().expect("hooks"))
+            {
+                assert_eq!(hook["type"], "command", "{event}");
+                assert!(hook["timeout"].as_u64().is_some_and(|t| t <= 10), "{event}");
+                let command = hook["command"].as_str().expect("command");
+                let (_, tail) = command
+                    .split_once("ANAMN_HARNESS=claude ")
+                    .expect("each hook names its harness");
+                let tail = tail.strip_prefix("nohup ").unwrap_or(tail);
+                let argv: Vec<&str> = tail
+                    .split(" >")
+                    .next()
+                    .expect("argv")
+                    .split_whitespace()
+                    .collect();
+                assert_eq!(argv[..2], ["anamn", "hook"], "{event}: {command}");
+                <crate::Cli as clap::Parser>::try_parse_from(&argv)
+                    .unwrap_or_else(|e| panic!("{event}: {command}: {e}"));
+                seen.push(format!("{event} {}", argv[2..].join(" ")));
+            }
+        }
+        seen.sort();
+        assert_eq!(
+            seen,
+            [
+                "SessionEnd settle",
+                "Stop capture",
+                "UserPromptSubmit recall --payload"
+            ]
+        );
+        let settle = events["SessionEnd"][0]["hooks"][0]["command"]
+            .as_str()
+            .expect("settle");
+        assert!(
+            settle.ends_with(" &"),
+            "settle never holds the close: {settle}"
+        );
+    }
+
     #[test]
     fn descriptors_are_unique_and_well_formed() {
         let mut names: Vec<&str> = Vec::new();
@@ -2367,6 +2460,12 @@ mod tests {
                         );
                         true
                     }
+                    // A bundle the owner loads (the Claude plugin, #333)
+                    // carries it in its own directory.
+                    Loaded::Owner => f
+                        .path
+                        .split('/')
+                        .any(|part| part == "anamn" || part.contains(COMPANION_STEM)),
                     _ => f
                         .path
                         .split('/')
@@ -2433,7 +2532,7 @@ mod tests {
         }
         assert_eq!(
             known(),
-            "hermes, pi, omp, opencode, claude, launchd, systemd"
+            "hermes, pi, omp, opencode, claude, claude-plugin, launchd, systemd"
         );
     }
 
