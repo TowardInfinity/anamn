@@ -676,11 +676,25 @@ anamn forget <id> [--hard] [--json]
   "always", so `capture:explicit-long` at `agent` tier; a correction keeps the reply's start, so `agent` tier. An
   `--all` turn that passed no gate keeps `import:capture` and stays
   quarantined; `promote` to use (as for a capture made before #341, which
-  was quarantined). A turn that near-duplicates a live memory is not stored: it is
+  was quarantined). A correction or a `capture:explicit-long` turn — the
+  rows already at `agent` tier — is condensed to one fact (at most 300
+  chars, scrubbed) by the `[extract]` LLM (#343), adding the
+  `extract:<provider>:<model>` token and the `distilled` tag; a short
+  explicit turn never reaches a model. Only an LLM the user named counts —
+  a provider or base URL in `[extract]` or `ANAMN_EXTRACT_PROVIDER`/
+  `ANAMN_EXTRACT_BASE_URL`, never the default provider — the call waits at
+  most 3 s, and with no LLM, a failed call, a reply that is not one line
+  (`NONE`, a fence, several lines, too long) or `[hooks] distil = false`
+  the turn is stored verbatim. The duplicate check runs on the text that is
+  stored, so a correction said twice reinforces the fact it became. A turn
+  that near-duplicates a live memory is not stored: it is
   recorded in the serve log as reuse of that memory. Like `hook recall` it
   never breaks a turn — any failure prints nothing and exits 0 — and it
-  prints only with `--json` (`stored`, `id`, `salience`; or `stored: false`
-  with `reason` or `reinforced`).
+  prints only with `--json` (`stored`, `id`, `salience`, `distilled`; or
+  `stored: false` with `reason` or `reinforced`). `distilled` is `true`,
+  `null` when the turn was not one to condense, or the reason it was stored
+  verbatim: `distil off`, `no llm configured`, `config error`,
+  `llm config error`, `llm unreachable`, `llm reply rejected`.
 - `hook cue` is the tool-time trigger for cued memories (#321). It reads
   the host's tool-event JSON on stdin (at most 1 MiB): the command from
   `command` or `tool_input.command`/`input.command`, paths from `paths`
@@ -1523,6 +1537,7 @@ Which automatic jobs the harness hooks may run is policy as well (#320):
 [hooks]
 capture = false                 # default true: `false` and `hook capture` stores nothing
 cue = false                     # default true: `false` and `hook cue` prints nothing
+distil = false                  # default true: `false` and `hook capture` never calls the LLM
 ```
 
 Capture and cues are on unless this turns them off (#341, the owner's

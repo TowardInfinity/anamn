@@ -34,6 +34,9 @@ pub struct HooksFile {
     pub capture: bool,
     /// `hook cue` surfaces cued memories at tool time (A7).
     pub cue: bool,
+    /// `hook capture` condenses a correction or a long explicit turn to one
+    /// fact with the `[extract]` LLM, when one is configured (#343).
+    pub distil: bool,
 }
 
 impl Default for HooksFile {
@@ -41,6 +44,7 @@ impl Default for HooksFile {
         Self {
             capture: true,
             cue: true,
+            distil: true,
         }
     }
 }
@@ -52,8 +56,25 @@ pub fn hook_enabled(job: &str) -> bool {
     load_file().is_ok_and(|c| match job {
         "capture" => c.hooks.capture,
         "cue" => c.hooks.cue,
+        "distil" => c.hooks.distil,
         _ => false,
     })
+}
+
+/// Whether an LLM is named at all: a provider or base URL in `[extract]` or
+/// `ANAMN_EXTRACT_PROVIDER`/`ANAMN_EXTRACT_BASE_URL`. `resolve_extract`
+/// falls back to a default remote provider; an automatic job (a hook) and
+/// `doctor` go by this instead, so nothing is sent unless the user chose
+/// where (#343).
+pub fn extract_named(file: &FileConfig) -> bool {
+    // Empty strings name nothing: `resolve_extract` skips them and falls
+    // back to the default (remote) preset, which a hook must never reach.
+    let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+    set(&file.extract.provider)
+        || set(&file.extract.base_url)
+        || ["ANAMN_EXTRACT_PROVIDER", "ANAMN_EXTRACT_BASE_URL"]
+            .iter()
+            .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
 }
 
 /// `[lifecycle]`: how much of a memory `context` packs. The tier itself is

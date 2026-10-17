@@ -38,6 +38,8 @@ fn run(db: &Path, harness: Option<&str>, args: &[&str], stdin: &str) -> (i32, St
         .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env("HOME", db.with_extension("home"))
         .env_remove("ANAMN_KEY")
+        .env_remove("ANAMN_EXTRACT_PROVIDER")
+        .env_remove("ANAMN_EXTRACT_BASE_URL")
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION")
         .stdin(Stdio::piped())

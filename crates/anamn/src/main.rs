@@ -2159,12 +2159,7 @@ fn llm_report() -> serde_json::Value {
         Ok(f) => f,
         Err(e) => return serde_json::json!({"configured": false, "error": e.to_string()}),
     };
-    let named = file.extract.provider.is_some()
-        || file.extract.base_url.is_some()
-        || ["ANAMN_EXTRACT_PROVIDER", "ANAMN_EXTRACT_BASE_URL"]
-            .iter()
-            .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));
-    if !named {
+    if !config::extract_named(&file) {
         return serde_json::json!({"configured": false});
     }
     match config::resolve_extract(&file, None, None, None, None) {

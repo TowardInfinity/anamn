@@ -37,6 +37,8 @@ fn run_env(
         .env("ANAMN_TEST_KEYSTORE", "off")
         .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
         .env_remove("ANAMN_KEY")
+        .env_remove("ANAMN_EXTRACT_PROVIDER")
+        .env_remove("ANAMN_EXTRACT_BASE_URL")
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION")
         .stdin(Stdio::piped())
