@@ -58,6 +58,7 @@ const CLAUDE_ARGV: &str = ".fake-claude-argv";
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/.fake-claude-argv"
 [ -n "$FAKE_CLAUDE_FAIL" ] && { echo "fake claude: failing on purpose" >&2; exit 1; }
+case "$*" in *"$FAKE_CLAUDE_FAIL_ON"*) [ -n "$FAKE_CLAUDE_FAIL_ON" ] && { echo "fake claude: failing on $FAKE_CLAUDE_FAIL_ON" >&2; exit 1; };; esac
 f="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
 case "$1 $2 $3 $4" in
 "mcp add-json --scope user")
@@ -76,6 +77,8 @@ case "$1 $2 $3 $4" in
   fi
   awk -v name="$5" '{ i = index($0, "\"mcpServers\": {\"" name "\""); if (i) { tail = ""; if ($0 ~ /,$/) tail = ","; $0 = substr($0, 1, i - 1) "\"mcpServers\": {}" tail }; print }' "$f" > "$f.fake" && mv "$f.fake" "$f"
   echo "Removed MCP server $5 from user config";;
+"plugin marketplace add "*|"plugin marketplace remove "*|"plugin install anamn@anamn-local"*|"plugin uninstall anamn@anamn-local"*)
+  echo "fake claude: $*";;
 *) echo "fake claude: unexpected $*" >&2; exit 2;;
 esac
 "#;
@@ -109,6 +112,26 @@ fn claude_runs(home: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The marketplace anamn generates under `home`, and the argv `claude` is
+/// run with to load and to unload it (J6, #345).
+fn marketplace(home: &Path) -> String {
+    home.join(".local/share/anamn/claude-plugin-marketplace")
+        .display()
+        .to_string()
+}
+
+fn plugin_load(home: &Path) -> Vec<String> {
+    vec![
+        format!("plugin marketplace add {}", marketplace(home)),
+        "plugin install anamn@anamn-local --scope user".to_string(),
+    ]
+}
+
+const PLUGIN_UNLOAD: [&str; 2] = [
+    "plugin uninstall anamn@anamn-local --scope user",
+    "plugin marketplace remove anamn-local",
+];
+
 fn anamn_with(
     home: &Path,
     args: &[&str],
@@ -123,6 +146,7 @@ fn anamn_with(
         .env_remove("HERMES_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("FAKE_CLAUDE_FAIL")
+        .env_remove("FAKE_CLAUDE_FAIL_ON")
         .env("PATH", fake_path())
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION")
@@ -215,6 +239,7 @@ fn without_store(tree: &BTreeMap<String, File>) -> BTreeMap<String, File> {
             !rel.starts_with(".local/share/anamn/")
                 || rel.starts_with(".local/share/anamn/launchd/")
                 || rel.starts_with(".local/share/anamn/claude-plugin/")
+                || rel.starts_with(".local/share/anamn/claude-plugin-marketplace/")
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
@@ -234,6 +259,7 @@ fn visible(root: &Path) -> BTreeMap<String, (Vec<u8>, u32)> {
             !rel.starts_with(".local/share/anamn/")
                 || rel.starts_with(".local/share/anamn/launchd/")
                 || rel.starts_with(".local/share/anamn/claude-plugin/")
+                || rel.starts_with(".local/share/anamn/claude-plugin-marketplace/")
         })
         .collect()
 }
@@ -314,7 +340,6 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("opencode", "append", "append-after", &["--mcp"]),
     ("claude", "before", "after", &[]),
     ("claude", "before", "mcp-after", &["--mcp"]),
-    ("claude-plugin", "before", "after", &[]),
     ("launchd", "before", "after", &[]),
     ("systemd", "before", "after", &[]),
     ("hermes", "", "fresh", &[]),
@@ -322,7 +347,6 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("omp", "", "fresh", &[]),
     ("opencode", "", "fresh", &[]),
     ("claude", "", "fresh", &[]),
-    ("claude-plugin", "", "fresh", &[]),
     ("launchd", "", "fresh", &[]),
     ("systemd", "", "fresh", &[]),
     ("hermes", "", "mcp-fresh", &["--mcp"]),
@@ -377,7 +401,12 @@ fn harness_names() -> Vec<String> {
         .trim()
         .trim_end_matches(')')
         .to_string();
-    tail.split(", ").map(|s| s.to_string()).collect()
+    // `claude-plugin` is a deprecated alias for `claude` (J6, #345): its
+    // install is `claude`'s, and its uninstall has its own test.
+    tail.split(", ")
+        .filter(|s| *s != "claude-plugin")
+        .map(|s| s.to_string())
+        .collect()
 }
 
 /// Whether a harness is wired through a config at all — the settle timers
@@ -1527,18 +1556,27 @@ fn claude_is_wired_through_its_own_cli() {
 
     let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
-    assert_eq!(claude_runs(&path), vec![add.clone()]);
+    // The server first, then the plugin.
+    let mut ran = vec![add.clone()];
+    ran.extend(plugin_load(&path));
+    assert_eq!(claude_runs(&path), ran);
 
     let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("already wired"), "{out}");
     let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--uninstall", "claude"]);
     assert_eq!(code, 0, "{out}{err}");
-    assert_eq!(claude_runs(&path), vec![add.clone()], "neither runs claude");
+    assert_eq!(claude_runs(&path), ran, "neither runs claude");
 
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
     assert_eq!(code, 0, "{out}{err}");
-    assert_eq!(claude_runs(&path), vec![add, remove]);
+    ran.push(remove);
+    ran.extend(PLUGIN_UNLOAD.map(str::to_string));
+    assert_eq!(
+        claude_runs(&path),
+        ran,
+        "the server, then the plugin, last first"
+    );
     assert!(!path.join(".config/anamn").exists(), "the record goes too");
 }
 
@@ -1580,16 +1618,18 @@ fn claude_config_dir_moves_the_config() {
         std::fs::read(moved.join(".claude.json")).expect("moved"),
         after
     );
-    // Claude Code reads its skills from the same directory (#306).
-    let skill = "skills/anamn-memory/SKILL.md";
-    assert!(moved.join(skill).is_file(), "the skill moves too");
+    // The plugin lives in anamn's data directory, wherever Claude Code's
+    // config is (J6, #345), and carries the skill.
+    let skill =
+        ".local/share/anamn/claude-plugin-marketplace/plugins/anamn/skills/anamn-memory/SKILL.md";
+    assert!(path.join(skill).is_file(), "the plugin carries the skill");
     assert!(
         !path.join(".claude").exists(),
         "HOME's .claude is not touched"
     );
     let (code, out, err) = anamn_with(&path, &["setup", "--uninstall", "claude"], &env, &[]);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(!moved.join("skills").exists(), "uninstall takes it back");
+    assert!(!path.join(skill).exists(), "uninstall takes it back");
 }
 
 /// Claude Code loads a project's servers beside the user's, so an anamn
@@ -1668,7 +1708,7 @@ fn claude_uninstall_leaves_a_server_it_did_not_add() {
     assert_eq!(code, 1, "{out}{err}");
     assert!(err.contains("not the one anamn added"), "{err}");
     assert_eq!(std::fs::read_to_string(&config).expect("config"), edited);
-    assert_eq!(claude_runs(&path).len(), 1, "only the install ran claude");
+    assert_eq!(claude_runs(&path).len(), 3, "only the install ran claude");
 
     let removed =
         std::fs::read_to_string(fixtures().join("claude/before/.claude.json")).expect("before");
@@ -1676,7 +1716,11 @@ fn claude_uninstall_leaves_a_server_it_did_not_add() {
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("already removed"), "{out}");
-    assert_eq!(claude_runs(&path).len(), 1, "nothing to remove");
+    assert_eq!(
+        claude_runs(&path)[3..],
+        PLUGIN_UNLOAD.map(str::to_string),
+        "no server to remove, the plugin still unloads"
+    );
     assert!(!path.join(".config/anamn").exists());
 }
 
@@ -1715,7 +1759,7 @@ fn claude_uninstall_refuses_another_config_or_no_claude() {
     assert!(err.contains("`claude` is not on PATH"), "{err}");
 
     assert_eq!(tree(&path), before, "nothing changed, the record included");
-    assert_eq!(claude_runs(&path).len(), 1, "only the install ran claude");
+    assert_eq!(claude_runs(&path).len(), 3, "only the install ran claude");
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
     assert_eq!(code, 0, "the retry works: {out}{err}");
 }
@@ -1825,14 +1869,15 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
             skill_body(),
             "{harness}: one body for every harness"
         );
-        assert!(claude_runs(&path).is_empty(), "{harness}: no claude run");
+        // `claude` loads its plugin, never the MCP server, without `--mcp`.
+        assert!(
+            claude_runs(&path).iter().all(|a| a.starts_with("plugin ")),
+            "{harness}: no mcp run"
+        );
     }
-    assert_eq!(
-        with_skill, 6,
-        "hermes, pi, omp, opencode, claude and the claude plugin"
-    );
+    assert_eq!(with_skill, 5, "hermes, pi, omp, opencode and claude");
 
-    // Without `claude` on PATH at all, the skill alone still installs.
+    // Without `claude` on PATH at all, the plugin is written but not loaded.
     let (_guard, path) = seeded("claude", "before");
     let (code, out, err) = anamn_with(
         &path,
@@ -1841,7 +1886,17 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
         &[],
     );
     assert_eq!(code, 0, "{out}{err}");
+    assert!(claude_runs(&path).is_empty(), "no claude to run");
     assert_eq!(visible(&path), expected("claude", "after", &path));
+    for cmd in [
+        format!("claude plugin marketplace add {}", marketplace(&path)),
+        "claude plugin install anamn@anamn-local --scope user".to_string(),
+    ] {
+        assert!(
+            out.contains(&cmd),
+            "the exact command is printed: {cmd}\n{out}"
+        );
+    }
     let (code, out, err) = anamn_with(
         &path,
         &["doctor", "--json"],
@@ -1854,7 +1909,12 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
         .as_array()
         .expect("harnesses");
     let row = rows.iter().find(|h| h["name"] == "claude").expect("claude");
-    assert_eq!(row["wired"], true, "{row}");
+    assert_eq!(
+        row["wired"], false,
+        "files without the plugin loaded: {row}"
+    );
+    assert_eq!(row["plugin"], "not-registered", "{row}");
+    assert_eq!(row["config_state"], "plugin-not-loaded", "{row}");
     assert_eq!(row["surfaces"]["mcp"], false, "{row}");
     // A target with no server never reports one, wired or not.
     for timer in rows
@@ -1877,7 +1937,7 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
 /// like the other setup flags that do not go together, and writes nothing.
 #[test]
 fn mcp_for_a_harness_without_a_server_is_refused() {
-    for harness in ["claude-plugin", "launchd", "systemd"] {
+    for harness in ["launchd", "systemd"] {
         let (_guard, path) = seeded(harness, "");
         let (code, out, err) = anamn(&path, &["setup", "--install", harness, "--mcp"]);
         assert_eq!(code, 1, "{harness}: {out}{err}");
@@ -1918,7 +1978,7 @@ fn mcp_over_a_wiring_without_it_is_refused() {
 /// and still uninstalls to the bytes it started from.
 #[test]
 fn an_install_from_before_the_skill_gains_it_and_keeps_its_server() {
-    for harness in ["hermes", "pi", "omp", "opencode", "claude"] {
+    for harness in ["hermes", "pi", "omp", "opencode"] {
         let (_guard, path) = seeded(harness, "before");
         let snapshot = tree(&path);
         let (code, out, err) = anamn(&path, &["setup", "--install", harness, "--mcp"]);
@@ -1988,7 +2048,7 @@ fn an_install_from_before_the_skill_gains_it_and_keeps_its_server() {
 #[cfg(unix)]
 #[test]
 fn a_skill_anamn_did_not_write_is_refused() {
-    for harness in ["hermes", "pi", "omp", "opencode", "claude"] {
+    for harness in ["hermes", "pi", "omp", "opencode"] {
         let (_guard, path) = seeded(harness, "before");
         let rel = skill_path(harness).expect("a skill");
         let theirs = path.join("dotfiles/anamn-memory/SKILL.md");
@@ -2039,44 +2099,49 @@ fn a_skill_anamn_did_not_write_is_refused() {
     assert_eq!(tree(&path), before, "the copy beside is left alone");
 }
 
-/// The skill claude got from an older anamn is still anamn's, though the
-/// recipe's bytes have moved on: omp, which reads `~/.claude/skills` beside
-/// its own, installs over it rather than calling it a collision.
+/// The skill claude got from an older anamn (0.8.0 wrote it to
+/// `~/.claude/skills`) is still anamn's, though the recipe's bytes have moved
+/// on: omp, which reads `~/.claude/skills` beside its own, installs over it
+/// rather than calling it a collision.
 #[test]
 fn a_skill_an_older_anamn_wrote_beside_is_not_a_collision() {
     let (_guard, path) = seeded("omp", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
-    assert_eq!(code, 0, "{out}{err}");
-    // Rewind claude's skill to other bytes, recorded as what anamn wrote.
     let skill = path.join(".claude/skills/anamn-memory/SKILL.md");
+    std::fs::create_dir_all(skill.parent().expect("parent")).expect("mkdir");
     let older = b"---\nname: anamn-memory\ndescription: older\n---\nolder\n";
     std::fs::write(&skill, older).expect("older skill");
-    let record_path = path.join(".config/anamn/wiring.json");
-    let text = std::fs::read_to_string(&record_path).expect("record");
-    let mut record: serde_json::Value = serde_json::from_str(&text).expect("json");
-    let sha = {
-        use sha2::Digest as _;
-        sha2::Sha256::digest(older)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
-    for f in record["harnesses"]["claude"]["files"]
-        .as_array_mut()
-        .expect("files")
-    {
-        if f["path"].as_str().is_some_and(|p| p.ends_with("SKILL.md")) {
-            f["sha"] = serde_json::json!(sha);
-        }
-    }
+    let record = serde_json::json!({
+        "schema": 1,
+        "created": true,
+        "harnesses": {"claude": {
+            "installed_at": 1,
+            "binary": "anamn",
+            "files": [{
+                "path": skill.display().to_string(),
+                "kind": "companion",
+                "created": true,
+                "sha": sha256_hex(older),
+            }],
+            "dirs": [],
+        }},
+    });
+    std::fs::create_dir_all(path.join(".config/anamn")).expect("record dir");
     std::fs::write(
-        &record_path,
+        path.join(".config/anamn/wiring.json"),
         serde_json::to_vec_pretty(&record).expect("json"),
     )
-    .expect("rewind record");
+    .expect("record");
 
     let (code, out, err) = anamn(&path, &["setup", "--install", "omp"]);
     assert_eq!(code, 0, "{out}{err}");
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A link to nothing where the skill goes — the file or its directory, as a
@@ -2110,31 +2175,381 @@ fn a_dangling_link_where_the_skill_goes_is_refused() {
     }
 }
 
-/// The Claude plugin carries the skill `claude` writes (#333), so the two
-/// are never wired at once: each refuses while the other is recorded, names
-/// the way through, and writes nothing.
+/// A home wired the way anamn 0.8.0's `claude-plugin` left it (#333): the
+/// hand-linked bundle on disk and its record. Returns the home as it was
+/// before, to compare an uninstall against.
+type Tree = BTreeMap<String, (Vec<u8>, u32)>;
+
+fn legacy_plugin_home(tag: &str) -> (common::TempPath, PathBuf, Tree) {
+    let (guard, path) = seeded("claude-plugin", "before");
+    let snapshot = bytes_and_mode(&tree(&path));
+    let bundle = ".local/share/anamn/claude-plugin";
+    copy_into(
+        &fixtures().join("claude-plugin/after").join(bundle),
+        &path.join(bundle),
+    );
+    let files: Vec<serde_json::Value> = tree(&path.join(bundle))
+        .into_iter()
+        .map(|(rel, f)| {
+            serde_json::json!({
+                "path": path.join(bundle).join(rel).display().to_string(),
+                "kind": "companion",
+                "created": true,
+                "sha": sha256_hex(&f.bytes),
+            })
+        })
+        .collect();
+    let dirs: Vec<String> = [
+        "skills/anamn-memory",
+        "skills",
+        "hooks",
+        ".claude-plugin",
+        "",
+    ]
+    .iter()
+    .map(|d| path.join(bundle).join(d).display().to_string())
+    .chain([
+        path.join(".config/anamn").display().to_string(),
+        path.join(".config").display().to_string(),
+    ])
+    .collect();
+    let record = serde_json::json!({
+        "schema": 1,
+        "created": true,
+        "harnesses": {"claude-plugin": {
+            "installed_at": 1, "binary": "anamn", "files": files, "dirs": dirs,
+        }},
+    });
+    std::fs::create_dir_all(path.join(".config/anamn")).expect("record dir");
+    std::fs::write(
+        path.join(".config/anamn/wiring.json"),
+        serde_json::to_vec_pretty(&record).expect("json"),
+    )
+    .expect("record");
+    let _ = tag;
+    (guard, path, snapshot)
+}
+
+/// `claude-plugin` is folded into `claude` (J6, #345): a 0.8.0 install of it
+/// blocks `--install claude` with the way through, `--uninstall claude-plugin`
+/// still takes the old bundle back exactly, and `--install claude-plugin`
+/// installs `claude` with a deprecation notice.
 #[test]
-fn the_claude_plugin_and_claude_are_wired_one_at_a_time() {
-    for (first, second) in [("claude", "claude-plugin"), ("claude-plugin", "claude")] {
-        let (_guard, path) = seeded("claude", "before");
-        let (code, out, err) = anamn(&path, &["setup", "--install", first]);
-        assert_eq!(code, 0, "{first}: {out}{err}");
-        let once = tree(&path);
-        let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", second]);
-        assert_eq!(code, 1, "{second} previewed over {first}: {out}{err}");
-        assert!(err.contains("wiring-refused"), "{second} previewed: {err}");
-        let (code, out, err) = anamn(&path, &["setup", "--install", second]);
-        assert_eq!(code, 1, "{second} over {first}: {out}{err}");
-        assert!(
-            err.contains("wiring-refused") && err.contains(&format!("--uninstall {first}")),
-            "{second} over {first}: {err}"
-        );
-        assert_eq!(tree(&path), once, "{second} over {first}: nothing written");
-        let (code, out, err) = anamn(&path, &["setup", "--uninstall", first]);
-        assert_eq!(code, 0, "{first}: {out}{err}");
-        let (code, out, err) = anamn(&path, &["setup", "--install", second]);
-        assert_eq!(code, 0, "{second} once {first} is gone: {out}{err}");
-    }
+fn claude_plugin_is_a_deprecated_alias_that_still_uninstalls() {
+    let (_guard, path, snapshot) = legacy_plugin_home("alias");
+    let once = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        err.contains("wiring-refused") && err.contains("--uninstall claude-plugin"),
+        "{err}"
+    );
+    assert_eq!(tree(&path), once, "nothing written");
+    assert!(claude_runs(&path).is_empty());
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude-plugin"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        bytes_and_mode(&tree(&path)),
+        snapshot,
+        "the old bundle goes, byte for byte"
+    );
+    assert!(
+        claude_runs(&path).is_empty(),
+        "the old bundle was never loaded by anamn"
+    );
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude-plugin"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        err.contains("deprecated") && err.contains("claude"),
+        "{err}"
+    );
+    assert!(out.starts_with("wired claude"), "{out}");
+    assert_eq!(claude_runs(&path), plugin_load(&path));
+    let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let names: Vec<&str> = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .filter_map(|h| h["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"claude") && !names.contains(&"claude-plugin"),
+        "{names:?}"
+    );
+}
+
+/// `claude` runs exactly the two `claude plugin` commands to load the plugin
+/// and the reverse to unload it, in that order, against a fake `claude` that
+/// records its argv. A dry run runs nothing.
+#[test]
+fn claude_install_and_uninstall_run_the_plugin_commands() {
+    let (_guard, path) = seeded("claude", "");
+    let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("would run claude plugin marketplace add"),
+        "{out}"
+    );
+    assert!(claude_runs(&path).is_empty(), "a dry run runs nothing");
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(visible(&path), expected("claude", "fresh", &path));
+    assert_eq!(
+        claude_runs(&path),
+        [
+            format!("plugin marketplace add {}", marketplace(&path)),
+            "plugin install anamn@anamn-local --scope user".to_string(),
+        ]
+    );
+    let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let row = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["name"] == "claude")
+        .expect("claude")
+        .clone();
+    assert_eq!(row["wired"], true, "{row}");
+    assert_eq!(row["plugin"], "registered", "{row}");
+
+    let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(claude_runs(&path).len(), 2, "a dry run runs nothing");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        claude_runs(&path)[2..],
+        [
+            "plugin uninstall anamn@anamn-local --scope user",
+            "plugin marketplace remove anamn-local"
+        ]
+    );
+    let left = without_store(&tree(&path));
+    assert!(left.is_empty(), "nothing left: {:?}", left.keys());
+}
+
+/// `XDG_DATA_HOME` moves the marketplace, and the command names where it went.
+#[test]
+fn xdg_data_home_moves_the_marketplace() {
+    let (_guard, path) = seeded("claude", "");
+    let data = path.join("data");
+    let dir = data.display().to_string();
+    let env = [("XDG_DATA_HOME", dir.as_str())];
+    let (code, out, err) = anamn_with(&path, &["setup", "--install", "claude"], &env, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        data.join("anamn/claude-plugin-marketplace/.claude-plugin/marketplace.json")
+            .is_file()
+    );
+    assert!(!path.join(".local").exists(), "the default is not used");
+    assert_eq!(
+        claude_runs(&path)[0],
+        format!(
+            "plugin marketplace add {}/anamn/claude-plugin-marketplace",
+            dir
+        )
+    );
+}
+
+/// A plugin command that fails undoes what ran before it and records
+/// nothing: the marketplace is removed again, and no file is left.
+#[test]
+fn a_failing_plugin_install_unloads_the_marketplace_and_records_nothing() {
+    let (_guard, path) = seeded("claude", "before");
+    let before = tree(&path);
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--install", "claude"],
+        &[("FAKE_CLAUDE_FAIL_ON", "plugin install")],
+        &[],
+    );
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("failing on plugin install"), "{err}");
+    assert_eq!(
+        claude_runs(&path),
+        [
+            format!("plugin marketplace add {}", marketplace(&path)),
+            "plugin install anamn@anamn-local --scope user".to_string(),
+            "plugin marketplace remove anamn-local".to_string(),
+        ]
+    );
+    assert_eq!(tree(&path), before, "no file and no record");
+}
+
+/// With no `claude` on PATH the files are written and the exact commands are
+/// printed, not an error; running install again once `claude` is there loads
+/// the plugin without rewriting a file, and uninstall then unloads it.
+#[test]
+fn claude_not_on_path_prints_the_commands_and_a_later_install_loads_it() {
+    let (_guard, path) = seeded("claude", "");
+    let bare = [("PATH", "/usr/bin:/bin")];
+    let (code, out, err) = anamn_with(&path, &["setup", "--install", "claude"], &bare, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("`claude` is not on PATH"), "{out}");
+    assert!(
+        out.contains(&format!(
+            "claude plugin marketplace add {}",
+            marketplace(&path)
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains("claude plugin install anamn@anamn-local --scope user"),
+        "{out}"
+    );
+    assert_eq!(visible(&path), expected("claude", "fresh", &path));
+    let files = tree(&path);
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("ran claude plugin install"), "{out}");
+    assert_eq!(claude_runs(&path), plugin_load(&path));
+    let after: BTreeMap<_, _> = tree(&path)
+        .into_iter()
+        .filter(|(rel, _)| !rel.ends_with("wiring.json"))
+        .collect();
+    let files: BTreeMap<_, _> = files
+        .into_iter()
+        .filter(|(rel, _)| !rel.ends_with("wiring.json"))
+        .collect();
+    assert_eq!(after, files, "no file was rewritten");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(claude_runs(&path)[2..], PLUGIN_UNLOAD.map(str::to_string));
+    assert!(tree(&path).is_empty());
+}
+
+/// Uninstalling a wiring made without `claude` on PATH says the plugin was
+/// never loaded by anamn, and removes the files.
+#[test]
+fn claude_uninstall_without_a_loaded_plugin_names_the_commands() {
+    let (_guard, path) = seeded("claude", "");
+    let bare = [("PATH", "/usr/bin:/bin")];
+    let (code, out, err) = anamn_with(&path, &["setup", "--install", "claude"], &bare, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, err) = anamn_with(&path, &["setup", "--uninstall", "claude"], &bare, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("did not load the plugin"), "{out}");
+    assert!(
+        out.contains("claude plugin marketplace remove anamn-local"),
+        "{out}"
+    );
+    assert!(tree(&path).is_empty());
+}
+
+/// Hooks of the owner's own that already run anamn (J6, #345) are reported,
+/// never edited, and never doubled: the plugin leaves out the events they
+/// cover, and `doctor` names them — and flags a plugin that carries the same
+/// hook beside them.
+#[test]
+fn foreign_anamn_hooks_in_settings_json_are_reported_and_not_doubled() {
+    let settings = r#"{
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "anamn context --budget 1500"}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "echo hi"}]}
+    ]
+  }
+}
+"#;
+    let (_guard, path) = seeded("claude", "");
+    std::fs::create_dir_all(path.join(".claude")).expect("mkdir");
+    std::fs::write(path.join(".claude/settings.json"), settings).expect("settings");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("SessionStart: anamn context --budget 1500"),
+        "the foreign hook is named: {out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join(".claude/settings.json")).expect("settings"),
+        settings,
+        "settings.json is never edited"
+    );
+    let hooks = std::fs::read_to_string(
+        path.join(".local/share/anamn/claude-plugin-marketplace/plugins/anamn/hooks/hooks.json"),
+    )
+    .expect("hooks");
+    assert!(
+        !hooks.contains("hook recall"),
+        "recall is the owner's: {hooks}"
+    );
+    assert!(
+        hooks.contains("hook capture") && hooks.contains("hook settle"),
+        "{hooks}"
+    );
+
+    let report = |path: &Path| {
+        let (code, out, err) = anamn(path, &["doctor", "--json"]);
+        assert_eq!(code, 0, "{out}{err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        env["data"]["wiring"]["harnesses"]
+            .as_array()
+            .expect("harnesses")
+            .iter()
+            .find(|h| h["name"] == "claude")
+            .expect("claude")
+            .clone()
+    };
+    let row = report(&path);
+    assert_eq!(row["wired"], true, "{row}");
+    assert_eq!(
+        row["foreign_hooks"],
+        serde_json::json!(["SessionStart: anamn context --budget 1500"])
+    );
+    assert_eq!(row["foreign_hooks_overlap"], false, "{row}");
+
+    // A capture hook added by hand after install now runs twice.
+    std::fs::write(
+        path.join(".claude/settings.json"),
+        settings.replace("echo hi", "ANAMN_HARNESS=claude anamn hook capture"),
+    )
+    .expect("settings");
+    let row = report(&path);
+    assert_eq!(row["foreign_hooks_overlap"], true, "{row}");
+    let (code, out, err) = anamn(&path, &["doctor"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("DUPLICATE"), "{out}");
+}
+
+/// `CLAUDE_CONFIG_DIR` moves the settings.json the foreign-hook check reads.
+#[test]
+fn the_foreign_hook_check_follows_claude_config_dir() {
+    let (_guard, path) = seeded("claude", "");
+    let cfg = path.join("cfg");
+    std::fs::create_dir_all(&cfg).expect("mkdir");
+    std::fs::write(
+        cfg.join("settings.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"anamn hook capture"}]}]}}"#,
+    )
+    .expect("settings");
+    let dir = cfg.display().to_string();
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--install", "claude"],
+        &[("CLAUDE_CONFIG_DIR", dir.as_str())],
+        &[],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("Stop: anamn hook capture"), "{out}");
+    let hooks = std::fs::read_to_string(
+        path.join(".local/share/anamn/claude-plugin-marketplace/plugins/anamn/hooks/hooks.json"),
+    )
+    .expect("hooks");
+    assert!(
+        !hooks.contains("hook capture") && hooks.contains("hook recall"),
+        "{hooks}"
+    );
 }
 
 /// A fresh install of every harness, with and without `--mcp`, is never read

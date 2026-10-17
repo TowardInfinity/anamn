@@ -11,7 +11,9 @@
 //! `crates/anamn/tests/fixtures/wiring/`. Nothing in the installer, the
 //! record, or the doctor report changes.
 
-use super::{CliEntry, ConfigEntry, Format, Harness, Loaded, OwnedFile, Step, Value, Wiring};
+use super::{
+    CliEntry, ConfigEntry, Format, Harness, Loaded, OwnedFile, PluginCmd, Step, Value, Wiring,
+};
 
 /// The usage skill (#306): how the model calls anamn through its own shell
 /// tool, the default tool surface (`--mcp` adds the server). One body for
@@ -898,19 +900,62 @@ WantedBy=timers.target
 /// remove --scope user <name>` takes it out again, leaving `"mcpServers": {}`.
 /// Claude Code rewrites that file while it runs and loads each project's
 /// `projects.<path>.mcpServers` beside the user's, so anamn goes through the
-/// CLI rather than splicing it. Recall stays with the owner's own hooks;
-/// this wires the tools.
+/// CLI rather than splicing it.
+///
+/// The hooks and the skill ride in a plugin (J6, #345) — **evidence:** `claude
+/// plugin --help`, `claude plugin marketplace --help` and a throwaway `HOME` +
+/// `CLAUDE_CONFIG_DIR` on Claude Code 2.1.302. anamn generates a local
+/// marketplace (`.claude-plugin/marketplace.json` naming `plugins/anamn`),
+/// then `claude plugin marketplace add <dir>` and `claude plugin install
+/// anamn@anamn-local --scope user` load it in every session; uninstall runs
+/// `claude plugin uninstall … --scope user` and `claude plugin marketplace
+/// remove anamn-local` first. It supersedes the hand-linked `claude-plugin`
+/// target of #333.
 pub static CLAUDE: Harness = Harness {
     name: "claude",
     root_env: Some("CLAUDE_CONFIG_DIR"),
     root: "",
     steps: &[
         Step::File(OwnedFile {
-            env_path: Some("skills/anamn-memory/SKILL.md"),
-            path: ".claude/skills/anamn-memory/SKILL.md",
+            env_path: None,
+            path: "anamn/claude-plugin-marketplace/.claude-plugin/marketplace.json",
+            body: CLAUDE_MARKETPLACE_JSON,
+            executable: false,
+            loaded: Loaded::Plugin,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "anamn/claude-plugin-marketplace/plugins/anamn/.claude-plugin/plugin.json",
+            body: CLAUDE_PLUGIN_MANIFEST,
+            executable: false,
+            loaded: Loaded::Plugin,
+        }),
+        // The installer generates these bytes (`plugin_hooks`): the full set
+        // minus any event the owner's own settings.json already runs anamn
+        // for. This body is the full set.
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "anamn/claude-plugin-marketplace/plugins/anamn/hooks/hooks.json",
+            body: PLUGIN_HOOKS_FILE,
+            executable: false,
+            loaded: Loaded::Plugin,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "anamn/claude-plugin-marketplace/plugins/anamn/skills/anamn-memory/SKILL.md",
             body: SKILL_MD,
             executable: false,
-            loaded: Loaded::Skill { beside: &[] },
+            loaded: Loaded::Plugin,
+        }),
+        Step::Plugin(PluginCmd {
+            program: "claude",
+            add: &["plugin", "marketplace", "add", "{DIR}"],
+            remove: &["plugin", "marketplace", "remove", MARKETPLACE],
+        }),
+        Step::Plugin(PluginCmd {
+            program: "claude",
+            add: &["plugin", "install", PLUGIN_ID, "--scope", "user"],
+            remove: &["plugin", "uninstall", PLUGIN_ID, "--scope", "user"],
         }),
         Step::Cli(CliEntry {
             program: "claude",
@@ -922,10 +967,99 @@ pub static CLAUDE: Harness = Harness {
             remove: &["mcp", "remove", "--scope", "user", "{NAME}"],
         }),
     ],
-    note: "Restart Claude Code to load the anamn-memory skill (and, with --mcp, the anamn \
-           MCP server).",
+    note: "Restart Claude Code to load the anamn plugin (recall before each prompt and after \
+           /compact, capture, settle, and the anamn-memory skill) and, with --mcp, the anamn \
+           MCP server. Capture is on; opt out with `[hooks] capture = false` in anamn's \
+           config.toml (`anamn config-path`).",
 };
 
+/// The local marketplace's name, and the plugin's id in it.
+pub(super) const MARKETPLACE: &str = "anamn-local";
+const PLUGIN_ID: &str = "anamn@anamn-local";
+
+/// The marketplace catalog: one plugin, at a path relative to its root.
+const CLAUDE_MARKETPLACE_JSON: &str = r#"{
+  "name": "anamn-local",
+  "owner": {
+    "name": "anamn"
+  },
+  "plugins": [
+    {
+      "name": "anamn",
+      "source": "./plugins/anamn"
+    }
+  ]
+}
+"#;
+
+const CLAUDE_PLUGIN_MANIFEST: &str = r#"{
+  "name": "anamn",
+  "description": "anamn long-term memory: recall before each prompt and after /compact, capture the turns worth keeping, settle when a session ends, and the anamn-memory skill. Written by anamn setup --install claude.",
+  "author": {
+    "name": "anamn"
+  }
+}
+"#;
+
+/// Which of the plugin's hooks to leave out because the owner's own
+/// `settings.json` already runs that anamn command.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Skip {
+    pub recall: bool,
+    pub capture: bool,
+}
+
+/// The plugin's `hooks/hooks.json`: recall on `UserPromptSubmit` and, after a
+/// compaction, on `SessionStart` (matcher `compact`; with no prompt to ask
+/// about, recall asks about the project), capture on `Stop`, settle on
+/// `SessionEnd`. Each puts `~/.local/bin` first on `PATH`; settle starts
+/// detached so the close never waits on it.
+pub(super) fn plugin_hooks(skip: Skip) -> String {
+    let command = |what: &str, timeout: u32| {
+        serde_json::json!({
+            "hooks": [{
+                "type": "command",
+                "command": format!("PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=claude {what}"),
+                "timeout": timeout,
+            }]
+        })
+    };
+    let mut hooks = serde_json::Map::new();
+    if !skip.recall {
+        hooks.insert(
+            "UserPromptSubmit".into(),
+            serde_json::json!([command("anamn hook recall --payload", 10)]),
+        );
+        let mut compact = command("anamn hook recall --payload", 10);
+        compact["matcher"] = "compact".into();
+        hooks.insert("SessionStart".into(), serde_json::json!([compact]));
+    }
+    if !skip.capture {
+        hooks.insert(
+            "Stop".into(),
+            serde_json::json!([command("anamn hook capture", 10)]),
+        );
+    }
+    hooks.insert(
+        "SessionEnd".into(),
+        serde_json::json!([command("nohup anamn hook settle >/dev/null 2>&1 &", 5)]),
+    );
+    let doc = serde_json::json!({ "hooks": hooks });
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&doc).expect("hooks serialise")
+    )
+}
+
+/// The full hook set, which names the file in the descriptor.
+const PLUGIN_HOOKS_FILE: &str = "";
+
+/// LEGACY (J6, #345): `--install claude-plugin` is now an alias for `claude`,
+/// which generates a marketplace and installs the plugin through `claude
+/// plugin`. This descriptor stays only so `--uninstall claude-plugin` takes
+/// back what anamn 0.8.0 wrote (the hand-linked bundle below), and so doctor
+/// can say it is still wired. It is listed by doctor only while recorded.
+///
 /// Claude Code's native extension form (#333): a plugin carrying the usage
 /// skill and the hooks pi, omp and hermes get from their extensions —
 /// recall on `UserPromptSubmit`, capture on `Stop`, settle on `SessionEnd`.
@@ -959,13 +1093,9 @@ pub static CLAUDE_PLUGIN: Harness = Harness {
             loaded: Loaded::Owner,
         }),
     ],
-    note: "Written, not loaded. For one session: `claude --plugin-dir \
-           \"${XDG_DATA_HOME:-$HOME/.local/share}/anamn/claude-plugin\"`. For every \
-           session, link it where Claude Code loads plugins from (it is your machine's \
-           to change): `ln -s \"${XDG_DATA_HOME:-$HOME/.local/share}/anamn/claude-plugin\" \
-           ~/.claude/skills/anamn`, and remove the link before `--uninstall \
-           claude-plugin`. Capture is on; opt out with `[hooks] capture = false` in \
-           anamn's config.toml (`anamn config-path`).",
+    note: "Deprecated: `claude-plugin` is folded into `claude`, which installs the plugin \
+           for you. Remove the bundle with `--uninstall claude-plugin` (and any \
+           `~/.claude/skills/anamn` link you made), then `--install claude`.",
 };
 
 /// The plugin's manifest: the name Claude Code shows (`anamn@…`), and

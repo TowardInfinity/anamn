@@ -1390,6 +1390,18 @@ fn run(cli: Cli) -> Result<(), Failure> {
             }
         }
         if let Some(name) = install.as_deref() {
+            // `claude-plugin` (#333) is folded into `claude` (J6, #345):
+            // still accepted, and installs `claude`. `--uninstall
+            // claude-plugin` keeps taking back what 0.8.0 wrote.
+            let name = if name == "claude-plugin" {
+                eprintln!(
+                    "setup: `claude-plugin` is deprecated and folded into `claude`; \
+                     installing `claude`"
+                );
+                "claude"
+            } else {
+                name
+            };
             let h = harness(name)?;
             if *mcp && !h.has_mcp() {
                 return Err(Failure::new(Error::Invalid(format!(

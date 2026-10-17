@@ -1,0 +1,7 @@
+{
+  "name": "anamn",
+  "description": "anamn long-term memory: recall before each prompt and after /compact, capture the turns worth keeping, settle when a session ends, and the anamn-memory skill. Written by anamn setup --install claude.",
+  "author": {
+    "name": "anamn"
+  }
+}

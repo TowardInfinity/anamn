@@ -71,6 +71,21 @@ pub enum Step {
     Entry(ConfigEntry),
     /// An MCP server the harness's own CLI adds and removes.
     Cli(CliEntry),
+    /// A command of the harness's own CLI that loads files anamn wrote (J6,
+    /// #345: `claude plugin install`), run after every file is in place and
+    /// undone, last first, before they are removed.
+    Plugin(PluginCmd),
+}
+
+/// One command that loads (and one that unloads) a plugin.
+pub struct PluginCmd {
+    /// The program, found on `PATH`.
+    pub program: &'static str,
+    /// The argv after `program` that loads it: `{DIR}` is the directory
+    /// anamn generated the marketplace in.
+    pub add: &'static [&'static str],
+    /// The argv after `program` that unloads it.
+    pub remove: &'static [&'static str],
 }
 
 pub struct OwnedFile {
@@ -103,6 +118,10 @@ pub enum Loaded {
     Skill { beside: &'static [&'static str] },
     /// Nothing loads it until the owner does (the settle timers, #330).
     Owner,
+    /// A file of the plugin the harness's CLI loads from anamn's data
+    /// directory (`$XDG_DATA_HOME/…`, J6, #345): its path is under that
+    /// directory whatever the harness's root, and a [`Step::Plugin`] loads it.
+    Plugin,
 }
 
 /// One entry in one config. Entries that share a config are spliced, and
@@ -153,7 +172,7 @@ impl Step {
         match self {
             Step::Entry(e) => e.mcp,
             Step::Cli(_) => true,
-            Step::File(_) => false,
+            Step::File(_) | Step::Plugin(_) => false,
         }
     }
 }
@@ -177,21 +196,28 @@ impl Harness {
     fn files(&self) -> impl Iterator<Item = &OwnedFile> {
         self.steps.iter().filter_map(|s| match s {
             Step::File(f) => Some(f),
-            Step::Entry(_) | Step::Cli(_) => None,
+            Step::Entry(_) | Step::Cli(_) | Step::Plugin(_) => None,
         })
     }
 
     fn entries(&self) -> impl Iterator<Item = &ConfigEntry> {
         self.steps.iter().filter_map(|s| match s {
             Step::Entry(e) => Some(e),
-            Step::File(_) | Step::Cli(_) => None,
+            Step::File(_) | Step::Cli(_) | Step::Plugin(_) => None,
         })
     }
 
     fn clis(&self) -> impl Iterator<Item = &CliEntry> {
         self.steps.iter().filter_map(|s| match s {
             Step::Cli(c) => Some(c),
-            Step::File(_) | Step::Entry(_) => None,
+            Step::File(_) | Step::Entry(_) | Step::Plugin(_) => None,
+        })
+    }
+
+    fn plugins(&self) -> impl Iterator<Item = &PluginCmd> {
+        self.steps.iter().filter_map(|s| match s {
+            Step::Plugin(p) => Some(p),
+            Step::File(_) | Step::Entry(_) | Step::Cli(_) => None,
         })
     }
 }
@@ -290,6 +316,21 @@ fn root(h: &Harness) -> Result<PathBuf, Error> {
     Ok(home()?.join(h.root))
 }
 
+/// anamn's data directory root: `$XDG_DATA_HOME`, else `~/.local/share`.
+fn data_dir() -> Result<PathBuf, Error> {
+    if let Ok(dir) = std::env::var("XDG_DATA_HOME")
+        && !dir.is_empty()
+    {
+        return Ok(PathBuf::from(dir));
+    }
+    Ok(home()?.join(".local/share"))
+}
+
+/// The directory anamn generates the Claude Code marketplace in.
+fn marketplace_dir() -> Result<PathBuf, Error> {
+    data_dir().map(|d| d.join("anamn/claude-plugin-marketplace"))
+}
+
 /// A step's path: `rel` under the harness's root.
 fn path_in(h: &Harness, rel: &str) -> Result<PathBuf, Error> {
     root(h).map(|r| r.join(rel))
@@ -298,6 +339,9 @@ fn path_in(h: &Harness, rel: &str) -> Result<PathBuf, Error> {
 /// A file step's path: its `env_path` while `root_env` moves the root,
 /// else its `path`.
 fn file_path(h: &Harness, f: &OwnedFile) -> Result<PathBuf, Error> {
+    if f.loaded == Loaded::Plugin {
+        return data_dir().map(|d| d.join(f.path));
+    }
     let moved = h
         .root_env
         .and_then(|name| std::env::var(name).ok())
@@ -319,7 +363,93 @@ fn entry_value(h: &Harness, e: &ConfigEntry) -> Result<String, Error> {
 
 /// A file step's bytes, with the descriptor's `{HARNESS}` filled in.
 fn file_bytes(h: &Harness, f: &OwnedFile) -> String {
+    if f.loaded == Loaded::Plugin && f.path.ends_with("hooks/hooks.json") {
+        return recipes::plugin_hooks(foreign_skip(&foreign_hooks()));
+    }
     f.body.replace("{HARNESS}", h.name)
+}
+
+/// A hook of the owner's own that already runs an anamn command.
+#[derive(Clone, PartialEq, Eq)]
+struct ForeignHook {
+    event: String,
+    command: String,
+    /// `recall` (`anamn hook recall`, `anamn context`) or `capture`.
+    kind: &'static str,
+}
+
+impl ForeignHook {
+    fn shown(&self) -> String {
+        format!("{}: {}", self.event, self.command)
+    }
+}
+
+/// Where Claude Code keeps `settings.json`: `$CLAUDE_CONFIG_DIR`, else
+/// `~/.claude`.
+fn claude_settings() -> Result<PathBuf, Error> {
+    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR")
+        && !dir.is_empty()
+    {
+        return Ok(PathBuf::from(dir).join("settings.json"));
+    }
+    Ok(home()?.join(".claude/settings.json"))
+}
+
+/// The hooks in the owner's `settings.json` whose command runs `anamn hook
+/// recall`, `anamn context` or `anamn hook capture` (J6, #345). Read-only: a
+/// file that is absent or does not parse yields none, and anamn never edits
+/// it.
+fn foreign_hooks() -> Vec<ForeignHook> {
+    claude_settings().map_or_else(|_| Vec::new(), |path| foreign_hooks_in(&path))
+}
+
+fn foreign_hooks_in(path: &Path) -> Vec<ForeignHook> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let Some(events) = value.get("hooks").and_then(|h| h.as_object()) else {
+        return found;
+    };
+    for (event, groups) in events {
+        for group in groups.as_array().into_iter().flatten() {
+            for hook in group
+                .get("hooks")
+                .and_then(|h| h.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let Some(command) = hook.get("command").and_then(|c| c.as_str()) else {
+                    continue;
+                };
+                let kind =
+                    if command.contains("anamn hook recall") || command.contains("anamn context") {
+                        "recall"
+                    } else if command.contains("anamn hook capture") {
+                        "capture"
+                    } else {
+                        continue;
+                    };
+                found.push(ForeignHook {
+                    event: event.clone(),
+                    command: command.to_string(),
+                    kind,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The plugin hooks the owner's own hooks make redundant.
+fn foreign_skip(foreign: &[ForeignHook]) -> recipes::Skip {
+    recipes::Skip {
+        recall: foreign.iter().any(|f| f.kind == "recall"),
+        capture: foreign.iter().any(|f| f.kind == "capture"),
+    }
 }
 
 /// The config entry's item text for this format. `None` when a descriptor
@@ -522,6 +652,9 @@ enum FileKind {
     Companion,
     /// A config the harness's own CLI wrote a server into.
     Cli,
+    /// A command of the harness's own CLI that loaded our plugin; the record
+    /// holds the command that unloads it (J6, #345).
+    Plugin,
 }
 
 impl Record {
@@ -609,6 +742,72 @@ struct Plan {
     dirs: Vec<PathBuf>,
     /// One per CLI step, run after every file and config is written.
     clis: Vec<CliPlan>,
+    /// One per plugin command, run after those.
+    plugins: Vec<PluginPlan>,
+    /// The plugin commands to run by hand, because their program is not on
+    /// `PATH`.
+    by_hand: Vec<String>,
+    /// Hooks of the owner's own that already run anamn (never edited).
+    foreign: Vec<ForeignHook>,
+}
+
+struct PluginPlan {
+    program: &'static str,
+    found: PathBuf,
+    /// The marketplace directory, which the record names.
+    dir: PathBuf,
+    add: Vec<String>,
+    remove: Vec<String>,
+}
+
+/// `program argv…` as a shell would read it.
+fn shown_command(program: &str, argv: &[String]) -> String {
+    let quoted: Vec<String> = argv
+        .iter()
+        .map(|a| {
+            if a.contains(['"', ' ', '{']) {
+                format!("'{a}'")
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    format!("{program} {}", quoted.join(" "))
+}
+
+impl PluginPlan {
+    fn shown(&self, argv: &[String]) -> String {
+        shown_command(self.program, argv)
+    }
+}
+
+/// The plugin commands install runs — or, with the program off `PATH`, the
+/// ones the owner runs by hand.
+fn plan_plugins(h: &Harness) -> Result<(Vec<PluginPlan>, Vec<String>), Failure> {
+    let dir = marketplace_dir().map_err(Failure::new)?;
+    let fill = |template: &[&str]| -> Vec<String> {
+        template
+            .iter()
+            .map(|a| a.replace("{DIR}", &dir.display().to_string()))
+            .collect()
+    };
+    let mut plugins = Vec::new();
+    let mut by_hand = Vec::new();
+    for p in h.plugins() {
+        let add = fill(p.add);
+        let remove = fill(p.remove);
+        match on_path(p.program) {
+            Some(found) => plugins.push(PluginPlan {
+                program: p.program,
+                found,
+                dir: dir.clone(),
+                add,
+                remove,
+            }),
+            None => by_hand.push(shown_command(p.program, &add)),
+        }
+    }
+    Ok((plugins, by_hand))
 }
 
 struct CliPlan {
@@ -624,17 +823,7 @@ struct CliPlan {
 
 impl CliPlan {
     fn shown(&self, argv: &[String]) -> String {
-        let quoted: Vec<String> = argv
-            .iter()
-            .map(|a| {
-                if a.contains(['"', ' ', '{']) {
-                    format!("'{a}'")
-                } else {
-                    a.clone()
-                }
-            })
-            .collect();
-        format!("{} {}", self.program, quoted.join(" "))
+        shown_command(self.program, argv)
     }
 }
 
@@ -707,7 +896,14 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
                 missing.push(f);
             }
         }
-        if missing.is_empty() {
+        // A plugin whose program was off `PATH` at install is registered
+        // now, if it is on `PATH` now.
+        let (plugins, by_hand) = if done.files.iter().any(|f| f.kind == FileKind::Plugin) {
+            (Vec::new(), Vec::new())
+        } else {
+            plan_plugins(h)?
+        };
+        if missing.is_empty() && plugins.is_empty() {
             return Ok(Decision::Wired);
         }
         let companions = plan_companions(h, missing, &record)?;
@@ -719,6 +915,9 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
             companions,
             dirs,
             clis: Vec::new(),
+            plugins,
+            by_hand,
+            foreign: foreign_hooks(),
         }));
     }
 
@@ -744,6 +943,7 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
     let companions = plan_companions(h, h.files().collect(), &record)?;
     let configs = plan_configs(h, mcp)?;
     let clis = plan_clis(h, mcp)?;
+    let (plugins, by_hand) = plan_plugins(h)?;
     let dirs = new_dirs(
         configs
             .iter()
@@ -757,6 +957,13 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
         companions,
         dirs,
         clis,
+        plugins,
+        by_hand,
+        foreign: if h.plugins().next().is_some() {
+            foreign_hooks()
+        } else {
+            Vec::new()
+        },
     }))
 }
 
@@ -1068,6 +1275,9 @@ fn older_file(h: &Harness, done: &Installed) -> Result<Option<String>, Error> {
     for c in h.clis() {
         current.push((FileKind::Cli, path_in(h, c.config)?.display().to_string()));
     }
+    for _ in h.plugins() {
+        current.push((FileKind::Plugin, marketplace_dir()?.display().to_string()));
+    }
     Ok(done
         .files
         .iter()
@@ -1201,6 +1411,11 @@ fn steps_state(text: &str, steps: &[&InstalledFile]) -> Option<Recorded> {
 fn drift(done: &Installed) -> Result<Option<String>, Failure> {
     for file in &done.files {
         let path = Path::new(&file.path);
+        // Claude Code keeps what it loaded in its own state; the record
+        // holds the command that unloads it.
+        if file.kind == FileKind::Plugin {
+            continue;
+        }
         if file.kind == FileKind::Cli {
             match cli_member_is(file) {
                 Ok(Some(true)) => continue,
@@ -1229,7 +1444,7 @@ fn drift(done: &Installed) -> Result<Option<String>, Failure> {
                     )));
                 }
             }
-            FileKind::Cli => {}
+            FileKind::Cli | FileKind::Plugin => {}
             FileKind::Config => {
                 let text = String::from_utf8_lossy(&text);
                 let steps: Vec<&InstalledFile> = done
@@ -1419,6 +1634,9 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             "config": configs.first(),
             "companion": companions.first(),
             "files": file_rows(&configs, &companions),
+            "plugin_commands": plan.plugins.iter().map(|p| p.shown(&p.add)).collect::<Vec<_>>(),
+            "run_by_hand": plan.by_hand,
+            "foreign_hooks": plan.foreign.iter().map(ForeignHook::shown).collect::<Vec<_>>(),
             "note": h.note,
         });
         crate::emit(json, &report, |_r| {
@@ -1450,6 +1668,10 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
                     c.bytes.len()
                 ));
             }
+            for p in &plan.plugins {
+                out.push_str(&format!("\nwould run {}", p.shown(&p.add)));
+            }
+            plugin_lines(&mut out, &plan);
             out.push_str(&format!("\n{}", h.note));
             out
         });
@@ -1460,6 +1682,9 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
     // Past this point a CLI step's server is in place: a record that cannot
     // be written takes it back, since no uninstall could.
     let unrun = |e: Error| {
+        for p in plan.plugins.iter().rev() {
+            let _ = run(&p.found, &p.remove);
+        }
         for c in plan.clis.iter().rev() {
             let _ = run(&c.found, &c.remove);
         }
@@ -1529,6 +1754,20 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
                 .collect(),
         });
     }
+    for p in &plan.plugins {
+        files.push(InstalledFile {
+            path: p.dir.display().to_string(),
+            kind: FileKind::Plugin,
+            created: false,
+            before_sha: String::new(),
+            added: p.shown(&p.add),
+            sha: String::new(),
+            member: Vec::new(),
+            remove: std::iter::once(p.program.to_string())
+                .chain(p.remove.iter().cloned())
+                .collect(),
+        });
+    }
     let dirs: Vec<String> = plan.dirs.iter().map(|d| d.display().to_string()).collect();
     match record.harnesses.get_mut(h.name) {
         // A newer recipe's files join what the record already holds; the
@@ -1595,6 +1834,9 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         "config": configs.first(),
         "companion": companions.first(),
         "files": file_rows(&configs, &companions),
+        "plugin_commands": plan.plugins.iter().map(|p| p.shown(&p.add)).collect::<Vec<_>>(),
+        "run_by_hand": plan.by_hand,
+        "foreign_hooks": plan.foreign.iter().map(ForeignHook::shown).collect::<Vec<_>>(),
         "note": h.note,
     });
     crate::emit(json, &report, |_r| {
@@ -1624,10 +1866,37 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         for c in plan.companions.iter().filter(|c| c.write) {
             out.push_str(&format!("\nwrote {}", c.path.display()));
         }
+        for p in &plan.plugins {
+            out.push_str(&format!("\nran {}", p.shown(&p.add)));
+        }
+        plugin_lines(&mut out, &plan);
         out.push_str(&format!("\n{}", h.note));
         out
     });
     Ok(())
+}
+
+/// What the plugin step could not do, and what it left to the owner.
+fn plugin_lines(out: &mut String, plan: &Plan) {
+    if !plan.by_hand.is_empty() {
+        out.push_str(
+            "\n`claude` is not on PATH, so the plugin is written but not loaded. Run, \
+             where it is:",
+        );
+        for cmd in &plan.by_hand {
+            out.push_str(&format!("\n  {cmd}"));
+        }
+        out.push_str("\nthen run --install claude again to record it.");
+    }
+    if !plan.foreign.is_empty() {
+        out.push_str(
+            "\nyour settings.json already runs anamn from hooks, so the plugin leaves those \
+             events out (anamn never edits your settings.json):",
+        );
+        for f in &plan.foreign {
+            out.push_str(&format!("\n  {}", f.shown()));
+        }
+    }
 }
 
 /// The report's `files`: every step's row, tagged with its kind.
@@ -1748,6 +2017,18 @@ fn apply(plan: &Plan) -> Result<(), Error> {
             return Err(e);
         }
     }
+    for (i, p) in plan.plugins.iter().enumerate() {
+        if let Err(e) = run(&p.found, &p.add) {
+            for done in plan.plugins[..i].iter().rev() {
+                let _ = run(&done.found, &done.remove);
+            }
+            for done in plan.clis.iter().rev() {
+                let _ = run(&done.found, &done.remove);
+            }
+            take_back(&written, &patched);
+            return Err(e);
+        }
+    }
     Ok(())
 }
 
@@ -1788,6 +2069,13 @@ enum Undo {
     /// `config`.
     Run {
         config: PathBuf,
+        found: PathBuf,
+        argv: Vec<String>,
+    },
+    /// Ask the harness's CLI to unload our plugin. The owner may have done
+    /// so already, so a failure is reported, not fatal.
+    Plugin {
+        shown: String,
         found: PathBuf,
         argv: Vec<String>,
     },
@@ -2031,6 +2319,44 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             Err(why) => return Err(refused(h, &why)),
         }
     }
+    let plugin_rows: Vec<&InstalledFile> = done
+        .files
+        .iter()
+        .filter(|f| f.kind == FileKind::Plugin)
+        .collect();
+    // Last loaded, first unloaded.
+    for file in plugin_rows.iter().rev() {
+        let Some((program, argv)) = file.remove.split_first() else {
+            continue;
+        };
+        let shown = shown_command(program, argv);
+        match on_path(program) {
+            Some(found) => undos.push(Undo::Plugin {
+                shown,
+                found,
+                argv: argv.to_vec(),
+            }),
+            None => left.push(format!(
+                "the plugin is still loaded (`{program}` is not on PATH); run `{shown}` by hand"
+            )),
+        }
+    }
+    if plugin_rows.is_empty() && h.plugins().next().is_some() {
+        let mut cmds = Vec::new();
+        for p in h.plugins() {
+            let remove: Vec<String> = p.remove.iter().map(|a| a.to_string()).collect();
+            cmds.push(shown_command(p.program, &remove));
+        }
+        cmds.reverse();
+        left.push(format!(
+            "anamn did not load the plugin (`claude` was not on PATH at install); if you did, \
+             run {} first",
+            cmds.iter()
+                .map(|c| format!("`{c}`"))
+                .collect::<Vec<_>>()
+                .join(" then ")
+        ));
+    }
     for file in done.files.iter().filter(|f| f.kind == FileKind::Companion) {
         let path = PathBuf::from(&file.path);
         let text = match std::fs::read(&path) {
@@ -2060,11 +2386,19 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
 
     let removed: Vec<String> = undos
         .iter()
-        .map(|u| match u {
-            Undo::RemoveFile(p) => p.display().to_string(),
+        .filter_map(|u| match u {
+            Undo::RemoveFile(p) => Some(p.display().to_string()),
             Undo::Rewrite { path, .. } | Undo::Run { config: path, .. } => {
-                path.display().to_string()
+                Some(path.display().to_string())
             }
+            Undo::Plugin { .. } => None,
+        })
+        .collect();
+    let to_run: Vec<String> = undos
+        .iter()
+        .filter_map(|u| match u {
+            Undo::Plugin { shown, .. } => Some(shown.clone()),
+            _ => None,
         })
         .collect();
     if dry_run {
@@ -2073,10 +2407,14 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             "uninstalled": false,
             "dry_run": true,
             "would_remove": removed,
+            "would_run": to_run,
             "left": left,
         });
         crate::emit(json, &report, |_r| {
             let mut out = format!("{}: dry run, wrote nothing", h.name);
+            for c in &to_run {
+                out.push_str(&format!("\nwould run {c}"));
+            }
             for p in &removed {
                 out.push_str(&format!("\nwould remove {p}"));
             }
@@ -2097,6 +2435,13 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                 std::fs::write(path, after).map_err(|e| Failure::new(e.into()))?
             }
             Undo::Run { found, argv, .. } => run(found, argv).map_err(Failure::new)?,
+            Undo::Plugin { shown, found, argv } => {
+                if let Err(e) = run(found, argv) {
+                    left.push(format!(
+                        "`{shown}` did not succeed ({e}); the plugin may already be gone"
+                    ));
+                }
+            }
         }
     }
 
@@ -2124,10 +2469,14 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
         "uninstalled": true,
         "dry_run": false,
         "removed": removed,
+        "ran": to_run,
         "left": left,
     });
     crate::emit(json, &report, |r| {
         let mut out = format!("unwired {}", h.name);
+        for c in r["ran"].as_array().into_iter().flatten() {
+            out.push_str(&format!("\nran {}", c.as_str().unwrap_or("?")));
+        }
         for p in r["removed"].as_array().into_iter().flatten() {
             out.push_str(&format!("\nremoved {}", p.as_str().unwrap_or("?")));
         }
@@ -2174,6 +2523,8 @@ pub fn report() -> serde_json::Value {
     };
     let harnesses: Vec<serde_json::Value> = HARNESSES
         .iter()
+        // The deprecated `claude-plugin` shows only while it is still wired.
+        .filter(|h| h.name != "claude-plugin" || installed.harnesses.contains_key(h.name))
         .map(|h| {
             let done = installed.harnesses.get(h.name);
             // A wired harness is judged on what install added (#306); an
@@ -2277,11 +2628,45 @@ pub fn report() -> serde_json::Value {
                 (None, state.to_string())
             });
             let (companion, companion_state) = companions.first().cloned().unwrap_or_default();
+            // The plugin (J6, #345): loaded when install ran its commands.
+            // The hooks of the owner's own that run anamn are named, and
+            // flagged when the plugin carries the same hook beside them.
+            let plugin: Option<&str> = h.plugins().next().map(|_| {
+                if done.is_some_and(|d| d.files.iter().any(|f| f.kind == FileKind::Plugin)) {
+                    "registered"
+                } else {
+                    "not-registered"
+                }
+            });
+            let config_state = if config_state == "wired" && plugin == Some("not-registered") {
+                "plugin-not-loaded".to_string()
+            } else {
+                config_state
+            };
+            let foreign = if plugin.is_some() {
+                foreign_hooks()
+            } else {
+                Vec::new()
+            };
+            let skip = foreign_skip(&foreign);
+            let carries = |needle: &str| {
+                h.files()
+                    .filter(|f| f.path.ends_with("hooks/hooks.json"))
+                    .filter_map(|f| file_path(h, f).ok())
+                    .filter_map(|p| std::fs::read_to_string(p).ok())
+                    .any(|text| text.contains(needle))
+            };
+            let overlap = (skip.recall && carries("anamn hook recall"))
+                || (skip.capture && carries("anamn hook capture"));
             serde_json::json!({
                 "name": h.name,
                 "wired": done.is_some()
                     && configs.iter().all(|(_, state)| state == "wired")
+                    && plugin.is_none_or(|state| state == "registered")
                     && (!configs.is_empty() || companions.iter().all(|(_, s)| s == "ours")),
+                "plugin": plugin,
+                "foreign_hooks": foreign.iter().map(ForeignHook::shown).collect::<Vec<_>>(),
+                "foreign_hooks_overlap": overlap,
                 "recorded": done.is_some(),
                 "config": config,
                 "config_state": config_state,
@@ -2466,6 +2851,138 @@ mod tests {
         );
     }
 
+    /// The generated plugin (J6, #345): a marketplace that names the plugin
+    /// directory, hooks that each run a command the CLI takes (recall on the
+    /// prompt and after `/compact`, capture at the turn's end, settle
+    /// detached), and a skipped event only where the owner's own hook runs it.
+    #[test]
+    fn the_claude_marketplace_plugin_runs_only_what_the_cli_takes() {
+        let h = &recipes::CLAUDE;
+        let body = |tail: &str| {
+            h.files()
+                .find(|f| f.path.ends_with(tail))
+                .map(|f| f.body)
+                .expect(tail)
+        };
+        let market: serde_json::Value =
+            serde_json::from_str(body("/marketplace.json")).expect("marketplace JSON");
+        assert_eq!(market["name"], recipes::MARKETPLACE);
+        assert_eq!(market["plugins"][0]["name"], "anamn");
+        let source = market["plugins"][0]["source"].as_str().expect("source");
+        assert!(
+            h.files()
+                .any(|f| f.path.contains(&format!("plugins/{}/", &source[10..]))),
+            "the plugin's files live where the catalog says: {source}"
+        );
+        assert_eq!(body("/SKILL.md"), recipes::SKILL_MD);
+
+        let seen = |skip: recipes::Skip| {
+            let hooks: serde_json::Value =
+                serde_json::from_str(&recipes::plugin_hooks(skip)).expect("hooks JSON");
+            let mut seen = Vec::new();
+            for (event, groups) in hooks["hooks"].as_object().expect("by event") {
+                for group in groups.as_array().expect("groups") {
+                    for hook in group["hooks"].as_array().expect("hooks") {
+                        assert_eq!(hook["type"], "command");
+                        let command = hook["command"].as_str().expect("command");
+                        let (_, tail) = command
+                            .split_once("ANAMN_HARNESS=claude ")
+                            .expect("each hook names its harness");
+                        let tail = tail.strip_prefix("nohup ").unwrap_or(tail);
+                        let argv: Vec<&str> = tail
+                            .split(" >")
+                            .next()
+                            .expect("argv")
+                            .split_whitespace()
+                            .collect();
+                        <crate::Cli as clap::Parser>::try_parse_from(&argv)
+                            .unwrap_or_else(|e| panic!("{event}: {command}: {e}"));
+                        let matcher = group["matcher"].as_str().unwrap_or("");
+                        seen.push(format!("{event}[{matcher}] {}", argv[2..].join(" ")));
+                    }
+                }
+            }
+            seen.sort();
+            seen
+        };
+        assert_eq!(
+            seen(recipes::Skip::default()),
+            [
+                "SessionEnd[] settle",
+                "SessionStart[compact] recall --payload",
+                "Stop[] capture",
+                "UserPromptSubmit[] recall --payload",
+            ]
+        );
+        assert_eq!(
+            seen(recipes::Skip {
+                recall: true,
+                capture: false
+            }),
+            ["SessionEnd[] settle", "Stop[] capture"]
+        );
+        assert_eq!(
+            seen(recipes::Skip {
+                recall: false,
+                capture: true
+            })
+            .len(),
+            3
+        );
+
+        // Each command that loads has the command that unloads it, and the
+        // two sit in opposite verbs of the same marketplace and plugin.
+        let cmds: Vec<&PluginCmd> = h.plugins().collect();
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds[0].add[..3], ["plugin", "marketplace", "add"]);
+        assert_eq!(
+            cmds[0].remove,
+            ["plugin", "marketplace", "remove", "anamn-local"]
+        );
+        assert_eq!(
+            cmds[1].add,
+            ["plugin", "install", "anamn@anamn-local", "--scope", "user"]
+        );
+        assert_eq!(
+            cmds[1].remove,
+            [
+                "plugin",
+                "uninstall",
+                "anamn@anamn-local",
+                "--scope",
+                "user"
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_hooks_are_found_by_what_they_run() {
+        let dir = std::env::temp_dir().join(format!("anamn-foreign-hooks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"hooks":{
+              "SessionStart":[{"hooks":[{"type":"command","command":"anamn context --budget 1500"}]}],
+              "Stop":[{"hooks":[{"type":"command","command":"echo done"},
+                                {"type":"command","command":"ANAMN_HARNESS=claude anamn hook capture"}]}]
+            }}"#,
+        )
+        .expect("settings");
+        let found = foreign_hooks_in(&dir.join("settings.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shown: Vec<String> = found.iter().map(ForeignHook::shown).collect();
+        assert_eq!(
+            shown,
+            [
+                "SessionStart: anamn context --budget 1500",
+                "Stop: ANAMN_HARNESS=claude anamn hook capture"
+            ]
+        );
+        let skip = foreign_skip(&found);
+        assert!(skip.recall && skip.capture);
+        assert!(foreign_hooks_in(Path::new("/nonexistent/settings.json")).is_empty());
+    }
+
     #[test]
     fn descriptors_are_unique_and_well_formed() {
         let mut names: Vec<&str> = Vec::new();
@@ -2496,8 +3013,15 @@ mod tests {
                     f.path
                 );
                 assert_eq!(
+                    f.loaded == Loaded::Plugin,
+                    h.plugins().next().is_some(),
+                    "{}: {} is a plugin file exactly where a plugin command loads it",
+                    h.name,
+                    f.path
+                );
+                assert_eq!(
                     f.loaded == Loaded::Owner,
-                    !wired_by_config,
+                    !wired_by_config && f.loaded != Loaded::Plugin,
                     "{}: {} is the owner's to load only on a target nothing else wires",
                     h.name,
                     f.path
@@ -2519,7 +3043,7 @@ mod tests {
                     }
                     // A bundle the owner loads (the Claude plugin, #333)
                     // carries it in its own directory.
-                    Loaded::Owner => f
+                    Loaded::Owner | Loaded::Plugin => f
                         .path
                         .split('/')
                         .any(|part| part == "anamn" || part.contains(COMPANION_STEM)),

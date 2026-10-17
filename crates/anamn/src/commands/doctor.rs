@@ -129,6 +129,21 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
         {
             part.push_str(&format!(", skill {s}"));
         }
+        // The owner's own hooks that run anamn (J6, #345): named, and the
+        // duplicate flagged when the plugin carries the same hook.
+        let foreign = h["foreign_hooks"].as_array().map_or(0, Vec::len);
+        if foreign > 0 {
+            if h["foreign_hooks_overlap"].as_bool() == Some(true) {
+                part.push_str(&format!(
+                    ", DUPLICATE: {foreign} anamn hook(s) in settings.json also run from the \
+                     plugin; reinstall claude to drop the plugin's"
+                ));
+            } else {
+                part.push_str(&format!(
+                    ", {foreign} anamn hook(s) in settings.json (yours)"
+                ));
+            }
+        }
         parts.push(part);
     }
     if !wiring["record_readable"].as_bool().unwrap_or(true) {

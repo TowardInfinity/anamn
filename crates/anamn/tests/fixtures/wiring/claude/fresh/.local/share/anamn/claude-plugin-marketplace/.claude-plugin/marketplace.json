@@ -1,0 +1,12 @@
+{
+  "name": "anamn-local",
+  "owner": {
+    "name": "anamn"
+  },
+  "plugins": [
+    {
+      "name": "anamn",
+      "source": "./plugins/anamn"
+    }
+  ]
+}
