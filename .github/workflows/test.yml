@@ -38,7 +38,11 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
+      # Name the gate's components: a runner account's own rustup may be a
+      # minimal profile (a1's ghrunner had no rustfmt, #371).
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - name: install cargo-deny (validate.sh gates on bans and licences)
         uses: taiki-e/install-action@v2
         with:
@@ -110,7 +114,11 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
+      # Name the gate's components: a runner account's own rustup may be a
+      # minimal profile (a1's ghrunner had no rustfmt, #371).
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - name: install cargo-deny (validate.sh gates on bans and licences)
         uses: taiki-e/install-action@v2
         with:
