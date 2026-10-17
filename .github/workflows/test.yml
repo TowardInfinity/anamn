@@ -1,11 +1,13 @@
-# GitHub Free private: 2000 min/month. Linux minutes 1x; Windows 2x; macOS 10x.
-# Two ubuntu jobs: `test` (the gate) and `msrv` (the pinned floor, check only).
-# No artifacts. No matrix. No wrangler.
+# Every job runs on the self-hosted macOS/arm64 runner (mac-1): the owner
+# keeps CI on the free plan, and hosted minutes are not available (billing
+# lock, 2026-10-17). One runner, so the jobs queue one after another.
+# `test` is the gate; `msrv` is the pinned floor (check only).
 #
-# test-macos-arm64 runs on the self-hosted macOS/arm64 runner (mac-1) and is
-# deliberately NOT part of the required gate: a single self-hosted box can be
-# asleep or rebooting, and a hanging required check would block merges. It runs
-# on main pushes and manual dispatch only; promote it once it has proven stable.
+# The runner is the owner's own account on mac-1, which also holds real
+# harness configs and a login keychain. The gate therefore runs with HOME
+# pointed at a throwaway dir (cargo and rustup stay on the real toolchain),
+# the OS keystore off, and the agent-shell variables removed, exactly like
+# the local gate in CONTRIBUTING.md.
 name: test
 
 on:
@@ -23,22 +25,22 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 25
     env:
       ANAMN_TEST_KEY: test-key-wp1a
+      ANAMN_TEST_KEYSTORE: "off"
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: install cargo-deny (prebuilt, validate.sh gates on bans and licences)
+      - name: install cargo-deny (validate.sh gates on bans and licences)
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+      # Not optional: without node the extension tests (pi/omp/opencode)
+      # skip and the gate goes green while testing less.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -46,10 +48,30 @@ jobs:
           cache-dependency-path: sync-worker/package-lock.json
       - name: install sync-worker deps (validate.sh runs its tests)
         run: npm ci --prefix sync-worker
-      - name: make ci
-        run: make ci
+      - name: toolchain / PATH probe (self-hosted env differs from hosted images)
+        run: |
+          echo "PATH=$PATH"
+          rustup which cargo
+          cargo --version
+          node --version
+          make --version | head -1
+          shellcheck --version | head -2
+      - name: make ci (throwaway HOME)
+        run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/home"
+          rm -rf "$HOME" && mkdir -p "$HOME"
+          env -u ANAMN_HARNESS -u ANAMN_SESSION -u ANAMN_DB -u ANAMN_KEY \
+            -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u CLAUDE_CONFIG_DIR make ci
       - name: env-only build (no OS keystore)
         run: cargo check -p anamn-core --no-default-features
+      # Compiles the #[cfg(windows)] paths (config.rs, update.rs, sync refusal)
+      # that no other job builds. Check does not link, so no Windows machine.
+      - name: cross-target compile check (windows-gnu)
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          cargo check --workspace --target x86_64-pc-windows-gnu
 
   msrv:
     # `rust-version` is a claim until something compiles at it, and this is
@@ -57,50 +79,16 @@ jobs:
     # so the committed lockfile has to resolve there too. Check only (no
     # tests): the suite belongs to the stable job. The number is the
     # measured dependency floor, documented next to `rust-version`.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 15
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.89.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Not dtolnay/rust-toolchain@1.89.0: it runs `rustup default`, which
+      # on a self-hosted box would leave mac-1's own default at the floor.
       - name: cargo check at the floor
-        run: cargo check --workspace --all-targets --locked
-
-  test-macos-arm64:
-    runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 20
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
-    env:
-      ANAMN_TEST_KEY: test-key-wp1a
-      CARGO_TERM_COLOR: never
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: install cargo-deny (not preinstalled on the self-hosted host)
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
-      - name: toolchain / PATH probe (self-hosted env differs from hosted images)
         run: |
-          echo "PATH=$PATH"
-          rustup which cargo
-          cargo --version
-          make --version | head -1
-          xcode-select -p
-          shellcheck --version | head -2
-      - name: make ci
-        run: make ci
-      - name: env-only build (no OS keystore)
-        run: cargo check -p anamn-core --no-default-features
-      # Compiles the #[cfg(windows)] paths (config.rs, update.rs, sync refusal) that the
-      # Linux/macOS jobs never build. Runs on the free self-hosted runner; needs no Windows
-      # machine and no linker (check does not link). Kept off the ubuntu job to save CI minutes.
-      - name: cross-target compile check (windows-gnu)
-        run: |
-          rustup target add x86_64-pc-windows-gnu
-          cargo check --workspace --target x86_64-pc-windows-gnu
+          rustup toolchain install 1.89.0 --profile minimal
+          cargo +1.89.0 check --workspace --all-targets --locked
