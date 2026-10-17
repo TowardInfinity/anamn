@@ -141,6 +141,9 @@ fn proposals_are_reported_never_applied() {
         );
     }
     // A quarantined capture stays quarantined: settle promotes nothing (#308).
+    let cfg = db.with_extension("cfg").join("anamn");
+    std::fs::create_dir_all(&cfg).expect("config dir");
+    std::fs::write(cfg.join("config.toml"), "[hooks]\ncapture = true\n").expect("opt in (#320)");
     let (code, _, err) = run_env(
         &db,
         Some(KEY),

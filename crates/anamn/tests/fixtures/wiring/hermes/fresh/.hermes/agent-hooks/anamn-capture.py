@@ -3,7 +3,8 @@
 # removes it. Hermes runs this after every successful turn (post_llm_call):
 # it passes the user message and the reply to `anamn hook capture`, which
 # keeps only what the user asked to last or corrected, quarantined until
-# promoted. Any failure is silent, so a turn never breaks.
+# promoted, once `[hooks] capture = true` in anamn's config.toml turns capture
+# on. Any failure is silent, so a turn never breaks.
 import json
 import os
 import subprocess

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `[hooks] capture = true` in `config.toml` turns on automatic turn capture;
+  it is off by default until the owner settles how captured rows are
+  promoted (#308) and whether a model may extract from them (#309). Off,
+  `hook capture` stores nothing and `hook recall` keeps no prompt for it
+  (#320).
 - `anamn setup --install hermes|pi|omp` also settles when a session closes:
   Hermes gets `agent-hooks/anamn-settle.py` on `on_session_finalize`, and
   the pi/omp extension starts `anamn hook settle` detached on
@@ -23,10 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gets `agent-hooks/anamn-capture.py` on `post_llm_call`, and the pi/omp
   extension runs `anamn hook capture` detached on `agent_end` (skipping
   omp's `willContinue` runs and pi-subagents children). Only salient turns
-  are kept, quarantined. An existing install gains capture after
+  are kept, quarantined, and only once `[hooks] capture = true` (#320). An existing install gains capture after
   `--uninstall` then `--install` (#314).
 - `anamn hook capture` encodes a finished turn from the harness's own JSON
-  payload on stdin, so memory is captured without the agent deciding to.
+  payload on stdin, so memory is captured without the agent deciding to
+  (off until `[hooks] capture = true`, #320).
   An offline salience gate keeps only explicit requests ("always", "from
   now on", "remember", …) and corrections ("no, …", "that's wrong", …);
   the rest is dropped unless `--all`. Rows are scrubbed and quarantined

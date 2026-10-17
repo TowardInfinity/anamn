@@ -69,7 +69,9 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                     // under SERVE_LOG_WAIT: another writer's lock (a long
                     // `maintain --apply`, a sync) costs the turn at most that,
                     // not the store's 5 s busy wait.
-                    let session = env_session();
+                    // The stash only serves capture, so it is kept only
+                    // when capture is on (#320).
+                    let session = env_session().filter(|_| crate::config::hook_enabled("capture"));
                     if (session.is_some() || !served.is_empty())
                         && store.set_busy_timeout(SERVE_LOG_WAIT).is_ok()
                     {
@@ -183,6 +185,12 @@ fn field(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
 fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> {
     use serde_json::json;
     let skipped = |reason: &str| Some(json!({"stored": false, "reason": reason}));
+
+    // Opt-in until the owner settles promotion (#308) and extraction (#309):
+    // `[hooks] capture = true` in config.toml (#320).
+    if !crate::config::hook_enabled("capture") {
+        return skipped("capture off");
+    }
 
     // Only the primary agent's turns: a Claude subagent's `SubagentStop`
     // carries `agent_id`, and harnesses that run cron or flush turns name
