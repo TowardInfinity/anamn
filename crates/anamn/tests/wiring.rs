@@ -292,27 +292,67 @@ fn seeded(harness: &str, case: &str) -> (common::TempPath, PathBuf) {
     (guard, path)
 }
 
-/// `(harness, before-case, after-case)` — the fixture pair per harness, plus
-/// the shapes a config can be in. Adding a harness to the registry without its
-/// pair fails `every_descriptor_has_its_fixture_pair`.
-const CASES: &[(&str, &str, &str)] = &[
-    ("hermes", "before", "after"),
-    ("hermes", "append", "append-after"),
-    ("pi", "before", "after"),
-    ("pi", "append", "append-after"),
-    ("omp", "before", "after"),
-    ("opencode", "before", "after"),
-    ("opencode", "append", "append-after"),
-    ("claude", "before", "after"),
-    ("launchd", "before", "after"),
-    ("systemd", "before", "after"),
-    ("hermes", "", "fresh"),
-    ("pi", "", "fresh"),
-    ("omp", "", "fresh"),
-    ("opencode", "", "fresh"),
-    ("launchd", "", "fresh"),
-    ("systemd", "", "fresh"),
+/// `(harness, before-case, after-case, flags)` — the fixture pair per harness,
+/// plus the shapes a config can be in, with and without the opt-in MCP server
+/// (#306). Adding a harness to the registry without its pair fails
+/// `every_descriptor_has_its_fixture_pair`.
+const CASES: &[(&str, &str, &str, &[&str])] = &[
+    ("hermes", "before", "after", &[]),
+    ("hermes", "before", "mcp-after", &["--mcp"]),
+    ("hermes", "append", "append-after", &["--mcp"]),
+    ("pi", "before", "after", &[]),
+    ("pi", "before", "mcp-after", &["--mcp"]),
+    ("pi", "append", "append-after", &["--mcp"]),
+    ("omp", "before", "after", &[]),
+    ("omp", "before", "mcp-after", &["--mcp"]),
+    ("opencode", "before", "after", &[]),
+    ("opencode", "before", "mcp-after", &["--mcp"]),
+    ("opencode", "append", "append-after", &["--mcp"]),
+    ("claude", "before", "after", &[]),
+    ("claude", "before", "mcp-after", &["--mcp"]),
+    ("launchd", "before", "after", &[]),
+    ("systemd", "before", "after", &[]),
+    ("hermes", "", "fresh", &[]),
+    ("pi", "", "fresh", &[]),
+    ("omp", "", "fresh", &[]),
+    ("opencode", "", "fresh", &[]),
+    ("claude", "", "fresh", &[]),
+    ("launchd", "", "fresh", &[]),
+    ("systemd", "", "fresh", &[]),
+    ("hermes", "", "mcp-fresh", &["--mcp"]),
+    ("pi", "", "mcp-fresh", &["--mcp"]),
+    ("omp", "", "mcp-fresh", &["--mcp"]),
+    ("opencode", "", "mcp-fresh", &["--mcp"]),
+    // Not ("claude", "", "mcp-fresh"): `claude` creates `.claude.json` and
+    // uninstall leaves it, as `claude_with_no_config_yet_keeps_the_file_claude_made`
+    // pins.
 ];
+
+/// Whether `harness` has an MCP server to opt into — read from the CLI's own
+/// refusal of `--mcp`, so it cannot drift from the registry.
+fn takes_mcp(harness: &str) -> bool {
+    let (_guard, path) = seeded(harness, "");
+    let (code, _out, err) = anamn(
+        &path,
+        &["setup", "--install", harness, "--mcp", "--dry-run"],
+    );
+    if err.contains("has no MCP server") {
+        return false;
+    }
+    assert_eq!(code, 0, "{harness}: {err}");
+    true
+}
+
+/// The install argv for `harness` with every surface it has, MCP included —
+/// what the refusal tests need, since a foreign or unparseable MCP config is
+/// only read when the server is asked for.
+fn install_all(harness: &str) -> Vec<&str> {
+    let mut args = vec!["setup", "--install", harness];
+    if takes_mcp(harness) {
+        args.push("--mcp");
+    }
+    args
+}
 
 fn tag(harness: &str, case: &str) -> String {
     format!("{harness}/{}", if case.is_empty() { "empty" } else { case })
@@ -359,11 +399,13 @@ fn has_config(harness: &str) -> bool {
 /// config is byte-identical — per harness, for every config shape.
 #[test]
 fn install_then_uninstall_is_byte_identical() {
-    for (harness, before, after) in CASES {
+    for (harness, before, after, flags) in CASES {
         let (_guard, path) = seeded(harness, before);
         let snapshot = tree(&path);
 
-        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        let mut args = vec!["setup", "--install", harness];
+        args.extend(*flags);
+        let (code, out, err) = anamn(&path, &args);
         assert_eq!(code, 0, "{}: {out}{err}", tag(harness, before));
         assert_eq!(
             visible(&path),
@@ -430,7 +472,7 @@ fn a_foreign_anamn_entry_is_refused() {
     for harness in harness_names() {
         let (_guard, path) = seeded(&harness, "foreign");
         let before = tree(&path);
-        let (code, out, err) = anamn(&path, &["setup", "--install", &harness]);
+        let (code, out, err) = anamn(&path, &install_all(&harness));
         assert_eq!(
             code, 1,
             "{harness}: a foreign entry must refuse: {out}{err}"
@@ -486,7 +528,7 @@ fn a_second_anamn_extension_in_the_loaded_directory_is_refused() {
 #[test]
 fn an_older_record_for_a_config_no_step_names_keeps_its_guard() {
     let (_guard, path) = seeded("pi", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let settings = path.join(".pi/agent/settings.json");
     let companion = path.join(".pi/agent/extensions/anamn-recall.ts");
@@ -545,7 +587,7 @@ fn a_foreign_anamn_mcp_server_is_refused() {
     for (harness, case, why) in cases {
         let (_guard, path) = seeded(harness, case);
         let before = tree(&path);
-        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        let (code, out, err) = anamn(&path, &install_all(harness));
         assert_eq!(code, 1, "{}: {out}{err}", tag(harness, case));
         assert!(
             err.contains("wiring-refused"),
@@ -598,7 +640,7 @@ fn uninstall_reports_an_edited_mcp_server() {
         ),
     ] {
         let (_guard, path) = seeded(harness, "before");
-        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        let (code, out, err) = anamn(&path, &install_all(harness));
         assert_eq!(code, 0, "{harness}: {out}{err}");
         let mcp = path.join(config);
         let text = std::fs::read_to_string(&mcp).expect("config");
@@ -646,7 +688,7 @@ fn an_older_opencode_install_is_uninstalled_then_rewired() {
     let (_guard, path) = older_opencode();
     let config = path.join(".config/opencode/opencode.json");
     let before = tree(&path);
-    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode", "--mcp"]);
     assert_eq!(code, 1, "{out}{err}");
     assert!(err.contains("wired by an older anamn"), "{err}");
     assert!(err.contains("opencode.json"), "names the file: {err}");
@@ -659,7 +701,7 @@ fn an_older_opencode_install_is_uninstalled_then_rewired() {
     assert!(!path.join(".config/opencode/anamn-recall.md").exists());
     assert!(!path.join(".config/anamn").exists(), "the record goes too");
 
-    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(std::fs::read(&config).expect("config"), owner, "left alone");
     assert!(path.join(".config/opencode/opencode.jsonc").exists());
@@ -740,6 +782,24 @@ fn doctor_reports_every_harness_wired_after_install() {
                 };
                 assert_eq!(file["state"], want, "{}: {file}", tag(&harness, case));
             }
+            // The skill is the default surface; the server is opt-in (#306).
+            let skill = if takes_mcp(&harness) {
+                serde_json::json!("ours")
+            } else {
+                serde_json::Value::Null
+            };
+            assert_eq!(
+                row["surfaces"]["skill"],
+                skill,
+                "{}: {row}",
+                tag(&harness, case)
+            );
+            assert_eq!(
+                row["surfaces"]["mcp"],
+                false,
+                "{}: {row}",
+                tag(&harness, case)
+            );
         }
     }
 }
@@ -820,7 +880,7 @@ fn an_unparseable_config_is_refused() {
         }
         let (_guard, path) = seeded(&harness, "unparseable");
         let before = tree(&path);
-        let (code, out, err) = anamn(&path, &["setup", "--install", &harness]);
+        let (code, out, err) = anamn(&path, &install_all(&harness));
         assert_eq!(code, 1, "{harness}: {out}{err}");
         assert!(
             err.contains("wiring-refused"),
@@ -840,7 +900,7 @@ fn dry_run_writes_nothing() {
     for harness in harness_names() {
         let (_guard, path) = seeded(&harness, "before");
         let before = tree(&path);
-        let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", &harness]);
+        let (code, out, err) = anamn(&path, &[install_all(&harness), vec!["--dry-run"]].concat());
         assert_eq!(code, 0, "{harness}: {out}{err}");
         assert!(
             out.contains("anamn-recall")
@@ -869,7 +929,7 @@ fn dry_run_writes_nothing() {
 #[test]
 fn uninstall_reports_a_hand_edited_entry_and_does_not_revert_it() {
     let (_guard, path) = seeded("hermes", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let config = path.join(".hermes/config.yaml");
     let companion = path.join(".hermes/agent-hooks/anamn-recall.py");
@@ -979,14 +1039,14 @@ fn install_needs_no_store_and_no_key() {
     let (_guard, path) = seeded("omp", "before");
     let (code, out, err) = anamn_with(
         &path,
-        &["setup", "--install", "omp"],
+        &["setup", "--install", "omp", "--mcp"],
         &[],
         &["ANAMN_TEST_KEY", "ANAMN_KEY", "ANAMN_TEST_KEYSTORE"],
     );
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(
         visible(&path),
-        expected("omp", "after", &path),
+        expected("omp", "mcp-after", &path),
         "the wiring is written without a key"
     );
     assert!(
@@ -1002,9 +1062,9 @@ fn wiring_several_harnesses_in_one_home_is_independent() {
     let (_guard, path) = seeded("pi", "before");
     copy_into(&fixtures().join("omp").join("before"), &path);
 
-    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
-    let (code, out, err) = anamn(&path, &["setup", "--json", "--install", "omp"]);
+    let (code, out, err) = anamn(&path, &["setup", "--json", "--install", "omp", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
     assert_eq!(env["ok"], true, "{out}");
@@ -1039,7 +1099,7 @@ fn wiring_several_harnesses_in_one_home_is_independent() {
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(
         visible(&path),
-        expected_union(&path, &[("pi", "before"), ("omp", "after")]),
+        expected_union(&path, &[("pi", "before"), ("omp", "mcp-after")]),
         "pi's wiring goes, omp's stays"
     );
     let (code, out, err) = anamn(&path, &["doctor", "--json"]);
@@ -1060,7 +1120,7 @@ fn wiring_several_harnesses_in_one_home_is_independent() {
 #[test]
 fn doctor_reports_the_wiring_state() {
     let (_guard, path) = seeded("pi", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let after_install = tree(&path);
 
@@ -1135,7 +1195,8 @@ fn doctor_reports_the_wiring_state() {
         .expect("opencode is reported")
         .clone();
     assert_eq!(opencode["config_state"], "not-wired", "{opencode}");
-    assert!(opencode["companion"].is_null(), "{opencode}");
+    assert_eq!(opencode["companion_state"], "absent", "{opencode}");
+    assert_eq!(opencode["surfaces"]["skill"], "absent", "{opencode}");
     let row = opencode["files"]
         .as_array()
         .expect("files")
@@ -1186,7 +1247,7 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
         let before = format!("hooks:{nl}  pre_llm_call:{nl}    - command: a.sh");
         std::fs::write(&config, &before).expect("seed");
 
-        let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+        let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--mcp"]);
         assert_eq!(code, 0, "{nl:?}: {out}{err}");
         let after = std::fs::read_to_string(&config).expect("config");
         // The server goes in a new top-level block after a blank line; the
@@ -1245,7 +1306,7 @@ fn uninstall_removes_every_directory_install_created() {
         .filter(|h| h != "claude")
         .collect();
     for harness in &names {
-        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        let (code, out, err) = anamn(&path, &install_all(harness));
         assert_eq!(code, 0, "{harness}: {out}{err}");
     }
     assert!(!dirs(&path).is_empty(), "install made directories");
@@ -1268,7 +1329,7 @@ fn uninstall_removes_every_directory_install_created() {
 #[test]
 fn uninstall_refuses_a_config_rewritten_since_install() {
     let (_guard, path) = seeded("hermes", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let config = path.join(".hermes/config.yaml");
     let installed = std::fs::read_to_string(&config).expect("config");
@@ -1338,7 +1399,7 @@ fn uninstall_refuses_a_config_rewritten_since_install() {
 #[test]
 fn uninstall_of_a_created_config_the_owner_changed_is_not_stuck() {
     let (_guard, path) = seeded("hermes", "");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let config = path.join(".hermes/config.yaml");
     let companion = path.join(".hermes/agent-hooks/anamn-recall.py");
@@ -1375,7 +1436,7 @@ fn uninstall_of_a_created_config_the_owner_changed_is_not_stuck() {
 #[test]
 fn a_comment_naming_our_file_does_not_block_uninstall() {
     let (_guard, path) = seeded("hermes", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let config = path.join(".hermes/config.yaml");
     let theirs =
@@ -1397,7 +1458,7 @@ fn a_yaml_list_at_its_keys_own_indent_round_trips() {
     let before = "hooks:\n  pre_llm_call:\n  - command: a.sh\nmodel: x\n";
     std::fs::write(&config, before).expect("write");
 
-    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let installed = std::fs::read_to_string(&config).expect("config");
     let lines: Vec<&str> = installed.lines().collect();
@@ -1446,7 +1507,10 @@ fn claude_is_wired_through_its_own_cli() {
         .clone();
     assert_eq!(row["config_state"], "not-wired", "{row}");
 
-    let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", "claude"]);
+    let (code, out, err) = anamn(
+        &path,
+        &["setup", "--dry-run", "--install", "claude", "--mcp"],
+    );
     assert_eq!(code, 0, "{out}{err}");
     assert!(
         out.contains("claude mcp add-json --scope user anamn"),
@@ -1454,11 +1518,11 @@ fn claude_is_wired_through_its_own_cli() {
     );
     assert!(claude_runs(&path).is_empty(), "a dry run runs nothing");
 
-    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(claude_runs(&path), vec![add.clone()]);
 
-    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("already wired"), "{out}");
     let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--uninstall", "claude"]);
@@ -1476,9 +1540,9 @@ fn claude_is_wired_through_its_own_cli() {
 #[test]
 fn claude_with_no_config_yet_keeps_the_file_claude_made() {
     let (_guard, path) = seeded("claude", "");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
-    assert_eq!(visible(&path), expected("claude", "fresh", &path));
+    assert_eq!(visible(&path), expected("claude", "mcp-fresh", &path));
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(
@@ -1501,16 +1565,24 @@ fn claude_config_dir_moves_the_config() {
     .expect("seed");
     let dir = moved.display().to_string();
     let env = [("CLAUDE_CONFIG_DIR", dir.as_str())];
-    let (code, out, err) = anamn_with(&path, &["setup", "--install", "claude"], &env, &[]);
+    let (code, out, err) = anamn_with(&path, &["setup", "--install", "claude", "--mcp"], &env, &[]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(!path.join(".claude.json").exists(), "HOME's is not touched");
-    let after = std::fs::read(fixtures().join("claude/after/.claude.json")).expect("after");
+    let after = std::fs::read(fixtures().join("claude/mcp-after/.claude.json")).expect("after");
     assert_eq!(
         std::fs::read(moved.join(".claude.json")).expect("moved"),
         after
     );
+    // Claude Code reads its skills from the same directory (#306).
+    let skill = "skills/anamn-memory/SKILL.md";
+    assert!(moved.join(skill).is_file(), "the skill moves too");
+    assert!(
+        !path.join(".claude").exists(),
+        "HOME's .claude is not touched"
+    );
     let (code, out, err) = anamn_with(&path, &["setup", "--uninstall", "claude"], &env, &[]);
     assert_eq!(code, 0, "{out}{err}");
+    assert!(!moved.join("skills").exists(), "uninstall takes it back");
 }
 
 /// Claude Code loads a project's servers beside the user's, so an anamn
@@ -1524,7 +1596,7 @@ fn a_claude_project_anamn_server_is_refused() {
     ] {
         let (_guard, path) = seeded("claude", case);
         let before = tree(&path);
-        let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+        let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
         assert_eq!(code, 1, "{case}: {out}{err}");
         assert!(err.contains("wiring-refused"), "{case}: {err}");
         assert!(err.contains(why), "{case}: {err}");
@@ -1544,7 +1616,7 @@ fn claude_not_on_path_is_refused() {
     let before = tree(&path);
     let (code, out, err) = anamn_with(
         &path,
-        &["setup", "--install", "claude"],
+        &["setup", "--install", "claude", "--mcp"],
         &[("PATH", "/usr/bin:/bin")],
         &[],
     );
@@ -1561,7 +1633,7 @@ fn a_failing_claude_add_records_nothing() {
     let before = tree(&path);
     let (code, out, err) = anamn_with(
         &path,
-        &["setup", "--install", "claude"],
+        &["setup", "--install", "claude", "--mcp"],
         &[("FAKE_CLAUDE_FAIL", "1")],
         &[],
     );
@@ -1576,14 +1648,14 @@ fn a_failing_claude_add_records_nothing() {
 #[test]
 fn claude_uninstall_leaves_a_server_it_did_not_add() {
     let (_guard, path) = seeded("claude", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let config = path.join(".claude.json");
     let wired = std::fs::read_to_string(&config).expect("config");
 
     let edited = wired.replace(r#""args":["mcp"]"#, r#""args":["mcp","--verbose"]"#);
     std::fs::write(&config, &edited).expect("edit");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
     assert_eq!(code, 1, "drift is refused: {out}{err}");
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
     assert_eq!(code, 1, "{out}{err}");
@@ -1608,7 +1680,7 @@ fn claude_uninstall_leaves_a_server_it_did_not_add() {
 #[test]
 fn claude_uninstall_refuses_another_config_or_no_claude() {
     let (_guard, path) = seeded("claude", "before");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let before = tree(&path);
 
@@ -1656,7 +1728,7 @@ fn hermes_settle_hook_starts_settle_from_local_bin_and_prints_nothing() {
         return;
     };
     let path = home("hermes-settle-run");
-    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--mcp"]);
     assert_eq!(code, 0, "{out}{err}");
     let script = path.join(".hermes/agent-hooks/anamn-settle.py");
     let run = |home: &Path| {
@@ -1711,4 +1783,215 @@ fn hermes_settle_hook_starts_settle_from_local_bin_and_prints_nothing() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(seen, "hermes hook settle\n");
+}
+
+/// The skill's path under HOME for `harness`, read from its `fresh` fixture —
+/// `None` for a harness that has no skill.
+fn skill_path(harness: &str) -> Option<String> {
+    tree(&fixtures().join(harness).join("fresh"))
+        .into_keys()
+        .find(|rel| rel.ends_with("/anamn-memory/SKILL.md"))
+}
+
+/// The usage skill anamn writes, the same bytes for every harness.
+fn skill_body() -> Vec<u8> {
+    std::fs::read(fixtures().join("pi/fresh/.pi/agent/skills/anamn-memory/SKILL.md"))
+        .expect("the skill fixture")
+}
+
+/// Install without `--mcp` wires the skill and no server (#306); the skill is
+/// the same bytes everywhere, and `claude` is never needed for it.
+#[test]
+fn the_skill_is_the_default_and_the_server_is_opt_in() {
+    let mut with_skill = 0;
+    for harness in harness_names() {
+        let Some(rel) = skill_path(&harness) else {
+            assert!(!takes_mcp(&harness), "{harness}: a server without a skill");
+            continue;
+        };
+        with_skill += 1;
+        let (_guard, path) = seeded(&harness, "");
+        let (code, out, err) = anamn(&path, &["setup", "--install", &harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        assert_eq!(
+            std::fs::read(path.join(&rel)).expect("the skill"),
+            skill_body(),
+            "{harness}: one body for every harness"
+        );
+        assert!(claude_runs(&path).is_empty(), "{harness}: no claude run");
+    }
+    assert_eq!(with_skill, 5, "hermes, pi, omp, opencode and claude");
+
+    // Without `claude` on PATH at all, the skill alone still installs.
+    let (_guard, path) = seeded("claude", "before");
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--install", "claude"],
+        &[("PATH", "/usr/bin:/bin")],
+        &[],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(visible(&path), expected("claude", "after", &path));
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--uninstall", "claude"],
+        &[("PATH", "/usr/bin:/bin")],
+        &[],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(visible(&path), expected("claude", "before", &path));
+}
+
+/// `--mcp` names a server, so a harness without one refuses it as invalid,
+/// like the other setup flags that do not go together, and writes nothing.
+#[test]
+fn mcp_for_a_harness_without_a_server_is_refused() {
+    for harness in ["launchd", "systemd"] {
+        let (_guard, path) = seeded(harness, "");
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness, "--mcp"]);
+        assert_eq!(code, 1, "{harness}: {out}{err}");
+        assert!(
+            err.contains("invalid") && err.contains("drop --mcp"),
+            "{harness}: {err}"
+        );
+        assert!(tree(&path).is_empty(), "{harness}: nothing written");
+    }
+    let (_guard, path) = seeded("pi", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi", "--mcp"]);
+    assert_eq!(code, 2, "--mcp goes with --install only: {out}{err}");
+}
+
+/// Adding the server to a harness wired without it is not a silent second
+/// install: it is refused with the way through, and nothing is written.
+#[test]
+fn mcp_over_a_wiring_without_it_is_refused() {
+    let (_guard, path) = seeded("pi", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let once = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi", "--mcp"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        err.contains("--uninstall pi") && err.contains("--install pi --mcp"),
+        "{err}"
+    );
+    assert_eq!(tree(&path), once, "nothing written");
+    // Without --mcp it is the same wiring, so already wired.
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("already wired"), "{out}");
+}
+
+/// A wiring from before the skill (#306) — the server, no skill, no `mcp`
+/// in its record — gains the skill on a plain reinstall, keeps its server,
+/// and still uninstalls to the bytes it started from.
+#[test]
+fn an_install_from_before_the_skill_gains_it_and_keeps_its_server() {
+    for harness in ["hermes", "pi", "omp", "opencode", "claude"] {
+        let (_guard, path) = seeded(harness, "before");
+        let snapshot = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness, "--mcp"]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        let full = visible(&path);
+
+        // Rewind to the older shape: the skill and its dirs gone, on disk and
+        // in the record, and no `mcp` key.
+        let record_path = path.join(".config/anamn/wiring.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record_path).expect("record")).expect("json");
+        let row = &mut record["harnesses"][harness];
+        let skill = path.join(skill_path(harness).expect("a skill"));
+        let skills = skill.parent().and_then(Path::parent).expect("skills dir");
+        let under =
+            |p: &serde_json::Value| p.as_str().is_some_and(|p| Path::new(p).starts_with(skills));
+        row["files"]
+            .as_array_mut()
+            .expect("files")
+            .retain(|f| !under(&f["path"]));
+        row["dirs"]
+            .as_array_mut()
+            .expect("dirs")
+            .retain(|d| !under(d));
+        row.as_object_mut().expect("row").remove("mcp");
+        std::fs::write(
+            &record_path,
+            serde_json::to_vec_pretty(&record).expect("json"),
+        )
+        .expect("rewind record");
+        std::fs::remove_dir_all(skills).expect("rewind skill");
+
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        assert_eq!(
+            visible(&path),
+            full,
+            "{harness}: the skill is added, the server kept"
+        );
+        let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+        assert_eq!(code, 0, "{harness}: {err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        let row = env["data"]["wiring"]["harnesses"]
+            .as_array()
+            .expect("harnesses")
+            .iter()
+            .find(|h| h["name"] == harness)
+            .expect("reported")
+            .clone();
+        assert_eq!(row["wired"], true, "{harness}: {row}");
+        assert_eq!(row["surfaces"]["mcp"], true, "{harness}: {row}");
+        assert_eq!(row["surfaces"]["skill"], "ours", "{harness}: {row}");
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        // `doctor` opened its own store; the rest is as it was.
+        let mut left = bytes_and_mode(&without_store(&tree(&path)));
+        left.remove(CLAUDE_ARGV);
+        assert_eq!(left, bytes_and_mode(&snapshot), "{harness}: byte-identical");
+    }
+}
+
+/// A skill of anamn's name that anamn did not write — the dotfiles' link, say
+/// — is refused where the harness loads it: at the native path, and at a
+/// path the harness reads beside it, where the two would collide. An
+/// identical copy beside is the same skill and is left alone.
+#[cfg(unix)]
+#[test]
+fn a_skill_anamn_did_not_write_is_refused() {
+    for harness in ["hermes", "pi", "omp", "opencode", "claude"] {
+        let (_guard, path) = seeded(harness, "before");
+        let rel = skill_path(harness).expect("a skill");
+        let theirs = path.join("dotfiles/anamn-memory/SKILL.md");
+        std::fs::create_dir_all(theirs.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&theirs, "---\nname: anamn-memory\n---\nmine\n").expect("theirs");
+        let native = path.join(&rel);
+        std::fs::create_dir_all(native.parent().expect("parent")).expect("mkdir");
+        std::os::unix::fs::symlink(&theirs, &native).expect("link");
+        let before = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 1, "{harness}: {out}{err}");
+        assert!(err.contains("wiring-refused"), "{harness}: {err}");
+        assert!(err.contains("SKILL.md"), "{harness}: names the file: {err}");
+        assert_eq!(tree(&path), before, "{harness}: nothing written");
+    }
+
+    // pi also reads ~/.agents/skills: a different skill there collides.
+    let (_guard, path) = seeded("pi", "before");
+    let beside = path.join(".agents/skills/anamn-memory/SKILL.md");
+    std::fs::create_dir_all(beside.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&beside, "---\nname: anamn-memory\n---\nmine\n").expect("beside");
+    let before = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("collide"), "{err}");
+    assert_eq!(tree(&path), before, "nothing written");
+
+    // The same bytes beside are the same skill: install goes ahead, and
+    // uninstall leaves the copy it did not write.
+    std::fs::write(&beside, skill_body()).expect("identical");
+    let before = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(tree(&path), before, "the copy beside is left alone");
 }

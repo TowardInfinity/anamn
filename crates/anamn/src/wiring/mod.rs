@@ -75,13 +75,34 @@ pub enum Step {
 
 pub struct OwnedFile {
     pub path: &'static str,
+    /// The path instead, when the harness's `root_env` is set and moves its
+    /// root somewhere the default layout does not hold (Claude Code keeps
+    /// `.claude.json` in `$HOME` but its skills in `~/.claude`; under
+    /// `CLAUDE_CONFIG_DIR` both are in that one directory).
+    pub env_path: Option<&'static str>,
     /// The file's bytes. `{HARNESS}` is replaced with the harness name.
     pub body: &'static str,
     pub executable: bool,
+    /// How the harness comes to read it.
+    pub loaded: Loaded,
+}
+
+/// How a harness comes to read a file anamn writes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Loaded {
+    /// A config entry of ours names it.
+    Named,
     /// The harness loads every file in this file's directory, so no entry
     /// names it — and another anamn file there would load beside it, which
     /// install refuses.
-    pub loaded_dir: bool,
+    Dir,
+    /// A skill (#306): the harness loads every `<name>/SKILL.md` under its
+    /// skills directory, and these too, every path relative to `$HOME`. A
+    /// skill of the same name there that anamn did not write would collide
+    /// with ours, which install refuses.
+    Skill { beside: &'static [&'static str] },
+    /// Nothing loads it until the owner does (the settle timers, #330).
+    Owner,
 }
 
 /// One entry in one config. Entries that share a config are spliced, and
@@ -98,6 +119,9 @@ pub struct ConfigEntry {
     /// root. A member of ours there would load twice, so install refuses an
     /// anamn server it finds in one.
     pub beside: &'static [&'static str],
+    /// The entry is the `anamn mcp` server, which install adds only with
+    /// `--mcp` (#306): the usage skill and the CLI are the default surface.
+    pub mcp: bool,
 }
 
 /// An MCP server put in place by the harness's own CLI, for a config the
@@ -123,7 +147,33 @@ pub struct CliEntry {
     pub remove: &'static [&'static str],
 }
 
+impl Step {
+    /// The `anamn mcp` server: a CLI step always is one.
+    fn is_mcp(&self) -> bool {
+        match self {
+            Step::Entry(e) => e.mcp,
+            Step::Cli(_) => true,
+            Step::File(_) => false,
+        }
+    }
+}
+
 impl Harness {
+    /// Whether any step is the MCP server, so `--mcp` means something here.
+    pub fn has_mcp(&self) -> bool {
+        self.steps.iter().any(Step::is_mcp)
+    }
+
+    /// The entries an install with or without `--mcp` splices.
+    fn entries_with(&self, mcp: bool) -> impl Iterator<Item = &ConfigEntry> {
+        self.entries().filter(move |e| mcp || !e.mcp)
+    }
+
+    /// The CLI steps an install with or without `--mcp` runs.
+    fn clis_with(&self, mcp: bool) -> impl Iterator<Item = &CliEntry> {
+        self.clis().filter(move |_| mcp)
+    }
+
     fn files(&self) -> impl Iterator<Item = &OwnedFile> {
         self.steps.iter().filter_map(|s| match s {
             Step::File(f) => Some(f),
@@ -242,6 +292,19 @@ fn root(h: &Harness) -> Result<PathBuf, Error> {
 /// A step's path: `rel` under the harness's root.
 fn path_in(h: &Harness, rel: &str) -> Result<PathBuf, Error> {
     root(h).map(|r| r.join(rel))
+}
+
+/// A file step's path: its `env_path` while `root_env` moves the root,
+/// else its `path`.
+fn file_path(h: &Harness, f: &OwnedFile) -> Result<PathBuf, Error> {
+    let moved = h
+        .root_env
+        .and_then(|name| std::env::var(name).ok())
+        .is_some_and(|dir| !dir.is_empty());
+    match f.env_path {
+        Some(rel) if moved => path_in(h, rel),
+        _ => path_in(h, f.path),
+    }
 }
 
 /// The text a config entry holds: the path or name of the file it points
@@ -416,6 +479,16 @@ struct Installed {
     /// they are still empty.
     #[serde(default)]
     dirs: Vec<String>,
+    /// Whether install added the MCP server (`--mcp`, #306). A record from
+    /// before has none, and every install then added it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcp: Option<bool>,
+}
+
+impl Installed {
+    fn has_mcp(&self) -> bool {
+        self.mcp.unwrap_or(true)
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -522,6 +595,11 @@ enum Decision {
 }
 
 struct Plan {
+    /// The harness is wired already and this adds the files a newer recipe
+    /// has (the usage skill, #306) to its record, leaving the rest as it is.
+    extends: bool,
+    /// Whether the record says install added the MCP server.
+    mcp: bool,
     /// One patch per config entry, in step order.
     configs: Vec<Patch>,
     /// One per file step, in step order.
@@ -570,7 +648,7 @@ struct Companion {
     already_ours: bool,
 }
 
-fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
+fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
     let record = Record::load().map_err(Failure::new)?;
 
     if let Some(done) = record.harnesses.get(h.name) {
@@ -585,15 +663,74 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
                 ),
             ));
         }
-        return match drift(done)? {
-            None => Ok(Decision::Wired),
-            Some(why) => Err(refused(h, &why)),
-        };
+        if let Some(why) = drift(done)? {
+            return Err(refused(h, &why));
+        }
+        // Splicing the server into a config whose bytes the record already
+        // holds would leave no exact way back, so it waits for a fresh
+        // install.
+        if mcp && !done.has_mcp() {
+            return Err(refused(
+                h,
+                &format!(
+                    "{name} was wired without the MCP server; run --uninstall {name}, \
+                     then --install {name} --mcp",
+                    name = h.name
+                ),
+            ));
+        }
+        // A file a newer recipe adds (the usage skill, #306) is written now;
+        // everything the record holds stays, the MCP server too.
+        let mut missing = Vec::new();
+        for f in h.files() {
+            let path = file_path(h, f).map_err(Failure::new)?.display().to_string();
+            if !done
+                .files
+                .iter()
+                .any(|r| r.kind == FileKind::Companion && r.path == path)
+            {
+                missing.push(f);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(Decision::Wired);
+        }
+        let companions = plan_companions(h, missing)?;
+        let dirs = new_dirs(companions.iter().map(|c| c.path.as_path()))?;
+        return Ok(Decision::Apply(Plan {
+            extends: true,
+            mcp: done.has_mcp(),
+            configs: Vec::new(),
+            companions,
+            dirs,
+            clis: Vec::new(),
+        }));
     }
 
+    let companions = plan_companions(h, h.files().collect())?;
+    let configs = plan_configs(h, mcp)?;
+    let clis = plan_clis(h, mcp)?;
+    let dirs = new_dirs(
+        configs
+            .iter()
+            .map(Patch::path)
+            .chain(companions.iter().map(|c| c.path.as_path())),
+    )?;
+    Ok(Decision::Apply(Plan {
+        extends: false,
+        mcp,
+        configs,
+        companions,
+        dirs,
+        clis,
+    }))
+}
+
+/// One companion per file step, refused when a file there is not ours.
+fn plan_companions(h: &Harness, files: Vec<&OwnedFile>) -> Result<Vec<Companion>, Failure> {
     let mut companions = Vec::new();
-    for f in h.files() {
-        let path = path_in(h, f.path).map_err(Failure::new)?;
+    for f in files {
+        let path = file_path(h, f).map_err(Failure::new)?;
         let bytes = file_bytes(h, f);
         let already_ours = match std::fs::read(&path) {
             Ok(existing) => {
@@ -613,7 +750,31 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(Failure::new(e.into())),
         };
-        if f.loaded_dir
+        if let Loaded::Skill { beside } = f.loaded {
+            let home = home().map_err(Failure::new)?;
+            for rel in beside {
+                let other = home.join(rel);
+                match std::fs::read(&other) {
+                    Ok(existing) if existing == bytes.as_bytes() => {}
+                    Ok(_) => {
+                        return Err(refused(
+                            h,
+                            &format!(
+                                "{} is a skill of the same name that anamn did not write, \
+                                 and {} loads it beside {}, so the two would collide; \
+                                 remove it (or the link to it), then run --install again",
+                                other.display(),
+                                h.name,
+                                path.display()
+                            ),
+                        ));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(Failure::new(e.into())),
+                }
+            }
+        }
+        if f.loaded == Loaded::Dir
             && let Some(other) = other_anamn_file(&path).map_err(Failure::new)?
         {
             return Err(refused(
@@ -635,12 +796,16 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
             already_ours,
         });
     }
+    Ok(companions)
+}
 
+/// One patch per config entry install splices, in step order.
+fn plan_configs(h: &Harness, mcp: bool) -> Result<Vec<Patch>, Failure> {
     // Entries that share a config splice in turn: each one into the text the
     // one before it leaves.
     let mut configs = Vec::new();
     let mut planned: Vec<(PathBuf, String)> = Vec::new();
-    for e in h.entries() {
+    for e in h.entries_with(mcp) {
         let config = path_in(h, e.config).map_err(Failure::new)?;
         let value = entry_value(h, e).map_err(Failure::new)?;
         let item = item_text(e, &value).ok_or_else(|| {
@@ -706,9 +871,13 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
         planned.push((config, patch.after()));
         configs.push(patch);
     }
+    Ok(configs)
+}
 
+/// One plan per CLI step install runs.
+fn plan_clis(h: &Harness, mcp: bool) -> Result<Vec<CliPlan>, Failure> {
     let mut clis = Vec::new();
-    for c in h.clis() {
+    for c in h.clis_with(mcp) {
         let config = path_in(h, c.config).map_err(Failure::new)?;
         let found = on_path(c.program).ok_or_else(|| {
             refused(
@@ -731,19 +900,17 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
             value,
         });
     }
+    Ok(clis)
+}
 
-    // Every directory that does not exist yet — the parents `create_dir_all`
-    // will make as well as the leaves — so uninstall can take back the ones it
-    // made and only those.
-    let record_file = record_path().map_err(Failure::new)?;
+/// Every directory that does not exist yet — the parents `create_dir_all`
+/// will make as well as the leaves — so uninstall can take back the ones it
+/// made and only those.
+fn new_dirs<'a>(written: impl Iterator<Item = &'a Path>) -> Result<Vec<PathBuf>, Failure> {
+    let mut leaves: Vec<PathBuf> = written.map(Path::to_path_buf).collect();
+    leaves.push(record_path().map_err(Failure::new)?);
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for leaf in configs
-        .iter()
-        .map(Patch::path)
-        .chain(companions.iter().map(|c| c.path.as_path()))
-        .chain([record_file.as_path()])
-        .filter_map(Path::parent)
-    {
+    for leaf in leaves.iter().filter_map(|p| p.parent()) {
         for path in leaf.ancestors() {
             if path.exists() {
                 break;
@@ -755,12 +922,7 @@ fn plan_install(h: &'static Harness) -> Result<Decision, Failure> {
     }
     // Deepest first, so a parent is only removed once its children are gone.
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
-    Ok(Decision::Apply(Plan {
-        configs,
-        companions,
-        dirs,
-        clis,
-    }))
+    Ok(dirs)
 }
 
 /// Refuse a CLI step's config that already holds anamn's server — at `path`,
@@ -816,10 +978,7 @@ fn older_file(h: &Harness, done: &Installed) -> Result<Option<String>, Error> {
         ));
     }
     for f in h.files() {
-        current.push((
-            FileKind::Companion,
-            path_in(h, f.path)?.display().to_string(),
-        ));
+        current.push((FileKind::Companion, file_path(h, f)?.display().to_string()));
     }
     for c in h.clis() {
         current.push((FileKind::Cli, path_in(h, c.config)?.display().to_string()));
@@ -1078,8 +1237,8 @@ fn refused(h: &Harness, why: &str) -> Failure {
 // ----------------------------------------------------------------- install
 
 /// `anamn setup --install <harness>`.
-pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failure> {
-    let plan = match plan_install(h)? {
+pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Result<(), Failure> {
+    let plan = match plan_install(h, mcp)? {
         Decision::Wired => {
             let shown = |rel: &str| -> Result<String, Failure> {
                 Ok(path_in(h, rel).map_err(Failure::new)?.display().to_string())
@@ -1091,8 +1250,8 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
                 .collect::<Result<Vec<_>, _>>()?;
             let companions = h
                 .files()
-                .map(|f| shown(f.path))
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|f| Ok(file_path(h, f).map_err(Failure::new)?.display().to_string()))
+                .collect::<Result<Vec<_>, Failure>>()?;
             let report = serde_json::json!({
                 "harness": h.name,
                 "installed": false,
@@ -1259,15 +1418,30 @@ pub fn install(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Fai
         });
     }
     let dirs: Vec<String> = plan.dirs.iter().map(|d| d.display().to_string()).collect();
-    record.harnesses.insert(
-        h.name.to_string(),
-        Installed {
-            installed_at: anamn_core::store::now_secs(),
-            binary,
-            files,
-            dirs,
-        },
-    );
+    match record.harnesses.get_mut(h.name) {
+        // A newer recipe's files join what the record already holds; the
+        // dirs stay deepest first so uninstall empties children first.
+        Some(done) if plan.extends => {
+            done.files.extend(files);
+            done.dirs.extend(dirs);
+            done.dirs
+                .sort_by_key(|d| std::cmp::Reverse(Path::new(d).components().count()));
+            done.dirs.dedup();
+            done.mcp = Some(done.has_mcp());
+        }
+        _ => {
+            record.harnesses.insert(
+                h.name.to_string(),
+                Installed {
+                    installed_at: anamn_core::store::now_secs(),
+                    binary,
+                    files,
+                    dirs,
+                    mcp: Some(plan.mcp),
+                },
+            );
+        }
+    }
     record.save().map_err(unrun)?;
 
     let configs: Vec<serde_json::Value> = plan
@@ -1547,7 +1721,7 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
         .map(|(i, f)| {
             let nth = records[..i].iter().filter(|r| r.path == f.path).count();
             let entry = h
-                .entries()
+                .entries_with(done.has_mcp())
                 .filter(|e| Path::new(&f.path).ends_with(e.config))
                 .nth(nth);
             (entry, *f)
@@ -1887,6 +2061,16 @@ pub fn report() -> serde_json::Value {
         .iter()
         .map(|h| {
             let done = installed.harnesses.get(h.name);
+            // A wired harness is judged on what install added (#306); an
+            // unwired one on every surface, so a hand-wired server is named.
+            let mcp = done.is_none_or(Installed::has_mcp);
+            let state_at = |path: Option<PathBuf>, state: &dyn Fn(&Path) -> String| {
+                let state = path
+                    .as_deref()
+                    .map(state)
+                    .unwrap_or_else(|| "unknown".to_string());
+                (path.map(|p| p.display().to_string()), state)
+            };
             let state_of = |rel: &str, state: &dyn Fn(&Path) -> String| {
                 let path = path_in(h, rel).ok();
                 let state = path
@@ -1896,23 +2080,28 @@ pub fn report() -> serde_json::Value {
                 (path.map(|p| p.display().to_string()), state)
             };
             let configs: Vec<(Option<String>, String)> = h
-                .entries()
+                .entries_with(mcp)
                 .map(|e| state_of(e.config, &|path| config_state(done, path)))
                 .chain(
-                    h.clis()
+                    h.clis_with(mcp)
                         .map(|c| state_of(c.config, &|path| cli_state(done, path, c.path))),
                 )
                 .collect();
             let companions: Vec<(Option<String>, String)> = h
                 .files()
                 .map(|f| {
-                    state_of(f.path, &|path| {
+                    state_at(file_path(h, f).ok(), &|path| {
                         companion_state(done, path, &file_bytes(h, f))
                     })
                 })
                 .collect();
+            let skill = h
+                .files()
+                .zip(&companions)
+                .find(|(f, _)| matches!(f.loaded, Loaded::Skill { .. }))
+                .map(|(_, (_, state))| state.clone());
             let beside: Vec<(Option<String>, String)> = h
-                .entries()
+                .entries_with(mcp)
                 .flat_map(|e| e.beside)
                 .map(|rel| state_of(rel, &|path| config_state(done, path)))
                 .collect();
@@ -1962,6 +2151,9 @@ pub fn report() -> serde_json::Value {
                 "config_state": config_state,
                 "companion": companion,
                 "companion_state": companion_state,
+                // Which tool surface the model has (#306): the usage skill
+                // and, with `--mcp`, the server.
+                "surfaces": { "skill": skill, "mcp": mcp },
                 "files": files,
             })
         })
@@ -2086,32 +2278,48 @@ mod tests {
                 h.name
             );
             for f in h.files() {
-                // A file is loaded because an entry names it or because the
-                // harness loads its whole directory — never both, never
-                // neither.
+                // A file is loaded exactly one way: an entry names it, or
+                // the harness loads its directory or its skills, or — only
+                // where nothing else wires the target — the owner does.
                 let named = h
                     .entries()
                     .any(|e| matches!(e.value, Value::AbsPath(p) if p == f.path));
-                assert!(
-                    if wired_by_config {
-                        named != f.loaded_dir
-                    } else {
-                        !f.loaded_dir
-                    },
+                assert_eq!(
+                    named,
+                    f.loaded == Loaded::Named,
                     "{}: {} must be loaded exactly one way",
                     h.name,
                     f.path
                 );
                 assert_eq!(
-                    f.path
-                        .split('/')
-                        .next_back()
-                        .map(|name| name.contains(COMPANION_STEM)),
-                    Some(true),
-                    "{}: {} must carry the maker's mark",
+                    f.loaded == Loaded::Owner,
+                    !wired_by_config,
+                    "{}: {} is the owner's to load only on a target nothing else wires",
                     h.name,
                     f.path
                 );
+                // A skill is `<name>/SKILL.md`, so its directory carries
+                // the mark; any other file carries it in its own name.
+                let marked = match f.loaded {
+                    Loaded::Skill { beside } => {
+                        let tail = "/anamn-memory/SKILL.md";
+                        assert!(
+                            f.path.ends_with(tail)
+                                && f.env_path.is_none_or(|p| p.ends_with(tail))
+                                && beside.iter().all(|p| p.ends_with(tail)),
+                            "{}: {} is the anamn-memory skill, wherever it is read",
+                            h.name,
+                            f.path
+                        );
+                        true
+                    }
+                    _ => f
+                        .path
+                        .split('/')
+                        .next_back()
+                        .is_some_and(|name| name.contains(COMPANION_STEM)),
+                };
+                assert!(marked, "{}: {} must carry the maker's mark", h.name, f.path);
                 // Wiring never writes a URL or a credential into a host config.
                 for forbidden in ["http://", "https://", "api_key", "ANAMN_API_KEY", "token="] {
                     assert!(
@@ -2173,6 +2381,70 @@ mod tests {
             known(),
             "hermes, pi, omp, opencode, claude, launchd, systemd"
         );
+    }
+
+    /// The usage skill cannot drift from the CLI (#306): every `anamn` line
+    /// in it parses, and its frontmatter is one the hosts accept (pi's
+    /// rules: a lowercase name of at most 64 characters, a description of at
+    /// most 1024).
+    #[test]
+    fn the_usage_skill_names_only_what_the_cli_takes() {
+        use clap::Parser;
+        let body = recipes::SKILL_MD;
+        let front = body
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .map(|(front, _)| front)
+            .expect("frontmatter");
+        let field = |key: &str| {
+            front
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{key}: ")))
+                .unwrap_or_else(|| panic!("{key} is missing"))
+        };
+        let name = field("name");
+        assert_eq!(name, "anamn-memory");
+        assert!(name.len() <= 64 && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+        let description = field("description");
+        assert!(!description.is_empty() && description.len() <= 1024);
+        let mut seen = 0;
+        let mut fenced = false;
+        for line in body.lines().map(str::trim) {
+            if line.starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if !fenced {
+                continue;
+            }
+            assert!(
+                line.starts_with("anamn "),
+                "a shell block runs anamn: {line}"
+            );
+            // Split like the shell would for these lines: words, and
+            // double-quoted strings as one word.
+            let mut words = Vec::new();
+            let mut rest = line;
+            while let Some(c) = rest.chars().next() {
+                if c == ' ' {
+                    rest = &rest[1..];
+                } else if c == '"' {
+                    let end = rest[1..].find('"').expect("closing quote") + 1;
+                    words.push(rest[1..end].to_string());
+                    rest = &rest[end + 1..];
+                } else {
+                    let end = rest.find(' ').unwrap_or(rest.len());
+                    words.push(rest[..end].to_string());
+                    rest = &rest[end..];
+                }
+            }
+            if let Err(e) = crate::Cli::try_parse_from(&words) {
+                panic!("the skill's `{line}` does not parse: {e}");
+            }
+            seen += 1;
+        }
+        assert!(seen >= 6, "the skill shows the commands it names");
+        assert!(!body.contains("{HARNESS}"), "one body for every harness");
     }
 
     /// Install writes a file before the entry naming it, and uninstall can

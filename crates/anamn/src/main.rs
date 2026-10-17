@@ -692,6 +692,10 @@ enum Cmd {
         /// Wire a harness: write the anamn hook entry into its own config.
         #[arg(long, value_name = "HARNESS")]
         install: Option<String>,
+        /// With --install: add the `anamn mcp` server as well (the usage
+        /// skill and the CLI are the default).
+        #[arg(long, requires = "install")]
+        mcp: bool,
         /// Unwire a harness: remove exactly what `--install` added.
         #[arg(long, value_name = "HARNESS")]
         uninstall: Option<String>,
@@ -1334,6 +1338,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
     if let Cmd::Setup {
         dry_run,
         install,
+        mcp,
         uninstall,
         claude,
         codex,
@@ -1360,7 +1365,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
         }
         if let Some(name) = install.as_deref() {
             let h = harness(name)?;
-            return wiring::install(h, *dry_run, cli.json);
+            if *mcp && !h.has_mcp() {
+                return Err(Failure::new(Error::Invalid(format!(
+                    "setup: {name} has no MCP server to add; drop --mcp"
+                ))));
+            }
+            return wiring::install(h, *mcp, *dry_run, cli.json);
         }
         if let Some(name) = uninstall.as_deref() {
             let h = harness(name)?;
@@ -2547,12 +2557,12 @@ fn setup_text(
         #   export ANAMN_HARNESS=claude ANAMN_SESSION=\"$SESSION_ID\"  # session id when the hook provides one\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
         # CLAUDE.md: durable fact → anamn remember --text \"…\" --facet project\n\
-        # tools: anamn setup --install claude (MCP server through claude mcp)";
+        # tools: anamn setup --install claude (anamn-memory skill; --mcp adds the MCP server through claude mcp)";
     const CODEX: &str = "# target: ~/.codex/AGENTS.md and repo AGENTS.md\n\
         #   export ANAMN_HARNESS=codex  # plus ANAMN_SESSION=<id> when known\n\
         # Before planning: anamn --json context --budget 2000 -- \"<task>\"\n\
         # Durable decision: anamn remember --text \"…\" --facet project";
-    const OPENCODE: &str = "# target: anamn setup --install opencode (MCP server in opencode.jsonc) or AGENTS.md\n\
+    const OPENCODE: &str = "# target: anamn setup --install opencode (anamn-memory skill; --mcp adds the MCP server) or AGENTS.md\n\
         #   export ANAMN_HARNESS=opencode  # plus ANAMN_SESSION=<id> when known\n\
         #   anamn --json context --budget 2000 -- \"$PROMPT\"\n\
         #   anamn remember --text \"…\" --facet project";
@@ -2576,7 +2586,7 @@ fn setup_text(
         #   anamn remember --json --text \"…\" --facet project  # durable facts only, never chatter\n\
         #   Never send cron, subagent, or flush turns (skip unless agent_context is primary).\n\
         #   Capture is off by default; opt in with `anamn capture-turn` (never on Stop).\n\
-        # tools: anamn setup --install hermes (recall hook and MCP server in config.yaml)";
+        # tools: anamn setup --install hermes (recall hook and anamn-memory skill; --mcp adds the MCP server)";
     // A heading, and the default facet the CLI applies to a bare remember,
     // so the example matches what the command actually does (P6g, #205).
     const HOOK: &str = "## Generic capture hook (any shell)\n\

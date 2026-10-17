@@ -11,7 +11,65 @@
 //! `crates/anamn/tests/fixtures/wiring/`. Nothing in the installer, the
 //! record, or the doctor report changes.
 
-use super::{CliEntry, ConfigEntry, Format, Harness, OwnedFile, Step, Value, Wiring};
+use super::{CliEntry, ConfigEntry, Format, Harness, Loaded, OwnedFile, Step, Value, Wiring};
+
+/// The usage skill (#306): how the model calls anamn through its own shell
+/// tool, the default tool surface (`--mcp` adds the server). One body for
+/// every harness, so where two of them load the same skills directory they
+/// see the same skill. Every `anamn` line in it is parsed by the CLI in a
+/// test, so it cannot name a command or flag that does not exist.
+pub(super) const SKILL_MD: &str = r#"---
+name: anamn-memory
+description: Long-term memory across sessions and agents, through the anamn CLI. Use it at the start of a task to recall what is known (`anamn --json context`), to look something up (`search`, `get`, `history`), and to keep a durable fact the user will want later — a preference, a convention, a quirk, a lesson learned (`remember`).
+---
+
+# anamn memory
+
+<!-- Written by anamn's `setup` (install); its uninstall removes it. -->
+
+anamn is the user's long-term memory, local and offline. Call it through
+your shell tool; `--json` gives one envelope per call.
+
+## When
+
+- **Start of a task.** If the conversation holds no `<anamn-context>` block,
+  recall first; if it does, that block is the recall already.
+
+  ```sh
+  anamn --json context --budget 2000 -- "what the task is about"
+  ```
+
+- **Looking something up.** Search, then read one memory or its versions.
+
+  ```sh
+  anamn --json search -- "release signing key"
+  anamn --json get 01J0000000000000000000000
+  anamn --json history 01J0000000000000000000000
+  ```
+
+- **A durable fact** — a preference, a convention, a quirk, a lesson
+  learned. Never this turn's progress, never a secret.
+
+  ```sh
+  anamn --json remember --text "Deploys go out on weekday mornings" --facet preference
+  anamn --json remember --text "The sync worker builds with wrangler 4" --facet tech --tag sync
+  ```
+
+  Facets: `project` (the default), `preference`, `tech`, `global`, `idea`.
+
+- **A fact that changed.** Replace it rather than adding a second one.
+
+  ```sh
+  anamn --json supersede 01J0000000000000000000000 --text "Deploys go out on Tuesdays"
+  ```
+
+## Output
+
+Every `--json` call prints `{"ok": true, "schema": N, "data": ...}` or
+`{"ok": false, "schema": N, "error": {"code": ..., "message": ...}}`.
+Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (`context` found nothing
+strong enough to pack — carry on without it).
+"#;
 
 /// Hermes Agent — **evidence:** its own hooks documentation, read on this
 /// machine at `~/.hermes/hermes-agent/website/docs/user-guide/features/hooks.md`
@@ -29,10 +87,11 @@ pub static HERMES: Harness = Harness {
     root: ".hermes",
     steps: &[
         Step::File(OwnedFile {
+            env_path: None,
             path: "agent-hooks/anamn-recall.py",
             body: HERMES_SCRIPT,
             executable: true,
-            loaded_dir: false,
+            loaded: Loaded::Named,
         }),
         Step::Entry(ConfigEntry {
             config: "config.yaml",
@@ -45,6 +104,7 @@ pub static HERMES: Harness = Harness {
             value: Value::AbsPath("agent-hooks/anamn-recall.py"),
             fresh: "hooks:\n  pre_llm_call:\n    - command: \"{ITEM}\"\n",
             beside: &[],
+            mcp: false,
         }),
         // Capture (A3): `post_llm_call` fires once per successful,
         // non-interrupted turn with `user_message` and `assistant_response`
@@ -52,10 +112,11 @@ pub static HERMES: Harness = Harness {
         // hooks run on every plugin-hook event). Its own script, so each
         // entry names one file the record owns.
         Step::File(OwnedFile {
+            env_path: None,
             path: "agent-hooks/anamn-capture.py",
             body: HERMES_CAPTURE_SCRIPT,
             executable: true,
-            loaded_dir: false,
+            loaded: Loaded::Named,
         }),
         Step::Entry(ConfigEntry {
             config: "config.yaml",
@@ -68,6 +129,7 @@ pub static HERMES: Harness = Harness {
             value: Value::AbsPath("agent-hooks/anamn-capture.py"),
             fresh: "hooks:\n  post_llm_call:\n    - command: \"{ITEM}\"\n",
             beside: &[],
+            mcp: false,
         }),
         // Settle (A4): `on_session_finalize` fires once when a session
         // really closes (`on_session_end` fires per turn). The gateway runs
@@ -75,10 +137,11 @@ pub static HERMES: Harness = Harness {
         // the script starts `hook settle` in its own session and returns
         // at once, printing nothing.
         Step::File(OwnedFile {
+            env_path: None,
             path: "agent-hooks/anamn-settle.py",
             body: HERMES_SETTLE_SCRIPT,
             executable: true,
-            loaded_dir: false,
+            loaded: Loaded::Named,
         }),
         Step::Entry(ConfigEntry {
             config: "config.yaml",
@@ -91,6 +154,14 @@ pub static HERMES: Harness = Harness {
             value: Value::AbsPath("agent-hooks/anamn-settle.py"),
             fresh: "hooks:\n  on_session_finalize:\n    - command: \"{ITEM}\"\n",
             beside: &[],
+            mcp: false,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "skills/anamn-memory/SKILL.md",
+            body: SKILL_MD,
+            executable: false,
+            loaded: Loaded::Skill { beside: &[] },
         }),
         // The tools (#304): Hermes reads stdio servers from `mcp_servers` in
         // the same file. Its own `hermes mcp add` writes this shape and keeps
@@ -104,12 +175,13 @@ pub static HERMES: Harness = Harness {
             value: Value::Block("command: anamn\nargs:\n  - mcp\nenv:\n  ANAMN_HARNESS: {HARNESS}"),
             fresh: "{ITEM}",
             beside: &[],
+            mcp: true,
         }),
     ],
     note: "Hermes asks for consent the first time it runs a new (event, command) \
            pair: approve it in the session, or export HERMES_ACCEPT_HOOKS=1 for \
-           non-interactive runs. Start a new session (or /reload-mcp) to load the \
-           anamn MCP server. Turn capture on with `[hooks] capture = true` in \
+           non-interactive runs. Start a new session to load the anamn-memory skill \
+           (and, with --mcp, /reload-mcp loads the anamn MCP server). Turn capture on with `[hooks] capture = true` in \
            anamn's config.toml (`anamn config-path`).",
 };
 
@@ -136,14 +208,25 @@ pub static PI: Harness = Harness {
     root: ".pi/agent",
     steps: &[
         Step::File(OwnedFile {
+            env_path: None,
             path: "extensions/anamn-recall.ts",
             body: EXTENSION_TS,
             executable: false,
-            loaded_dir: true,
+            loaded: Loaded::Dir,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "skills/anamn-memory/SKILL.md",
+            body: SKILL_MD,
+            executable: false,
+            loaded: Loaded::Skill {
+                beside: &[".agents/skills/anamn-memory/SKILL.md"],
+            },
         }),
         Step::Entry(MCP_SERVER),
     ],
-    note: "Restart pi (or run /reload) to load the extension and the anamn MCP server. \
+    note: "Restart pi (or run /reload) to load the extension and the anamn-memory skill \
+           (and, with --mcp, the anamn MCP server). \
            Turn capture on with `[hooks] capture = true` in anamn's config.toml \
            (`anamn config-path`).",
 };
@@ -163,14 +246,28 @@ pub static OMP: Harness = Harness {
     root: ".omp/agent",
     steps: &[
         Step::File(OwnedFile {
+            env_path: None,
             path: "extensions/anamn-recall.ts",
             body: EXTENSION_TS,
             executable: false,
-            loaded_dir: true,
+            loaded: Loaded::Dir,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "skills/anamn-memory/SKILL.md",
+            body: SKILL_MD,
+            executable: false,
+            loaded: Loaded::Skill {
+                beside: &[
+                    ".claude/skills/anamn-memory/SKILL.md",
+                    ".agents/skills/anamn-memory/SKILL.md",
+                ],
+            },
         }),
         Step::Entry(MCP_SERVER),
     ],
-    note: "Restart omp (or run /reload) to load the extension and the anamn MCP server. \
+    note: "Restart omp (or run /reload) to load the extension and the anamn-memory skill \
+           (and, with --mcp, the anamn MCP server). \
            Turn capture on with `[hooks] capture = true` in anamn's config.toml \
            (`anamn config-path`).",
 };
@@ -192,6 +289,7 @@ const MCP_SERVER: ConfigEntry = ConfigEntry {
     ),
     fresh: "{\n  \"mcpServers\": {\n    \"anamn\": {ITEM}\n  }\n}\n",
     beside: &[],
+    mcp: true,
 };
 
 /// opencode — **evidence:** opencode 2.0.26 reads `opencode.json` and
@@ -223,17 +321,33 @@ pub static OPENCODE: Harness = Harness {
     name: "opencode",
     root_env: Some("XDG_CONFIG_HOME"),
     root: ".config",
-    steps: &[Step::Entry(ConfigEntry {
-        config: "opencode/opencode.jsonc",
-        format: Format::Jsonc,
-        wiring: Wiring::Member(&["mcp", "servers"]),
-        value: Value::Json(
-            r#"{"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "{HARNESS}"}}"#,
-        ),
-        fresh: "{\n  \"mcp\": {\n    \"servers\": {\n      \"anamn\": {ITEM}\n    }\n  }\n}\n",
-        beside: &["opencode/opencode.json"],
-    })],
-    note: "Restart opencode to load the anamn MCP server.",
+    steps: &[
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "opencode/skills/anamn-memory/SKILL.md",
+            body: SKILL_MD,
+            executable: false,
+            loaded: Loaded::Skill {
+                beside: &[
+                    ".claude/skills/anamn-memory/SKILL.md",
+                    ".agents/skills/anamn-memory/SKILL.md",
+                ],
+            },
+        }),
+        Step::Entry(ConfigEntry {
+            config: "opencode/opencode.jsonc",
+            format: Format::Jsonc,
+            wiring: Wiring::Member(&["mcp", "servers"]),
+            value: Value::Json(
+                r#"{"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "{HARNESS}"}}"#,
+            ),
+            fresh: "{\n  \"mcp\": {\n    \"servers\": {\n      \"anamn\": {ITEM}\n    }\n  }\n}\n",
+            beside: &["opencode/opencode.json"],
+            mcp: true,
+        }),
+    ],
+    note: "Restart opencode to load the anamn-memory skill (and, with --mcp, the anamn \
+           MCP server).",
 };
 
 /// Hermes' `pre_llm_call` hook: the documented JSON wire protocol, in the
@@ -643,10 +757,11 @@ pub static LAUNCHD: Harness = Harness {
     root_env: Some("XDG_DATA_HOME"),
     root: ".local/share",
     steps: &[Step::File(OwnedFile {
+        env_path: None,
         path: "anamn/launchd/anamn-settle.plist",
         body: LAUNCHD_PLIST,
         executable: false,
-        loaded_dir: false,
+        loaded: Loaded::Owner,
     })],
     note: "Written, not loaded. To run it daily from now on (it is your machine's \
            to start): `P=\"${XDG_DATA_HOME:-$HOME/.local/share}/anamn/launchd/anamn-settle.plist\"; \
@@ -709,16 +824,18 @@ pub static SYSTEMD: Harness = Harness {
     root: ".config",
     steps: &[
         Step::File(OwnedFile {
+            env_path: None,
             path: "systemd/user/anamn-settle.service",
             body: SYSTEMD_SERVICE,
             executable: false,
-            loaded_dir: false,
+            loaded: Loaded::Owner,
         }),
         Step::File(OwnedFile {
+            env_path: None,
             path: "systemd/user/anamn-settle.timer",
             body: SYSTEMD_TIMER,
             executable: false,
-            loaded_dir: false,
+            loaded: Loaded::Owner,
         }),
     ],
     note: "Written, not enabled. To run it daily from now on (it is your machine's to \
@@ -773,14 +890,24 @@ pub static CLAUDE: Harness = Harness {
     name: "claude",
     root_env: Some("CLAUDE_CONFIG_DIR"),
     root: "",
-    steps: &[Step::Cli(CliEntry {
-        program: "claude",
-        config: ".claude.json",
-        path: &["mcpServers"],
-        per_key: Some("projects"),
-        value: r#"{"type":"stdio","command":"anamn","args":["mcp"],"env":{"ANAMN_HARNESS":"{HARNESS}"}}"#,
-        add: &["mcp", "add-json", "--scope", "user", "{NAME}", "{VALUE}"],
-        remove: &["mcp", "remove", "--scope", "user", "{NAME}"],
-    })],
-    note: "Restart Claude Code to load the anamn MCP server.",
+    steps: &[
+        Step::File(OwnedFile {
+            env_path: Some("skills/anamn-memory/SKILL.md"),
+            path: ".claude/skills/anamn-memory/SKILL.md",
+            body: SKILL_MD,
+            executable: false,
+            loaded: Loaded::Skill { beside: &[] },
+        }),
+        Step::Cli(CliEntry {
+            program: "claude",
+            config: ".claude.json",
+            path: &["mcpServers"],
+            per_key: Some("projects"),
+            value: r#"{"type":"stdio","command":"anamn","args":["mcp"],"env":{"ANAMN_HARNESS":"{HARNESS}"}}"#,
+            add: &["mcp", "add-json", "--scope", "user", "{NAME}", "{VALUE}"],
+            remove: &["mcp", "remove", "--scope", "user", "{NAME}"],
+        }),
+    ],
+    note: "Restart Claude Code to load the anamn-memory skill (and, with --mcp, the anamn \
+           MCP server).",
 };

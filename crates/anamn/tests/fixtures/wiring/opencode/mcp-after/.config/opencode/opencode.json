@@ -1,0 +1,5 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // A hand-made list from before anamn wired opencode; opencode 2 ignores it.
+  "instructions": ["anamn-memory.md"]
+}

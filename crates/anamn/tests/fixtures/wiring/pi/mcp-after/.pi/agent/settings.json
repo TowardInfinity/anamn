@@ -1,0 +1,7 @@
+{
+  "defaultModel": "xai/grok-4.7",
+  "quietStartup": true,
+  "extensions": [
+    "~/my-exts/safety.ts"
+  ]
+}
