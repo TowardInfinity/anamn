@@ -278,8 +278,9 @@ make linux       # dist tarball
 make windows     # mingw zip (optional)
 ```
 
-GitHub Actions (private Free): every job runs on one self-hosted macOS/arm64
-runner (no hosted minutes), plus a Windows compile check; no artifacts.
+GitHub Actions (private Free): every job runs on self-hosted runners (no
+hosted minutes): the gate on macOS/arm64 with a Windows compile check, and a
+non-gating Linux/aarch64 job after merge; no artifacts.
 
 ## Contributing
 
