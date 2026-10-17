@@ -94,6 +94,10 @@ pub struct SearchOptions {
     pub fusion: Option<String>,
     /// `--weight NAME=VALUE`, repeatable (issue #261).
     pub weight: Vec<String>,
+    /// `--since`/`--until`: as unix seconds, already resolved by clap (J4, #342).
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+    pub sort: Option<crate::SearchSort>,
 }
 
 /// `anamn search`: BM25 (optionally recency-blended), trust-partitioned,
@@ -112,7 +116,21 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
         explain,
         fusion,
         weight,
+        since,
+        until,
+        sort,
     } = opts;
+
+    // clap already parsed the bounds (a bad one is exit 2 there).
+    if let (Some(s), Some(u)) = (since, until)
+        && s > u
+    {
+        return Err(Failure::new(store::Error::Invalid(
+            "search: --since is after --until; the range is empty".to_string(),
+        )));
+    }
+    let newest_first = sort == Some(crate::SearchSort::Recent);
+    let timeline = since.is_some() || until.is_some() || newest_first;
 
     // The named fusion is policy (`config.toml`) overridden by the flags; it
     // is `None` when neither set anything, which is the unchanged default
@@ -145,7 +163,7 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
     // the invocation. Compare the config's own fields, not `fusion.is_some()`.
     if fusion.is_some() && (fusion_from_flags || file.search.fusion.is_some()) {
         let mut unranked: Vec<&str> = Vec::new();
-        if query.trim() == "*" {
+        if query.trim() == "*" || (timeline && query.trim().is_empty()) {
             unranked.push("`*` returns the whole live set unranked");
         }
         if sketch {
@@ -217,6 +235,9 @@ pub fn search(store: &mut Store, opts: SearchOptions, json: bool) -> Result<(), 
                     require_facets: facet,
                     require_tags: tag,
                     fusion,
+                    since,
+                    until,
+                    newest_first,
                 },
                 explain,
             ),

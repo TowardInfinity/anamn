@@ -223,7 +223,8 @@ enum Cmd {
         #[arg(long)]
         prefer_harness: Option<String>,
         /// Maximum rows to return (default 50). `*` returns the whole
-        /// live set and ignores `--limit`/`--offset`. `--json` reports
+        /// live set and ignores `--limit`/`--offset` (unless `--since`,
+        /// `--until` or `--sort` makes it a paged listing). `--json` reports
         /// `total`/`truncated`.
         #[arg(long, default_value_t = 50)]
         limit: usize,
@@ -273,6 +274,25 @@ enum Cmd {
         /// wins.
         #[arg(long = "weight", value_delimiter = ',', conflicts_with_all = ["sketch", "as_of"])]
         weight: Vec<String>,
+        /// Only rows last written at or after this time: a duration back
+        /// from now (`30m`, `2h`, `1d`, `7d`, `2w`) or a unix timestamp.
+        /// Filters on the current version's `updated_at`. With a query of
+        /// `*` or empty, lists every live row in range (J4, #342).
+        #[arg(long, value_parser = parse_ago_arg, conflicts_with_all = ["sketch", "as_of"])]
+        since: Option<i64>,
+        /// Only rows last written at or before this time (same forms as
+        /// `--since`).
+        #[arg(long, value_parser = parse_ago_arg, conflicts_with_all = ["sketch", "as_of"])]
+        until: Option<i64>,
+        /// `relevance` (default) or `recent` (newest `updated_at` first,
+        /// no trust partition). Refused with `--sketch`, `--as-of`,
+        /// `--recency-half-life`, `--fusion` and `--weight`.
+        #[arg(
+            long,
+            value_enum,
+            conflicts_with_all = ["sketch", "as_of", "recency_half_life", "fusion", "weight"]
+        )]
+        sort: Option<SearchSort>,
     },
     /// All versions of a memory, oldest first, plus open conflicts.
     History {
@@ -1600,6 +1620,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
             explain,
             fusion,
             weight,
+            since,
+            until,
+            sort,
         } => {
             commands::query::search(
                 &mut store,
@@ -1616,6 +1639,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     explain,
                     fusion,
                     weight,
+                    since,
+                    until,
+                    sort,
                 },
                 json,
             )?;
@@ -2694,6 +2720,41 @@ fn parse_when(s: &str) -> Result<i64, Error> {
         }
     };
     Ok(store::now_secs().saturating_add(n.saturating_mul(scale)))
+}
+
+/// Parse a `search --since/--until` bound: a unix timestamp, or a duration
+/// **back** from now (`30s`/`5m`/`12h`/`7d`/`2w`). The mirror of
+/// [`parse_when`], which counts forward. Local only.
+fn parse_ago(s: &str) -> Result<i64, Error> {
+    let s = s.trim();
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+        return s
+            .parse::<i64>()
+            .map_err(|_| Error::Invalid(format!("bad unix timestamp: {s}")));
+    }
+    // `parse_when` validates the unit and the number; it counts forward, so
+    // reflect its offset about now. A bad value keeps its message.
+    let now = store::now_secs();
+    let ahead = parse_when(s)?;
+    Ok(now.saturating_sub(ahead.saturating_sub(now)))
+}
+
+/// clap `value_parser` for `--since`/`--until`: a bad value is a usage
+/// error (exit 2) that names the accepted forms, not a runtime failure.
+fn parse_ago_arg(s: &str) -> Result<i64, String> {
+    parse_ago(s).map_err(|e| match e {
+        Error::Invalid(m) => {
+            format!("{m} (want a unix timestamp or a duration like 30m, 2h, 1d, 7d)")
+        }
+        other => other.to_string(),
+    })
+}
+
+/// `search --sort`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum SearchSort {
+    Relevance,
+    Recent,
 }
 
 fn emit<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {
