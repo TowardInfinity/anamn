@@ -78,7 +78,7 @@ anamn sync revoke <device-id> [--json]
 anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
 anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
-anamn setup [--dry-run] [--install <harness> [--mcp]|--uninstall <harness>] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
+anamn setup [--dry-run] [--install <harness> [--mcp]|--uninstall <harness>|--refresh] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
 anamn token create --name <n> --scope read|write|admin [--ttl 30d] [--window 09:00-19:00] [--harness H] [--json]
 anamn token list [--json]
 anamn token revoke <name> [--json]
@@ -831,6 +831,48 @@ anamn forget <id> [--hard] [--json]
   takes exactly that back out. Wiring needs no store, no key and no network —
   it is a config patch, so it works on a machine that has never run anamn.
 
+  `setup --refresh [--dry-run] [--json]` (J9, #349) brings every recorded
+  harness up to this binary's recipes in one command. A harness is stale when
+  it is outdated (an entry or file the recipe now has and the record lacks,
+  or a file the recipe no longer names — the 0.8.0 `claude` record), or when
+  the recipe now renders other bytes than the record holds (pi's
+  `"exposure": "direct"`, a changed extension, a plugin that `claude` can load
+  now and could not at install). A stale harness is taken back with
+  `--uninstall` and wired again with `--install`, with the flags the record
+  holds (`--mcp` stays). Judged from the record, never from the files, so an
+  unchanged harness reports `already current` and nothing is written. Before
+  anything changes, the owner's configs the refresh rewrites are copied to
+  `<file>.anamn-bak-<unix seconds>` (numbered if taken) and the report names
+  them; files anamn owns outright are not copied (the record holds their
+  hash and the recipe their bytes, and a copy in a directory the harness
+  loads whole would be loaded too). A file edited since install (a hash
+  mismatch, or anything `--uninstall` would refuse) is **refused**, naming
+  the file, with nothing of that harness touched and no backup made; the
+  other harnesses still refresh. Exit 1 if any harness was refused or its
+  re-install failed, else 0. `--dry-run` writes nothing and reports
+  `would_refresh` and the files it would back up. `claude-plugin` (deprecated)
+  is skipped. It takes no harness name and cannot combine with `--install`,
+  `--uninstall`, `--mcp` or a snippet flag (exit 2).
+  `--json` data: `dry_run`, `refreshed`, `would_refresh`, `current`,
+  `refused` (names, refused or failed), and `harnesses[]` with `harness`,
+  `status` (`refreshed`, `would-refresh`, `current`, `refused`, `failed`,
+  `refreshed-plugin-not-loaded`, `skipped`), `reason`, `mcp`, `backups` /
+  `would_back_up`, and, for a refreshed harness, what its uninstall and install
+  reported: `left`, `plugin_commands`, `run_by_hand`, `foreign_hooks`, `note`
+  (all printed in human mode too). `refreshed-plugin-not-loaded` is a harness
+  re-wired whose plugin `claude` could not load (not on `PATH`): the files are
+  written and `run_by_hand` holds the commands to run; it is not a failure.
+  `failed` covers an I/O error on one harness (the others still run) and an
+  install that failed after the uninstall succeeded: that row says the
+  harness is **unwired** now (`unwired: true`) and gives `retry`, the exact
+  `anamn setup --install <harness> [--mcp]`; the backups hold the configs as
+  they were. Refresh checks what it can before it uninstalls (edited files,
+  what the uninstall would refuse, the harness's own CLI on `PATH`), but the
+  install is not planned until the uninstall has run. Backups are never
+  pruned; delete them when you no longer want them. When any harness
+  is refused the envelope is the error envelope (`ok: false`, `error.code`
+  `wiring-refused`) with the same report added as `data`.
+
   The harnesses are `hermes`, `pi`, `omp`, `opencode` and `claude`, plus two
   daily settle timers, `launchd` and `systemd` (`claude-plugin`, below, is a
   deprecated alias of `claude`), and each is a
@@ -1488,7 +1530,12 @@ anamn forget <id> [--hard] [--json]
 - `doctor` reports the resolved key source (`env` or `os-keystore`).
 - `update` self-updates from signed mirror artifacts (same trust root
   and asset names as install.sh): `--check` only reports
-  (`current`, `latest`, `update_available`); applying needs `--yes`.
+  (`current`, `latest`, `update_available`); applying needs `--yes`. After
+  an applied update, when any harness is wired, it prints one hint on
+  **stderr** to run `anamn setup --refresh`. It cannot say whether one is
+  outdated: that is the new binary's recipes, and the running process is the
+  old one, so the hint follows the record, not a verdict (`--refresh` itself
+  says `already current` when there is nothing to do).
   Verifies the Ed25519 sums signature plus the asset checksum, extracts
   one member, smoke-tests `new --version`, then replaces the running
   binary: the file `current_exe()` resolves to, symlinks followed (a link
@@ -1754,7 +1801,8 @@ Documented top-level extras: `search --json` adds `total` and
 `truncated`, plus `explain` under `--explain` (see `search` above);
 `context --json --explain` adds `explain` beside `data`;
 `remember --scrub --json` adds
-`scrubbed` (matched pattern labels, never secrets). Every other
+`scrubbed` (matched pattern labels, never secrets). `setup --refresh --json` with any harness refused or failed returns the
+error envelope with the report added as `data`. Every other
 command's envelope is exactly the base keys. Extras that live *inside*
 `data` are named with their command: `get --linked` nests `linked`, and
 `import --json` carries `noise`, `skipped_noise` and `skipped_served`
@@ -1771,7 +1819,8 @@ Exit codes: 0 ok, 1 failure, 2 usage, 3 abstained (weak-signal `context`).
 Error codes: `missing-key`, `not-found`, `invalid`, `storage-error`, `crypto-error`, `io-error`, `abstained`, `unsupported`, `extract-error`, `reflect-error`, `keystore-error`, `internal`, `wiring-refused`, `sync-not-on`, `sync-off`, `sync-credentials`, `sync-bad-url`, `sync-unauthorized`, `sync-forbidden`, `sync-quota`, `sync-network`, `sync-failed`.
 `unsupported` is `sync on` on Windows. `keystore-error` is a
 locked/denied/malformed OS store (never the key). `wiring-refused` is
-`setup --install`/`--uninstall` declining to touch a host config (a foreign
+`setup --install`/`--uninstall` (or `setup --refresh`, whose error envelope
+also carries the full report under `data`) declining to touch a host config (a foreign
 anamn-named entry, a config it cannot read, a file that is not ours, or your
 edit since install); it names the file and what it found. `internal` means a bug:
 an unreachable state was hit — report-worthy, never retry as-is.

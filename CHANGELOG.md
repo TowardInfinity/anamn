@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn setup --refresh [--dry-run] [--json]` re-wires every recorded
+  harness that is outdated or whose recipe now renders other bytes than the
+  record holds (pi's `exposure`, a changed extension, the 0.8.0 `claude`
+  record), keeping the flags it was installed with (`--mcp`). The owner's
+  configs it rewrites are copied to `<file>.anamn-bak-<timestamp>` first; a
+  file edited since install is refused, naming it, while the other harnesses
+  still refresh, and the exit code is 1. Unchanged harnesses report `already
+  current`. After an applied `anamn update`, a stderr hint points at it when
+  any harness is wired (#349).
 - pi's `anamn` MCP entry (`setup --install pi --mcp`) carries `"exposure":
   "direct"`, so pi declares anamn's tools to the model instead of leaving
   them to `codemode` scripts, pi's default for an MCP server. omp 18.11.3 has
@@ -18,8 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `hook capture`, paired with the reply that followed it. The opening prompt
   is still sent once, a `willContinue` retry run is still skipped, and the
   salience gate is unchanged (#335, #346). Existing pi and omp installs get
-  the steered capture, and pi the `exposure` key, only after `anamn setup
-  --uninstall <harness>` then `anamn setup --install <harness> --mcp`.
+  the steered capture, and pi the `exposure` key, after `anamn setup
+  --refresh`.
 - `hook recall` answers a time-scoped prompt ("what did we save today",
   "anything you remembered recently", "what did I tell you last session",
   "what did we do yesterday", "this week") by packing the newest live rows,
