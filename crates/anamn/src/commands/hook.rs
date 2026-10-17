@@ -26,10 +26,29 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
         } => {
             // The host's session, when its payload names one (#333).
             let mut payload_session = None;
+            // A `SessionStart` payload (the plugin's post-`/compact` hook,
+            // J6) carries no prompt: it asks about the project instead, and
+            // stashes nothing for capture, since no turn was asked.
+            let mut project_ask = false;
             let prompt = if *payload {
                 let payload = read_payload().unwrap_or_default();
                 payload_session = field(&payload, &["session_id"]).and_then(|s| clean_session(&s));
-                field(&payload, &["prompt"]).unwrap_or_default()
+                match field(&payload, &["prompt"]) {
+                    Some(prompt) => prompt,
+                    None if field(&payload, &["hook_event_name"]).as_deref()
+                        == Some("SessionStart") =>
+                    {
+                        project_ask = true;
+                        field(&payload, &["cwd"])
+                            .and_then(|cwd| {
+                                std::path::Path::new(&cwd)
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                            })
+                            .unwrap_or_default()
+                    }
+                    None => String::new(),
+                }
             } else if question.is_empty() {
                 // Never block an interactive turn: only read stdin when it
                 // is piped (W4 review).
@@ -116,7 +135,7 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                     // when capture is on (#320).
                     let session = env_session()
                         .or(payload_session)
-                        .filter(|_| crate::config::hook_enabled("capture"));
+                        .filter(|_| crate::config::hook_enabled("capture") && !project_ask);
                     if store.set_busy_timeout(SERVE_LOG_WAIT).is_ok() {
                         // A2: keep the prompt for the session's turn-end
                         // `hook capture`, whose payload may lack it (Claude's

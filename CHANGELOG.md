@@ -17,6 +17,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   yesterday, 7 for the week phrases); imported and foreign rows are never
   served this way. The usage skill now opens with a command card including
   `search --since 1d --sort recent '*'` (#344).
+- `anamn setup --install claude` gives Claude Code recall, capture, settle
+  and post-`/compact` recall in one command (J6, #345): it generates a local
+  marketplace under `$XDG_DATA_HOME/anamn/claude-plugin-marketplace/` with
+  the `anamn` plugin (hooks: `UserPromptSubmit` recall, `SessionStart`
+  matcher `compact` recall, `Stop` capture, `SessionEnd` settle; plus the
+  usage skill) and runs `claude plugin marketplace add` and `claude plugin
+  install anamn@anamn-local --scope user`. `--uninstall claude` reverses
+  both. With no `claude` on `PATH` the files are written and the two
+  commands printed. Hooks of your own in `settings.json` that run `anamn
+  hook recall`, `anamn context` or `anamn hook capture` are reported (and in
+  `doctor`), never edited, and the plugin omits the events they cover;
+  `--install claude` again renders the plugin's hooks anew after your hooks
+  change. Only the user-level `settings.json` is read. Claude Code records
+  `extraKnownMarketplaces.anamn-local` and `enabledPlugins` in it through
+  `claude plugin` (anamn never edits it; uninstall has `claude` remove both).
+  `hook recall --payload` on a `SessionStart` payload asks about the
+  project (the `cwd` directory name).
+
 - `[extract] allow_hosts = ["100.x.y.z"]` lets the LLM steps reach a listed
   tailnet host (100.64.0.0/10) over `http://`, reported as transport
   `tailnet` (`ANAMN_EXTRACT_ALLOW_HOSTS` replaces the list); any other
@@ -40,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[hooks] distil = false` opts out (#343).
 
 ### Changed
+
+- `claude-plugin` is folded into `claude` and deprecated: `--install
+  claude-plugin` installs `claude`, and `--uninstall claude-plugin` still
+  removes what 0.8.0 wrote. `--install claude` no longer writes
+  `~/.claude/skills/anamn-memory/SKILL.md` (the plugin carries the skill); a
+  0.8.0 `claude` install is refused with "run --uninstall claude, then
+  --install claude".
 
 - Capture and cues are on by default (#341, answering #308): a turn the
   salience gate keeps is stored and served by `hook recall`/`context` from

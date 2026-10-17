@@ -1,0 +1,49 @@
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=claude nohup anamn hook settle >/dev/null 2>&1 &",
+            "timeout": 5,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=claude anamn hook recall --payload",
+            "timeout": 10,
+            "type": "command"
+          }
+        ],
+        "matcher": "compact"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=claude anamn hook capture",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=claude anamn hook recall --payload",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

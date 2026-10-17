@@ -625,9 +625,17 @@ fn run_hook(home: &Path, db: &Path, command: &str, stdin: &str) -> (i32, String,
     )
 }
 
-/// The Claude plugin's hooks (#333), run from the bundle `setup` writes
-/// exactly as written: the prompt recalls, the turn's end captures it, and
-/// the session's end settles without holding the close.
+fn command_for(hooks: &Value, event: &str) -> String {
+    hooks["hooks"][event][0]["hooks"][0]["command"]
+        .as_str()
+        .expect(event)
+        .to_string()
+}
+
+/// The Claude plugin's hooks (#333, J6), run from the marketplace `setup
+/// --install claude` writes exactly as written: the prompt recalls, a
+/// compaction recalls the project again, the turn's end captures it, and the
+/// session's end settles without holding the close.
 #[test]
 fn the_claude_plugin_hooks_run_as_written() {
     let db = tmp_db("plugin");
@@ -638,22 +646,26 @@ fn the_claude_plugin_hooks_run_as_written() {
     let (code, out, err) = run_env(
         &db,
         Some(KEY),
-        &[("HOME", home.to_str().expect("utf-8 home"))],
-        &["setup", "--install", "claude-plugin"],
+        &[
+            ("HOME", home.to_str().expect("utf-8 home")),
+            // No `claude` to run, and nowhere but the temp HOME to write.
+            ("PATH", "/usr/bin:/bin"),
+            ("XDG_DATA_HOME", ""),
+            ("CLAUDE_CONFIG_DIR", ""),
+        ],
+        &["setup", "--install", "claude"],
         "",
     );
     assert_eq!(code, 0, "install: {err}{out}");
-    let hooks: Value = serde_json::from_slice(
-        &std::fs::read(home.join(".local/share/anamn/claude-plugin/hooks/hooks.json"))
+    let hooks: Value =
+        serde_json::from_slice(
+            &std::fs::read(home.join(
+                ".local/share/anamn/claude-plugin-marketplace/plugins/anamn/hooks/hooks.json",
+            ))
             .expect("the bundle's hooks"),
-    )
-    .expect("JSON");
-    let command = |event: &str| {
-        hooks["hooks"][event][0]["hooks"][0]["command"]
-            .as_str()
-            .expect(event)
-            .to_string()
-    };
+        )
+        .expect("JSON");
+    let command = |event: &str| command_for(&hooks, event);
     let (code, _out, err) = run_env(
         &db,
         Some(KEY),
@@ -691,6 +703,41 @@ fn the_claude_plugin_hooks_run_as_written() {
         before + 1,
         "the stashed prompt is captured"
     );
+
+    // After `/compact` the SessionStart hook (matcher `compact`) recalls the
+    // project, named by the payload's cwd, and stashes nothing for capture.
+    assert_eq!(
+        hooks["hooks"]["SessionStart"][0]["matcher"], "compact",
+        "only a compaction"
+    );
+    let (code, _out, err) = run_env(
+        &db,
+        Some(KEY),
+        &[],
+        &[
+            "remember",
+            "--text",
+            "The orbital-garden repo deploys blue green",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "{err}");
+    let start = json!({
+        "session_id": "s-compact",
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "cwd": "/work/orbital-garden",
+    });
+    let before = live_count(&db);
+    let (code, out, err) = run_hook(
+        &home,
+        &db,
+        &command_for(&hooks, "SessionStart"),
+        &start.to_string(),
+    );
+    assert_eq!(code, 0, "compact recall: {err}{out}");
+    assert_eq!(out, "The orbital-garden repo deploys blue green\n", "{err}");
+    assert_eq!(live_count(&db), before, "recall stores no memory");
 
     let end = json!({"session_id": "s-plugin", "hook_event_name": "SessionEnd"});
     let started = std::time::Instant::now();

@@ -831,9 +831,9 @@ anamn forget <id> [--hard] [--json]
   takes exactly that back out. Wiring needs no store, no key and no network —
   it is a config patch, so it works on a machine that has never run anamn.
 
-  The harnesses are `hermes`, `pi`, `omp`, `opencode`, `claude` and
-  `claude-plugin`, plus two daily settle timers, `launchd` and `systemd`,
-  and each is a
+  The harnesses are `hermes`, `pi`, `omp`, `opencode` and `claude`, plus two
+  daily settle timers, `launchd` and `systemd` (`claude-plugin`, below, is a
+  deprecated alias of `claude`), and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
   owns, and how to recognise an entry it did not write), so the next harness
   is a descriptor plus its fixtures rather than a new code path:
@@ -844,8 +844,7 @@ anamn forget <id> [--hard] [--json]
   | pi       | with `--mcp`, `<agent-dir>/mcp.json` (`PI_CODING_AGENT_DIR`, `~/.pi/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts`, `<agent-dir>/skills/anamn-memory/SKILL.md` |
   | omp      | with `--mcp`, `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts`, `<agent-dir>/skills/anamn-memory/SKILL.md` |
   | opencode | with `--mcp`, `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | `$XDG_CONFIG_HOME/opencode/skills/anamn-memory/SKILL.md` |
-  | claude   | with `--mcp`, `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | `$CLAUDE_CONFIG_DIR/skills/anamn-memory/SKILL.md` (`~/.claude`) |
-  | claude-plugin | none                                          | `$XDG_DATA_HOME/anamn/claude-plugin/` (`~/.local/share`): `.claude-plugin/plugin.json`, `hooks/hooks.json`, `skills/anamn-memory/SKILL.md` |
+  | claude   | with `--mcp`, `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | `$XDG_DATA_HOME/anamn/claude-plugin-marketplace/` (`~/.local/share`): `.claude-plugin/marketplace.json` and `plugins/anamn/` (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `skills/anamn-memory/SKILL.md`), loaded through `claude plugin` |
   | launchd  | none                                               | `$XDG_DATA_HOME/anamn/launchd/anamn-settle.plist` (`~/.local/share`) |
   | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
 
@@ -950,21 +949,59 @@ anamn forget <id> [--hard] [--json]
   shows the last run that did. A run is stopped after 30 minutes under
   systemd.
 
-  `--install claude-plugin` (#333) writes a Claude Code plugin that makes
-  anamn active in Claude Code: on `UserPromptSubmit` it runs `hook recall
-  --payload` (the recall becomes the turn's context), on `Stop` `hook
-  capture`, and on `SessionEnd` `hook settle`, detached under `nohup` (best
-  effort: a host that kills the hook's process group skips that settle,
-  and the next one catches up), each with
-  `ANAMN_HARNESS=claude` and `~/.local/bin` first on `PATH`; it carries the
-  same usage skill. Like a timer it is written, not loaded: install prints
-  `claude --plugin-dir <dir>` for one session and the `ln -s` into
-  `~/.claude/skills/anamn` that loads it in every session — the owner's to
-  run, and to remove before `--uninstall claude-plugin`. anamn never runs
-  `claude plugin install`. It and `claude` both carry the skill, so each
-  refuses while the other is wired. It takes no `--mcp` and does not cue
-  yet. A `SessionStart` hook of your own that runs `anamn context` injects
-  alongside the plugin's recall; drop one.
+  `--install claude` (J6, #345; it folds in `claude-plugin` of #333) makes
+  anamn active in Claude Code with one command. It generates a local
+  marketplace under `$XDG_DATA_HOME/anamn/claude-plugin-marketplace/`
+  (`~/.local/share`) holding one plugin, `anamn`, then runs `claude plugin
+  marketplace add <that directory>` and `claude plugin install
+  anamn@anamn-local --scope user`; `--uninstall claude` runs `claude plugin
+  uninstall anamn@anamn-local --scope user` and `claude plugin marketplace
+  remove anamn-local`, then removes the files. The plugin's hooks, each with
+  `ANAMN_HARNESS=claude` and `~/.local/bin` first on `PATH`:
+
+  | event | matcher | runs |
+  | --- | --- | --- |
+  | `UserPromptSubmit` | | `hook recall --payload`: the recall becomes the turn's context |
+  | `SessionStart` | `compact` | `hook recall --payload`: after `/compact` the payload has no prompt, so recall asks about the project (the payload's `cwd` directory name) and stashes nothing for capture |
+  | `Stop` | | `hook capture` |
+  | `SessionEnd` | | `hook settle`, detached under `nohup` (best effort: a host that kills the hook's process group skips that settle, and the next one catches up) |
+
+  It carries the usage skill too, so the plugin is the only place `claude`
+  writes it. `claude` is resolved on `PATH`; with none there, install still
+  writes the files, prints the exact two commands to run, and exits 0 — run
+  `--install claude` again once `claude` is on `PATH` and it runs them
+  without rewriting a file (`doctor` reads `plugin-not-loaded` until then).
+  If the second command fails, the first is undone and nothing is recorded.
+  The commands inherit `HOME` and `CLAUDE_CONFIG_DIR`, so a throwaway
+  `CLAUDE_CONFIG_DIR` loads it there only. Uninstall treats a plugin already
+  removed by hand as done (it says so under `left`) and, with `claude` off
+  `PATH`, removes the files and prints the commands to run by hand.
+
+  Hooks you wrote yourself are never edited and never doubled. Install reads
+  `$CLAUDE_CONFIG_DIR/settings.json` (`~/.claude/settings.json`) for a hook
+  whose command runs `anamn hook recall` or `anamn context` (recall) or
+  `anamn hook capture` (capture), names each in its output
+  (`foreign_hooks` under `--json`), and leaves the plugin's matching hooks
+  out: with a recall hook of yours the plugin carries neither
+  `UserPromptSubmit` nor `SessionStart`; with a capture hook, no `Stop`.
+  Settle is always the plugin's. `doctor` lists those hooks and flags
+  `DUPLICATE` (`foreign_hooks_overlap`) when you add one after install that
+  the plugin also carries; run `--install claude` again and it renders the
+  plugin's `hooks.json` anew (reported as `updated`, not `already wired`)
+  without the events yours covers. Only the user-level `settings.json` is
+  read, not a project's `.claude/settings.json` or `settings.local.json`.
+  Claude Code itself records the marketplace and the plugin in that file
+  (`extraKnownMarketplaces.anamn-local`, `enabledPlugins`) when `claude
+  plugin` runs; anamn never edits the file, and `--uninstall claude` has
+  `claude` remove both entries. A 0.8.0 `claude` install (its skill in
+  `~/.claude/skills`) or `claude-plugin` install is refused with the
+  command to run: `--uninstall` it, then `--install claude`.
+
+  `claude-plugin` is a deprecated alias: `--install claude-plugin` prints a
+  deprecation notice and installs `claude`; `--uninstall claude-plugin` still
+  takes back the hand-linked bundle 0.8.0 wrote (remove the `ln -s` you made
+  first), and `doctor` lists it only while it is recorded. `--mcp` on
+  `claude` is unchanged and runs before the plugin commands.
 
   The pi/omp extension also cues (#323) unless `[hooks] cue = false` turns
   cues off (#321, #341): on `tool_result` it runs `hook cue --json` with the
@@ -1004,7 +1041,7 @@ anamn forget <id> [--hard] [--json]
   recorded `opencode.json` and `anamn-recall.md`; `--uninstall opencode`
   takes them back, and `--install` refuses until it has.
 
-  Claude Code gets only the server too:
+  Claude Code's server, with `--mcp`:
   `{"type": "stdio", "command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "claude"}}`,
   in the user scope. Claude Code rewrites `.claude.json` while it runs, so
   anamn never splices it: install runs `claude mcp add-json --scope user
@@ -1014,7 +1051,7 @@ anamn forget <id> [--hard] [--json]
   another `.claude.json` than the one install added to. Install refuses while `.claude.json` already
   holds an anamn server, in the user `mcpServers` or in any project's, or
   does not parse. If `claude` fails, install reports its words and records
-  nothing. Recall stays with your own Claude Code hooks.
+  nothing. The plugin above carries the hooks.
 
   Hermes gets the server in the same `config.yaml` as its hook, as a
   member of the top-level `mcp_servers` mapping, in the shape
