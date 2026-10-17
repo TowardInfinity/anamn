@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn setup --install pi|omp` also cues: the extension runs `anamn hook
+  cue` on `tool_result` (1.5 s at most) and appends a cued memory to the
+  tool's result, keeping its structured content. Needs `[hooks] cue =
+  true`; an existing install needs `--uninstall` then `--install` (#323).
 - Cue recall: `remember --cue cmd:<prefix>|path:<glob>|err:<text>` (and
   `supersede --cue`) names the situation a memory is for, stored as a
   `cue:` tag, and `anamn hook cue` prints up to two cued memories when a
