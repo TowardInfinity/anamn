@@ -2120,6 +2120,9 @@ fn the_claude_plugin_and_claude_are_wired_one_at_a_time() {
         let (code, out, err) = anamn(&path, &["setup", "--install", first]);
         assert_eq!(code, 0, "{first}: {out}{err}");
         let once = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", second]);
+        assert_eq!(code, 1, "{second} previewed over {first}: {out}{err}");
+        assert!(err.contains("wiring-refused"), "{second} previewed: {err}");
         let (code, out, err) = anamn(&path, &["setup", "--install", second]);
         assert_eq!(code, 1, "{second} over {first}: {out}{err}");
         assert!(

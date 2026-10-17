@@ -959,7 +959,7 @@ pub static CLAUDE_PLUGIN: Harness = Harness {
 /// nothing a validator would have to fetch.
 const CLAUDE_PLUGIN_JSON: &str = r#"{
   "name": "anamn",
-  "description": "anamn long-term memory: recall before each prompt, capture what you ask it to keep, settle when a session ends, and the anamn-memory skill. Written by anamn setup --install claude-plugin.",
+  "description": "anamn long-term memory: recall before each prompt, capture the turns worth keeping once capture is on, settle when a session ends, and the anamn-memory skill. Written by anamn setup --install claude-plugin.",
   "author": {
     "name": "anamn"
   }

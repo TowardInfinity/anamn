@@ -892,7 +892,9 @@ anamn forget <id> [--hard] [--json]
   `--install claude-plugin` (#333) writes a Claude Code plugin that makes
   anamn active in Claude Code: on `UserPromptSubmit` it runs `hook recall
   --payload` (the recall becomes the turn's context), on `Stop` `hook
-  capture`, and on `SessionEnd` `hook settle`, detached, each with
+  capture`, and on `SessionEnd` `hook settle`, detached under `nohup` (best
+  effort: a host that kills the hook's process group skips that settle,
+  and the next one catches up), each with
   `ANAMN_HARNESS=claude` and `~/.local/bin` first on `PATH`; it carries the
   same usage skill. Like a timer it is written, not loaded: install prints
   `claude --plugin-dir <dir>` for one session and the `ln -s` into

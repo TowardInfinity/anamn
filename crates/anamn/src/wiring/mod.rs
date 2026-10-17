@@ -2172,11 +2172,10 @@ pub fn report() -> serde_json::Value {
             let skill = h
                 .files()
                 .zip(&companions)
-                // The plugin's copy (#333) is the owner's to load, but a skill all
-                // the same.
+                // The plugin's copy (#333) is the owner's to load, but the same
+                // skill all the same.
                 .find(|(f, _)| {
-                    matches!(f.loaded, Loaded::Skill { .. })
-                        || f.path.ends_with("/anamn-memory/SKILL.md")
+                    matches!(f.loaded, Loaded::Skill { .. }) || f.body == recipes::SKILL_MD
                 })
                 .map(|(_, (_, state))| state.clone());
             let beside: Vec<(Option<String>, String)> = h
