@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn hook settle` consolidates at session end: at most once per window
+  per device (`--every`, default 30 minutes), it computes the `maintain`
+  proposals without applying any and runs `sync now` when sync is on,
+  storing the report on the device. Nothing is promoted or
+  tombstoned. Any failure is silent with exit 0 (#316).
 - `anamn setup --install hermes|pi|omp` also wires turn-end capture: Hermes
   gets `agent-hooks/anamn-capture.py` on `post_llm_call`, and the pi/omp
   extension runs `anamn hook capture` detached on `agent_end` (skipping

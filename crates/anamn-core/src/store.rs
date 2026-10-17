@@ -28,6 +28,8 @@ use std::path::Path;
 use crate::fs::write_private_file;
 use rusqlite::{Connection, Result as SqliteResult, Transaction};
 
+mod hook_runs;
+pub use hook_runs::UNFINISHED_CLAIM_SECS;
 pub mod lifecycle;
 mod query;
 mod sync;
@@ -1736,6 +1738,14 @@ CREATE TABLE IF NOT EXISTS turn_prompts(
     session TEXT PRIMARY KEY,
     prompt TEXT NOT NULL,
     stashed_at INTEGER NOT NULL
+);
+-- Local-only hook job log (A4, active memory): when each automatic job
+-- (`hook settle`, …) last ran on this device and what it found. Claimed
+-- atomically, so a rate-limited job runs once per window. Never synced.
+CREATE TABLE IF NOT EXISTS hook_runs(
+    job TEXT PRIMARY KEY,
+    last_at INTEGER NOT NULL,
+    detail TEXT
 );
 -- Local-only serve log (#201 item 2): the body hashes a context pack
 -- served, so a later import can refuse to re-ingest them. One row per
