@@ -72,8 +72,8 @@ what the gate runs, prints the row-level diff when it is stale).
   cargo-deny`; CI uses `taiki-e/install-action`).
 - CI runs on the **self-hosted mac-1 runner** (`.github/workflows/test.yml`;
   hosted minutes are not used) and is the authoritative gate per `AGENTS.md`;
-  a green CI run settles what a local run cannot. There is no Linux test job:
-  Linux-only paths are proven on a1 by hand.
+  a green CI run settles what a local run cannot. Linux runs as the
+  non-gating `test-linux` job on the self-hosted a1 runner, after merge.
 
 Never point the CLI at the owner's store — always a throwaway
 `ANAMN_DB=<tmpdir>/a.db` (see the `anamn-cli` skill).
