@@ -125,6 +125,11 @@ pub fn run_update(opts: &UpdateOptions) -> Result<UpdateReport, Error> {
         ));
     }
 
+    if opts.dir.is_none() {
+        let current =
+            std::env::current_exe().map_err(|e| Error::Invalid(format!("update: {e}")))?;
+        ensure_running(&target, &current)?;
+    }
     let stage = stage_dir()?;
     let path = apply_update(opts, &repo, &tag, &stage, &target).inspect_err(|_| {
         eprintln!("anamn: update failed, stage kept at {}", stage.display());
@@ -135,18 +140,45 @@ pub fn run_update(opts: &UpdateOptions) -> Result<UpdateReport, Error> {
     Ok(report)
 }
 
-/// Where the new binary lands: `--dir` override, else beside the
-/// running binary.
+/// Where the new binary lands: `--dir DIR` installs `DIR/anamn` (an
+/// explicit request for a fresh copy); otherwise the running binary
+/// itself, with symlinks resolved.
 fn install_target(opts: &UpdateOptions) -> Result<PathBuf, Error> {
     if let Some(dir) = &opts.dir {
         std::fs::create_dir_all(dir).map_err(Error::from)?;
         return Ok(dir.join(bin_name()));
     }
     let current = std::env::current_exe().map_err(|e| Error::Invalid(format!("update: {e}")))?;
-    current
-        .parent()
-        .map(|p| p.join(bin_name()))
-        .ok_or_else(|| Error::Invalid("update: running binary has no parent dir".to_string()))
+    running_target(&current)
+}
+
+/// The file an in-place update may replace: `current` with every
+/// symlink resolved. A symlink such as `~/bin/anamn -> /opt/anamn/anamn`
+/// stays a symlink and the file it points at is replaced, so the link
+/// keeps working and no second copy appears. The install is never
+/// derived from the file name (`anamn.bin` behind an `anamn` wrapper
+/// script is replaced as `anamn.bin`, the wrapper is untouched, #339).
+fn running_target(current: &Path) -> Result<PathBuf, Error> {
+    std::fs::canonicalize(current).map_err(|e| {
+        Error::Invalid(format!(
+            "update: cannot resolve running binary {}: {e}",
+            current.display()
+        ))
+    })
+}
+
+/// Refuse any in-place install whose target is not the running
+/// executable (after resolving symlinks), naming both paths.
+fn ensure_running(target: &Path, current: &Path) -> Result<(), Error> {
+    let resolved = running_target(current)?;
+    if target != resolved {
+        return Err(Error::Invalid(format!(
+            "update: refusing to write {}: it is not the running executable {}",
+            target.display(),
+            resolved.display()
+        )));
+    }
+    Ok(())
 }
 
 /// How this binary was installed: each method owns its files, so
@@ -685,6 +717,7 @@ fn install_binary(staged: &Path, target: &Path) -> Result<PathBuf, Error> {
         std::fs::create_dir_all(parent).map_err(Error::from)?;
     }
     let replacing_self = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
         .map(|cur| cur == *target)
         .unwrap_or(false);
     if !replacing_self {
@@ -706,7 +739,11 @@ fn install_binary(staged: &Path, target: &Path) -> Result<PathBuf, Error> {
     }
     #[cfg(not(windows))]
     {
-        let bak = target.with_extension("bak");
+        // Append, never replace the extension: `anamn.bin` backs up as
+        // `anamn.bin.bak`, not `anamn.bak`.
+        let mut bak_name = target.as_os_str().to_os_string();
+        bak_name.push(".bak");
+        let bak = PathBuf::from(bak_name);
         std::fs::rename(target, &bak).map_err(Error::from)?;
         if let Err(e) = rename_or_copy(staged, target) {
             let _ = std::fs::rename(&bak, target);
@@ -1015,5 +1052,133 @@ mod tests {
         assert!(!src.exists(), "source removed after copy fallback");
         let _ = std::fs::remove_file(&dst);
         let _ = std::fs::remove_dir(&dst_dir);
+    }
+
+    /// Signed one-member asset: (asset name, bytes, trust PEM, sums ++ sig).
+    #[cfg(unix)]
+    fn signed_fixture(dir: &Path) -> (String, Vec<u8>, String, Vec<u8>) {
+        use ed25519_dalek::{Signer, SigningKey};
+        use std::os::unix::fs::PermissionsExt;
+        let member = dir.join("anamn");
+        std::fs::write(&member, "#!/bin/sh\necho 'anamn 9.9.9-test'\n").unwrap();
+        let mut p = std::fs::metadata(&member).unwrap().permissions();
+        p.set_mode(0o755);
+        std::fs::set_permissions(&member, p).unwrap();
+        let asset = "anamn-test.tar.gz";
+        let ok = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(dir.join(asset))
+            .arg("-C")
+            .arg(dir)
+            .arg("anamn")
+            .status()
+            .expect("system tar")
+            .success();
+        assert!(ok);
+        let bytes = std::fs::read(dir.join(asset)).unwrap();
+        let signing = SigningKey::from_bytes(&[42u8; 32]);
+        let sums = format!("{}  {asset}\n", sha256_hex(&bytes));
+        let sig = signing.sign(sums.as_bytes()).to_bytes().to_vec();
+        (
+            asset.to_string(),
+            bytes,
+            test_pem(&signing.verifying_key()),
+            [sums.into_bytes(), sig].concat(),
+        )
+    }
+
+    /// Install the fixture over `target` (`sums ++ 64-byte sig` is split).
+    #[cfg(unix)]
+    fn install_fixture(
+        dir: &Path,
+        fx: &(String, Vec<u8>, String, Vec<u8>),
+        target: &Path,
+    ) -> Result<PathBuf, Error> {
+        let (asset, bytes, pem, both) = fx;
+        let (sums, sig) = both.split_at(both.len() - 64);
+        let stage = dir.join("stage");
+        std::fs::create_dir_all(&stage).unwrap();
+        install_from_stage(pem, asset, "anamn", bytes, sums, sig, &stage, target)
+    }
+
+    /// #339: `anamn` is a wrapper script exec'ing `anamn.bin`. Updating
+    /// the running `anamn.bin` must leave the wrapper byte-identical.
+    #[cfg(unix)]
+    #[test]
+    fn update_replaces_running_bin_not_wrapper() {
+        let dir = std::env::temp_dir().join(format!("anamn-upd339-{}-wrap", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fx_dir = dir.join("fx");
+        let bin_dir = dir.join("bin");
+        std::fs::create_dir_all(&fx_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let fx = signed_fixture(&fx_dir);
+        let wrapper = b"#!/bin/sh\nexec \"$(dirname \"$0\")/anamn.bin\" \"$@\"\n";
+        std::fs::write(bin_dir.join("anamn"), wrapper).unwrap();
+        std::fs::write(bin_dir.join("anamn.bin"), b"old-binary").unwrap();
+
+        let target = running_target(&bin_dir.join("anamn.bin")).unwrap();
+        assert_eq!(target.file_name().unwrap(), "anamn.bin");
+        let done = install_fixture(&dir, &fx, &target).expect("installs");
+        assert_eq!(done, target);
+        assert_eq!(std::fs::read(bin_dir.join("anamn")).unwrap(), wrapper);
+        let text = std::fs::read_to_string(bin_dir.join("anamn.bin")).unwrap();
+        assert!(text.contains("anamn 9.9.9-test"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A symlink to the running binary is resolved: the real file is
+    /// replaced and the link stays a link.
+    #[cfg(unix)]
+    #[test]
+    fn update_resolves_symlink_to_real_binary() {
+        let dir = std::env::temp_dir().join(format!("anamn-upd339-{}-sym", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fx_dir = dir.join("fx");
+        let real_dir = dir.join("opt");
+        let link_dir = dir.join("bin");
+        for d in [&fx_dir, &real_dir, &link_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let fx = signed_fixture(&fx_dir);
+        let real = real_dir.join("anamn-real");
+        std::fs::write(&real, b"old-binary").unwrap();
+        let link = link_dir.join("anamn");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let target = running_target(&link).unwrap();
+        assert_eq!(target, std::fs::canonicalize(&real).unwrap());
+        install_fixture(&dir, &fx, &target).expect("installs");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_link(&link).unwrap(), real);
+        let text = std::fs::read_to_string(&real).unwrap();
+        assert!(text.contains("anamn 9.9.9-test"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A target that is not the running executable is refused, both
+    /// paths named.
+    #[cfg(unix)]
+    #[test]
+    fn ensure_running_refuses_other_paths() {
+        let dir = std::env::temp_dir().join(format!("anamn-upd339-{}-ref", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("anamn"), b"wrapper").unwrap();
+        std::fs::write(dir.join("anamn.bin"), b"bin").unwrap();
+        let cur = dir.join("anamn.bin");
+        let resolved = running_target(&cur).unwrap();
+        ensure_running(&resolved, &cur).expect("running binary is allowed");
+        let wrapper = std::fs::canonicalize(dir.join("anamn")).unwrap();
+        let err = ensure_running(&wrapper, &cur).expect_err("wrapper refused");
+        let msg = err.to_string();
+        assert!(msg.contains(&wrapper.display().to_string()), "{msg}");
+        assert!(msg.contains(&resolved.display().to_string()), "{msg}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1491,8 +1491,13 @@ anamn forget <id> [--hard] [--json]
   (`current`, `latest`, `update_available`); applying needs `--yes`.
   Verifies the Ed25519 sums signature plus the asset checksum, extracts
   one member, smoke-tests `new --version`, then replaces the running
-  binary. Refuses on brew/cargo installs (`brew upgrade anamn` /
-  `cargo install anamn` own those); `--dir DIR` installs there.
+  binary: the file `current_exe()` resolves to, symlinks followed (a link
+  stays a link, its target is replaced), never a sibling picked by name, so
+  a wrapper script `anamn` execing `anamn.bin` is left byte-identical and
+  `anamn.bin` is updated; any other write target is refused, naming both
+  paths. The backup is `<binary>.bak` (full name kept). Refuses on
+  brew/cargo installs (`brew upgrade anamn` /
+  `cargo install anamn` own those); `--dir DIR` installs `DIR/anamn` there.
   `--version TAG` pins a mirror tag (older-or-equal pins error out).
   Never touches the store. Env: `ANAMN_SOURCE_REPO`,
   `ANAMN_RELEASE_BASE`, `ANAMN_API_BASE` (stub override), `ANAMN_SUMS_FILE`,

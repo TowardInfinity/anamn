@@ -89,6 +89,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ANAMN_HARNESS`/`ANAMN_SESSION`) now becomes `_`, so a value stays one
   provenance token.
 
+### Fixed
+
+- `anamn update` replaces the running binary, symlinks resolved, instead of
+  `<dir>/anamn`. Behind a wrapper script (`anamn` execing `anamn.bin`) it
+  used to overwrite the wrapper and leave the real binary stale; it now
+  replaces `anamn.bin`, leaves the wrapper alone, and refuses to write any
+  path that is not the running executable, naming both paths. The backup
+  keeps the full name (`anamn.bin.bak`) (#339).
+
 ## [0.8.0] — 2026-10-17
 
 ### Added
