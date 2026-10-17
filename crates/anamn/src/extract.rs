@@ -213,11 +213,18 @@ pub(crate) fn guard_base_url(
 ) -> Result<TransportClass, CallFailure> {
     let class = transport_class(base_url, allow);
     if class == TransportClass::Refused {
+        // Only the LLM steps read `[extract] allow_hosts`; the semantic
+        // embedder never does, so it is not offered there (#340).
+        let tailnet = if ns_transport == "semantic" {
+            ""
+        } else {
+            ", or a tailnet host listed in [extract] allow_hosts"
+        };
         return Err(CallFailure::new(
             CallClass::TransportRefused,
             ns_transport,
             format!(
-                "refuse cleartext HTTP to a non-loopback host ({base_url}); use https://, a loopback address, or a tailnet host listed in [extract] allow_hosts (transport: {})",
+                "refuse cleartext HTTP to a non-loopback host ({base_url}); use https:// or a loopback address{tailnet} (transport: {})",
                 class.as_str()
             ),
         ));
@@ -550,6 +557,12 @@ mod tests {
             ("http://100.110.92.31.evil.com/v1", TransportClass::Refused),
             ("http://user@100.110.92.31/v1", TransportClass::Refused),
             ("http://evil.com/100.110.92.31", TransportClass::Refused),
+            ("http://100.110.92.31.", TransportClass::Refused),
+            ("http://100.110.92.31\\@evil.com", TransportClass::Refused),
+            ("http://100.110.92.31#@evil.com", TransportClass::Tailnet),
+            ("http://100.110.92.31?@evil.com", TransportClass::Tailnet),
+            ("http://[::ffff:100.110.92.31]/v1", TransportClass::Refused),
+            ("http://100.110.092.31/v1", TransportClass::Refused),
             // Listed, but outside 100.64.0.0/10: the list never widens the
             // guard past the tailnet.
             ("http://198.51.100.7/v1", TransportClass::Refused),
@@ -568,6 +581,13 @@ mod tests {
             transport_class("http://100.110.92.31:11434/v1", &[]),
             TransportClass::Refused,
             "no list, no tailnet"
+        );
+        let semantic =
+            guard_base_url("semantic", "http://100.110.92.31/v1", &[]).expect_err("refused");
+        assert!(
+            !semantic.error.to_string().contains("allow_hosts"),
+            "the embedder cannot use the list, so it is not offered: {}",
+            semantic.error
         );
     }
 

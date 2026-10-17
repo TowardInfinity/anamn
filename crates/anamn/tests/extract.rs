@@ -440,6 +440,64 @@ fn allow_hosts_admits_a_listed_tailnet_host() {
     let _ = std::fs::remove_file(&db);
 }
 
+/// #340: `ANAMN_EXTRACT_ALLOW_HOSTS` replaces the file's list (comma
+/// separated, spaces trimmed), and a bad entry there is the same config error.
+#[test]
+fn allow_hosts_env_replaces_the_file_list() {
+    let db = tmp_db();
+    let cfg = db.with_extension("cfg").join("anamn");
+    std::fs::create_dir_all(&cfg).expect("cfg dir");
+    std::fs::write(
+        cfg.join("config.toml"),
+        "[extract]\nallow_hosts = [\"100.64.0.9\"]\n",
+    )
+    .expect("config");
+    let preview = |base: &str, env: &str| {
+        let out = Command::new(bin())
+            .args([
+                "extract",
+                "--json",
+                "--dry-run",
+                "--provider",
+                "ollama",
+                "--model",
+                "m",
+                "--base-url",
+                base,
+                "--text",
+                EXTRACT_TEXT,
+            ])
+            .env("ANAMN_DB", &db)
+            .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+            .env("ANAMN_TEST_KEY", "wp-extract-key")
+            .env("ANAMN_EXTRACT_ALLOW_HOSTS", env)
+            .env_remove("ANAMN_KEY")
+            .env_remove("ANAMN_LLM_API_KEY")
+            .output()
+            .expect("extract");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    let (ok, out) = preview("http://100.110.92.31/v1", " 100.110.92.31 , 100.64.0.1,");
+    assert!(ok && out.contains("\"tailnet\""), "{out}");
+    let (ok, out) = preview("http://100.64.0.9/v1", "100.110.92.31");
+    assert!(
+        !ok && out.contains("transport: refused"),
+        "the env list replaces the file's: {out}"
+    );
+    let (ok, out) = preview("http://100.64.0.9/v1", "");
+    assert!(
+        ok && out.contains("\"tailnet\""),
+        "an empty env value falls back to the file: {out}"
+    );
+    let (ok, out) = preview("https://api.example.com/v1", "mac-1");
+    assert!(!ok && out.contains("not a tailnet address"), "{out}");
+    let _ = std::fs::remove_dir_all(db.with_extension("cfg"));
+    let _ = std::fs::remove_file(&db);
+}
+
 /// #262: the preview names the transport class it would use. `http://`
 /// loopback and public `https://` are the two classes the guard accepts;
 /// the loopback case must not dial (port 9 is closed, and a call would

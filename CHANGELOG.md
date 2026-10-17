@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `[extract] allow_hosts = ["100.x.y.z"]` lets the LLM steps reach a listed
   tailnet host (100.64.0.0/10) over `http://`, reported as transport
-  `tailnet`; any other cleartext host is still refused. `doctor` gains an
+  `tailnet` (`ANAMN_EXTRACT_ALLOW_HOSTS` replaces the list); any other
+  cleartext host is still refused, and an entry outside the tailnet range is
+  a config error. `doctor` gains an
   `llm:` line naming the endpoint and its transport class, sending nothing
   (#340).
 

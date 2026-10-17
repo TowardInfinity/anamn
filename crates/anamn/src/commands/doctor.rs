@@ -137,9 +137,6 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
     parts.join(", ")
 }
 
-/// One human line for the hooks report (A12): `capture on, cue off; recall
-/// pi @1790000000 x12, capture claude @1790000100 x3; settle @1790000200
-/// (sync ran)`. A config that fails to load is named first.
 /// `llm: ollama gemma3:4b at http://… (tailnet)`, `llm: refused …`, or
 /// `llm: not configured` (#340).
 fn llm_line(llm: &serde_json::Value) -> String {
@@ -164,6 +161,9 @@ fn llm_line(llm: &serde_json::Value) -> String {
     out
 }
 
+/// One human line for the hooks report (A12): `capture on, cue off; recall
+/// pi @1790000000 x12, capture claude @1790000100 x3; settle @1790000200
+/// (sync ran)`. A config that fails to load is named first.
 fn hooks_line(hooks: &serde_json::Value) -> String {
     let on = |k: &str| {
         if hooks["switches"][k].as_bool().unwrap_or(false) {

@@ -1188,14 +1188,18 @@ anamn forget <id> [--hard] [--json]
   Non-loopback `http://` is refused with **or without** a key: the memory
   text and the prompt must not travel in the clear (`extract-error` /
   `reflect-error`, exit 1), except to a tailnet host named in
-  `[extract] allow_hosts = ["100.x.y.z"]` (or `ANAMN_EXTRACT_ALLOW_HOSTS`,
-  comma-separated), which WireGuard carries (#340). Each entry must be an
-  IPv4 in 100.64.0.0/10, written plainly; anything else is a config error,
-  so the list cannot widen the guard past the tailnet. POST times out at 30s.
+  `[extract] allow_hosts = ["100.x.y.z"]`, which WireGuard carries (#340).
+  `ANAMN_EXTRACT_ALLOW_HOSTS` (comma-separated) replaces the file's list
+  when set and non-empty. Each entry must be an IPv4 in 100.64.0.0/10,
+  written plainly — not a hostname or MagicDNS name. Anything else is a
+  config error that stops every LLM step, `https://` ones included, so the
+  list cannot widen the guard past the tailnet. The semantic embedder does
+  not read the list. POST times out at 30s.
   The preview runs that same transport guard, so it cannot promise a call
   the real path refuses (#262): the class it reports is `loopback`
-  (cleartext `http://` to `127.0.0.1`, `localhost` or `::1`), `tailnet` (a
-  listed `allow_hosts` host) or `public-tls` (`https://`), and a `refused` base exits 1 with the *same* code and
+  (cleartext `http://` to `127.0.0.1`, `localhost` or `::1`), `tailnet`
+  (a listed `allow_hosts` host) or `public-tls` (`https://`), and a
+  `refused` base exits 1 with the *same* code and
   message the real call produces (`refused` is named in the message). The
   human line is
   `dry run: POST <endpoint> (<protocol>) model <m> (key set|unset) transport=<class>`.
