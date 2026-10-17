@@ -966,9 +966,9 @@ enum HookAction {
     /// Encode a finished turn from the harness's JSON payload on stdin
     /// (`user`/`prompt`, `assistant`/`last_assistant_message`, `session_id`).
     /// Keeps only salient turns (an explicit "remember/always/from now on"
-    /// or a correction), scrubbed and quarantined; a repeat reinforces the
-    /// memory it duplicates. Off unless `[hooks] capture = true` in
-    /// config.toml. Silent with exit 0 on any failure.
+    /// or a correction), scrubbed and served from the next turn; a repeat
+    /// reinforces the memory it duplicates. On unless `[hooks] capture =
+    /// false` in config.toml. Silent with exit 0 on any failure.
     Capture {
         /// Store every primary turn, not only salient ones.
         #[arg(long)]
@@ -987,7 +987,7 @@ enum HookAction {
     /// JSON payload on stdin (`tool_name`, `command` or `tool_input.command`,
     /// `paths` or `tool_input.file_path`, `error` for a failed call,
     /// `session_id`). Prints at most two bodies, each memory once per
-    /// session, never a quarantined one. Off unless `[hooks] cue = true` in
+    /// session, never a quarantined one. On unless `[hooks] cue = false` in
     /// config.toml. Silent with exit 0 on any failure.
     Cue,
     /// Print a wrapper that runs `hook recall` before each turn.

@@ -3,11 +3,11 @@
 // the memory that fits the prompt and adds it to the run as a hidden
 // message, using the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
-// what the user asked to last or corrected, quarantined until promoted (once
-// `[hooks] capture = true` in anamn's config.toml turns capture on); after
-// a tool call it asks `anamn hook cue` for a memory cued by that command,
-// path or error and appends it to the tool's result (once `[hooks] cue =
-// true`); and when the session closes it starts `anamn hook settle` in the
+// what the user asked to last or corrected and serves it from the next turn
+// (unless `[hooks] capture = false` in anamn's config.toml); after a tool
+// call it asks `anamn hook cue` for a memory cued by that command, path or
+// error and appends it to the tool's result (unless `[hooks] cue = false`);
+// and when the session closes it starts `anamn hook settle` in the
 // background.
 // Nothing leaves the machine, and a missing store or key does nothing.
 import { spawn, spawnSync } from "node:child_process";

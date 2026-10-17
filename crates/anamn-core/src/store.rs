@@ -445,11 +445,21 @@ pub fn derive_trust(provenance: Option<&str>, origin: &str, own_device: &str) ->
         return TrustTier::Foreign;
     }
     let mut tier = TrustTier::User;
+    // `capture:explicit` is the user's own instruction a hook stored
+    // verbatim (#341): the harness only carried it, so its `harness:` token
+    // does not lower it. Any other `capture:` row carries model text (a
+    // correction keeps the reply's start), so agent tier. `import:` still
+    // quarantines.
+    let own_words =
+        provenance.is_some_and(|p| p.split_whitespace().any(|t| t == "capture:explicit"));
     if let Some(prov) = provenance {
         for token in prov.split_whitespace() {
             if token.starts_with("import:") {
                 tier = tier.max(TrustTier::Imported);
-            } else if token.starts_with("harness:") || token.starts_with("extract:") {
+            } else if token.starts_with("extract:")
+                || (token.starts_with("capture:") && token != "capture:explicit")
+                || (token.starts_with("harness:") && !own_words)
+            {
                 tier = tier.max(TrustTier::Agent);
             }
         }

@@ -92,15 +92,15 @@ fn fired(h: &Value) -> Vec<(String, String, i64)> {
 }
 
 #[test]
-fn a_fresh_store_reports_hooks_off_and_never_fired() {
+fn a_fresh_store_reports_hooks_on_and_never_fired() {
     let db = common::file("anamn-doctor-hooks-fresh");
     run(&db, None, &["init", "--json"], "");
     let h = hooks(&db);
-    assert_eq!(h["switches"], json!({"capture": false, "cue": false}));
+    assert_eq!(h["switches"], json!({"capture": true, "cue": true}));
     assert_eq!(h["fired"], json!([]));
     assert_eq!(h["settle"], Value::Null);
     assert!(h.get("config_error").is_none(), "{h}");
-    assert_eq!(human(&db), "hooks: capture off, cue off; never fired");
+    assert_eq!(human(&db), "hooks: capture on, cue on; never fired");
 }
 
 #[test]
@@ -170,6 +170,7 @@ fn each_hook_notes_when_it_fired_for_its_harness() {
 fn switched_off_hooks_do_not_count_as_fired() {
     let db = common::file("anamn-doctor-hooks-off");
     run(&db, None, &["init", "--json"], "");
+    set_config(&db, Some("[hooks]\ncapture = false\ncue = false\n"));
     let turn = json!({"session_id": "s", "user": "always use pnpm here"});
     run(&db, Some("claude"), &["hook", "capture"], &turn.to_string());
     run(

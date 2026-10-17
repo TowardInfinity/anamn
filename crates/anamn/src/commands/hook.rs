@@ -285,8 +285,7 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     use serde_json::json;
     let skipped = |reason: &str| Some(json!({"stored": false, "reason": reason}));
 
-    // Opt-in until the owner settles promotion (#308) and extraction (#309):
-    // `[hooks] capture = true` in config.toml (#320).
+    // On unless `[hooks] capture = false` in config.toml (#341).
     if !crate::config::hook_enabled("capture") {
         return skipped("capture off");
     }
@@ -376,11 +375,18 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     if let Some(s) = salience {
         tags.push(format!("salience:{}", s.name()));
     }
-    // `import:` keeps the row quarantined until a human promotes it (#308);
-    // the harness and session tokens say where it came from.
-    let provenance = match crate::compose_provenance(None, session.as_deref()) {
-        Some(p) => format!("import:capture {p}"),
+    // A gated turn is served at once (#341): `capture:explicit` is the
+    // user's own words, so user tier; `capture:correction` carries the
+    // reply's start, so agent tier. An ungated `--all` turn keeps `import:`
+    // and stays quarantined until a human promotes it. The harness and
+    // session tokens say where it came from.
+    let kind = match salience {
+        Some(s) => format!("capture:{}", s.name()),
         None => "import:capture".to_string(),
+    };
+    let provenance = match crate::compose_provenance(None, session.as_deref()) {
+        Some(p) => format!("{kind} {p}"),
+        None => kind,
     };
     match store
         .remember(NewMemory {
@@ -476,7 +482,7 @@ fn cue(payload: &serde_json::Value) -> Option<serde_json::Value> {
     use serde_json::json;
     let none = |reason: &str| Some(json!({"served": [], "matched": 0, "reason": reason}));
 
-    // Opt-in like capture (#320): `[hooks] cue = true` in config.toml.
+    // On unless `[hooks] cue = false` in config.toml (#341).
     if !crate::config::hook_enabled("cue") {
         return none("cue off");
     }
@@ -570,9 +576,9 @@ fn settle(every_minutes: u64) -> Option<serde_json::Value> {
     // Every settle that ran: its own window already spaces them.
     note_fired(&mut store, SETTLE_JOB, 0);
 
-    // Proposals only: settle never applies one. Quarantined captures stay
-    // quarantined until a human promotes them (#308); `maintain --apply`
-    // and `review` remain the owner's.
+    // Proposals only: settle never applies one. An ungated `--all` capture
+    // stays quarantined until a human promotes it; `maintain --apply` and
+    // `review` remain the owner's.
     let proposals = maintain::maintain_proposals(&store, now, maintain::DEFAULT_STALE_SECS)
         .map(|props| {
             let mut counts = serde_json::Map::new();

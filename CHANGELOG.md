@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--limit`/`--offset`. The MCP `search` tool takes `since`, `until` and
   `sort`. The `--json` envelope is unchanged (#342).
 
+### Changed
+
+- Capture and cues are on by default (#341, answering #308): a turn the
+  salience gate keeps is stored and served by `hook recall`/`context` from
+  the next turn, not quarantined. An explicit instruction (provenance
+  `capture:explicit`) is `user` tier; a correction, which keeps the reply's
+  start, is `agent` tier; an ungated `hook capture --all` turn stays
+  quarantined. Opt out with `[hooks] capture = false` (and `cue = false`)
+  in config.toml. Captures made before this stay quarantined; `anamn
+  promote <id>` lifts one.
+
 ## [0.8.0] — 2026-10-17
 
 ### Added

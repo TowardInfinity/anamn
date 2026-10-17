@@ -140,16 +140,14 @@ fn proposals_are_reported_never_applied() {
             ],
         );
     }
-    // A quarantined capture stays quarantined: settle promotes nothing (#308).
-    let cfg = db.with_extension("cfg").join("anamn");
-    std::fs::create_dir_all(&cfg).expect("config dir");
-    std::fs::write(cfg.join("config.toml"), "[hooks]\ncapture = true\n").expect("opt in (#320)");
+    // An ungated capture is quarantined and stays so: settle promotes
+    // nothing (capture is on by default, #341).
     let (code, _, err) = run_env(
         &db,
         Some(KEY),
         &[],
-        &["hook", "capture"],
-        r#"{"user": "From now on, always squash-merge every PR"}"#,
+        &["hook", "capture", "--all"],
+        r#"{"user": "we squash-merge every PR here"}"#,
     );
     assert_eq!(code, 0, "{err}");
     let before = data(&db, &["profile", "--json"]);
