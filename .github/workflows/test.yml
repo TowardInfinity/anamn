@@ -41,11 +41,13 @@ jobs:
           tool: cargo-deny
       # Not optional: without node the extension tests (pi/omp/opencode)
       # skip and the gate goes green while testing less.
+      # No `cache: npm`: on a self-hosted runner `npm config get cache` is
+      # the owner's whole ~/.npm, which the action uploaded as a 1.7 GiB
+      # Actions cache and then spent ~20 min restoring each run. The runner
+      # keeps ~/.npm on disk anyway.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: sync-worker/package-lock.json
       - name: install sync-worker deps (validate.sh runs its tests)
         run: npm ci --prefix sync-worker
       - name: toolchain / PATH probe (self-hosted env differs from hosted images)
