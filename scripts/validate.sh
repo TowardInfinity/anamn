@@ -20,15 +20,20 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 FAIL=0
+# Per-run, not a fixed /tmp name: on a host shared by two users (the a1
+# runner's own account beside the owner's) the other's file is unwritable
+# and every gate failed on it (#369).
+LOG="$(mktemp "${TMPDIR:-/tmp}/anamn-validate.XXXXXX")"
+trap 'rm -f "$LOG"' EXIT
 
 say() { printf '%s\n' "$*"; }
 gate() {
   desc="$1"; shift
-  if "$@" > /tmp/anamn-validate.log 2>&1; then
+  if "$@" > "$LOG" 2>&1; then
     say "ok: $desc"
   else
     say "FAIL: $desc"
-    tail -15 /tmp/anamn-validate.log
+    tail -15 "$LOG"
     FAIL=1
   fi
 }
