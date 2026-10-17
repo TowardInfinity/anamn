@@ -901,12 +901,26 @@ anamn forget <id> [--hard] [--json]
   two messages, never the raw payload (its `conversation_history` can run
   to megabytes). The pi/omp extension keeps the prompt from
   `before_agent_start` and, on `agent_end`, runs `hook capture` detached
-  with the last assistant message's text (never tool results). A run omp
-  marks `willContinue`, or one that ended in an error, keeps the prompt for
-  the run that finishes it; an aborted run, a new session and a pi-subagents
-  child (`PI_SUBAGENT_CHILD=1`) capture nothing. Hermes keeps the text parts
-  of a multimodal message. An install made before this has no capture hook:
-  `--uninstall` then `--install` to add it.
+  with the last non-empty assistant text before the next user message
+  (never tool results).
+
+  A user message steered into the run while it was underway (#335) is in
+  the run's `messages` after the opening prompt. The opening prompt is the
+  run's first user message, found by position (pi may put a system update
+  before it or append hints to its text), and is sent once, as the
+  `before_agent_start` prompt. Each later user message is sent to
+  `hook capture` too, paired with the last non-empty assistant text before
+  the next user message, so the salience gate judges it like any other turn;
+  one with no text or no reply is left out. The captures of a run, and of
+  runs that end close together, go one after another, so two `hook capture`
+  processes never open the store at once.
+
+  A run omp marks `willContinue`, or one that ended in an error, keeps the
+  prompt for the run that finishes it, and so do the messages steered into
+  it: they are sent with that run's last reply. An aborted run, a new
+  session and a pi-subagents child (`PI_SUBAGENT_CHILD=1`) capture nothing.
+  Hermes keeps the text parts of a multimodal message. An install made
+  before this has no capture hook: `--uninstall` then `--install` to add it.
 
   When a session closes they also settle (#318): `hook settle` runs
   detached, so the close never waits on it, and its own window keeps
@@ -1019,13 +1033,29 @@ anamn forget <id> [--hard] [--json]
   `--uninstall` then `--install` to add it.
 
   pi and omp also get the tools: install adds an `anamn` server,
-  `{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "<harness>"}}`,
-  under `mcpServers` in `<agent-dir>/mcp.json`, creating the file when it is
+  `{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "<harness>"}}`
+  (plus `"exposure": "direct"` for pi, below), under `mcpServers` in `<agent-dir>/mcp.json`, creating the file when it is
   absent, so the model can `search` and `remember` on purpose through
   `anamn mcp`. That file holds only this entry of anamn's, and uninstall takes
   it back out like any other. A server already named `anamn`, or one whose
   `command` runs anamn under another name, is refused, because the harness
   would load the same tools twice.
+
+  pi's entry also carries `"exposure": "direct"` (#346). pi's default for an
+  MCP server is `codemode` (pi 1.3.0, `docs/mcp.md`, "Control tool
+  exposure"): the tools are reachable only from `codemode` scripts and are
+  neither declared to the model nor listed, so a model would rarely reach for
+  `search` or `remember`. `direct` declares them like built-in tools (and
+  they stay callable from codemode). omp's entry has no such key: omp 18.11.3
+  has no MCP exposure setting to match. Its `mcp.discoveryMode` (and
+  `mcp.discoveryDefaultServers`, `tools.discoveryMode`) are not live
+  settings in that version: omp's settings migration deletes them from the
+  config and its settings schema does not list them, so omp declares MCP
+  tools to the model without a switch for anamn to set. If a later omp
+  brings a discovery mode back that defaults to hiding tools, revisit this
+  note. An install made before this has the entry without `exposure`:
+  `--uninstall` then `--install --mcp` writes it, or set `exposure` for the
+  `anamn` server in `/mcp`.
 
   opencode gets only the server:
   `{"type": "local", "command": ["anamn", "mcp"], "environment": {"ANAMN_HARNESS": "opencode"}}`

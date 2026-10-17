@@ -239,7 +239,7 @@ pub static PI: Harness = Harness {
                 beside: &[".agents/skills/anamn-memory/SKILL.md"],
             },
         }),
-        Step::Entry(MCP_SERVER),
+        Step::Entry(PI_MCP_SERVER),
     ],
     note: "Restart pi (or run /reload) to load the extension and the anamn-memory skill \
            (and, with --mcp, the anamn MCP server). \
@@ -306,6 +306,22 @@ const MCP_SERVER: ConfigEntry = ConfigEntry {
     fresh: "{\n  \"mcpServers\": {\n    \"anamn\": {ITEM}\n  }\n}\n",
     beside: &[],
     mcp: true,
+};
+
+/// pi's copy of [`MCP_SERVER`] adds `"exposure": "direct"` (J7, #346) —
+/// **evidence:** pi 1.3.0, `docs/mcp.md` under
+/// `~/.pi/agent/install/releases/1.3.0/node_modules/@earendil-works/pi-coding-agent/`:
+/// the `mcpServers` entry fields (line 70) take `exposure`, and "Control tool
+/// exposure" (line 189) makes `codemode` the default, where a server's tools
+/// are callable from codemode scripts "but neither declared to the model nor
+/// listed", while `direct` is "declared to the model like a built-in tool".
+/// anamn's few, often-used tools belong in the second. omp 18.11.3 has no
+/// such key (see the omp note in `docs/cli.md`), so its entry is unchanged.
+const PI_MCP_SERVER: ConfigEntry = ConfigEntry {
+    value: Value::Json(
+        r#"{"command": "anamn", "args": ["mcp"], "env": {"ANAMN_HARNESS": "{HARNESS}"}, "exposure": "direct"}"#,
+    ),
+    ..MCP_SERVER
 };
 
 /// opencode — **evidence:** opencode 2.0.26 reads `opencode.json` and
@@ -552,7 +568,9 @@ if __name__ == "__main__":
 /// `AgentEndEvent`; omp adds `willContinue`, true when a retry follows, so
 /// that run is not over). The prompt comes from `before_agent_start`, the
 /// reply from the last assistant message's text blocks — never tool results,
-/// which hold file contents. A pi-subagents child runs with
+/// which hold file contents. A user message steered into the run is also in
+/// `messages` (#335): each one after the opening prompt is sent too, paired
+/// with the assistant reply that followed it. A pi-subagents child runs with
 /// `PI_SUBAGENT_CHILD=1` and loads this file too; its turns are skipped. The
 /// capture runs detached, so the run's end never waits on it.
 ///
@@ -580,6 +598,8 @@ const BUDGET = "1200";
 const CUE_TIMEOUT_MS = 1500;
 // The most error text a failed call sends to `hook cue`.
 const CUE_ERROR_CHARS = 4000;
+// One capture waits at most this long before the next starts.
+const CAPTURE_TIMEOUT_MS = 20000;
 
 function anamnEnv(): Record<string, string> {
   const env = { ...process.env } as Record<string, string>;
@@ -610,8 +630,83 @@ function textOf(m: { content?: unknown } | undefined): string {
       .trim();
 }
 
+type Msg = { role?: unknown; content?: unknown; stopReason?: unknown };
+type Turn = { user: string; reply: string };
+
+// The text of each user message in a run. The first is the opening prompt (pi
+// may put a system update before it or append hints to its text, so it is
+// found by position, not by text); the rest were steered in while the run was
+// underway (#335).
+function userTexts(messages: unknown): { opening: boolean; text: string }[] {
+  const list = (Array.isArray(messages) ? messages : []) as Msg[];
+  return list
+    .filter((m) => m?.role === "user")
+    .map((m, i) => ({ opening: i === 0, text: textOf(m) }));
+}
+
+// The run's exchanges: the opening prompt (sent as `opening`, the
+// `before_agent_start` prompt) and each steered message, each paired with the
+// last non-empty assistant text before the next user message. A steered
+// message with no text or no reply is left out.
+function turnsOf(messages: unknown, opening: string): Turn[] {
+  const list = (Array.isArray(messages) ? messages : []) as Msg[];
+  const first: Turn = { user: opening, reply: "" };
+  const steered: Turn[] = [];
+  let current: Turn | undefined = first;
+  let seenUser = false;
+  for (const m of list) {
+    if (m?.role === "user") {
+      if (!seenUser) {
+        seenUser = true;
+        current = first;
+        continue;
+      }
+      const text = textOf(m);
+      current = text ? { user: text, reply: "" } : undefined;
+      if (current) steered.push(current);
+    } else if (m?.role === "assistant" && current) {
+      const t = textOf(m);
+      if (t) current.reply = t;
+    }
+  }
+  return [first, ...steered.filter((t) => t.reply)];
+}
+
+// Hand each turn to `hook capture`, waiting for one to exit before the next
+// starts; a child that hangs is let go after CAPTURE_TIMEOUT_MS.
+// Runs that end close together queue behind one another too.
+let captureQueue: Promise<void> = Promise.resolve();
+function captureInOrder(turns: Turn[]): void {
+  captureQueue = captureQueue.then(() => captureAll(turns)).catch(() => {});
+}
+async function captureAll(turns: Turn[]): Promise<void> {
+  for (const turn of turns) {
+    await new Promise<void>((resolve) => {
+      try {
+        const child = spawn("anamn", ["hook", "capture"], {
+          env: anamnEnv(),
+          stdio: ["pipe", "ignore", "ignore"],
+          detached: true,
+        });
+        const timer = setTimeout(resolve, CAPTURE_TIMEOUT_MS);
+        timer.unref();
+        child.on("error", () => resolve());
+        child.on("close", () => resolve());
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(JSON.stringify({ user: turn.user, assistant: turn.reply }));
+        child.unref();
+      } catch {
+        resolve();
+      }
+    });
+  }
+}
+
 export default function anamnRecall(pi: ExtensionAPI) {
   let lastPrompt = "";
+  // Steered messages of a run that was not over (a retry, an error): they wait
+  // for the run that finishes it, like the prompt.
+  let carried: string[] = [];
   let ranTurn = false;
   // `hook cue` answered `cue off`: no more cue calls this session.
   let cueOff = false;
@@ -631,12 +726,14 @@ export default function anamnRecall(pi: ExtensionAPI) {
   // that never ended must not pair with a later run's reply.
   pi.on("session_start", async () => {
     lastPrompt = "";
+    carried = [];
     ranTurn = false;
     cueOff = false;
     injected = new Set<string>();
   });
   pi.on("session_shutdown", async (event) => {
     lastPrompt = "";
+    carried = [];
     // Settle (A4) once the session closes, if it ran a turn: maintenance
     // proposals (never applied) and a sync round, rate-limited per device.
     // A reload keeps the session going, so it does not settle.
@@ -658,25 +755,35 @@ export default function anamnRecall(pi: ExtensionAPI) {
     ranTurn = true;
     if (!lastPrompt || process.env.PI_SUBAGENT_CHILD === "1") return;
     // A run omp will retry, or one that ended in an error, is not over:
-    // the prompt waits for the run that finishes it. An aborted run is
-    // dropped with its prompt.
-    if ((event as { willContinue?: unknown }).willContinue === true) return;
+    // the prompt, and the messages steered into it, wait for the run that
+    // finishes it. An aborted run is dropped with its prompt.
+    const steered = userTexts(event.messages)
+      .filter((u) => !u.opening && u.text)
+      .map((u) => u.text);
+    if ((event as { willContinue?: unknown }).willContinue === true) {
+      carried.push(...steered);
+      return;
+    }
     const reply = lastReply(event.messages);
-    if (reply?.stopReason === "error") return;
-    const user = lastPrompt;
+    if (reply?.stopReason === "error") {
+      carried.push(...steered);
+      return;
+    }
+    const opening = lastPrompt;
     lastPrompt = "";
+    const waiting = carried;
+    carried = [];
     if (reply?.stopReason === "aborted") return;
-    try {
-      const child = spawn("anamn", ["hook", "capture"], {
-        env: anamnEnv(),
-        stdio: ["pipe", "ignore", "ignore"],
-        detached: true,
-      });
-      child.on("error", () => {});
-      child.stdin?.on("error", () => {});
-      child.stdin?.end(JSON.stringify({ user, assistant: textOf(reply) }));
-      child.unref();
-    } catch {}
+    // The opening prompt, then each message steered into the run (#335) with
+    // the reply that followed it; a steered message carried from a run that
+    // did not finish takes this run's last reply. The captures run one after
+    // another, in the background, so they never open the store together.
+    const turns = turnsOf(event.messages, opening);
+    const final = textOf(reply);
+    for (const text of waiting) {
+      if (final && !turns.some((t) => t.user === text)) turns.push({ user: text, reply: final });
+    }
+    captureInOrder(turns);
   });
 
   // Cue recall (A7): a memory cued by this call's command, path or error

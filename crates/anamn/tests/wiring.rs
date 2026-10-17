@@ -2744,3 +2744,157 @@ fn an_install_missing_a_newer_entry_is_outdated_and_refused() {
         assert!(text.contains(event), "{event}: {text}");
     }
 }
+
+/// Drives the installed extension under node with a fake host and a fake
+/// `anamn` that logs what `hook capture` reads on stdin. The messages follow
+/// the shape pi 1.3.0's agent loop hands `agent_end` (`newMessages` in
+/// `pi-agent-core/dist/agent-loop.js`), including what `_prepareRun` in
+/// `agent-session.js` does to the opening message: a leading `system` update,
+/// and hints appended to the prompt's text.
+const DRIVER: &str = r#"
+const handlers = {};
+const pi = { on: (name, fn) => { handlers[name] = fn; } };
+let mod;
+try {
+  mod = await import(process.argv[2]);
+} catch (e) {
+  if (e && e.code === "ERR_UNKNOWN_FILE_EXTENSION") { console.log("SKIP-NO-TS"); process.exit(3); }
+  throw e;
+}
+mod.default(pi);
+const text = (t) => [{ type: "text", text: t }];
+const user = (t) => ({ role: "user", content: typeof t === "string" ? t : text(t[0]) });
+const assistant = (t) => ({ role: "assistant", content: t ? text(t) : [{ type: "toolCall", id: "1" }], stopReason: "stop" });
+const run = async (prompt, messages, extra = {}) => {
+  await handlers.before_agent_start({ prompt });
+  await handlers.agent_end({ messages, ...extra });
+};
+await handlers.session_start({});
+// Run 1: a leading system update, hints on the opening text, a tool-call
+// assistant message, a steered message with a reply, and a trailing steered
+// message with none (left out).
+await run("use postgres for the store", [
+  { role: "system", content: "model changed" },
+  user("use postgres for the store\n\nattachment hint"),
+  { role: "custom", customType: "anamn-context", content: "memory", display: false },
+  assistant("ok, postgres"),
+  assistant(""),
+  { role: "toolResult", toolName: "read", content: text("FILE CONTENTS") },
+  user(["from now on, use pnpm"]),
+  assistant("ok, pnpm"),
+  assistant(""),
+  user(["never answered"]),
+]);
+// Run 2: a retry run is skipped whole, but its steered message waits for the
+// run that finishes it.
+await run("retry me", [user("retry me"), assistant("half"), user(["carry me"]), assistant("half two")], { willContinue: true });
+await run("retry me", [user("retry me"), assistant("done")]);
+// Run 3: no steering is the one-pair case it was before.
+await run("plain prompt", [user("plain prompt"), assistant("plain reply")]);
+console.log("DRIVEN");
+setTimeout(() => {}, 60000);
+"#;
+
+#[test]
+fn the_extension_sends_the_opening_prompt_and_each_steered_message_once() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: no node on PATH");
+        return;
+    }
+    let guard = home("steered-capture");
+    let path = guard.to_path_buf();
+    let bin_dir = path.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    std::fs::create_dir_all(path.join("captures")).expect("captures dir");
+    // Each capture is its own file; two running at once leave `overlap`.
+    let fake = bin_dir.join("anamn");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$2\" = capture ]; then\n  [ -e \"$HOME/active\" ] && : > \"$HOME/overlap\"\n  : > \"$HOME/active\"\n  cat > \"$HOME/captures/$$.tmp\"\n  sleep 0.2\n  mv \"$HOME/captures/$$.tmp\" \"$HOME/captures/$$\"\n  rm -f \"$HOME/active\"\nfi\nexit 0\n",
+    )
+    .expect("fake anamn");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let ext = path.join("anamn-recall.ts");
+    std::fs::copy(
+        fixtures().join("pi/fresh/.pi/agent/extensions/anamn-recall.ts"),
+        &ext,
+    )
+    .expect("the extension fixture");
+    let driver = path.join("driver.mjs");
+    std::fs::write(&driver, DRIVER).expect("driver");
+    let mut node = Command::new("node")
+        .arg(&driver)
+        .arg(&ext)
+        .env("HOME", &path)
+        .env_remove("PI_SUBAGENT_CHILD")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run node");
+    let captured = || -> Vec<String> {
+        std::fs::read_dir(path.join("captures"))
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.path().extension().is_none())
+                    .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let want: Vec<(String, String)> = [
+        ("carry me", "done"),
+        ("from now on, use pnpm", "ok, pnpm"),
+        ("plain prompt", "plain reply"),
+        ("retry me", "done"),
+        ("use postgres for the store", "ok, postgres"),
+    ]
+    .iter()
+    .map(|(u, a)| (u.to_string(), a.to_string()))
+    .collect();
+    // Poll until every expected capture has landed, then hold a moment longer
+    // so a duplicate would show.
+    let start = std::time::Instant::now();
+    let mut skipped = false;
+    while captured().len() < want.len() && start.elapsed().as_secs() < 20 {
+        if let Ok(Some(status)) = node.try_wait() {
+            skipped = status.code() == Some(3);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if skipped {
+        let _ = node.wait();
+        eprintln!("skipped: this node cannot load .ts files (no type stripping)");
+        return;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    let _ = node.kill();
+    let out = node.wait_with_output().expect("node output");
+    let log = captured();
+    let mut got: Vec<(String, String)> = log
+        .iter()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).expect("capture stdin is JSON");
+            (
+                v["user"].as_str().unwrap().to_string(),
+                v["assistant"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        want,
+        "log: {log:?}\nnode: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !path.join("overlap").exists(),
+        "two `hook capture` runs were alive at once"
+    );
+}
