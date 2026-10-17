@@ -680,6 +680,20 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
                 ),
             ));
         }
+        // A config entry a newer recipe adds would be spliced into bytes the
+        // record already holds, so, like the server above, it waits for a
+        // fresh install (#336).
+        if outdated(h, done).map_err(Failure::new)? {
+            let mcp = if done.has_mcp() { " --mcp" } else { "" };
+            return Err(refused(
+                h,
+                &format!(
+                    "{name} was wired by an older anamn, without entries it wires \
+                     now; run --uninstall {name}, then --install {name}{mcp}",
+                    name = h.name
+                ),
+            ));
+        }
         // A file a newer recipe adds (the usage skill, #306) is written now;
         // everything the record holds stays, the MCP server too.
         let mut missing = Vec::new();
@@ -1063,6 +1077,33 @@ fn older_file(h: &Harness, done: &Installed) -> Result<Option<String>, Error> {
                 .any(|(kind, path)| *kind == f.kind && *path == f.path)
         })
         .map(|f| f.path.clone()))
+}
+
+/// A config or CLI step the recipe now wires that the record holds no step
+/// for (#336): hermes wired before A3 has `pre_llm_call` but neither
+/// `post_llm_call` nor `on_session_finalize`. Steps are counted per file,
+/// for the install's own `--mcp` choice.
+fn outdated(h: &Harness, done: &Installed) -> Result<bool, Error> {
+    let mcp = done.has_mcp();
+    let mut want: Vec<(FileKind, String)> = Vec::new();
+    for e in h.entries_with(mcp) {
+        want.push((
+            FileKind::Config,
+            path_in(h, e.config)?.display().to_string(),
+        ));
+    }
+    for c in h.clis_with(mcp) {
+        want.push((FileKind::Cli, path_in(h, c.config)?.display().to_string()));
+    }
+    Ok(want.iter().any(|(kind, path)| {
+        let wanted = want.iter().filter(|(k, p)| k == kind && p == path).count();
+        let held = done
+            .files
+            .iter()
+            .filter(|f| f.kind == *kind && f.path == *path)
+            .count();
+        held < wanted
+    }))
 }
 
 /// Another file beside `ours` whose name carries [`MARKER`] — a file, a
@@ -2161,6 +2202,23 @@ pub fn report() -> serde_json::Value {
                         .map(|c| state_of(c.config, &|path| cli_state(done, path, c.path))),
                 )
                 .collect();
+            // An install missing an entry its recipe now wires is not wired
+            // as this anamn would wire it, whatever its bytes say (#336).
+            let configs = if done.is_some_and(|d| outdated(h, d).unwrap_or(false)) {
+                configs
+                    .into_iter()
+                    .map(|(path, state)| {
+                        let state = if state == "wired" {
+                            "outdated".to_string()
+                        } else {
+                            state
+                        };
+                        (path, state)
+                    })
+                    .collect()
+            } else {
+                configs
+            };
             let companions: Vec<(Option<String>, String)> = h
                 .files()
                 .map(|f| {

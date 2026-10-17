@@ -2136,3 +2136,122 @@ fn the_claude_plugin_and_claude_are_wired_one_at_a_time() {
         assert_eq!(code, 0, "{second} once {first} is gone: {out}{err}");
     }
 }
+
+/// A fresh install of every harness, with and without `--mcp`, is never read
+/// as `outdated` (#336): what install records is what `outdated` counts.
+#[test]
+fn a_fresh_install_is_never_outdated() {
+    for (harness, before, _after, flags) in CASES.iter().filter(|c| c.1.is_empty()) {
+        let (_guard, path) = seeded(harness, before);
+        let mut args = vec!["setup", "--install", harness];
+        args.extend_from_slice(flags);
+        let (code, out, err) = anamn(&path, &args);
+        assert_eq!(code, 0, "{harness} {flags:?}: {out}{err}");
+        let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+        assert_eq!(code, 0, "{out}{err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        for row in env["data"]["wiring"]["harnesses"]
+            .as_array()
+            .expect("harnesses")
+        {
+            assert_ne!(
+                row["config_state"], "outdated",
+                "{harness} {flags:?}: {row}"
+            );
+        }
+        let (_code, out, err) = anamn(&path, &args);
+        assert!(
+            !err.contains("older anamn"),
+            "{harness} {flags:?}: re-install refused: {out}{err}"
+        );
+    }
+}
+
+/// Hermes wired before A3 holds one hook entry; the recipe now wires three
+/// (#336). Install over it — dry run or not — refuses with the way through
+/// and writes nothing, and `doctor` calls it outdated rather than wired.
+/// The record is the shape the owner's hosts hold: the newer companions were
+/// written by an earlier install, their entries never spliced.
+#[test]
+fn an_install_missing_a_newer_entry_is_outdated_and_refused() {
+    let (_guard, path) = seeded("hermes", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let at = path.join(".config/anamn/wiring.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&at).expect("record")).expect("JSON");
+    let files = record["harnesses"]["hermes"]["files"]
+        .as_array_mut()
+        .expect("files");
+    let first = files
+        .iter()
+        .position(|f| f["kind"] == "config")
+        .expect("a config step");
+    let config = PathBuf::from(files[first]["path"].as_str().expect("path"));
+    let older = format!(
+        "hooks:\n  pre_llm_call:\n    - command: \"{}/.hermes/agent-hooks/anamn-recall.py\"\n",
+        path.display()
+    );
+    let sha = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(&older)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    assert_eq!(
+        files[first]["sha"], sha,
+        "the older config is the first step's bytes"
+    );
+    let mut seen = 0;
+    files.retain(|f| {
+        if f["kind"] != "config" {
+            return true;
+        }
+        seen += 1;
+        seen == 1
+    });
+    std::fs::write(&at, serde_json::to_vec_pretty(&record).expect("JSON")).expect("record");
+    std::fs::write(&config, &older).expect("older config");
+
+    let before = tree(&path);
+    for args in [
+        &["setup", "--install", "hermes"][..],
+        &["setup", "--dry-run", "--install", "hermes"][..],
+    ] {
+        let (code, out, err) = anamn(&path, args);
+        assert_eq!(code, 1, "{args:?}: {out}{err}");
+        assert!(
+            err.contains("wiring-refused")
+                && err.contains("--uninstall hermes, then --install hermes"),
+            "{args:?}: {err}"
+        );
+        assert_eq!(tree(&path), before, "{args:?}: nothing written");
+    }
+
+    let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let row = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["name"] == "hermes")
+        .expect("hermes")
+        .clone();
+    assert_eq!(row["wired"], false, "{row}");
+    assert_eq!(row["recorded"], true, "{row}");
+    assert_eq!(row["config_state"], "outdated", "{row}");
+    let (_code, out, _err) = anamn(&path, &["doctor"]);
+    assert!(out.contains("hermes outdated"), "{out}");
+
+    // The way through it names works, and leaves every entry wired.
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let text = std::fs::read_to_string(&config).expect("config");
+    for event in ["pre_llm_call", "post_llm_call", "on_session_finalize"] {
+        assert!(text.contains(event), "{event}: {text}");
+    }
+}
