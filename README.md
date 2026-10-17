@@ -15,7 +15,7 @@ embedding keys**. Memory lives in an encrypted local store (SQLCipher);
 optional sync goes through a user-self-hosted Cloudflare Free Worker + D1
 opaque mailbox.
 
-Binaries: [mirror `anamn-v0.7.0-1`](https://github.com/TowardInfinity/release/releases/tag/anamn-v0.7.0-1)
+Binaries: [mirror `anamn-v0.8.0-1`](https://github.com/TowardInfinity/release/releases/tag/anamn-v0.8.0-1)
 (linux-aarch64, linux-x86_64, darwin-aarch64, darwin-x86_64, windows-x86_64),
 signed + checksummed. Windows `sync on` is refused.
 
@@ -105,7 +105,7 @@ One-liner script (macOS/Linux, no GitHub access needed). Signed
 (Ed25519) and checksum-verified, installs to `~/.local/bin`:
 
 ```sh
-curl -fsSL https://github.com/TowardInfinity/release/releases/download/anamn-v0.7.0-1/install.sh | sh
+curl -fsSL https://github.com/TowardInfinity/release/releases/download/anamn-v0.8.0-1/install.sh | sh
 anamn --version
 ```
 
@@ -115,7 +115,7 @@ That installer carries the pinned release key, so it is hashed into the signed
 "Release integrity"):
 
 ```sh
-curl -fsSLO https://github.com/TowardInfinity/release/releases/download/anamn-v0.7.0-1/install.sh
+curl -fsSLO https://github.com/TowardInfinity/release/releases/download/anamn-v0.8.0-1/install.sh
 sha256sum install.sh    # macOS: shasum -a 256 install.sh
 ```
 
@@ -123,7 +123,7 @@ Windows (Git Bash — ships curl, unzip, openssl): same one-liner installs
 `anamn.exe`; `sync on` stays refused there:
 
 ```sh
-curl -fsSL https://github.com/TowardInfinity/release/releases/download/anamn-v0.7.0-1/install.sh | sh
+curl -fsSL https://github.com/TowardInfinity/release/releases/download/anamn-v0.8.0-1/install.sh | sh
 anamn.exe --version
 ```
 
