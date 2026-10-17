@@ -1355,6 +1355,61 @@ pub fn context_with_filter_fused_detail(
     })
 }
 
+/// The most rows a time-scoped recall packs (J5, #344).
+pub const RECENT_LIMIT: usize = 8;
+
+/// Pack the newest live rows written in the last `window_secs` seconds,
+/// newest first, within `budget` body characters and [`RECENT_LIMIT`] rows
+/// (J5, #344). It reads the store's timeline query (`since` + newest first),
+/// then keeps only what normal recall would not discount: a quarantined
+/// (Imported) or Foreign row is skipped, as is one outside its validity
+/// window. Abstains when nothing is left, so a quiet store injects nothing.
+pub fn recent_context(store: &Store, window_secs: i64, budget: usize) -> Result<Pack, CtxError> {
+    let now = store::now_secs();
+    let page = store.search_ranked_preferring_page_with(
+        "*",
+        None,
+        // Headroom over RECENT_LIMIT: skipped rows must not starve the pack.
+        RECENT_LIMIT * 8,
+        0,
+        store::RankingOptions {
+            since: Some(now.saturating_sub(window_secs)),
+            newest_first: true,
+            ..Default::default()
+        },
+    )?;
+    let mut items: Vec<Item> = Vec::new();
+    let mut used_chars = 0usize;
+    for (memory, _) in page.hits {
+        if items.len() >= RECENT_LIMIT {
+            break;
+        }
+        if memory.valid_to.is_some_and(|t| t < now) || memory.valid_from.is_some_and(|f| f > now) {
+            continue;
+        }
+        if !matches!(
+            store.trust_tier(&memory),
+            Ok(store::TrustTier::User | store::TrustTier::Agent)
+        ) {
+            continue;
+        }
+        if let Some((item, _)) = pack_item(&memory, 0.0, PackDetail::Full, budget - used_chars) {
+            used_chars += item.memory.body.chars().count();
+            items.push(item);
+        }
+    }
+    if items.is_empty() {
+        return Err(CtxError::Abstain("nothing recent".to_string()));
+    }
+    Ok(Pack {
+        items,
+        budget,
+        used_chars,
+        semantic: None,
+        semantic_candidates: None,
+    })
+}
+
 /// Pack the memories carrying `entity` (explicit alias or `entity:<name>`
 /// tag) within `budget` body characters. Abstains when none match. This is
 /// a curated set, not a query: deterministic id order, no BM25.

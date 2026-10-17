@@ -58,13 +58,24 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                     let mut served: Vec<(String, String)> = Vec::new();
                     if *budget > 0 {
                         let prefer = caller_harness(None);
-                        if let Ok(pack) = recommend::context_with(
+                        // A time-scoped ask ("what did we save today") with
+                        // no topical match packs the newest rows instead of
+                        // abstaining (J5, #344). A topical hit wins as ever.
+                        let packed = match recommend::context_with(
                             &store,
                             &prompt,
                             *budget,
                             None,
                             prefer.as_deref(),
                         ) {
+                            Err(recommend::CtxError::Abstain(_)) => {
+                                anamn_core::timeintent::recall_window_secs(&prompt)
+                                    .map(|w| recommend::recent_context(&store, w, *budget))
+                                    .unwrap_or(Err(recommend::CtxError::Abstain(String::new())))
+                            }
+                            other => other,
+                        };
+                        if let Ok(pack) = packed {
                             // `--json` names each memory (#328), so the
                             // pi/omp extension can skip what it already
                             // added to the session; an abstention prints

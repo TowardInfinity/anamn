@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hook recall` answers a time-scoped prompt ("what did we save today",
+  "anything you remembered recently", "what did I tell you last session",
+  "what did we do yesterday", "this week") by packing the newest live rows,
+  up to 8, instead of abstaining, when nothing matches topically. The window
+  comes from the phrase (1 day for today/recently/last session, 2 for
+  yesterday, 7 for the week phrases); imported and foreign rows are never
+  served this way. The usage skill now opens with a command card including
+  `search --since 1d --sort recent '*'` (#344).
 - `[extract] allow_hosts = ["100.x.y.z"]` lets the LLM steps reach a listed
   tailnet host (100.64.0.0/10) over `http://`, reported as transport
   `tailnet` (`ANAMN_EXTRACT_ALLOW_HOSTS` replaces the list); any other

@@ -614,8 +614,21 @@ anamn forget <id> [--hard] [--json]
   the same offline ranker as `context` and prints the packed bodies as
   plain text, nothing else. It is safe by construction — abstention, a
   missing key, an unreadable store, a corrupt file or an endpoint error
-  all print nothing and exit 0, so a hook can never break a turn. With
-  no question it reads stdin only when stdin is piped, never blocking an
+  all print nothing and exit 0, so a hook can never break a turn. A
+  time-scoped ask that matches nothing topically ("what did we save
+  today", "anything you remembered recently", "what did I tell you last
+  session", "what did we do yesterday", "this week") packs the newest
+  live rows instead (J5, #344), newest first, within the budget and at
+  most 8 rows. It needs a time phrase and a phrase addressed to memory
+  (remember, recall, saved, stored, did we, have we, we decided, I told
+  you, recap, catch me up, ...); a bare question word is not one, so "which
+  test failed today" and "fix the test today" stay topical. The window is
+  1 day for today, recently, lately, this morning and last session, 2 days
+  for yesterday, 7 days for this/last/past week, the
+  last few days and the other day (the widest phrase wins). Imported
+  (quarantined) and foreign rows and rows outside their validity window
+  are never served by this path; a topical match still wins as before.
+  With no question it reads stdin only when stdin is piped, never blocking an
   interactive turn. Output is plain text; `--json` (#328) prints one
   envelope whose `data.items` is `[{id, body}]` instead, and still nothing
   at all on an abstention or a failure. The
@@ -823,7 +836,8 @@ anamn forget <id> [--hard] [--json]
   | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
 
   The usage skill (#306) is one `SKILL.md`, the same bytes for every
-  harness, that teaches the agent the CLI: `context` before planning,
+  harness, that opens with a short command card (`search --since 1d --sort
+  recent '*'`, `search`, `remember`, `supersede`, `forget`; #344) and teaches the agent the CLI: `context` before planning,
   `search`/`get`/`history` to look things up, `remember` with a facet for a
   durable fact, `supersede` to correct one, the JSON envelope and the exit
   codes. Each harness loads it from its own skills directory, so it is the
