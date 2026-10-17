@@ -2370,8 +2370,13 @@ fn chunk_recovery(key: &str) -> String {
 /// surprise on a personal scope). Returns `None` for a bare user write
 /// so existing rows and JSON shapes stay byte-identical.
 fn compose_provenance(harness: Option<&str>, session: Option<&str>) -> Option<String> {
+    // Whitespace inside a value becomes `_`, so each stays one token and
+    // cannot smuggle another (`capture:explicit`, `import:`) into the string.
+    fn one_token(s: &str) -> String {
+        s.split_whitespace().collect::<Vec<_>>().join("_")
+    }
     fn clean(s: &str) -> Option<String> {
-        let s = s.trim().to_lowercase();
+        let s = one_token(&s.to_lowercase());
         if s.is_empty() { None } else { Some(s) }
     }
     let harness = harness
@@ -2382,7 +2387,7 @@ fn compose_provenance(harness: Option<&str>, session: Option<&str>) -> Option<St
     let session = session
         .map(str::to_string)
         .or_else(|| std::env::var("ANAMN_SESSION").ok())
-        .map(|s| s.trim().to_string())
+        .map(|s| one_token(&s))
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(128).collect::<String>());
     match (harness, session) {

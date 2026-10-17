@@ -659,9 +659,10 @@ anamn forget <id> [--hard] [--json]
   with `capture:<explicit|correction> harness:<h> session:<s>` provenance,
   served by `hook recall` and `context` from the next turn (#341): an
   explicit turn is the user's own words, so `user` tier although a harness
-  carried it; a correction keeps the reply's start, so `agent` tier. An
+  carried it — up to 1000 chars; a longer one is likelier a paste that says
+  "always", so `capture:explicit-long` at `agent` tier; a correction keeps the reply's start, so `agent` tier. An
   `--all` turn that passed no gate keeps `import:capture` and stays
-  quarantined; `promote` to use (as for a capture made before 0.9, which
+  quarantined; `promote` to use (as for a capture made before #341, which
   was quarantined). A turn that near-duplicates a live memory is not stored: it is
   recorded in the serve log as reuse of that memory. Like `hook recall` it
   never breaks a turn — any failure prints nothing and exits 0 — and it

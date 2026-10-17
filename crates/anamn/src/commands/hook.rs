@@ -193,6 +193,11 @@ const REPLY_EXCERPT_CHARS: usize = 600;
 /// The longest user turn a capture keeps: a pasted log is not a memory.
 const CAPTURE_MAX_CHARS: usize = 4000;
 
+/// The longest explicit turn kept at user tier (#341). A longer one is more
+/// likely a paste that happens to say "always" than an instruction, so it is
+/// served at agent tier (`capture:explicit-long`).
+const EXPLICIT_USER_TIER_CHARS: usize = 1000;
+
 /// The most payload a capture reads: a turn-end event is a few KB, and a
 /// pipe that never closes must not grow without bound.
 const PAYLOAD_MAX_BYTES: u64 = 1 << 20;
@@ -376,11 +381,15 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
         tags.push(format!("salience:{}", s.name()));
     }
     // A gated turn is served at once (#341): `capture:explicit` is the
-    // user's own words, so user tier; `capture:correction` carries the
-    // reply's start, so agent tier. An ungated `--all` turn keeps `import:`
+    // user's own words, so user tier (agent tier past
+    // EXPLICIT_USER_TIER_CHARS, where it is likelier a paste);
+    // `capture:correction` carries the reply's start, so agent tier. An ungated `--all` turn keeps `import:`
     // and stays quarantined until a human promotes it. The harness and
     // session tokens say where it came from.
     let kind = match salience {
+        Some(Salience::Explicit) if user.chars().count() > EXPLICIT_USER_TIER_CHARS => {
+            "capture:explicit-long".to_string()
+        }
         Some(s) => format!("capture:{}", s.name()),
         None => "import:capture".to_string(),
     };
