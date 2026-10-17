@@ -2898,3 +2898,420 @@ fn the_extension_sends_the_opening_prompt_and_each_steered_message_once() {
         "two `hook capture` runs were alive at once"
     );
 }
+
+// ------------------------------------------------------------- J9: refresh
+
+/// Make an installed pi look like one wired by an older anamn: the MCP entry
+/// without `"exposure": "direct"` (before J7) and an older extension, each
+/// with the record holding the hash of exactly those bytes.
+fn age_pi(home: &Path) {
+    let mcp = home.join(".pi/agent/mcp.json");
+    let ext = home.join(".pi/agent/extensions/anamn-recall.ts");
+    let text = std::fs::read_to_string(&mcp).expect("mcp.json");
+    assert!(text.contains(r#", "exposure": "direct""#), "{text}");
+    let old = text.replace(r#", "exposure": "direct""#, "");
+    std::fs::write(&mcp, &old).expect("age mcp.json");
+    std::fs::write(&ext, "// older extension\n").expect("age extension");
+    let at = home.join(".config/anamn/wiring.json");
+    let mut record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&at).expect("record")).expect("json");
+    for f in record["harnesses"]["pi"]["files"]
+        .as_array_mut()
+        .expect("files")
+    {
+        let path = f["path"].as_str().expect("path").to_string();
+        if path.ends_with("mcp.json") {
+            let added = f["added"]
+                .as_str()
+                .expect("added")
+                .replace(r#", "exposure": "direct""#, "");
+            f["added"] = added.into();
+            f["sha"] = sha256_hex(old.as_bytes()).into();
+        } else if path.ends_with("anamn-recall.ts") {
+            f["sha"] = sha256_hex(b"// older extension\n").into();
+        }
+    }
+    std::fs::write(&at, serde_json::to_vec_pretty(&record).expect("json")).expect("record");
+}
+
+fn backups(home: &Path, name: &str) -> Vec<String> {
+    tree(home)
+        .into_keys()
+        .filter(|k| k.contains(name) && k.contains(".anamn-bak-"))
+        .collect()
+}
+
+fn pi_with_mcp(case: &str) -> (common::TempPath, PathBuf) {
+    let (guard, path) = seeded("pi", case);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi", "--mcp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    (guard, path)
+}
+
+/// An outdated pi record is re-installed with the flags it had: the server
+/// stays, the entry gains what the recipe gained, the owner's config is
+/// backed up first, and uninstall afterwards still returns the owner's
+/// config exactly.
+#[test]
+fn refresh_upgrades_an_outdated_pi_record_keeping_mcp() {
+    let (_guard, path) = pi_with_mcp("before");
+    age_pi(&path);
+    let aged = std::fs::read(path.join(".pi/agent/mcp.json")).expect("aged");
+
+    let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("pi: refreshed"), "{out}");
+    let mcp = std::fs::read_to_string(path.join(".pi/agent/mcp.json")).expect("mcp.json");
+    assert!(mcp.contains(r#""exposure": "direct""#), "{mcp}");
+    let ext = std::fs::read_to_string(path.join(".pi/agent/extensions/anamn-recall.ts"))
+        .expect("extension");
+    assert_ne!(ext, "// older extension\n");
+    let record = std::fs::read_to_string(path.join(".config/anamn/wiring.json")).expect("record");
+    assert!(record.contains(r#""mcp": true"#), "flags kept: {record}");
+
+    let kept = backups(&path, "mcp.json");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read(path.join(&kept[0])).expect("backup"), aged);
+    assert!(out.contains(&kept[0]), "the report names it: {out}");
+    assert!(
+        backups(&path, "anamn-recall.ts").is_empty(),
+        "an owned file in a loaded directory is not copied there"
+    );
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let owner = std::fs::read(fixtures().join("pi/before/.pi/agent/mcp.json")).expect("before");
+    assert_eq!(
+        std::fs::read(path.join(".pi/agent/mcp.json")).expect("mcp"),
+        owner
+    );
+}
+
+/// A harness the record says is current is reported so and nothing is
+/// written — bytes and mtime — and a fresh install of every harness is one
+/// (so the staleness test has no false positive to refresh over).
+#[test]
+fn refresh_of_current_wiring_writes_nothing() {
+    let (_guard, path) = pi_with_mcp("before");
+    let before = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("pi: already current"), "{out}");
+    assert_eq!(tree(&path), before);
+
+    for (harness, case, _after, flags) in CASES.iter().filter(|c| c.1.is_empty()) {
+        let (_guard, path) = seeded(harness, case);
+        let mut args = vec!["setup", "--install", harness];
+        args.extend_from_slice(flags);
+        let (code, out, err) = anamn(&path, &args);
+        assert_eq!(code, 0, "{harness} {flags:?}: {out}{err}");
+        let before = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+        assert_eq!(code, 0, "{harness} {flags:?}: {out}{err}");
+        assert!(
+            out.contains("already current"),
+            "{harness} {flags:?}: {out}"
+        );
+        assert_eq!(tree(&path), before, "{harness} {flags:?}");
+    }
+}
+
+#[test]
+fn refresh_with_nothing_wired_says_so() {
+    let (_guard, path) = seeded("pi", "");
+    let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("nothing to refresh"), "{out}");
+}
+
+/// `--dry-run` lists what would change and writes nothing.
+#[test]
+fn refresh_dry_run_writes_nothing() {
+    let (_guard, path) = pi_with_mcp("before");
+    age_pi(&path);
+    let before = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--refresh", "--dry-run"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("pi: would refresh"), "{out}");
+    assert!(
+        out.contains("mcp.json"),
+        "names what it would back up: {out}"
+    );
+    assert_eq!(tree(&path), before);
+
+    let (code, out, err) = anamn(&path, &["setup", "--refresh", "--dry-run", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["dry_run"], true);
+    assert_eq!(env["data"]["would_refresh"][0], "pi");
+    assert_eq!(tree(&path), before);
+}
+
+/// A file the owner edited since install refuses, naming the file and
+/// leaving that harness untouched; another harness still refreshes; the exit
+/// code is 1, and `--json` extends the error envelope with the report.
+#[test]
+fn refresh_refuses_an_edited_file_while_another_harness_refreshes() {
+    let (_guard, path) = seeded("pi", "before");
+    for h in ["pi", "omp"] {
+        let (code, out, err) = anamn(&path, &["setup", "--install", h, "--mcp"]);
+        assert_eq!(code, 0, "{h}: {out}{err}");
+    }
+    age_pi(&path);
+    // omp: an older extension, recorded as such.
+    let ext = path.join(".omp/agent/extensions/anamn-recall.ts");
+    std::fs::write(&ext, "// older omp\n").expect("age omp");
+    let at = path.join(".config/anamn/wiring.json");
+    let mut record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&at).expect("record")).expect("json");
+    for f in record["harnesses"]["omp"]["files"]
+        .as_array_mut()
+        .expect("files")
+    {
+        if f["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("anamn-recall.ts"))
+        {
+            f["sha"] = sha256_hex(b"// older omp\n").into();
+        }
+    }
+    std::fs::write(&at, serde_json::to_vec_pretty(&record).expect("json")).expect("record");
+    // pi: the owner edits the extension after install.
+    let pi_ext = path.join(".pi/agent/extensions/anamn-recall.ts");
+    std::fs::write(&pi_ext, "// the owner's own edit\n").expect("edit");
+    let pi_before = (
+        std::fs::read(&pi_ext).expect("ext"),
+        std::fs::read(path.join(".pi/agent/mcp.json")).expect("mcp"),
+    );
+
+    let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("omp: refreshed"), "{out}");
+    assert!(out.contains("pi: refused"), "{out}");
+    assert!(
+        out.contains("pi/agent/extensions/anamn-recall.ts"),
+        "names it: {out}"
+    );
+    assert_ne!(std::fs::read(&ext).expect("omp ext"), b"// older omp\n");
+    assert_eq!(
+        (
+            std::fs::read(&pi_ext).expect("ext"),
+            std::fs::read(path.join(".pi/agent/mcp.json")).expect("mcp"),
+        ),
+        pi_before,
+        "the refused harness is untouched"
+    );
+    assert!(backups(&path, ".pi/").is_empty(), "no backup for a refusal");
+
+    let (code, out, err) = anamn(&path, &["setup", "--refresh", "--json"]);
+    assert_eq!(code, 1, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("one envelope");
+    assert_eq!(env["ok"], false);
+    assert_eq!(env["error"]["code"], "wiring-refused");
+    assert_eq!(env["data"]["refused"][0], "pi");
+    assert_eq!(env["data"]["current"][0], "omp");
+}
+
+/// The 0.8.0 `claude` record (a skill under `~/.claude`, no plugin, `--mcp`)
+/// that `--install` refuses is taken back and re-wired with its flags: the
+/// plugin is loaded through the (fake) `claude` and the server re-added.
+#[test]
+fn refresh_rewires_a_0_8_0_claude_record() {
+    let (_guard, path) = seeded("claude", "");
+    let skill = path.join(".claude/skills/anamn-memory/SKILL.md");
+    let record = serde_json::json!({
+        "schema": 1, "created": true,
+        "harnesses": {"claude": {
+            "installed_at": 1, "binary": "anamn", "mcp": true,
+            "files": [{
+                "path": skill.display().to_string(), "kind": "companion",
+                "created": true, "sha": sha256_hex(b"old skill\n"),
+            }],
+            "dirs": [
+                skill.parent().expect("dir").display().to_string(),
+                path.join(".claude/skills").display().to_string(),
+                path.join(".claude").display().to_string(),
+            ],
+        }},
+    });
+    std::fs::create_dir_all(path.join(".config/anamn")).expect("record dir");
+    std::fs::write(
+        path.join(".config/anamn/wiring.json"),
+        serde_json::to_vec_pretty(&record).expect("json"),
+    )
+    .expect("record");
+    std::fs::create_dir_all(skill.parent().expect("dir")).expect("mkdir");
+
+    // Edited since: refused, naming the file, nothing touched.
+    std::fs::write(&skill, "the owner's skill\n").expect("edit");
+    let before = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("claude: refused"), "{out}");
+    assert!(out.contains("skills/anamn-memory/SKILL.md"), "{out}");
+    assert_eq!(tree(&path), before);
+    assert!(claude_runs(&path).is_empty());
+
+    std::fs::write(&skill, "old skill\n").expect("restore");
+    let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("claude: refreshed"), "{out}");
+    let runs = claude_runs(&path);
+    for load in plugin_load(&path) {
+        assert!(
+            runs.iter().any(|r| r.starts_with(&load)),
+            "{load}: {runs:?}"
+        );
+    }
+    assert!(
+        runs.iter().any(|r| r.starts_with("mcp add-json")),
+        "--mcp kept: {runs:?}"
+    );
+    assert!(!skill.exists(), "the 0.8.0 skill goes");
+    assert!(
+        Path::new(&marketplace(&path))
+            .join(".claude-plugin/marketplace.json")
+            .exists()
+    );
+    let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("claude: already current"), "{out}");
+}
+
+#[test]
+fn refresh_conflicts_with_install() {
+    let (_guard, path) = seeded("pi", "");
+    let (code, _out, err) = anamn(&path, &["setup", "--refresh", "--install", "pi"]);
+    assert_eq!(code, 2, "{err}");
+}
+
+/// A home wired the way 0.8.0 left `claude`: only a skill, no plugin.
+fn old_claude(mcp: bool) -> (common::TempPath, PathBuf, PathBuf) {
+    let (guard, path) = seeded("claude", "");
+    let skill = path.join(".claude/skills/anamn-memory/SKILL.md");
+    let record = serde_json::json!({
+        "schema": 1, "created": true,
+        "harnesses": {"claude": {
+            "installed_at": 1, "binary": "anamn", "mcp": mcp,
+            "files": [{
+                "path": skill.display().to_string(), "kind": "companion",
+                "created": true, "sha": sha256_hex(b"old skill\n"),
+            }],
+            "dirs": [
+                skill.parent().expect("dir").display().to_string(),
+                path.join(".claude/skills").display().to_string(),
+                path.join(".claude").display().to_string(),
+            ],
+        }},
+    });
+    std::fs::create_dir_all(path.join(".config/anamn")).expect("record dir");
+    std::fs::write(
+        path.join(".config/anamn/wiring.json"),
+        serde_json::to_vec_pretty(&record).expect("json"),
+    )
+    .expect("record");
+    std::fs::create_dir_all(skill.parent().expect("dir")).expect("mkdir");
+    std::fs::write(&skill, "old skill\n").expect("skill");
+    (guard, path, skill)
+}
+
+/// With `claude` off `PATH` the refresh writes the plugin but cannot load it:
+/// the row says so, and carries the commands to run by hand.
+#[test]
+fn refresh_without_claude_on_path_reports_the_plugin_not_loaded() {
+    let (_guard, path, _skill) = old_claude(false);
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--refresh"],
+        &[("PATH", "/usr/bin:/bin")],
+        &[],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("claude: refreshed, plugin not loaded"),
+        "not a clean refresh: {out}"
+    );
+    assert!(
+        out.contains("plugin marketplace add"),
+        "by-hand command: {out}"
+    );
+    assert!(out.contains("plugin install anamn@anamn-local"), "{out}");
+
+    let (_guard, path, _skill) = old_claude(false);
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--refresh", "--json"],
+        &[("PATH", "/usr/bin:/bin")],
+        &[],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["plugin_not_loaded"][0], "claude");
+    assert_eq!(
+        env["data"]["harnesses"][0]["status"],
+        "refreshed-plugin-not-loaded"
+    );
+    assert!(
+        env["data"]["harnesses"][0]["run_by_hand"][0]
+            .as_str()
+            .is_some_and(|c| c.contains("plugin marketplace add")),
+        "{out}"
+    );
+}
+
+/// An install that fails after the uninstall left the harness unwired: the
+/// row says so, gives the exact retry command, and the backups exist.
+#[test]
+fn refresh_names_the_retry_when_install_fails_after_uninstall() {
+    let (_guard, path, _skill) = old_claude(false);
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--refresh"],
+        &[("FAKE_CLAUDE_FAIL_ON", "plugin install")],
+        &[],
+    );
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("claude: failed"), "{out}");
+    assert!(out.contains("unwired now"), "{out}");
+    assert!(
+        out.contains("anamn setup --install claude`"),
+        "retry: {out}"
+    );
+    let record = std::fs::read_to_string(path.join(".config/anamn/wiring.json"));
+    assert!(
+        record.map_or(true, |r| !r.contains("\"claude\"")),
+        "it really is unwired"
+    );
+
+    let (code, out, err) = anamn_with(&path, &["setup", "--install", "claude"], &[], &[]);
+    assert_eq!(code, 0, "the retry works once fixed: {out}{err}");
+}
+
+/// A harness whose config cannot be read is that harness's failed row; the
+/// others still refresh, and the exit code and JSON say so.
+#[cfg(unix)]
+#[test]
+fn refresh_survives_an_unreadable_config() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_guard, path) = seeded("pi", "before");
+    for h in ["pi", "omp"] {
+        let (code, out, err) = anamn(&path, &["setup", "--install", h, "--mcp"]);
+        assert_eq!(code, 0, "{h}: {out}{err}");
+    }
+    age_pi(&path);
+    let mcp = path.join(".pi/agent/mcp.json");
+    std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&mcp).is_ok() {
+        // Running as root: permissions do not bind.
+        std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        return;
+    }
+    let (code, out, err) = anamn(&path, &["setup", "--refresh", "--json"]);
+    std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert_eq!(code, 1, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("one envelope");
+    assert_eq!(env["ok"], false);
+    assert_eq!(env["data"]["refused"][0], "pi");
+    assert_eq!(env["data"]["current"][0], "omp", "{out}");
+}

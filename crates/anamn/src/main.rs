@@ -719,6 +719,11 @@ enum Cmd {
         /// Unwire a harness: remove exactly what `--install` added.
         #[arg(long, value_name = "HARNESS")]
         uninstall: Option<String>,
+        /// Re-install every wired harness whose wiring is outdated or whose
+        /// recipe changed, with the flags it was installed with. Exits 1 if
+        /// any harness was refused (a file edited since install).
+        #[arg(long, conflicts_with_all = ["install", "uninstall", "mcp", "claude", "codex", "opencode", "omp", "pi", "agy", "hermes"])]
+        refresh: bool,
         /// Claude Code settings snippet.
         #[arg(long)]
         claude: bool,
@@ -1366,6 +1371,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         install,
         mcp,
         uninstall,
+        refresh,
         claude,
         codex,
         opencode,
@@ -1375,6 +1381,12 @@ fn run(cli: Cli) -> Result<(), Failure> {
         hermes,
     } = &cli.cmd
     {
+        if *refresh {
+            if !wiring::refresh(*dry_run, cli.json)? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         // Wiring a harness is a config patch: no store, no key, no network.
         if install.is_some() || uninstall.is_some() {
             if *claude || *codex || *opencode || *omp || *pi || *agy || *hermes {
@@ -1477,6 +1489,15 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 format!("already current ({})", r.current)
             }
         });
+        // The running process is the old binary, and a harness is outdated
+        // by the new binary's recipes, which only the new binary can judge.
+        // So the cue is a wiring record, not a verdict (stderr, so `--json`
+        // stdout stays one envelope).
+        if report.applied && wiring::any_wired() {
+            eprintln!(
+                "anamn: run `anamn setup --refresh` to bring wired harnesses up to this release"
+            );
+        }
         return Ok(());
     }
     if let Cmd::ConfigPath = &cli.cmd {

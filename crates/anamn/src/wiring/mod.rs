@@ -1619,7 +1619,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
                 "companion": companions.first(),
                 "files": configs.iter().chain(&companions).collect::<Vec<_>>(),
             });
-            crate::emit(json, &report, |r| {
+            say(json, &report, |r| {
                 format!("{}: already wired", r["harness"].as_str().unwrap_or("?"))
             });
             return Ok(());
@@ -1670,7 +1670,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             "foreign_hooks": plan.foreign.iter().map(ForeignHook::shown).collect::<Vec<_>>(),
             "note": h.note,
         });
-        crate::emit(json, &report, |_r| {
+        say(json, &report, |_r| {
             let mut out = format!("{}: dry run, wrote nothing", h.name);
             for p in &plan.configs {
                 match p {
@@ -1882,7 +1882,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         "foreign_hooks": plan.foreign.iter().map(ForeignHook::shown).collect::<Vec<_>>(),
         "note": h.note,
     });
-    crate::emit(json, &report, |_r| {
+    say(json, &report, |_r| {
         let only_updates = plan.extends
             && plan.plugins.is_empty()
             && !plan.companions.is_empty()
@@ -2155,7 +2155,7 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             "uninstalled": false,
             "reason": "not wired",
         });
-        crate::emit(json, &report, |r| {
+        say(json, &report, |r| {
             format!(
                 "{}: not wired, nothing to remove",
                 r["harness"].as_str().unwrap_or("?")
@@ -2477,7 +2477,7 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             "would_run": to_run,
             "left": left,
         });
-        crate::emit(json, &report, |_r| {
+        say(json, &report, |_r| {
             let mut out = format!("{}: dry run, wrote nothing", h.name);
             for c in &to_run {
                 out.push_str(&format!("\nwould run {c}"));
@@ -2539,7 +2539,7 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
         "ran": to_run,
         "left": left,
     });
-    crate::emit(json, &report, |r| {
+    say(json, &report, |r| {
         let mut out = format!("unwired {}", h.name);
         for c in r["ran"].as_array().into_iter().flatten() {
             out.push_str(&format!("\nran {}", c.as_str().unwrap_or("?")));
@@ -2553,6 +2553,481 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
         out
     });
     Ok(())
+}
+
+// ----------------------------------------------------------------- refresh
+
+thread_local! {
+    /// While set, `say` keeps the report instead of printing it, so refresh
+    /// can run install and uninstall and print one report of its own.
+    static CAPTURE: std::cell::RefCell<Option<serde_json::Value>> =
+        const { std::cell::RefCell::new(None) };
+    static CAPTURING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `crate::emit`, unless refresh is running the step: then the report is kept.
+fn say<T: serde::Serialize>(json: bool, data: &T, human: impl FnOnce(&T) -> String) {
+    if CAPTURING.with(std::cell::Cell::get) {
+        CAPTURE.with(|c| *c.borrow_mut() = serde_json::to_value(data).ok());
+    } else {
+        crate::emit(json, data, human);
+    }
+}
+
+/// Run `f` with its report kept rather than printed.
+fn captured<T>(f: impl FnOnce() -> Result<T, Failure>) -> Result<serde_json::Value, Failure> {
+    CAPTURING.with(|c| c.set(true));
+    CAPTURE.with(|c| *c.borrow_mut() = None);
+    let result = f();
+    CAPTURING.with(|c| c.set(false));
+    let report = CAPTURE.with(|c| c.borrow_mut().take());
+    result.map(|_| report.unwrap_or(serde_json::Value::Null))
+}
+
+/// Why a recorded harness is not what this anamn would wire now (`None`:
+/// current). Judged from the record against the recipe, never from the
+/// files on disk, so an edited file is [`drift`]'s to refuse, not this.
+fn stale(h: &Harness, done: &Installed) -> Result<Option<String>, Error> {
+    if let Some(old) = older_file(h, done)? {
+        return Ok(Some(format!("{old} was wired by an older anamn")));
+    }
+    if outdated(h, done)? {
+        return Ok(Some("it lacks entries this anamn wires".to_string()));
+    }
+    let mcp = done.has_mcp();
+    let rows: Vec<&InstalledFile> = done
+        .files
+        .iter()
+        .filter(|f| f.kind == FileKind::Config)
+        .collect();
+    for (i, f) in rows.iter().enumerate() {
+        let nth = rows[..i].iter().filter(|r| r.path == f.path).count();
+        let mut matching = Vec::new();
+        for e in h.entries_with(mcp) {
+            if path_in(h, e.config)?.display().to_string() == f.path {
+                matching.push(e);
+            }
+        }
+        let Some(e) = matching.get(nth).copied() else {
+            return Ok(Some(format!(
+                "{} holds an entry the recipe no longer writes",
+                f.path
+            )));
+        };
+        let value = entry_value(h, e)?;
+        let differs = if f.created {
+            sha256_hex(fresh_config(e, &value).as_bytes()) != f.sha
+        } else {
+            item_text(e, &value).is_some_and(|item| !squeezed(&f.added).contains(&squeezed(&item)))
+        };
+        if differs {
+            return Ok(Some(format!(
+                "its entry in {} changed in the recipe",
+                f.path
+            )));
+        }
+    }
+    let clis: Vec<&InstalledFile> = done
+        .files
+        .iter()
+        .filter(|f| f.kind == FileKind::Cli)
+        .collect();
+    for (f, c) in clis.iter().zip(h.clis_with(mcp)) {
+        let value = cli_value(h, c);
+        let remove: Vec<String> = std::iter::once(c.program.to_string())
+            .chain(cli_argv(c.remove, &value))
+            .collect();
+        let member: Vec<&str> = f.member.iter().map(String::as_str).collect();
+        if f.added != value || f.remove != remove || member != c.path {
+            return Ok(Some(format!(
+                "its server in {} changed in the recipe",
+                f.path
+            )));
+        }
+    }
+    for f in h.files() {
+        let path = file_path(h, f)?.display().to_string();
+        match done
+            .files
+            .iter()
+            .find(|r| r.kind == FileKind::Companion && r.path == path)
+        {
+            None => return Ok(Some(format!("it lacks {path}"))),
+            Some(r) if r.sha != sha256_hex(file_bytes(h, f).as_bytes()) => {
+                return Ok(Some(format!("{path} changed in the recipe")));
+            }
+            Some(_) => {}
+        }
+    }
+    let held: Vec<&InstalledFile> = done
+        .files
+        .iter()
+        .filter(|f| f.kind == FileKind::Plugin)
+        .collect();
+    if !held.is_empty() {
+        let dir = marketplace_dir()?;
+        let fill = |template: &[&str]| -> Vec<String> {
+            template
+                .iter()
+                .map(|a| a.replace("{DIR}", &dir.display().to_string()))
+                .collect()
+        };
+        // A plugin whose program was off PATH at install has no row, and the
+        // rows that exist are in step order.
+        let want: Vec<(String, Vec<String>)> = h
+            .plugins()
+            .map(|p| {
+                (
+                    shown_command(p.program, &fill(p.add)),
+                    std::iter::once(p.program.to_string())
+                        .chain(fill(p.remove))
+                        .collect(),
+                )
+            })
+            .collect();
+        let same = held.len() == want.len()
+            && held
+                .iter()
+                .zip(&want)
+                .all(|(f, (added, remove))| f.added == *added && f.remove == *remove);
+        if !same {
+            return Ok(Some(
+                "its plugin commands changed in the recipe".to_string(),
+            ));
+        }
+    }
+    if h.plugins().next().is_some()
+        && held.is_empty()
+        && h.plugins().any(|p| on_path(p.program).is_some())
+    {
+        return Ok(Some(
+            "its plugin was never loaded and can be now".to_string(),
+        ));
+    }
+    Ok(None)
+}
+
+/// `text` without whitespace: a block spliced into a mapping is indented to
+/// fit it, which is no change of recipe.
+fn squeezed(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// Copy `from` to `<from>.anamn-bak-<unix seconds>`, numbered when that name
+/// is taken. The name is claimed with `create_new`, so a copy is never
+/// written over another file. Backups are never pruned.
+fn back_up(from: &Path) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    let bytes = std::fs::read(from)?;
+    let perms = std::fs::metadata(from)?.permissions();
+    let stamp = anamn_core::store::now_secs();
+    let mut n = 0;
+    loop {
+        let mut name = from.as_os_str().to_os_string();
+        name.push(format!(".anamn-bak-{stamp}"));
+        if n > 0 {
+            name.push(format!("-{n}"));
+        }
+        let candidate = PathBuf::from(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                let wrote = file.write_all(&bytes).and_then(|()| file.sync_all());
+                if let Err(e) = wrote.and_then(|()| std::fs::set_permissions(&candidate, perms)) {
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(e);
+                }
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The configs a refresh of `done` rewrites: the harness's own, which hold
+/// text of the owner's beside ours. The files anamn owns outright are not
+/// copied (the record holds their hash and the recipe their bytes), and a
+/// copy of one in a directory the harness loads whole would be loaded too.
+fn touched_configs(done: &Installed) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for f in done
+        .files
+        .iter()
+        .filter(|f| matches!(f.kind, FileKind::Config | FileKind::Cli))
+    {
+        let p = PathBuf::from(&f.path);
+        if p.is_file() && !paths.contains(&p) {
+            paths.push(p);
+        }
+    }
+    paths
+}
+
+/// One harness's part of the report.
+fn row(
+    name: &str,
+    status: &str,
+    reason: Option<String>,
+    mcp: bool,
+    extra: serde_json::Value,
+) -> serde_json::Value {
+    let mut r = serde_json::json!({
+        "harness": name,
+        "status": status,
+        "reason": reason,
+        "mcp": mcp,
+    });
+    if let (Some(r), Some(extra)) = (r.as_object_mut(), extra.as_object()) {
+        for (k, v) in extra {
+            r.insert(k.clone(), v.clone());
+        }
+    }
+    r
+}
+
+/// Why a refresh could not finish, found before anything is removed: what
+/// the uninstall and the install after it would meet.
+fn refresh_refusal(h: &'static Harness, done: &Installed) -> Result<Option<String>, Failure> {
+    if let Some(why) = drift(done)? {
+        return Ok(Some(why));
+    }
+    // A file that was already there, identical, when anamn installed is left
+    // by uninstall; the new bytes would then meet it as a stranger's.
+    for f in h.files() {
+        let path = file_path(h, f).map_err(Failure::new)?.display().to_string();
+        if let Some(r) = done
+            .files
+            .iter()
+            .find(|r| r.kind == FileKind::Companion && r.path == path)
+            && !r.created
+            && r.sha != sha256_hex(file_bytes(h, f).as_bytes())
+        {
+            return Ok(Some(format!(
+                "{path} was there before anamn wired it, and the recipe's bytes have moved on; \
+                 move it aside, then run --uninstall {name}, then --install {name}",
+                name = h.name
+            )));
+        }
+    }
+    // What the install after the uninstall needs and cannot get back: a
+    // program of the harness's own that must be on PATH, and the exclusive
+    // pair. (Planning the install against the post-uninstall state is not
+    // possible without doing the uninstall.)
+    if done.has_mcp() {
+        for c in h.clis() {
+            if on_path(c.program).is_none() {
+                return Ok(Some(format!(
+                    "`{}` is not on PATH, and anamn adds {}'s server through it",
+                    c.program, h.name
+                )));
+            }
+        }
+    }
+    match captured(|| uninstall(h, true, true)) {
+        Ok(_) => Ok(None),
+        Err(Failure { message, .. }) => Ok(Some(message)),
+    }
+}
+
+/// One recorded harness's refresh, as its report row.
+fn refresh_one(name: &str, done: &Installed, dry_run: bool) -> Result<serde_json::Value, Failure> {
+    let mcp = done.has_mcp();
+    let none = serde_json::json!({});
+    let Some(h) = find(name) else {
+        let why = "anamn does not know this harness".to_string();
+        return Ok(row(name, "skipped", Some(why), mcp, none));
+    };
+    if name == "claude-plugin" {
+        let why = "deprecated: run --uninstall claude-plugin, then --install claude";
+        return Ok(row(name, "skipped", Some(why.to_string()), mcp, none));
+    }
+    let Some(why) = stale(h, done).map_err(Failure::new)? else {
+        return Ok(row(name, "current", None, mcp, none));
+    };
+    if let Some(refusal) = refresh_refusal(h, done)? {
+        return Ok(row(name, "refused", Some(refusal), mcp, none));
+    }
+    let backups = touched_configs(done);
+    if dry_run {
+        let shown: Vec<String> = backups.iter().map(|p| p.display().to_string()).collect();
+        let extra = serde_json::json!({ "would_back_up": shown });
+        return Ok(row(name, "would-refresh", Some(why), mcp, extra));
+    }
+    let mut made: Vec<String> = Vec::new();
+    for from in &backups {
+        match back_up(from) {
+            Ok(to) => made.push(to.display().to_string()),
+            Err(e) => {
+                let why = format!(
+                    "could not back up {} ({e}); nothing was changed",
+                    from.display()
+                );
+                let extra = serde_json::json!({ "backups": made });
+                return Ok(row(name, "failed", Some(why), mcp, extra));
+            }
+        }
+    }
+    let retry = format!(
+        "anamn setup --install {}{}",
+        h.name,
+        if mcp && h.has_mcp() { " --mcp" } else { "" }
+    );
+    let removed = match captured(|| uninstall(h, false, true)) {
+        Ok(report) => report,
+        Err(f) => {
+            let extra = serde_json::json!({ "backups": made });
+            let why = format!("uninstall: {}", f.message);
+            return Ok(row(name, "failed", Some(why), mcp, extra));
+        }
+    };
+    let installed = match captured(|| install(h, mcp, false, true)) {
+        Ok(report) => report,
+        Err(f) => {
+            let why = format!(
+                "{} is unwired now and install failed: {}; run `{retry}` once that is fixed. \
+                 Your configs before the refresh are in the backups",
+                h.name, f.message
+            );
+            let extra = serde_json::json!({
+                "unwired": true,
+                "retry": retry,
+                "backups": made,
+                "left": removed["left"],
+            });
+            return Ok(row(name, "failed", Some(why), mcp, extra));
+        }
+    };
+    let by_hand = installed["run_by_hand"].clone();
+    let status = if by_hand.as_array().is_some_and(|a| !a.is_empty()) {
+        "refreshed-plugin-not-loaded"
+    } else {
+        "refreshed"
+    };
+    let extra = serde_json::json!({
+        "backups": made,
+        "left": removed["left"],
+        "plugin_commands": installed["plugin_commands"],
+        "run_by_hand": by_hand,
+        "foreign_hooks": installed["foreign_hooks"],
+        "note": installed["note"],
+    });
+    Ok(row(name, status, Some(why), mcp, extra))
+}
+
+/// `anamn setup --refresh`: re-install every recorded harness that is
+/// outdated or whose recipe renders other bytes than the record holds, with
+/// the flags it was installed with. Returns whether every harness is in
+/// order: `false` (exit 1) when one was refused or failed, the rest done.
+pub fn refresh(dry_run: bool, json: bool) -> Result<bool, Failure> {
+    let record = Record::load().map_err(Failure::new)?;
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    for (name, done) in &record.harnesses {
+        // One harness's I/O error is that harness's failed row; the rest go on.
+        rows.push(refresh_one(name, done, dry_run).unwrap_or_else(|f| {
+            row(
+                name,
+                "failed",
+                Some(f.message),
+                done.has_mcp(),
+                serde_json::json!({}),
+            )
+        }));
+    }
+    let names = |statuses: &[&str]| -> Vec<serde_json::Value> {
+        rows.iter()
+            .filter(|r| statuses.contains(&r["status"].as_str().unwrap_or("")))
+            .map(|r| r["harness"].clone())
+            .collect()
+    };
+    let refused = names(&["refused", "failed"]);
+    let report = serde_json::json!({
+        "dry_run": dry_run,
+        "refreshed": names(&["refreshed", "refreshed-plugin-not-loaded"]),
+        "would_refresh": names(&["would-refresh"]),
+        "current": names(&["current"]),
+        "refused": refused,
+        "plugin_not_loaded": names(&["refreshed-plugin-not-loaded"]),
+        "harnesses": rows,
+    });
+    let human = |r: &serde_json::Value| {
+        let rows = r["harnesses"].as_array().cloned().unwrap_or_default();
+        if rows.is_empty() {
+            return "no harness is wired, nothing to refresh".to_string();
+        }
+        let mut out = Vec::new();
+        for row in &rows {
+            let name = row["harness"].as_str().unwrap_or("?");
+            let why = row["reason"].as_str().unwrap_or("");
+            let mut line = match row["status"].as_str().unwrap_or("?") {
+                "current" => format!("{name}: already current"),
+                "refreshed" => format!("{name}: refreshed ({why})"),
+                "refreshed-plugin-not-loaded" => {
+                    format!("{name}: refreshed, plugin not loaded ({why})")
+                }
+                "would-refresh" => format!("{name}: would refresh ({why})"),
+                "refused" => format!("{name}: refused: {why}"),
+                "failed" => format!("{name}: failed: {why}"),
+                _ => format!("{name}: skipped ({why})"),
+            };
+            for b in row["backups"].as_array().into_iter().flatten() {
+                line.push_str(&format!("\n  backed up to {}", b.as_str().unwrap_or("?")));
+            }
+            for (key, label) in [
+                ("left", "left"),
+                ("plugin_commands", "ran"),
+                ("foreign_hooks", "foreign hook"),
+            ] {
+                for v in row[key].as_array().into_iter().flatten() {
+                    line.push_str(&format!("\n  {label}: {}", v.as_str().unwrap_or("?")));
+                }
+            }
+            if row["run_by_hand"].as_array().is_some_and(|a| !a.is_empty()) {
+                line.push_str(
+                    "\n  `claude` is not on PATH, so the plugin is written but not loaded. Run, \
+                     where it is:",
+                );
+                for v in row["run_by_hand"].as_array().into_iter().flatten() {
+                    line.push_str(&format!("\n    {}", v.as_str().unwrap_or("?")));
+                }
+            }
+            if let Some(note) = row["note"].as_str() {
+                line.push_str(&format!("\n  {note}"));
+            }
+            for b in row["would_back_up"].as_array().into_iter().flatten() {
+                line.push_str(&format!("\n  would back up {}", b.as_str().unwrap_or("?")));
+            }
+            out.push(line);
+        }
+        if r["dry_run"] == true {
+            out.push("dry run, wrote nothing".to_string());
+        }
+        out.join("\n")
+    };
+    let bad = refused.len();
+    if bad > 0 && json {
+        // Extends the error envelope (docs/cli.md): `data` carries the report.
+        crate::print_envelope(&serde_json::json!({
+            "ok": false,
+            "schema": crate::store::SCHEMA_VERSION,
+            "error": {
+                "code": "wiring-refused",
+                "message": format!("setup --refresh: {bad} harness(es) refused or failed; see data"),
+            },
+            "data": report,
+        }));
+    } else {
+        crate::emit(json, &report, human);
+    }
+    Ok(bad == 0)
+}
+
+/// Whether any harness is wired — `update`'s cue for the refresh hint.
+pub fn any_wired() -> bool {
+    Record::load().is_ok_and(|r| !r.harnesses.is_empty())
 }
 
 /// Remove each directory that is empty, deepest first so a parent is only
