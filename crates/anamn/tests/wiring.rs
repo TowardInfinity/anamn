@@ -2137,6 +2137,36 @@ fn the_claude_plugin_and_claude_are_wired_one_at_a_time() {
     }
 }
 
+/// A fresh install of every harness, with and without `--mcp`, is never read
+/// as `outdated` (#336): what install records is what `outdated` counts.
+#[test]
+fn a_fresh_install_is_never_outdated() {
+    for (harness, before, _after, flags) in CASES.iter().filter(|c| c.1.is_empty()) {
+        let (_guard, path) = seeded(harness, before);
+        let mut args = vec!["setup", "--install", harness];
+        args.extend_from_slice(flags);
+        let (code, out, err) = anamn(&path, &args);
+        assert_eq!(code, 0, "{harness} {flags:?}: {out}{err}");
+        let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+        assert_eq!(code, 0, "{out}{err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        for row in env["data"]["wiring"]["harnesses"]
+            .as_array()
+            .expect("harnesses")
+        {
+            assert_ne!(
+                row["config_state"], "outdated",
+                "{harness} {flags:?}: {row}"
+            );
+        }
+        let (_code, out, err) = anamn(&path, &args);
+        assert!(
+            !err.contains("older anamn"),
+            "{harness} {flags:?}: re-install refused: {out}{err}"
+        );
+    }
+}
+
 /// Hermes wired before A3 holds one hook entry; the recipe now wires three
 /// (#336). Install over it — dry run or not — refuses with the way through
 /// and writes nothing, and `doctor` calls it outdated rather than wired.

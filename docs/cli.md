@@ -1045,15 +1045,17 @@ anamn forget <id> [--hard] [--json]
   flags at once, is a usage error rather than a guess. `anamn doctor` reports
   the wiring state: which harnesses are
   wired, to which config and which binary, and anything foreign it found
-  (`wired`/`wired-edited`/`not-wired`/`absent`/`foreign`/`changed`/
-  `duplicated`, and for Claude Code's server `removed` — taken out by hand —
+  (`wired`/`wired-edited`/`outdated`/`not-wired`/`absent`/`foreign`/
+  `changed`/`duplicated`, and for Claude Code's server `removed` — taken out by hand —
   or `unreadable`), read-only. `wired-edited` is our entry in a file that
   changed elsewhere since install: still wired, but uninstall will ask you to
   remove the entry by hand. `outdated` is an install made by an older anamn
   that lacks an entry the recipe now wires (#336) — hermes from before
   `post_llm_call`, say. It is not `wired`, and `--install` over it is
   refused rather than reported as wired; `--uninstall`, then `--install`
-  (with `--mcp` if it had the server), wires it in full. A harness is wired by one or more steps — a file
+  (with `--mcp` if it had the server), wires it in full.
+
+  A harness is wired by one or more steps — a file
   anamn owns, an entry in a config naming it — and the install and doctor
   JSON carry a `files` list with each step's path and kind (doctor adds its
   state, and a `beside` row for a config the harness reads next to the one
