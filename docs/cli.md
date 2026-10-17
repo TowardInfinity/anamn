@@ -715,7 +715,8 @@ anamn forget <id> [--hard] [--json]
   `count` — written each time `hook recall`, `capture`, `cue` or `settle`
   runs past its switch, at most once a minute per job and harness for
   recall, capture and cue, and once per settle that ran, not one that was
-  rate-limited; the harness is `ANAMN_HARNESS` when it is a plain name of
+  rate-limited (a capture that then stores nothing still counts, since
+  the hook ran); the harness is `ANAMN_HARNESS` when it is a plain name of
   up to 64 letters, digits, `.`, `_` or `-`, else `unknown`, and past 16
   harnesses a new one is noted as `other`),
   and `settle` (`last_at` plus the stored `report`, or `null`). The human

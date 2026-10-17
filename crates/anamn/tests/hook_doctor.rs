@@ -196,3 +196,39 @@ fn a_config_that_fails_to_load_is_named_and_leaves_hooks_off() {
     );
     assert!(human(&db).starts_with("hooks: config.toml does not load ("));
 }
+
+#[test]
+fn a_rate_limited_settle_is_not_counted() {
+    let db = common::file("anamn-doctor-hooks-settle");
+    run(&db, None, &["init", "--json"], "");
+    let (_, first, _) = run(&db, Some("pi"), &["hook", "settle", "--json"], "");
+    let (_, second, _) = run(&db, Some("pi"), &["hook", "settle", "--json"], "");
+    let reason =
+        |s: &str| serde_json::from_str::<Value>(s).expect("json")["data"]["reason"].clone();
+    assert_eq!(reason(&first), Value::Null, "{first}");
+    assert_eq!(reason(&second), "rate-limited", "{second}");
+    assert_eq!(fired(&hooks(&db)), vec![("settle".into(), "pi".into(), 1)]);
+}
+
+#[test]
+fn a_harness_that_is_not_a_plain_name_is_unknown() {
+    let db = common::file("anamn-doctor-hooks-names");
+    run(&db, None, &["init", "--json"], "");
+    let long = "p".repeat(65);
+    for h in [
+        "x\u{1b}]0;pwned\u{7}",
+        "two words",
+        long.as_str(),
+        "omp-2.1_beta",
+    ] {
+        let (code, out, err) = run(&db, Some(h), &["hook", "recall", "--", "gate"], "");
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""), "{h:?}");
+    }
+    let names: Vec<String> = fired(&hooks(&db)).into_iter().map(|(_, h, _)| h).collect();
+    assert_eq!(
+        names,
+        vec!["omp-2.1_beta".to_string(), "unknown".to_string()]
+    );
+    let line = human(&db);
+    assert!(!line.contains('\u{1b}'), "{line:?}");
+}
