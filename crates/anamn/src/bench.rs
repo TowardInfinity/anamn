@@ -238,8 +238,8 @@ pub fn run(opts: BenchOptions, json: bool) -> Result<(), Failure> {
     };
     // Fail fast, naming the transport class: every case would refuse, and a
     // report of N identical refusals says less than the guard's own message.
-    let transport =
-        extract::guard_base_url("bench", &settings.base_url).map_err(|f| Failure::new(f.error))?;
+    let transport = extract::guard_base_url("bench", &settings.base_url, &settings.allow_hosts)
+        .map_err(|f| Failure::new(f.error))?;
     let timeout = Duration::from_secs(timeout_secs);
 
     let mut rows = Vec::with_capacity(selected.len());

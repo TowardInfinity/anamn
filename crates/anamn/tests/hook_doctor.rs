@@ -232,3 +232,48 @@ fn a_harness_that_is_not_a_plain_name_is_unknown() {
     let line = human(&db);
     assert!(!line.contains('\u{1b}'), "{line:?}");
 }
+
+/// #340: `doctor` names the LLM endpoint and the transport class the guard
+/// gives it, without sending anything: unconfigured, refused (a tailnet base
+/// with no `allow_hosts`), and `tailnet` once the host is listed.
+#[test]
+fn doctor_reports_the_llm_transport() {
+    let db = common::file("anamn-doctor-llm");
+    let llm = |db: &Path| {
+        let (code, out, err) = run(db, None, &["doctor", "--json"], "");
+        assert_eq!(code, 0, "doctor: {err}{out}");
+        let line = run(db, None, &["doctor"], "")
+            .1
+            .lines()
+            .find(|l| l.starts_with("llm: "))
+            .expect("llm line")
+            .to_string();
+        (
+            serde_json::from_str::<Value>(&out).expect("envelope")["data"]["llm"].clone(),
+            line,
+        )
+    };
+
+    set_config(&db, None);
+    let (v, line) = llm(&db);
+    assert_eq!(v, json!({"configured": false}));
+    assert!(line.contains("not configured"), "{line}");
+
+    let base = "[extract]\nprovider = \"ollama\"\nmodel = \"gemma3:4b\"\nbase_url = \"http://100.110.92.31:11434/v1\"\n";
+    set_config(&db, Some(base));
+    let (v, line) = llm(&db);
+    assert_eq!(v["transport"], "refused", "{v}");
+    assert!(line.contains("allow_hosts"), "{line}");
+
+    set_config(
+        &db,
+        Some(&format!("{base}allow_hosts = [\"100.110.92.31\"]\n")),
+    );
+    let (v, line) = llm(&db);
+    assert_eq!(v["transport"], "tailnet", "{v}");
+    assert_eq!(v["model"], "gemma3:4b", "{v}");
+    assert_eq!(
+        line,
+        "llm: ollama gemma3:4b at http://100.110.92.31:11434/v1 (tailnet)"
+    );
+}

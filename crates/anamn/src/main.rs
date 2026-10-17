@@ -1004,7 +1004,8 @@ fn extract_dry_run(
     ns_transport: &str,
 ) -> Result<serde_json::Value, Error> {
     let transport =
-        extract::guard_base_url(ns_transport, &settings.base_url).map_err(|f| f.error)?;
+        extract::guard_base_url(ns_transport, &settings.base_url, &settings.allow_hosts)
+            .map_err(|f| f.error)?;
     Ok(serde_json::json!({
         "dry_run": true,
         "provider": settings.provider,
@@ -2119,7 +2120,37 @@ fn doctor_report(
         sketches_rebuilt,
         wiring: wiring::report(),
         hooks: hooks_report(store)?,
+        llm: llm_report(),
     })
+}
+
+/// The `llm` section of `doctor` (#340): which endpoint the LLM steps would
+/// call and the transport class the guard gives it, without sending
+/// anything. Unconfigured when neither `[extract]` nor its env vars name a
+/// provider or base URL — the steps that need a model are then skipped.
+fn llm_report() -> serde_json::Value {
+    let file = match config::load_file() {
+        Ok(f) => f,
+        Err(e) => return serde_json::json!({"configured": false, "error": e.to_string()}),
+    };
+    let named = file.extract.provider.is_some()
+        || file.extract.base_url.is_some()
+        || ["ANAMN_EXTRACT_PROVIDER", "ANAMN_EXTRACT_BASE_URL"]
+            .iter()
+            .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));
+    if !named {
+        return serde_json::json!({"configured": false});
+    }
+    match config::resolve_extract(&file, None, None, None, None) {
+        Ok(s) => serde_json::json!({
+            "configured": true,
+            "provider": s.provider,
+            "model": s.model,
+            "base_url": s.base_url,
+            "transport": extract::transport_class(&s.base_url, &s.allow_hosts).as_str(),
+        }),
+        Err(e) => serde_json::json!({"configured": true, "error": e.to_string()}),
+    }
 }
 
 /// The `hooks` section of `doctor` (A12). A config.toml that fails to load
@@ -2220,6 +2251,8 @@ struct DoctorReport {
     /// The automatic hooks on this device (A12): their `[hooks]` switches,
     /// when each fired for each harness, and the last settle report.
     hooks: serde_json::Value,
+    /// The LLM endpoint and its transport class (#340); nothing is sent.
+    llm: serde_json::Value,
 }
 
 /// anamn's own config directory: `$XDG_CONFIG_HOME/anamn`, else

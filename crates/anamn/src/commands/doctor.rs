@@ -76,6 +76,7 @@ pub fn run(
         }
         out.push_str(&format!("\nwiring: {}", wiring_line(&r.wiring)));
         out.push_str(&format!("\nhooks: {}", hooks_line(&r.hooks)));
+        out.push_str(&format!("\nllm: {}", llm_line(&r.llm)));
         out
     });
     Ok(())
@@ -139,6 +140,30 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
 /// One human line for the hooks report (A12): `capture on, cue off; recall
 /// pi @1790000000 x12, capture claude @1790000100 x3; settle @1790000200
 /// (sync ran)`. A config that fails to load is named first.
+/// `llm: ollama gemma3:4b at http://… (tailnet)`, `llm: refused …`, or
+/// `llm: not configured` (#340).
+fn llm_line(llm: &serde_json::Value) -> String {
+    if let Some(e) = llm["error"].as_str() {
+        return format!("unusable ({e})");
+    }
+    if !llm["configured"].as_bool().unwrap_or(false) {
+        return "not configured (LLM steps are skipped)".to_string();
+    }
+    let transport = llm["transport"].as_str().unwrap_or("?");
+    let mut out = format!(
+        "{} {} at {} ({transport})",
+        llm["provider"].as_str().unwrap_or("?"),
+        llm["model"].as_str().unwrap_or("?"),
+        llm["base_url"].as_str().unwrap_or("?"),
+    );
+    if transport == "refused" {
+        out.push_str(
+            ": the guard refuses this base; list a tailnet host in [extract] allow_hosts or use https:// or loopback",
+        );
+    }
+    out
+}
+
 fn hooks_line(hooks: &serde_json::Value) -> String {
     let on = |k: &str| {
         if hooks["switches"][k].as_bool().unwrap_or(false) {
