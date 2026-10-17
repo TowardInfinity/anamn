@@ -92,11 +92,15 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
         let name = h["name"].as_str().unwrap_or("?");
         let state = h["config_state"].as_str().unwrap_or("unknown");
         let mut part = format!("{name} {state}");
-        // A target with no config (the settle timers, #330) names its file
-        // when there is something to look at.
-        let path = h["config"]
-            .as_str()
-            .or_else(|| h["companion"].as_str().filter(|_| state != "wired"));
+        // A target with no config (the settle timers, #330) names the first
+        // of its files that is not as anamn wrote it.
+        let path = h["config"].as_str().or_else(|| {
+            h["files"]
+                .as_array()?
+                .iter()
+                .find(|f| f["state"] != "ours" && state != "wired")?["path"]
+                .as_str()
+        });
         if let Some(path) = path
             && state != "not-wired"
             && state != "absent"
@@ -189,13 +193,16 @@ mod tests {
     #[test]
     fn a_timer_names_its_file_only_when_there_is_something_to_look_at() {
         let w = json!({"harnesses": [
-            {"name": "launchd", "config_state": "wired", "config": null, "companion": "/l", "companion_state": "ours"},
-            {"name": "systemd", "config_state": "changed", "config": null, "companion": "/s", "companion_state": "changed"},
-            {"name": "other", "config_state": "absent", "config": null, "companion": "/o", "companion_state": "absent"},
+            {"name": "launchd", "config_state": "wired", "config": null,
+             "files": [{"path": "/l", "state": "ours"}]},
+            {"name": "systemd", "config_state": "changed", "config": null,
+             "files": [{"path": "/s", "state": "ours"}, {"path": "/t", "state": "absent"}]},
+            {"name": "other", "config_state": "absent", "config": null,
+             "files": [{"path": "/o", "state": "absent"}]},
         ]});
         assert_eq!(
             wiring_line(&w),
-            "launchd wired, systemd changed (/s), other absent"
+            "launchd wired, systemd changed (/t), other absent"
         );
     }
 

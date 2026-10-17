@@ -1928,16 +1928,26 @@ pub fn report() -> serde_json::Value {
             let (config, config_state) = configs.first().cloned().unwrap_or_else(|| {
                 // A target that is only files (the settle timers, #330) has
                 // no config to judge: its files say whether it is wired.
-                let state = if companions.iter().all(|(_, s)| s == "absent") {
+                // The worst file names the target, so one file gone from
+                // a pair reads as `changed`, never `absent`.
+                const WORST_FIRST: &[&str] = &[
+                    "unreadable",
+                    "changed",
+                    "not-ours",
+                    "foreign",
+                    "ours-unrecorded",
+                ];
+                let states: Vec<&str> = companions.iter().map(|(_, s)| s.as_str()).collect();
+                let state = if states.iter().all(|s| *s == "absent") {
                     "absent"
-                } else if done.is_some() && companions.iter().all(|(_, s)| s == "ours") {
+                } else if done.is_some() && states.iter().all(|s| *s == "ours") {
                     "wired"
                 } else {
-                    companions
+                    WORST_FIRST
                         .iter()
-                        .map(|(_, s)| s.as_str())
-                        .find(|s| *s != "ours")
-                        .unwrap_or("unknown")
+                        .copied()
+                        .find(|w| states.contains(w))
+                        .unwrap_or("changed")
                 };
                 (None, state.to_string())
             });

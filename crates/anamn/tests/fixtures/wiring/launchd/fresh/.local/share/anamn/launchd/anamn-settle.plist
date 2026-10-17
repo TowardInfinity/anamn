@@ -2,7 +2,7 @@
 <!-- Written by anamn's `setup` (install launchd); its uninstall removes it.
 Once a day it runs `anamn hook settle`: maintenance
 proposals (never applied) and a sync round when sync is on. Nothing loads it
-until you link it into ~/Library/LaunchAgents and bootstrap it. -->
+until you copy it into ~/Library/LaunchAgents and bootstrap it. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>

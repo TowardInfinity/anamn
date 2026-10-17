@@ -847,9 +847,16 @@ anamn forget <id> [--hard] [--json]
   delay, a missed run made up at the next boot). Stop the job before
   `--uninstall` (the note prints `launchctl bootout` and the `rm` of the
   copy, or `systemctl --user disable --now`); uninstall takes back only
-  the files it wrote. `doctor` judges a timer by those files — `absent`,
-  `wired`, or `changed` once edited — and cannot see whether it is loaded;
-  its `hooks` report shows when the timer last settled.
+  the files it wrote. The launchd job runs the copy, so after an upgrade
+  rewrites the plist, `bootout` and copy it again. `doctor` judges a timer
+  by those files — `absent`, `wired`, or the state of the first file that
+  is not as anamn wrote it (`changed` once edited or with one of the pair
+  gone), named by path — and cannot see whether it is loaded; its `hooks`
+  report shows when the timer last settled. The job reads the store's key
+  like any other run: if it cannot reach it (a keyring the systemd user
+  manager has no access to), it settles nothing, and that `hooks` report
+  shows the last run that did. A run is stopped after 30 minutes under
+  systemd.
 
   The pi/omp extension also cues (#323), once `[hooks] cue = true` turns
   cues on (#321): on `tool_result` it runs `hook cue --json` with the

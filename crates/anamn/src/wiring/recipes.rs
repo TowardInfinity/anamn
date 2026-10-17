@@ -650,16 +650,18 @@ pub static LAUNCHD: Harness = Harness {
     })],
     note: "Written, not loaded. To run it daily from now on (it is your machine's \
            to start): `P=\"${XDG_DATA_HOME:-$HOME/.local/share}/anamn/launchd/anamn-settle.plist\"; \
-           cp \"$P\" ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) \
-           ~/Library/LaunchAgents/anamn-settle.plist`. Before `--uninstall launchd`: \
-           `launchctl bootout gui/$(id -u)/anamn-settle; rm ~/Library/LaunchAgents/anamn-settle.plist`.",
+           mkdir -p ~/Library/LaunchAgents && cp \"$P\" ~/Library/LaunchAgents/ && \
+           launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/anamn-settle.plist`. \
+           The copy is what runs: after an upgrade rewrites this file, or before \
+           `--uninstall launchd`, stop it first with `launchctl bootout gui/$(id -u)/anamn-settle; \
+           rm ~/Library/LaunchAgents/anamn-settle.plist`.",
 };
 
 const LAUNCHD_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!-- Written by anamn's `setup` (install launchd); its uninstall removes it.
 Once a day it runs `anamn hook settle`: maintenance
 proposals (never applied) and a sync round when sync is on. Nothing loads it
-until you link it into ~/Library/LaunchAgents and bootstrap it. -->
+until you copy it into ~/Library/LaunchAgents and bootstrap it. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
@@ -733,6 +735,7 @@ Description=anamn settle: maintenance proposals and a sync round
 
 [Service]
 Type=oneshot
+TimeoutStartSec=30min
 Environment=ANAMN_HARNESS=timer
 ExecStart=/bin/sh -c 'PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin exec anamn hook settle'
 Nice=10

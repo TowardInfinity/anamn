@@ -778,6 +778,36 @@ fn doctor_judges_a_timer_by_its_files() {
     body.push_str("# edited\n");
     std::fs::write(&timer, body).expect("edit");
     assert_eq!(state(&path), ("changed".to_string(), false.into()));
+
+    // One file of the pair gone reads as changed, and the line names it.
+    let (_guard, path) = seeded("systemd", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "systemd"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let timer = path.join(".config/systemd/user/anamn-settle.timer");
+    std::fs::remove_file(&timer).expect("rm");
+    assert_eq!(state(&path), ("changed".to_string(), false.into()));
+    let (_code, out, _err) = anamn(&path, &["doctor"]);
+    assert!(
+        out.contains(&format!("systemd changed ({})", timer.display())),
+        "{out}"
+    );
+}
+
+/// The plist is one launchd accepts, not just the bytes the fixture holds.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_launchd_plist_lints() {
+    let plist = fixtures().join("launchd/fresh/.local/share/anamn/launchd/anamn-settle.plist");
+    let out = std::process::Command::new("plutil")
+        .arg("-lint")
+        .arg(&plist)
+        .output()
+        .expect("plutil");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 }
 
 /// A config anamn cannot read is refused the same way — never rewritten into

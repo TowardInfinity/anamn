@@ -6,6 +6,7 @@ Description=anamn settle: maintenance proposals and a sync round
 
 [Service]
 Type=oneshot
+TimeoutStartSec=30min
 Environment=ANAMN_HARNESS=timer
 ExecStart=/bin/sh -c 'PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin exec anamn hook settle'
 Nice=10
