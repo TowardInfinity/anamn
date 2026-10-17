@@ -697,6 +697,10 @@ enum Cmd {
         /// Recompute every live row's embedding sketch, then report (#201).
         #[arg(long)]
         rebuild_sketches: bool,
+        /// Also ask a remote (https) LLM base whether it answers. Loopback
+        /// and tailnet bases are always asked; a remote one only with this.
+        #[arg(long)]
+        probe: bool,
     },
     /// Manage the database key: set it in the OS keystore, report where it
     /// comes from, rekey the database, or print it for safekeeping.
@@ -1948,6 +1952,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             vault,
             rebuild_fts,
             rebuild_sketches,
+            probe,
         } => {
             commands::doctor::run(
                 &store,
@@ -1956,6 +1961,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 vault,
                 rebuild_fts,
                 rebuild_sketches,
+                probe,
                 json,
             )?;
         }
@@ -2137,6 +2143,7 @@ fn doctor_report(
     vault: Option<std::path::PathBuf>,
     rebuild_fts: bool,
     rebuild_sketches: bool,
+    probe: bool,
 ) -> Result<DoctorReport, Error> {
     let fts_rebuilt = if rebuild_fts {
         Some(store.rebuild_fts()?)
@@ -2162,6 +2169,8 @@ fn doctor_report(
         Some(dir) => Some(notes::check_vault(&dir, store)?),
         None => None,
     };
+    let wiring = wiring::report();
+    let hooks = hooks_report(store)?;
     Ok(DoctorReport {
         db_path: path.display().to_string(),
         journal_mode: store.journal_mode()?,
@@ -2177,9 +2186,10 @@ fn doctor_report(
         vault: vault_report,
         fts_rebuilt,
         sketches_rebuilt,
-        wiring: wiring::report(),
-        hooks: hooks_report(store)?,
-        llm: llm_report(),
+        harnesses: commands::doctor::harness_matrix(&wiring, &hooks),
+        wiring,
+        hooks,
+        llm: llm_report(probe),
     })
 }
 
@@ -2187,7 +2197,7 @@ fn doctor_report(
 /// call and the transport class the guard gives it, without sending
 /// anything. Unconfigured when neither `[extract]` nor its env vars name a
 /// provider or base URL — the steps that need a model are then skipped.
-fn llm_report() -> serde_json::Value {
+fn llm_report(force_probe: bool) -> serde_json::Value {
     let file = match config::load_file() {
         Ok(f) => f,
         Err(e) => return serde_json::json!({"configured": false, "error": e.to_string()}),
@@ -2196,13 +2206,41 @@ fn llm_report() -> serde_json::Value {
         return serde_json::json!({"configured": false});
     }
     match config::resolve_extract(&file, None, None, None, None) {
-        Ok(s) => serde_json::json!({
-            "configured": true,
-            "provider": s.provider,
-            "model": s.model,
-            "base_url": s.base_url,
-            "transport": extract::transport_class(&s.base_url, &s.allow_hosts).as_str(),
-        }),
+        Ok(s) => {
+            let class = extract::transport_class(&s.base_url, &s.allow_hosts);
+            let mut out = serde_json::json!({
+                "configured": true,
+                "provider": s.provider,
+                "model": s.model,
+                "base_url": s.base_url,
+                "transport": class.as_str(),
+            });
+            // Local-first: loopback and tailnet bases are asked by default;
+            // a remote one only when `--probe` says so. The env opt-out
+            // beats the flag.
+            if std::env::var("ANAMN_DOCTOR_PROBE").is_ok_and(|v| v == "off") {
+                out["probe"] = "skipped (ANAMN_DOCTOR_PROBE=off)".into();
+            } else if class == extract::TransportClass::PublicTls && !force_probe {
+                out["probe"] = "skipped-remote".into();
+            } else {
+                let (reachable, probe) = match extract::probe(&s, extract::PROBE_TIMEOUT) {
+                    extract::Probe::Reachable { status } => {
+                        (true, format!("answered HTTP {status}"))
+                    }
+                    extract::Probe::Refused => {
+                        (false, "refused by the transport guard".to_string())
+                    }
+                    extract::Probe::Timeout => (
+                        false,
+                        format!("no answer in {}s", extract::PROBE_TIMEOUT.as_secs()),
+                    ),
+                    extract::Probe::Unreachable(e) => (false, e),
+                };
+                out["reachable"] = reachable.into();
+                out["probe"] = probe.into();
+            }
+            out
+        }
         Err(e) => serde_json::json!({"configured": true, "error": e.to_string()}),
     }
 }
@@ -2305,7 +2343,12 @@ struct DoctorReport {
     /// The automatic hooks on this device (A12): their `[hooks]` switches,
     /// when each fired for each harness, and the last settle report.
     hooks: serde_json::Value,
-    /// The LLM endpoint and its transport class (#340); nothing is sent.
+    /// Per harness, which jobs its recipe wires and when each last fired
+    /// (J10, #348).
+    harnesses: serde_json::Value,
+    /// The LLM endpoint, its transport class (#340) and whether it answers
+    /// (J10, #348); only a bounded `GET /models` is sent, and only to a
+    /// base the owner named.
     llm: serde_json::Value,
 }
 

@@ -53,7 +53,7 @@ anamn config-path [--json]
 anamn dash [--bind 127.0.0.1] [--port 7431] [--token[=TOKEN]] [--json]
 anamn completions <bash|zsh|fish>
 anamn profile [--json]
-anamn doctor [--vault DIR] [--rebuild-fts] [--rebuild-sketches] [--json]
+anamn doctor [--vault DIR] [--rebuild-fts] [--rebuild-sketches] [--probe] [--json]
 anamn notes init <DIR> [--project <NAME>] [--json]
 anamn notes new <decision|flow|ref|note> <TITLE> --vault <DIR> [--project <NAME>] [--facet f]... [--tag t]... [--json]
 anamn notes link <NOTE> <ID>... --vault <DIR> [--json]
@@ -784,12 +784,45 @@ anamn forget <id> [--hard] [--json]
   line reads `hooks: capture on, cue off; recall pi @<unix> x12, …;
   settle @<unix> (sync ran)`, or `never fired`. The matrix is local to
   this device and never synced.
+  `harnesses` (J10, #348) is the job matrix: one row per recorded or wired
+  harness — `name`, `wired`, `state` and `jobs`, an object keyed `recall`,
+  `capture`, `settle`, `cue`, `compact`, each `{wired, enabled, tracked,
+  last_at, count}`. `wired` is read from the bytes the harness's recipe
+  installs (a job is wired when the hook it writes runs `anamn hook <job>`),
+  and is `false` for every job of a harness whose config is not as anamn wrote
+  it. `enabled` is the `[hooks]` switch (`capture`, `cue`; the others are
+  always `true`). `last_at` and `count` are the `hooks.fired` row for that job
+  under that harness's name, `null` and `0` before the first run. `compact`
+  is the post-compaction recall: Claude's `SessionStart` (matcher `compact`)
+  runs `hook recall` on a payload that carries no prompt and notes it as
+  `compact`, not `recall`, when its `source` is `compact` (or absent, from an
+  older Claude); a `startup` or `resume` SessionStart is a plain `recall`; opencode's compaction hook reuses the turn's recall
+  and runs no process, so its `compact` is `tracked: false` (wired, with no
+  run to note). The human output adds a table after the `llm` line:
+  `harnesses (job wired / last fired):`, a header row and one row per harness;
+  a cell is `-` (not wired), `off` (switched off), `never`, `wired` (untracked)
+  or `<age> ago xN` (`9s`, `4m`, `3h`, `2d`). An empty `harnesses` array and no
+  table when nothing is installed.
   `llm` names the endpoint the LLM steps would call (`provider`, `model`,
-  `base_url`) and the `transport` class the guard gives it, sending nothing
-  (#340); `{"configured": false}` when neither `[extract]` nor its env vars
-  name a provider or base URL. The human line reads
-  `llm: ollama gemma3:4b at http://100.110.92.31:11434/v1 (tailnet)`, and a
-  `refused` base names `allow_hosts` as the fix.
+  `base_url`) and the `transport` class the guard gives it (#340);
+  `{"configured": false}` when neither `[extract]` nor its env vars name a
+  provider or base URL, and then nothing is sent. For a named base, `doctor`
+  also asks whether it answers (`reachable`, `probe`): the same transport
+  guard, then one `GET {base_url}/models` with a 2 s timeout and no redirect
+  followed, no memory text and no completion. Local-first: a `loopback` or
+  `tailnet` base is asked by default; a remote `public-tls` base is asked only
+  with `anamn doctor --probe`, and otherwise `probe` reads `skipped-remote`,
+  `reachable` is absent and the human line says `not probed (remote; run
+  doctor --probe)`. Any HTTP status counts as reachable (`probe` reads
+  `answered HTTP 401`); a closed port, a timeout or a `refused` base is
+  `reachable: false` with the reason, and a `refused` base is not contacted.
+  The default remote preset is never probed, since it is never configured
+  unless named. `ANAMN_DOCTOR_PROBE=off` skips the request even with
+  `--probe` (`probe` reads `skipped (ANAMN_DOCTOR_PROBE=off)`, `reachable` is
+  absent), for offline or CI runs against a base that must not be contacted. The human line reads
+  `llm: ollama gemma3:4b at http://100.110.92.31:11434/v1 (tailnet), reachable
+  (answered HTTP 200)`, or `UNREACHABLE (…)`; a `refused` base names
+  `allow_hosts` as the fix.
   `doctor --vault DIR` adds read-only vault-side note checks (dangling
   pointers, missing ids, drift, oversize/CRLF/case/backslash findings).
   `doctor --rebuild-fts` drops and rebuilds the full-text index from the

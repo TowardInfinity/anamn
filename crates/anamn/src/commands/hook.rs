@@ -30,6 +30,11 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
             // J6) carries no prompt: it asks about the project instead, and
             // stashes nothing for capture, since no turn was asked.
             let mut project_ask = false;
+            // J10: whether that `SessionStart` was a compaction. A payload
+            // from before Claude sent `source` is taken to be one (the
+            // plugin only registers the `compact` matcher); a startup or
+            // resume is a plain recall.
+            let mut compaction = false;
             let prompt = if *payload {
                 let payload = read_payload().unwrap_or_default();
                 payload_session = field(&payload, &["session_id"]).and_then(|s| clean_session(&s));
@@ -39,6 +44,8 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                         == Some("SessionStart") =>
                     {
                         project_ask = true;
+                        compaction =
+                            field(&payload, &["source"]).is_none_or(|source| source == "compact");
                         field(&payload, &["cwd"])
                             .and_then(|cwd| {
                                 std::path::Path::new(&cwd)
@@ -154,7 +161,11 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                         }
                         // A12: the matrix `doctor` prints, after the turn's
                         // own writes; a read, and a write once a minute.
-                        note_fired(&mut store, "recall", FIRED_NOTE_GAP_SECS);
+                        // J10: the post-compaction recall (a `SessionStart`
+                        // payload) is the compact job, noted apart from the
+                        // per-prompt recall so `doctor` can tell them apart.
+                        let job = if compaction { "compact" } else { "recall" };
+                        note_fired(&mut store, job, FIRED_NOTE_GAP_SECS);
                     }
                 }
             }

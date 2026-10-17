@@ -75,6 +75,9 @@ fn run_in_cfg(db: &Path, cfg: &Path, args: &[&str]) -> (i32, String, String) {
         .env("ANAMN_TEST_KEYSTORE", "off")
         .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_HARNESS")
+        .env("ANAMN_DOCTOR_PROBE", "off")
+        .env_remove("ANAMN_EXTRACT_PROVIDER")
+        .env_remove("ANAMN_EXTRACT_BASE_URL")
         .env_remove("ANAMN_SESSION")
         .output()
         .expect("run anamn");

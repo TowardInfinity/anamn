@@ -30,6 +30,9 @@ fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
         // cannot promote bare rows into agent tiers and break tier-order
         // assertions (e.g. export_md_as_of_and_prefer_flags).
         .env_remove("ANAMN_HARNESS")
+        .env("ANAMN_DOCTOR_PROBE", "off")
+        .env_remove("ANAMN_EXTRACT_PROVIDER")
+        .env_remove("ANAMN_EXTRACT_BASE_URL")
         .env_remove("ANAMN_SESSION")
         // sync on reads these; keep the host shell exports out of tests
         // that assert a credential-less mailbox.

@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 use anamn_core::keystore::KeySource;
 use anamn_core::store::Store;
 
+use anamn_core::store::now_secs;
+
 use crate::{Failure, doctor_report, emit};
 
 /// Report store health, optionally with vault-side note checks.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     store: &Store,
     path: &Path,
@@ -16,6 +19,7 @@ pub fn run(
     vault: Option<PathBuf>,
     rebuild_fts: bool,
     rebuild_sketches: bool,
+    probe: bool,
     json: bool,
 ) -> Result<(), Failure> {
     let report = doctor_report(
@@ -25,6 +29,7 @@ pub fn run(
         vault,
         rebuild_fts,
         rebuild_sketches,
+        probe,
     )
     .map_err(Failure::new)?;
     emit(json, &report, |r| {
@@ -77,6 +82,7 @@ pub fn run(
         out.push_str(&format!("\nwiring: {}", wiring_line(&r.wiring)));
         out.push_str(&format!("\nhooks: {}", hooks_line(&r.hooks)));
         out.push_str(&format!("\nllm: {}", llm_line(&r.llm)));
+        out.push_str(&matrix_table(&r.harnesses, now_secs()));
         out
     });
     Ok(())
@@ -172,6 +178,135 @@ fn llm_line(llm: &serde_json::Value) -> String {
         out.push_str(
             ": the guard refuses this base; list a tailnet host in [extract] allow_hosts or use https:// or loopback",
         );
+    } else if llm["probe"] == "skipped-remote" {
+        out.push_str(", not probed (remote; run doctor --probe)");
+    } else if let Some(reachable) = llm["reachable"].as_bool() {
+        let probe = llm["probe"].as_str().unwrap_or("");
+        out.push_str(&if reachable {
+            format!(", reachable ({probe})")
+        } else {
+            format!(", UNREACHABLE ({probe})")
+        });
+    }
+    out
+}
+
+/// The jobs a harness can have wired, in the order `doctor` shows them.
+const JOBS: [&str; 5] = ["recall", "capture", "settle", "cue", "compact"];
+
+/// Per recorded or wired harness, which jobs its recipe wires and when each
+/// last fired (J10, #348). `wiring` is `wiring::report()` (the jobs come
+/// from the recipe's own bytes) and `hooks` is the `hooks` section (the
+/// `hook_fired` rows and the `[hooks]` switches). A job that is not wired is
+/// never reported as fired by this harness's name alone: `wired` says what
+/// install put there, `last_at` says what actually ran.
+pub fn harness_matrix(wiring: &serde_json::Value, hooks: &serde_json::Value) -> serde_json::Value {
+    let fired = hooks["fired"].as_array().cloned().unwrap_or_default();
+    let rows: Vec<serde_json::Value> = wiring["harnesses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["recorded"].as_bool() == Some(true) || h["wired"].as_bool() == Some(true))
+        .map(|h| {
+            let name = h["name"].as_str().unwrap_or("?");
+            let wired = h["wired"].as_bool() == Some(true);
+            let mut jobs = serde_json::Map::new();
+            for job in JOBS {
+                let recipe = h["jobs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|j| j["job"] == job);
+                let last = fired
+                    .iter()
+                    .find(|f| f["job"] == job && f["harness"] == name);
+                // The `[hooks]` switches turn capture and cue off in the
+                // hook itself; the recipe still carries them.
+                let enabled = hooks["switches"][job].as_bool().unwrap_or(true);
+                jobs.insert(
+                    job.to_string(),
+                    serde_json::json!({
+                        "wired": wired && recipe.is_some(),
+                        "enabled": enabled,
+                        "tracked": recipe.is_none_or(|j| j["tracked"] == true),
+                        "last_at": last.map(|f| f["last_at"].clone()),
+                        "count": last.map_or(0, |f| f["count"].as_i64().unwrap_or(0)),
+                    }),
+                );
+            }
+            serde_json::json!({
+                "name": name,
+                "wired": wired,
+                "state": h["config_state"],
+                "jobs": jobs,
+            })
+        })
+        .collect();
+    serde_json::Value::Array(rows)
+}
+
+/// How long ago, in one short token: `9s`, `4m`, `3h`, `2d`.
+fn ago(now: i64, at: i64) -> String {
+    let d = (now - at).max(0);
+    match d {
+        0..=59 => format!("{d}s"),
+        60..=3599 => format!("{}m", d / 60),
+        3600..=86399 => format!("{}h", d / 3600),
+        _ => format!("{}d", d / 86400),
+    }
+}
+
+/// The compact table: one row per harness, one column per job. A cell is
+/// `-` (not wired), `off` (wired, switched off in `[hooks]`), `never` (wired,
+/// no run noted), `wired` (wired; this job leaves no run to note) or
+/// `<age> ago xN`. Empty when no harness is recorded.
+fn matrix_table(harnesses: &serde_json::Value, now: i64) -> String {
+    let rows = match harnesses.as_array() {
+        Some(r) if !r.is_empty() => r,
+        _ => return String::new(),
+    };
+    let mut table: Vec<Vec<String>> = vec![
+        std::iter::once("harness".to_string())
+            .chain(JOBS.iter().map(|j| j.to_string()))
+            .collect(),
+    ];
+    for h in rows {
+        let mut cells = vec![format!(
+            "{}{}",
+            h["name"].as_str().unwrap_or("?"),
+            if h["wired"].as_bool() == Some(true) {
+                String::new()
+            } else {
+                format!(" ({})", h["state"].as_str().unwrap_or("?"))
+            }
+        )];
+        for job in JOBS {
+            let j = &h["jobs"][job];
+            cells.push(if j["wired"].as_bool() != Some(true) {
+                "-".to_string()
+            } else if j["enabled"].as_bool() == Some(false) {
+                "off".to_string()
+            } else if let Some(at) = j["last_at"].as_i64() {
+                format!("{} ago x{}", ago(now, at), j["count"])
+            } else if j["tracked"].as_bool() == Some(false) {
+                "wired".to_string()
+            } else {
+                "never".to_string()
+            });
+        }
+        table.push(cells);
+    }
+    let widths: Vec<usize> = (0..=JOBS.len())
+        .map(|c| table.iter().map(|r| r[c].len()).max().unwrap_or(0))
+        .collect();
+    let mut out = String::from("\nharnesses (job wired / last fired):");
+    for row in &table {
+        let line: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .map(|(cell, w)| format!("{cell:<w$}"))
+            .collect();
+        out.push_str(&format!("\n  {}", line.join("  ").trim_end()));
     }
     out
 }

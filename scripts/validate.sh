@@ -7,7 +7,8 @@
 #   env-touching tests serialize themselves),
 #   deny bans (local-first rule), deny licenses (the reviewed allow list),
 #   the committed third-party notices file (generated from that same graph,
-#   #249), static analysis of shell scripts, and a live --version run. (The
+#   #249), static analysis of shell scripts, a live --version run, and the
+#   cross-harness e2e script (scripts/e2e-harnesses.sh). (The
 #   proc-macro-error2 future-compat note is a rustc advisory, not a clippy
 #   lint.)
 # Advisories are gated below and skip (never fail) when the advisory database
@@ -61,6 +62,10 @@ gate "sh scripts (warning+)" sh -c 'shellcheck -S warning scripts/*.sh install.s
 # the whole skill (#285).
 gate "project skills frontmatter" sh scripts/check-skills.sh
 gate "anamn --version" cargo run -q -p anamn -- --version
+# Install every harness into a throwaway HOME and drive their hook payloads
+# (J10, #348): about a second, and it needs only the binary the line above
+# just built, so it is a gate rather than a manual step.
+gate "e2e harnesses" sh scripts/e2e-harnesses.sh "${CARGO_TARGET_DIR:-$ROOT/target}/debug/anamn"
 # The sync Worker's JS is outside cargo, and its signature checks are part
 # of the sync security story (#87/#107). CI installs the deps first; a
 # checkout without them skips with a note instead of blocking the gate.
