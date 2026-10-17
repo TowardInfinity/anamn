@@ -1,0 +1,15 @@
+# Written by `anamn setup --install systemd`; `anamn setup --uninstall
+# systemd` removes it. Run by anamn-settle.timer once a day: maintenance
+# proposals (never applied) and a sync round when sync is on.
+[Unit]
+Description=anamn settle: maintenance proposals and a sync round
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30min
+Environment=ANAMN_HARNESS=timer
+ExecStart=/bin/sh -c 'PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin exec anamn hook settle'
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=null
+StandardError=null

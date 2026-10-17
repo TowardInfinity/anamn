@@ -1,0 +1,13 @@
+# Written by `anamn setup --install systemd`; `anamn setup --uninstall
+# systemd` removes it. Nothing runs until `systemctl --user enable --now
+# anamn-settle.timer`.
+[Unit]
+Description=anamn settle once a day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

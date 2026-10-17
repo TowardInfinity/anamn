@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by anamn's `setup` (install launchd); its uninstall removes it.
+Once a day it runs `anamn hook settle`: maintenance
+proposals (never applied) and a sync round when sync is on. Nothing loads it
+until you copy it into ~/Library/LaunchAgents and bootstrap it. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>anamn-settle</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/usr/bin:/bin" exec anamn hook settle</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>ANAMN_HARNESS</key>
+		<string>timer</string>
+	</dict>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>4</integer>
+		<key>Minute</key>
+		<integer>17</integer>
+	</dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>/dev/null</string>
+</dict>
+</plist>

@@ -209,7 +209,11 @@ fn bytes_and_mode(tree: &BTreeMap<String, File>) -> BTreeMap<String, (Vec<u8>, u
 /// `~/.local/share/anamn`, which is not wiring.
 fn without_store(tree: &BTreeMap<String, File>) -> BTreeMap<String, File> {
     tree.iter()
-        .filter(|(rel, _)| !rel.starts_with(".local/share/anamn/"))
+        // The store is anamn's own; the launchd plist beside it is wiring.
+        .filter(|(rel, _)| {
+            !rel.starts_with(".local/share/anamn/")
+                || rel.starts_with(".local/share/anamn/launchd/")
+        })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
@@ -222,7 +226,11 @@ fn visible(root: &Path) -> BTreeMap<String, (Vec<u8>, u32)> {
     bytes_and_mode(&tree(root))
         .into_iter()
         .filter(|(rel, _)| !rel.ends_with("anamn/wiring.json"))
-        .filter(|(rel, _)| !rel.starts_with(".local/share/anamn/"))
+        // The store is anamn's own; the launchd plist beside it is wiring.
+        .filter(|(rel, _)| {
+            !rel.starts_with(".local/share/anamn/")
+                || rel.starts_with(".local/share/anamn/launchd/")
+        })
         .collect()
 }
 
@@ -296,10 +304,14 @@ const CASES: &[(&str, &str, &str)] = &[
     ("opencode", "before", "after"),
     ("opencode", "append", "append-after"),
     ("claude", "before", "after"),
+    ("launchd", "before", "after"),
+    ("systemd", "before", "after"),
     ("hermes", "", "fresh"),
     ("pi", "", "fresh"),
     ("omp", "", "fresh"),
     ("opencode", "", "fresh"),
+    ("launchd", "", "fresh"),
+    ("systemd", "", "fresh"),
 ];
 
 fn tag(harness: &str, case: &str) -> String {
@@ -320,6 +332,27 @@ fn harness_names() -> Vec<String> {
         .trim_end_matches(')')
         .to_string();
     tail.split(", ").map(|s| s.to_string()).collect()
+}
+
+/// Whether a harness is wired through a config at all — the settle timers
+/// (#330) are only files the owner loads, so there is no config to be
+/// unparseable. Read from what `doctor` reports after a fresh install.
+fn has_config(harness: &str) -> bool {
+    let (_guard, path) = seeded(harness, "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+    assert_eq!(code, 0, "{harness}: {out}{err}");
+    let (_code, out, _err) = anamn(&path, &["doctor", "--json"]);
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["name"] == harness)
+        .expect("reported")["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .any(|f| f["kind"] == "config")
 }
 
 /// The acceptance test, taken literally: install, then uninstall, and the
@@ -711,11 +744,80 @@ fn doctor_reports_every_harness_wired_after_install() {
     }
 }
 
+/// A settle timer is only files the owner loads (#330): `doctor` judges it
+/// by them — absent before install, wired after, and changed once edited.
+#[test]
+fn doctor_judges_a_timer_by_its_files() {
+    let state = |path: &Path| {
+        let (code, out, err) = anamn(path, &["doctor", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        let row = env["data"]["wiring"]["harnesses"]
+            .as_array()
+            .expect("harnesses")
+            .iter()
+            .find(|h| h["name"] == "systemd")
+            .expect("reported")
+            .clone();
+        (
+            row["config_state"].as_str().unwrap_or("").to_string(),
+            row["wired"].clone(),
+        )
+    };
+    let (_guard, path) = seeded("systemd", "before");
+    assert_eq!(state(&path), ("absent".to_string(), false.into()));
+    let (code, out, err) = anamn(&path, &["setup", "--install", "systemd"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("systemctl --user"),
+        "the note says how to load it: {out}"
+    );
+    assert_eq!(state(&path), ("wired".to_string(), true.into()));
+    let timer = path.join(".config/systemd/user/anamn-settle.timer");
+    let mut body = std::fs::read_to_string(&timer).expect("timer");
+    body.push_str("# edited\n");
+    std::fs::write(&timer, body).expect("edit");
+    assert_eq!(state(&path), ("changed".to_string(), false.into()));
+
+    // One file of the pair gone reads as changed, and the line names it.
+    let (_guard, path) = seeded("systemd", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "systemd"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let timer = path.join(".config/systemd/user/anamn-settle.timer");
+    std::fs::remove_file(&timer).expect("rm");
+    assert_eq!(state(&path), ("changed".to_string(), false.into()));
+    let (_code, out, _err) = anamn(&path, &["doctor"]);
+    assert!(
+        out.contains(&format!("systemd changed ({})", timer.display())),
+        "{out}"
+    );
+}
+
+/// The plist is one launchd accepts, not just the bytes the fixture holds.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_launchd_plist_lints() {
+    let plist = fixtures().join("launchd/fresh/.local/share/anamn/launchd/anamn-settle.plist");
+    let out = std::process::Command::new("plutil")
+        .arg("-lint")
+        .arg(&plist)
+        .output()
+        .expect("plutil");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
 /// A config anamn cannot read is refused the same way — never rewritten into
 /// a shape it likes.
 #[test]
 fn an_unparseable_config_is_refused() {
     for harness in harness_names() {
+        if !has_config(&harness) {
+            continue;
+        }
         let (_guard, path) = seeded(&harness, "unparseable");
         let before = tree(&path);
         let (code, out, err) = anamn(&path, &["setup", "--install", &harness]);
@@ -741,7 +843,9 @@ fn dry_run_writes_nothing() {
         let (code, out, err) = anamn(&path, &["setup", "--dry-run", "--install", &harness]);
         assert_eq!(code, 0, "{harness}: {out}{err}");
         assert!(
-            out.contains("anamn-recall") || out.contains("\"anamn\": {"),
+            out.contains("anamn-recall")
+                || out.contains("\"anamn\": {")
+                || out.contains("anamn-settle"),
             "{harness}: the preview names the entry: {out}"
         );
         assert!(
@@ -846,13 +950,20 @@ fn install_mixed_with_snippet_flags_is_a_usage_error() {
 #[test]
 fn every_descriptor_has_its_fixture_pair() {
     for harness in harness_names() {
+        let config = has_config(&harness);
         for case in ["after", "fresh", "foreign", "unparseable"] {
+            if case == "unparseable" && !config {
+                continue;
+            }
             assert!(
                 fixtures().join(&harness).join(case).exists(),
                 "{harness}: the {case} fixture is missing"
             );
         }
         for why in ["foreign-why", "unparseable-why"] {
+            if why == "unparseable-why" && !config {
+                continue;
+            }
             assert!(
                 fixtures().join(&harness).join(why).exists(),
                 "{harness}: {why} is missing"
