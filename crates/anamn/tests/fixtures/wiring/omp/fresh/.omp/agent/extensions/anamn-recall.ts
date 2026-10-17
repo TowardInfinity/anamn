@@ -3,7 +3,8 @@
 // the memory that fits the prompt and appends it to the system prompt, using
 // the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
-// what the user asked to last or corrected, quarantined until promoted.
+// what the user asked to last or corrected, quarantined until promoted; and
+// when the session closes it starts `anamn hook settle` in the background.
 // Nothing leaves the machine, and a missing store or key does nothing.
 import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -42,17 +43,35 @@ function textOf(m: { content?: unknown } | undefined): string {
 
 export default function anamnRecall(pi: ExtensionAPI) {
   let lastPrompt = "";
+  let ranTurn = false;
 
   // A new or closed session has no turn in flight: a prompt left by a run
   // that never ended must not pair with a later run's reply.
   pi.on("session_start", async () => {
     lastPrompt = "";
+    ranTurn = false;
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event) => {
     lastPrompt = "";
+    // Settle (A4) once the session closes, if it ran a turn: maintenance
+    // proposals (never applied) and a sync round, rate-limited per device.
+    // A reload keeps the session going, so it does not settle.
+    if ((event as { reason?: unknown })?.reason === "reload") return;
+    if (!ranTurn || process.env.PI_SUBAGENT_CHILD === "1") return;
+    ranTurn = false;
+    try {
+      const child = spawn("anamn", ["hook", "settle"], {
+        env: anamnEnv(),
+        stdio: "ignore",
+        detached: true,
+      });
+      child.on("error", () => {});
+      child.unref();
+    } catch {}
   });
 
   pi.on("agent_end", async (event) => {
+    ranTurn = true;
     if (!lastPrompt || process.env.PI_SUBAGENT_CHILD === "1") return;
     // A run omp will retry, or one that ended in an error, is not over:
     // the prompt waits for the run that finishes it. An aborted run is

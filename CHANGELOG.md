@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn setup --install hermes|pi|omp` also settles when a session closes:
+  Hermes gets `agent-hooks/anamn-settle.py` on `on_session_finalize`, and
+  the pi/omp extension starts `anamn hook settle` detached on
+  `session_shutdown` for a session that ran a turn. An existing install
+  gains it after `--uninstall` then `--install` (#318).
 - `anamn hook settle` consolidates at session end: at most once per window
   per device (`--every`, default 30 minutes), it computes the `maintain`
   proposals without applying any and runs `sync now` when sync is on,

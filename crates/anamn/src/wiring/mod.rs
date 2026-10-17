@@ -2038,7 +2038,7 @@ mod tests {
 
     /// The stem every companion path and every config entry carries, which is
     /// what the foreign check ([`MARKER`]) and a human reading `$HOME` both key
-    /// on: `anamn-recall`, `anamn-capture` (#314).
+    /// on: `anamn-recall`, `anamn-capture` (#314), `anamn-settle` (#318).
     const COMPANION_STEM: &str = "anamn-";
 
     #[test]
@@ -2273,8 +2273,8 @@ mod tests {
     fn hermes_registers_the_anamn_mcp_server_in_its_config() {
         let h = find("hermes").unwrap();
         let configs: Vec<&str> = h.entries().map(|e| e.config).collect();
-        // The recall hook, the capture hook (#314) and the server.
-        assert_eq!(configs, ["config.yaml", "config.yaml", "config.yaml"]);
+        // The recall, capture (#314) and settle (#318) hooks, and the server.
+        assert_eq!(configs, ["config.yaml"; 4]);
         let server = h
             .entries()
             .find(|e| matches!(e.wiring, Wiring::Member(p) if p == ["mcp_servers"]))

@@ -1084,12 +1084,12 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
             .split_once(&format!("{nl}{nl}mcp_servers:{nl}"))
             .unwrap_or_else(|| panic!("{nl:?}: the server block follows: {after:?}"));
         assert!(server.contains("ANAMN_HARNESS: hermes"), "{after:?}");
-        // The recall item joins the list; capture's event follows as its own
-        // key (A3).
+        // The recall item joins the list; capture's and settle's events
+        // follow as their own keys (A3, A4).
         let lines: Vec<&str> = hooks.split(nl).collect();
         assert_eq!(
             lines.len(),
-            6,
+            8,
             "{nl:?}: one new line, nothing glued: {after:?}"
         );
         assert_eq!(
@@ -1104,6 +1104,11 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
         assert!(
             lines[5].starts_with("    - command: \"") && lines[5].ends_with("anamn-capture.py\""),
             "{nl:?}: capture is its own event's item: {after:?}"
+        );
+        assert_eq!(lines[6], "  on_session_finalize:", "{nl:?}: {after:?}");
+        assert!(
+            lines[7].starts_with("    - command: \"") && lines[7].ends_with("anamn-settle.py\""),
+            "{nl:?}: settle is its own event's item: {after:?}"
         );
 
         let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
@@ -1177,8 +1182,10 @@ fn uninstall_refuses_a_config_rewritten_since_install() {
             ![
                 "pre_llm_call",
                 "post_llm_call",
+                "on_session_finalize",
                 "anamn-recall",
                 "anamn-capture",
+                "anamn-settle",
             ]
             .iter()
             .any(|ours| l.contains(ours))
@@ -1292,7 +1299,9 @@ fn a_yaml_list_at_its_keys_own_indent_round_trips() {
     // Capture's event takes the hooks mapping's own child indent (A3).
     assert_eq!(lines[4], "  post_llm_call:", "{installed}");
     assert!(lines[5].contains("anamn-capture"), "{installed}");
-    assert_eq!(lines[6], "model: x", "{installed}");
+    assert_eq!(lines[6], "  on_session_finalize:", "{installed}");
+    assert!(lines[7].contains("anamn-settle"), "{installed}");
+    assert_eq!(lines[8], "model: x", "{installed}");
 
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
     assert_eq!(code, 0, "{out}{err}");
@@ -1519,4 +1528,76 @@ fn claude_uninstall_refuses_another_config_or_no_claude() {
     assert_eq!(claude_runs(&path).len(), 1, "only the install ran claude");
     let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
     assert_eq!(code, 0, "the retry works: {out}{err}");
+}
+
+/// A4 (#318): the installed Hermes settle hook finds anamn in `~/.local/bin`
+/// even when Hermes runs with a PATH that lacks it (a gateway under launchd
+/// or systemd), starts `hook settle` there, prints nothing and exits 0 — and
+/// still exits 0 silently when anamn is nowhere to be found.
+#[test]
+fn hermes_settle_hook_starts_settle_from_local_bin_and_prints_nothing() {
+    let Some(python) = std::env::var_os("PATH").and_then(|p| {
+        std::env::split_paths(&p)
+            .map(|d| d.join("python3"))
+            .find(|f| f.is_file())
+    }) else {
+        eprintln!("skipped: no python3 on PATH");
+        return;
+    };
+    let path = home("hermes-settle-run");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let script = path.join(".hermes/agent-hooks/anamn-settle.py");
+    let run = |home: &Path| {
+        let mut child = Command::new(&python)
+            .arg(&script)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/nonexistent")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run the hook");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(br#"{"session_id": "s1", "hook_event_name": "on_session_finalize"}"#)
+            .expect("payload");
+        child.wait_with_output().expect("wait")
+    };
+
+    // anamn missing everywhere: still silent, still exit 0.
+    let out = run(&path);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+
+    // A stub anamn in ~/.local/bin records how it was started.
+    let bin_dir = path.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).expect("local bin");
+    let stub = bin_dir.join("anamn");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nprintf '%s %s\\n' \"$ANAMN_HARNESS\" \"$*\" > \"$HOME/settle-argv\"\n",
+    )
+    .expect("stub");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let out = run(&path);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stdout.is_empty(), "nothing reaches the chat: {out:?}");
+    let marker = path.join("settle-argv");
+    let mut seen = String::new();
+    for _ in 0..50 {
+        if let Ok(s) = std::fs::read_to_string(&marker)
+            && !s.is_empty()
+        {
+            seen = s;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(seen, "hermes hook settle\n");
 }
