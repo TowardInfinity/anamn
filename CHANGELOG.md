@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--limit`/`--offset`. The MCP `search` tool takes `since`, `until` and
   `sort`. The `--json` envelope is unchanged (#342).
 
+- `hook capture` condenses a correction or a long explicit turn to one fact
+  with the `[extract]` LLM when one is named (provider or base URL in
+  config or `ANAMN_EXTRACT_*`; never the default provider), waiting at
+  most 3 s; otherwise, or on any failure or unusable reply, the turn is
+  stored verbatim. Short explicit turns never reach a model. Distilled rows
+  carry `extract:<provider>:<model>` and the `distilled` tag;
+  `[hooks] distil = false` opts out (#343).
+
 ### Changed
 
 - Capture and cues are on by default (#341, answering #308): a turn the

@@ -209,6 +209,71 @@ const CAPTURE_MAX_CHARS: usize = 4000;
 /// served at agent tier (`capture:explicit-long`).
 const EXPLICIT_USER_TIER_CHARS: usize = 1000;
 
+/// How long `hook capture` waits for the LLM to condense a turn (#343).
+/// Hermes kills its capture hook at 5 s and Claude Code's `Stop` hook blocks
+/// the turn's end, so a slow or cold model costs at most this, and the turn
+/// is then stored verbatim.
+const DISTIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The longest fact a distil may return; anything longer is not one line.
+const DISTIL_MAX_CHARS: usize = 300;
+
+const DISTIL_SYSTEM: &str = "Rewrite this conversation turn as ONE durable fact worth remembering \
+across sessions: a single plain sentence of at most 200 characters, stating the corrected or \
+requested fact itself (no 'the user said', no preamble, no quotes, no markdown). If the turn holds \
+nothing durable, reply exactly NONE.";
+
+/// Condense a gated turn into one fact with the configured LLM (#343).
+/// `Err` names why the turn is stored verbatim instead: the switch is off,
+/// no LLM is configured (a hook never falls back to a default provider), the
+/// call failed, or the reply is not one usable line.
+fn distil_turn(text: &str) -> Result<(String, String), &'static str> {
+    if !crate::config::hook_enabled("distil") {
+        return Err("distil off");
+    }
+    let file = crate::config::load_file().map_err(|_| "config error")?;
+    if !crate::config::extract_named(&file) {
+        return Err("no llm configured");
+    }
+    let settings = crate::config::resolve_extract(&file, None, None, None, None)
+        .map_err(|_| "llm config error")?;
+    let reply = crate::extract::complete_classified(
+        &settings,
+        DISTIL_SYSTEM,
+        text,
+        "distil",
+        "distil",
+        Some(0.0),
+        DISTIL_TIMEOUT,
+    )
+    .map_err(|_| "llm unreachable")?;
+    let fact = usable_fact(&reply).ok_or("llm reply rejected")?;
+    let fact = anamn_core::scrub::scrub(&fact, ScrubMode::Redact).text;
+    Ok((
+        fact,
+        format!("extract:{}:{}", settings.provider, settings.model),
+    ))
+}
+
+/// The model's reply as a fact, or `None` when it is not one: empty, `NONE`,
+/// fenced, more than one line, or too long.
+fn usable_fact(reply: &str) -> Option<String> {
+    let reply = reply.trim();
+    if reply.contains("```") || reply.lines().count() != 1 {
+        return None;
+    }
+    let fact = reply
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+        .trim();
+    if fact.is_empty()
+        || fact.eq_ignore_ascii_case("none")
+        || fact.chars().count() > DISTIL_MAX_CHARS
+    {
+        return None;
+    }
+    Some(fact.to_string())
+}
+
 /// The most payload a capture reads: a turn-end event is a few KB, and a
 /// pipe that never closes must not grow without bound.
 const PAYLOAD_MAX_BYTES: u64 = 1 << 20;
@@ -371,6 +436,27 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
         body = format!("{body}\n\n{excerpt}");
     }
 
+    // A turn already at agent tier — a correction (it carries the reply) or
+    // an explicit turn long enough to be a paste — is condensed to one fact
+    // by the configured LLM (#343); a short explicit turn is the user's own
+    // words and stays verbatim. Distilled before the duplicate check, so the
+    // same correction said twice reinforces the fact it became.
+    let long_explicit =
+        salience == Some(Salience::Explicit) && user.chars().count() > EXPLICIT_USER_TIER_CHARS;
+    let mut extract_token = None;
+    let distil = if salience == Some(Salience::Correction) || long_explicit {
+        match distil_turn(&body) {
+            Ok((fact, token)) => {
+                body = fact;
+                extract_token = Some(token);
+                json!(true)
+            }
+            Err(reason) => json!(reason),
+        }
+    } else {
+        serde_json::Value::Null
+    };
+
     // Reinforce rather than duplicate: saying it again is retrieval
     // practice, recorded in the serve log the lifecycle rules read (#310).
     if let Some((id, similarity)) =
@@ -384,12 +470,16 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
             "stored": false,
             "reinforced": id,
             "similarity": similarity,
+            "distilled": distil,
         }));
     }
 
     let mut tags = vec!["capture".to_string()];
     if let Some(s) = salience {
         tags.push(format!("salience:{}", s.name()));
+    }
+    if extract_token.is_some() {
+        tags.push("distilled".to_string());
     }
     // A gated turn is served at once (#341): `capture:explicit` is the
     // user's own words, so user tier (agent tier past
@@ -398,11 +488,15 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     // and stays quarantined until a human promotes it. The harness and
     // session tokens say where it came from.
     let kind = match salience {
-        Some(Salience::Explicit) if user.chars().count() > EXPLICIT_USER_TIER_CHARS => {
-            "capture:explicit-long".to_string()
-        }
+        Some(Salience::Explicit) if long_explicit => "capture:explicit-long".to_string(),
         Some(s) => format!("capture:{}", s.name()),
         None => "import:capture".to_string(),
+    };
+    // The model that wrote the body is named (`extract:` is agent tier, as
+    // the row already is).
+    let kind = match extract_token {
+        Some(token) => format!("{kind} {token}"),
+        None => kind,
     };
     let provenance = match crate::compose_provenance(None, session.as_deref()) {
         Some(p) => format!("{kind} {p}"),
@@ -424,6 +518,7 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
             "stored": true,
             "id": mem.id,
             "salience": salience.map(Salience::name),
+            "distilled": distil,
         })),
         _ => skipped("not created"),
     }
