@@ -405,7 +405,17 @@ pub fn probe(settings: &ExtractSettings, timeout: std::time::Duration) -> Probe 
         return Probe::Refused;
     }
     let url = format!("{}/models", settings.base_url.trim_end_matches('/'));
-    let mut req = llm_agent(timeout).get(&url);
+    // A redirect is an answer, not a hop to follow: the guard judged this
+    // base, not wherever it points.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .user_agent(concat!("anamn-extract/", env!("CARGO_PKG_VERSION")))
+        .http_status_as_error(false)
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(timeout))
+        .build()
+        .into();
+    let mut req = agent.get(&url);
     if let Some(k) = settings.api_key.as_deref() {
         req = req.header("Authorization", &format!("Bearer {k}"));
     }

@@ -697,6 +697,10 @@ enum Cmd {
         /// Recompute every live row's embedding sketch, then report (#201).
         #[arg(long)]
         rebuild_sketches: bool,
+        /// Also ask a remote (https) LLM base whether it answers. Loopback
+        /// and tailnet bases are always asked; a remote one only with this.
+        #[arg(long)]
+        probe: bool,
     },
     /// Manage the database key: set it in the OS keystore, report where it
     /// comes from, rekey the database, or print it for safekeeping.
@@ -1948,6 +1952,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             vault,
             rebuild_fts,
             rebuild_sketches,
+            probe,
         } => {
             commands::doctor::run(
                 &store,
@@ -1956,6 +1961,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 vault,
                 rebuild_fts,
                 rebuild_sketches,
+                probe,
                 json,
             )?;
         }
@@ -2137,6 +2143,7 @@ fn doctor_report(
     vault: Option<std::path::PathBuf>,
     rebuild_fts: bool,
     rebuild_sketches: bool,
+    probe: bool,
 ) -> Result<DoctorReport, Error> {
     let fts_rebuilt = if rebuild_fts {
         Some(store.rebuild_fts()?)
@@ -2182,7 +2189,7 @@ fn doctor_report(
         harnesses: commands::doctor::harness_matrix(&wiring, &hooks),
         wiring,
         hooks,
-        llm: llm_report(),
+        llm: llm_report(probe),
     })
 }
 
@@ -2190,7 +2197,7 @@ fn doctor_report(
 /// call and the transport class the guard gives it, without sending
 /// anything. Unconfigured when neither `[extract]` nor its env vars name a
 /// provider or base URL — the steps that need a model are then skipped.
-fn llm_report() -> serde_json::Value {
+fn llm_report(force_probe: bool) -> serde_json::Value {
     let file = match config::load_file() {
         Ok(f) => f,
         Err(e) => return serde_json::json!({"configured": false, "error": e.to_string()}),
@@ -2199,35 +2206,40 @@ fn llm_report() -> serde_json::Value {
         return serde_json::json!({"configured": false});
     }
     match config::resolve_extract(&file, None, None, None, None) {
-        Ok(s) if std::env::var("ANAMN_DOCTOR_PROBE").is_ok_and(|v| v == "off") => {
-            serde_json::json!({
-                "configured": true,
-                "provider": s.provider,
-                "model": s.model,
-                "base_url": s.base_url,
-                "transport": extract::transport_class(&s.base_url, &s.allow_hosts).as_str(),
-                "probe": "skipped (ANAMN_DOCTOR_PROBE=off)",
-            })
-        }
         Ok(s) => {
-            let (reachable, probe) = match extract::probe(&s, extract::PROBE_TIMEOUT) {
-                extract::Probe::Reachable { status } => (true, format!("answered HTTP {status}")),
-                extract::Probe::Refused => (false, "refused by the transport guard".to_string()),
-                extract::Probe::Timeout => (
-                    false,
-                    format!("no answer in {}s", extract::PROBE_TIMEOUT.as_secs()),
-                ),
-                extract::Probe::Unreachable(e) => (false, e),
-            };
-            serde_json::json!({
+            let class = extract::transport_class(&s.base_url, &s.allow_hosts);
+            let mut out = serde_json::json!({
                 "configured": true,
                 "provider": s.provider,
                 "model": s.model,
                 "base_url": s.base_url,
-                "transport": extract::transport_class(&s.base_url, &s.allow_hosts).as_str(),
-                "reachable": reachable,
-                "probe": probe,
-            })
+                "transport": class.as_str(),
+            });
+            // Local-first: loopback and tailnet bases are asked by default;
+            // a remote one only when `--probe` says so. The env opt-out
+            // beats the flag.
+            if std::env::var("ANAMN_DOCTOR_PROBE").is_ok_and(|v| v == "off") {
+                out["probe"] = "skipped (ANAMN_DOCTOR_PROBE=off)".into();
+            } else if class == extract::TransportClass::PublicTls && !force_probe {
+                out["probe"] = "skipped-remote".into();
+            } else {
+                let (reachable, probe) = match extract::probe(&s, extract::PROBE_TIMEOUT) {
+                    extract::Probe::Reachable { status } => {
+                        (true, format!("answered HTTP {status}"))
+                    }
+                    extract::Probe::Refused => {
+                        (false, "refused by the transport guard".to_string())
+                    }
+                    extract::Probe::Timeout => (
+                        false,
+                        format!("no answer in {}s", extract::PROBE_TIMEOUT.as_secs()),
+                    ),
+                    extract::Probe::Unreachable(e) => (false, e),
+                };
+                out["reachable"] = reachable.into();
+                out["probe"] = probe.into();
+            }
+            out
         }
         Err(e) => serde_json::json!({"configured": true, "error": e.to_string()}),
     }

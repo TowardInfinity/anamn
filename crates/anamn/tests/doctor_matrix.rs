@@ -365,7 +365,21 @@ fn a_loopback_llm_that_answers_is_reachable() {
     let stub = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://127.0.0.1:{}/v1", stub.local_addr().unwrap().port());
     let server = std::thread::spawn(move || {
-        let (mut conn, _) = stub.accept().expect("accept");
+        // Bounded: a doctor that never connects fails the test, not hangs it.
+        stub.set_nonblocking(true).expect("nonblocking");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut conn = loop {
+            match stub.accept() {
+                Ok((conn, _)) => break conn,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => panic!("doctor never connected: {e}"),
+            }
+        };
+        conn.set_nonblocking(false).expect("blocking");
+        conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("timeout");
         let mut buf = [0u8; 2048];
         let n = conn.read(&mut buf).expect("read");
         let request = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -426,4 +440,72 @@ fn the_probe_can_be_switched_off_and_then_sends_nothing() {
         stub.accept().is_err(),
         "no connection reached the stub: the probe was skipped"
     );
+}
+
+#[test]
+fn a_remote_base_is_not_probed_unless_asked() {
+    let b = Box::new("llm-remote");
+    b.ok(None, &["init", "--json"], "");
+    // `.invalid` never resolves: if doctor tried, it would say so.
+    let env = [
+        ("ANAMN_EXTRACT_PROVIDER", "openai-compatible"),
+        ("ANAMN_EXTRACT_MODEL", "stub"),
+        ("ANAMN_EXTRACT_BASE_URL", "https://llm.example.invalid/v1"),
+        ("ANAMN_LLM_API_KEY", "x"),
+    ];
+    let d = b.doctor(&env);
+    assert_eq!(d["llm"]["transport"], "public-tls", "{}", d["llm"]);
+    assert_eq!(d["llm"]["probe"], "skipped-remote", "{}", d["llm"]);
+    assert!(d["llm"].get("reachable").is_none(), "{}", d["llm"]);
+    let (code, out, _) = b.run(None, &env, &["doctor"], "");
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("not probed (remote; run doctor --probe)"),
+        "{out}"
+    );
+
+    // `--probe` asks; the name does not resolve, so it is unreachable.
+    let (code, out, err) = b.run(None, &env, &["doctor", "--json", "--probe"], "");
+    assert_eq!(code, 0, "{err}");
+    let d: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(d["data"]["llm"]["reachable"], false, "{out}");
+
+    // The env opt-out beats the flag.
+    let mut off = env.to_vec();
+    off.push(("ANAMN_DOCTOR_PROBE", "off"));
+    let (_, out, _) = b.run(None, &off, &["doctor", "--json", "--probe"], "");
+    let d: Value = serde_json::from_str(&out).unwrap();
+    assert!(d["data"]["llm"].get("reachable").is_none(), "{out}");
+}
+
+#[test]
+fn only_a_compaction_session_start_is_the_compact_job() {
+    let b = Box::new("compact-source");
+    b.install(&["claude"]);
+    let start = |source: Option<&str>| {
+        let mut p = json!({"session_id": "s", "hook_event_name": "SessionStart",
+            "cwd": "/work/node-packages"});
+        if let Some(s) = source {
+            p["source"] = json!(s);
+        }
+        b.ok(
+            Some("claude"),
+            &["hook", "recall", "--payload"],
+            &p.to_string(),
+        );
+    };
+    start(Some("startup"));
+    start(Some("resume"));
+    let d = b.doctor(&[]);
+    assert_eq!(harness(&d, "claude")["jobs"]["compact"]["count"], 0);
+    assert_eq!(harness(&d, "claude")["jobs"]["recall"]["count"], 1);
+    // An older payload with no `source` is taken for a compaction.
+    start(None);
+    // (Rate-limited to one note a minute per job: compact is a new job.)
+    let d = b.doctor(&[]);
+    assert_eq!(harness(&d, "claude")["jobs"]["compact"]["count"], 1);
+    start(Some("compact"));
+    let d = b.doctor(&[]);
+    // A second note inside the gap is not counted, but the job is fired.
+    assert!(harness(&d, "claude")["jobs"]["compact"]["last_at"].is_i64());
 }

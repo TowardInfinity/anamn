@@ -390,6 +390,14 @@ fn recipe_jobs(h: &Harness, skip: recipes::Skip) -> Vec<(&'static str, bool)> {
         if matches!(f.loaded, Loaded::Skill { .. }) || f.body == recipes::SKILL_MD {
             continue;
         }
+        // The plugin's hook file is structured data: read the commands and
+        // the compact matcher from it, not from its pretty-printed text.
+        if f.loaded == Loaded::Plugin && f.path.ends_with("hooks/hooks.json") {
+            for (job, tracked) in plugin_hook_jobs(&file_bytes(h, f)) {
+                add(job, tracked);
+            }
+            continue;
+        }
         let raw: String = file_bytes(h, f)
             .lines()
             .filter(|l| {
@@ -410,9 +418,6 @@ fn recipe_jobs(h: &Harness, skip: recipes::Skip) -> Vec<(&'static str, bool)> {
                 add(job, true);
             }
         }
-        if raw.contains("\"matcher\": \"compact\"") {
-            add("compact", true);
-        }
         if raw.contains("hook(\"compaction\"") {
             add("compact", false);
         }
@@ -423,6 +428,36 @@ fn recipe_jobs(h: &Harness, skip: recipes::Skip) -> Vec<(&'static str, bool)> {
         }
         if skip.capture {
             add("capture", true);
+        }
+    }
+    jobs
+}
+
+/// The jobs a plugin `hooks.json` runs, read from its structure.
+fn plugin_hook_jobs(text: &str) -> Vec<(&'static str, bool)> {
+    let doc: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let mut jobs = Vec::new();
+    for entry in doc["hooks"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter_map(|v| v.as_array())
+        .flatten()
+    {
+        let compact = entry["matcher"] == "compact";
+        for cmd in entry["hooks"].as_array().into_iter().flatten() {
+            let cmd = cmd["command"].as_str().unwrap_or("");
+            for job in ["recall", "capture", "cue", "settle"] {
+                if cmd.contains(&format!("anamn hook {job}")) {
+                    // A compact matcher's recall is the compact job.
+                    let job = if compact && job == "recall" {
+                        "compact"
+                    } else {
+                        job
+                    };
+                    jobs.push((job, true));
+                }
+            }
         }
     }
     jobs
@@ -3402,6 +3437,56 @@ mod tests {
     /// what the foreign check ([`MARKER`]) and a human reading `$HOME` both key
     /// on: `anamn-recall`, `anamn-capture` (#314), `anamn-settle` (#318).
     const COMPANION_STEM: &str = "anamn-";
+
+    /// J10 (#348): the jobs `doctor` derives from each recipe, pinned, so a
+    /// recipe that gains or loses a hook (or a rewording the scan misses)
+    /// fails here instead of silently changing the matrix.
+    #[test]
+    fn recipes_wire_the_jobs_doctor_reports() {
+        let sorted = |mut v: Vec<(&'static str, bool)>| {
+            v.sort();
+            v
+        };
+        let all = |jobs: &[&'static str]| -> Vec<(&'static str, bool)> {
+            sorted(jobs.iter().map(|j| (*j, true)).collect())
+        };
+        let none = recipes::Skip::default();
+        let expected: [(&str, Vec<(&str, bool)>); 6] = [
+            ("hermes", all(&["recall", "capture", "settle"])),
+            ("pi", all(&["recall", "capture", "settle", "cue"])),
+            ("omp", all(&["recall", "capture", "settle", "cue"])),
+            (
+                "opencode",
+                sorted(vec![
+                    ("recall", true),
+                    ("capture", true),
+                    ("settle", true),
+                    ("compact", false),
+                ]),
+            ),
+            ("launchd", all(&["settle"])),
+            ("systemd", all(&["settle"])),
+        ];
+        for (name, jobs) in expected {
+            let h = HARNESSES.iter().find(|h| h.name == name).expect("harness");
+            assert_eq!(sorted(recipe_jobs(h, none)), jobs, "{name}");
+        }
+        // Claude: from the structure of the generated hooks file with no
+        // owner hook skipping any (the real settings.json is not read).
+        assert_eq!(
+            sorted(plugin_hook_jobs(&recipes::plugin_hooks(none))),
+            all(&["recall", "compact", "capture", "settle"])
+        );
+        // An event the owner already runs is left out of the plugin.
+        let skip = recipes::Skip {
+            recall: true,
+            capture: false,
+        };
+        assert_eq!(
+            sorted(plugin_hook_jobs(&recipes::plugin_hooks(skip))),
+            all(&["capture", "settle"])
+        );
+    }
 
     /// The Claude plugin (#333) is a manifest Claude Code reads and hooks
     /// that each run a command the CLI takes: recall on the prompt, capture

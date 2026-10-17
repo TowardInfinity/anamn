@@ -30,7 +30,10 @@ fn run(db: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, String, St
     cmd.args(args)
         .env("ANAMN_DB", db)
         .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
-        .env("ANAMN_TEST_KEY", "wp4-agent-key");
+        .env("ANAMN_TEST_KEY", "wp4-agent-key")
+        .env("ANAMN_DOCTOR_PROBE", "off")
+        .env_remove("ANAMN_EXTRACT_PROVIDER")
+        .env_remove("ANAMN_EXTRACT_BASE_URL");
     for (k, v) in extra_env {
         cmd.env(k, v);
     }

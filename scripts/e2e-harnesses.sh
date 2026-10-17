@@ -20,18 +20,21 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="${1:-${ANAMN_BIN:-$ROOT/target/debug/anamn}}"
+BIN="${1:-${ANAMN_BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/anamn}}"
 [ -x "$BIN" ] || { echo "e2e: no executable anamn at $BIN (build it first)" >&2; exit 2; }
 case "$BIN" in /*) ;; *) BIN="$PWD/$BIN" ;; esac
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/anamn-e2e.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT INT TERM
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 130' INT TERM
 mkdir -p "$WORK/bin" "$WORK/home"
 
-# A stub for the host CLI, and `anamn` by name for the commands the installed
-# hooks run ("anamn hook ...").
-printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/claude"
-chmod +x "$WORK/bin/claude"
+# Stubs that shadow every host CLI, so no real harness binary can run, and
+# `anamn` by name for the commands the installed hooks run ("anamn hook ...").
+for host in claude omp hermes pi opencode; do
+  printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$host"
+  chmod +x "$WORK/bin/$host"
+done
 ln -s "$BIN" "$WORK/bin/anamn"
 
 export HOME="$WORK/home"
@@ -46,7 +49,10 @@ export ANAMN_TEST_KEYSTORE=off
 export PATH="$WORK/bin:$PATH"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR"
 unset ANAMN_HARNESS ANAMN_SESSION ANAMN_TEST_KEY ANAMN_EXTRACT_PROVIDER ANAMN_EXTRACT_BASE_URL \
-  ANAMN_EXTRACT_MODEL PI_CODING_AGENT_DIR HERMES_HOME ANAMN_TOKEN ANAMN_MAILBOX_TOKEN ANAMN_MAILBOX_KEY
+  ANAMN_EXTRACT_MODEL PI_CODING_AGENT_DIR HERMES_HOME ANAMN_TOKEN ANAMN_MAILBOX_TOKEN ANAMN_MAILBOX_KEY \
+  ANAMN_API_BASE ANAMN_OLLAMA_BASE_URL ANAMN_APPLE_FM_BASE_URL ANAMN_SEMANTIC_API_KEY \
+  ANAMN_MAINTAIN_MODEL ANAMN_DASH_TOKEN ANAMN_API_KEY ANAMN_LLM_API_KEY ANAMN_DOCTOR_PROBE \
+  OPENCODE_API_KEY OPENROUTER_API_KEY
 
 fail() { echo "e2e: FAIL: $*" >&2; exit 1; }
 step() { echo "e2e: $*"; }
@@ -57,25 +63,42 @@ for h in pi omp hermes opencode claude; do
     || { cat "$WORK/install-$h.log" >&2; fail "setup --install $h"; }
 done
 
-# One field of the doctor matrix: fired HARNESS JOB FIELD (count or last_at).
-# The JSON is one line with sorted keys; each harness object starts at
-# {"jobs":, so split there and pick the harness by its "name".
-fired() {
-  "$BIN" doctor --json | sed 's/{"jobs":/\
-{"jobs":/g' | grep "\"name\":\"$1\"" | sed -n "s/.*\"$2\":{\"count\":\([0-9]*\),.*\"last_at\":\([0-9a-z]*\),.*/\\$3/p"
+# The doctor matrix, one harness object per line. `doctor --json` is one line
+# with sorted keys, so the `harnesses` array is what sits between
+# `"harnesses":[` and `],"hooks":` and its objects begin at `{"jobs":`. Only
+# that array is read: `wiring.harnesses` further along has the same names.
+# No jq or python: sed and grep that BSD and GNU both run.
+matrix_rows() {
+  "$BIN" doctor --json > "$WORK/doctor.json"
+  sed -n 's/.*"harnesses":\[\(.*\)\],"hooks":.*/\1/p' "$WORK/doctor.json" \
+    | sed 's/},{"jobs":/}\
+{"jobs":/g' > "$WORK/rows"
+  [ -s "$WORK/rows" ] || fail 'doctor --json has no ..."harnesses":[{"jobs":{...},"name":...}],"hooks":... (sorted keys expected)'
 }
-count_of() { fired "$1" "$2" 1 | head -1; }
+# The one row for a harness, or a failure: none or more than one is a bug in
+# doctor or in this parser.
+row_of() {
+  rows="$(grep -cF "\"name\":\"$1\"," "$WORK/rows" || true)"
+  [ "$rows" = 1 ] || fail "doctor's harness matrix has $rows rows for $1 (expected exactly 1)"
+  grep -F "\"name\":\"$1\"," "$WORK/rows"
+}
+# A job's count for a harness. Each field is read on its own from the job's
+# object, so the order of keys inside it does not matter.
 count_of_checked() {
-  n="$(count_of "$1" "$2")"
-  [ -n "$n" ] || fail "doctor --json has no $2 job for $1"
+  matrix_rows
+  job_obj="$(row_of "$1" | sed -n "s/.*\"$2\":{\([^}]*\)}.*/\1/p")"
+  [ -n "$job_obj" ] || fail "doctor --json has no $2 job for $1"
+  n="$(printf '%s' "$job_obj" | sed -n 's/.*"count":\([0-9][0-9]*\).*/\1/p')"
+  [ -n "$n" ] || fail "no count in $2 of $1: $job_obj"
   printf '%s' "$n"
 }
 
 step "doctor lists all five harnesses wired"
-"$BIN" doctor --json > "$WORK/doctor0.json"
+matrix_rows
 for h in pi omp hermes opencode claude; do
-  grep -q "\"name\":\"$h\",\"state\":\"wired\",\"wired\":true" "$WORK/doctor0.json" \
-    || fail "doctor does not show $h as wired"
+  row="$(row_of "$h")"
+  case "$row" in *'"wired":true'*) ;; *) fail "doctor does not show $h as wired: $row" ;; esac
+  case "$row" in *'"state":"wired"'*) ;; *) fail "doctor does not show $h in state wired: $row" ;; esac
 done
 for h in pi omp hermes opencode claude; do
   n="$(count_of_checked "$h" recall)"

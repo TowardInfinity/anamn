@@ -11,6 +11,7 @@ use anamn_core::store::now_secs;
 use crate::{Failure, doctor_report, emit};
 
 /// Report store health, optionally with vault-side note checks.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     store: &Store,
     path: &Path,
@@ -18,6 +19,7 @@ pub fn run(
     vault: Option<PathBuf>,
     rebuild_fts: bool,
     rebuild_sketches: bool,
+    probe: bool,
     json: bool,
 ) -> Result<(), Failure> {
     let report = doctor_report(
@@ -27,6 +29,7 @@ pub fn run(
         vault,
         rebuild_fts,
         rebuild_sketches,
+        probe,
     )
     .map_err(Failure::new)?;
     emit(json, &report, |r| {
@@ -175,6 +178,8 @@ fn llm_line(llm: &serde_json::Value) -> String {
         out.push_str(
             ": the guard refuses this base; list a tailnet host in [extract] allow_hosts or use https:// or loopback",
         );
+    } else if llm["probe"] == "skipped-remote" {
+        out.push_str(", not probed (remote; run doctor --probe)");
     } else if let Some(reachable) = llm["reachable"].as_bool() {
         let probe = llm["probe"].as_str().unwrap_or("");
         out.push_str(&if reachable {

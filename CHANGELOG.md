@@ -13,9 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table in the human output): for each recorded harness, which of recall,
   capture, settle, cue and compact its recipe wires and when each last fired,
   and an `llm` reachability check for a configured `[extract]` base (a 2 s
-  `GET /models` through the transport guard; never sent for an unconfigured
-  LLM or a refused base). The post-`/compact` recall is now noted as its own
-  job, `compact`, in `hooks.fired`. `scripts/e2e-harnesses.sh` installs every
+  `GET /models` through the transport guard, redirects not followed; sent by
+  default only to a loopback or tailnet base, to a remote one only with the
+  new `anamn doctor --probe`, never for an unconfigured LLM or a refused base;
+  `ANAMN_DOCTOR_PROBE=off` skips it). The post-`/compact` recall (SessionStart with `source` `compact`) is now
+  noted as its own job, `compact`, in `hooks.fired`. `scripts/e2e-harnesses.sh` installs every
   harness into a throwaway HOME, drives the hook payloads and checks that a
   memory remembered through one harness is recalled through another (#348).
 - `anamn setup --refresh [--dry-run] [--json]` re-wires every recorded
