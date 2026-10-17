@@ -9,7 +9,14 @@ targets = []
 [advisories]
 db-path = "~/.cargo/advisory-dbs"
 db-urls = ["https://github.com/rustsec/advisory-db"]
-ignore = []
+ignore = [
+    # zvariant, zbus_names and zvariant_derive are unmaintained (merged into
+    # zbus 6); reached only via keyring -> secret-service -> zbus 5 on Linux,
+    # with no upgrade yet (#362).
+    { id = "RUSTSEC-2026-0370", reason = "unmaintained only; no keyring/secret-service release on zbus 6 yet (#362)" },
+    { id = "RUSTSEC-2026-0371", reason = "unmaintained only; no keyring/secret-service release on zbus 6 yet (#362)" },
+    { id = "RUSTSEC-2026-0372", reason = "unmaintained only; no keyring/secret-service release on zbus 6 yet (#362)" },
+]
 
 [bans]
 multiple-versions = "allow"
