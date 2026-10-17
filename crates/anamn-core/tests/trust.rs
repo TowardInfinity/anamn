@@ -49,6 +49,29 @@ fn derive_trust_ranks_user_agent_imported_foreign() {
         derive_trust(Some("import:notes.md"), own, own),
         TrustTier::Imported
     );
+    // A gated capture of the user's own instruction keeps user tier though a
+    // harness carried it; a correction (with the reply) is agent tier, and an
+    // ungated capture stays quarantined (#341).
+    assert_eq!(
+        derive_trust(Some("capture:explicit harness:pi session:s"), own, own),
+        TrustTier::User
+    );
+    assert_eq!(
+        derive_trust(Some("capture:correction harness:pi"), own, own),
+        TrustTier::Agent
+    );
+    assert_eq!(
+        derive_trust(Some("capture:correction"), own, own),
+        TrustTier::Agent
+    );
+    assert_eq!(
+        derive_trust(Some("import:capture capture:explicit harness:pi"), own, own),
+        TrustTier::Imported
+    );
+    assert_eq!(
+        derive_trust(Some("capture:explicitly harness:pi"), own, own),
+        TrustTier::Agent
+    );
     // Foreign origin beats every local signal.
     assert_eq!(
         derive_trust(Some("import:notes.md"), "device-other", own),

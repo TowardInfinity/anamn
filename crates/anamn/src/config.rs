@@ -22,11 +22,11 @@ pub struct FileConfig {
     pub hooks: HooksFile,
 }
 
-/// `[hooks]`: which automatic jobs this device opts into (#320). The
-/// active-memory plan keeps capture and cues off until the owner answers
-/// how captured rows are promoted (#308) and whether an LLM may extract
-/// (#309), so absent is off. Recall and settle are not switched here.
-#[derive(Debug, Default, Deserialize)]
+/// `[hooks]`: which automatic jobs this device runs (#320). Capture and cues
+/// are on unless the file turns them off (#341: the owner's answer to #308);
+/// `capture = false` or `cue = false` opts out. Recall and settle are not
+/// switched here.
+#[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HooksFile {
     /// `hook capture` stores salient turns (and `hook recall` keeps the
@@ -36,8 +36,18 @@ pub struct HooksFile {
     pub cue: bool,
 }
 
-/// Whether `[hooks] <job>` is on. A missing or unreadable file is off: a
-/// hook never fails on its config.
+impl Default for HooksFile {
+    fn default() -> Self {
+        Self {
+            capture: true,
+            cue: true,
+        }
+    }
+}
+
+/// Whether `[hooks] <job>` is on. A missing file or key is on; an
+/// unreadable or invalid file is off (a hook never fails on its config, and
+/// `doctor` reports the error).
 pub fn hook_enabled(job: &str) -> bool {
     load_file().is_ok_and(|c| match job {
         "capture" => c.hooks.capture,
@@ -606,24 +616,29 @@ mod tests {
     }
 
     #[test]
-    fn hooks_are_off_unless_the_file_turns_them_on() {
+    fn hooks_are_on_unless_the_file_turns_them_off() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("anamn-hooks-cfg-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("anamn")).expect("dir");
         let saved = set_env(&[("XDG_CONFIG_HOME", dir.to_str().expect("utf-8"))]);
         let file = dir.join("anamn/config.toml");
-        assert!(!hook_enabled("capture"), "no file: off");
-        std::fs::write(&file, "[hooks]\n").expect("write");
+        let _ = std::fs::remove_file(&file);
         assert!(
-            !hook_enabled("capture") && !hook_enabled("cue"),
-            "absent: off"
+            hook_enabled("capture") && hook_enabled("cue"),
+            "no file: on"
         );
-        std::fs::write(&file, "[hooks]\ncapture = true\n").expect("write");
-        assert!(hook_enabled("capture") && !hook_enabled("cue"));
+        std::fs::write(&file, "[hooks]\n").expect("write");
+        assert!(hook_enabled("capture") && hook_enabled("cue"), "absent: on");
+        std::fs::write(&file, "[hooks]\ncapture = false\n").expect("write");
+        assert!(!hook_enabled("capture") && hook_enabled("cue"), "opt out");
+        std::fs::write(&file, "[hooks]\ncue = false\n").expect("write");
+        assert!(hook_enabled("capture") && !hook_enabled("cue"), "opt out");
         std::fs::write(&file, "[hooks]\ncapture = \"yes\"\n").expect("write");
         assert!(!hook_enabled("capture"), "a bad value is off, never on");
         std::fs::write(&file, "[hooks]\ncaptur = true\n").expect("write");
         assert!(load_file().is_err(), "unknown keys are refused");
+        assert!(!hook_enabled("cue"), "an invalid file is off");
+        assert!(!hook_enabled("other"), "an unknown job is off");
         restore_env(saved);
         let _ = std::fs::remove_dir_all(&dir);
     }

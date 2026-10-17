@@ -382,16 +382,15 @@ fn without_a_session_the_env_session_or_one_shared_key_dedupes() {
 }
 
 #[test]
-fn cue_is_off_until_the_config_turns_it_on_and_failures_are_silent() {
-    let db = tmp_db("optin");
+fn cue_is_on_unless_the_config_turns_it_off_and_failures_are_silent() {
+    let db = tmp_db("optout");
     remember(&db, "an opted-out cue", &["cmd:make"]);
     let payload = json!({"session": "o", "command": "make"});
-    set_cue(&db, None);
-    assert_eq!(cue_text(&db, &payload), "");
-    assert_eq!(cue_report(&db, &payload)["reason"], "cue off");
     set_cue(&db, Some(false));
     assert_eq!(cue_text(&db, &payload), "");
-    set_cue(&db, Some(true));
+    assert_eq!(cue_report(&db, &payload)["reason"], "cue off");
+    // No config file: on by default (#341).
+    set_cue(&db, None);
 
     // No key, garbage, and an empty pipe: nothing printed, exit 0.
     for (key, stdin) in [

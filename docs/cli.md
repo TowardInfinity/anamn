@@ -637,8 +637,8 @@ anamn forget <id> [--hard] [--json]
   prints nothing.
   `hook install --hermes` prints the wrapper that calls it before each
   turn (and, commented, the session-end `capture-turn` retain).
-- `hook capture [--all]` is the turn-end encoder (#312), off until
-  `[hooks] capture = true` in `config.toml` (#320). It reads the
+- `hook capture [--all]` is the turn-end encoder (#312), on unless
+  `[hooks] capture = false` in `config.toml` (#320, #341). It reads the
   harness's payload as JSON on stdin — the user turn from `user`, `prompt`
   or `user_message`; the reply from `assistant`, `last_assistant_message`
   or `assistant_response`; the session from `session` or `session_id`,
@@ -654,10 +654,16 @@ anamn forget <id> [--hard] [--json]
   other than `primary` is skipped, as is a user turn over 4000 chars. The
   body is the user's words, plus the first 600 chars of the reply for a
   correction or an `--all` turn, each redacted by the secret scrubber
-  before the reply is cut. A payload over 1 MiB is read only that far. Rows are quarantined
+  before the reply is cut. A payload over 1 MiB is read only that far. Rows are
   `experience` memories tagged `capture` and `salience:<explicit|correction>`
-  with `import:capture harness:<h> session:<s>` provenance; `promote` to
-  use. A turn that near-duplicates a live memory is not stored: it is
+  with `capture:<explicit|correction> harness:<h> session:<s>` provenance,
+  served by `hook recall` and `context` from the next turn (#341): an
+  explicit turn is the user's own words, so `user` tier although a harness
+  carried it — up to 1000 chars; a longer one is likelier a paste that says
+  "always", so `capture:explicit-long` at `agent` tier; a correction keeps the reply's start, so `agent` tier. An
+  `--all` turn that passed no gate keeps `import:capture` and stays
+  quarantined; `promote` to use (as for a capture made before #341, which
+  was quarantined). A turn that near-duplicates a live memory is not stored: it is
   recorded in the serve log as reuse of that memory. Like `hook recall` it
   never breaks a turn — any failure prints nothing and exits 0 — and it
   prints only with `--json` (`stored`, `id`, `salience`; or `stored: false`
@@ -679,8 +685,8 @@ anamn forget <id> [--hard] [--json]
   calls serve it once, and the claim expires after 24 h. A call without
   any session shares one key, so a cue still fires once a day rather than
   on every call. A serve is recorded in the serve log like a `hook recall`
-  serve (#310), under the same 150 ms lock wait. Off unless `[hooks] cue =
-  true`; off, or on any failure, it prints nothing and exits 0. `--json`
+  serve (#310), under the same 150 ms lock wait. On unless `[hooks] cue =
+  false`; off, or on any failure, it prints nothing and exits 0. `--json`
   prints the report instead of the bodies: `served` (`id`, `cue`, `body`)
   and `matched`, or `reason` (`cue off`, `nothing to match`).
 - `hook settle [--every <minutes>]` is the session-end consolidation step
@@ -860,10 +866,10 @@ anamn forget <id> [--hard] [--json]
   there. An install made before this still has its `settings.json` /
   `config.yml` entry in the record, and `--uninstall` takes it back.
 
-  Each harness above with a hook also captures (#314), once `[hooks] capture
-  = true` turns capture on (#320): after a turn it hands
+  Each harness above with a hook also captures (#314) unless `[hooks]
+  capture = false` turns capture off (#320, #341): after a turn it hands
   the user's message and the reply to `hook capture`, which keeps only what
-  the user asked to last or corrected, quarantined until promoted. Hermes
+  the user asked to last or corrected and serves it from the next turn. Hermes
   runs `anamn-capture.py` on `post_llm_call` and passes `hook capture` the
   two messages, never the raw payload (its `conversation_history` can run
   to megabytes). The pi/omp extension keeps the prompt from
@@ -873,8 +879,7 @@ anamn forget <id> [--hard] [--json]
   the run that finishes it; an aborted run, a new session and a pi-subagents
   child (`PI_SUBAGENT_CHILD=1`) capture nothing. Hermes keeps the text parts
   of a multimodal message. An install made before this has no capture hook:
-  `--uninstall` then `--install` to add it (and capture still needs
-  `[hooks] capture = true`).
+  `--uninstall` then `--install` to add it.
 
   When a session closes they also settle (#318): `hook settle` runs
   detached, so the close never waits on it, and its own window keeps
@@ -933,8 +938,8 @@ anamn forget <id> [--hard] [--json]
   yet. A `SessionStart` hook of your own that runs `anamn context` injects
   alongside the plugin's recall; drop one.
 
-  The pi/omp extension also cues (#323), once `[hooks] cue = true` turns
-  cues on (#321): on `tool_result` it runs `hook cue --json` with the
+  The pi/omp extension also cues (#323) unless `[hooks] cue = false` turns
+  cues off (#321, #341): on `tool_result` it runs `hook cue --json` with the
   tool's name, its arguments (`input`), the session id from pi's session
   manager and, for a failed call only, the result text (at most 4000
   characters), waits at most 1.5 s, and appends the served bodies to the
@@ -1502,17 +1507,17 @@ Which automatic jobs the harness hooks may run is policy as well (#320):
 
 ```toml
 [hooks]
-capture = true                  # default false: `hook capture` stores nothing
-cue = true                      # default false: `hook cue` prints nothing
+capture = false                 # default true: `false` and `hook capture` stores nothing
+cue = false                     # default true: `false` and `hook cue` prints nothing
 ```
 
-Capture is off until this says otherwise, as the active-memory plan keeps it
-until the owner settles how captured rows are promoted (#308) and whether a
-model may extract from them (#309). Off, `hook capture` stores nothing
-(`--json` reports `stored: false, reason: "capture off"`) and `hook recall`
-keeps no prompt for it. A missing or unreadable file, or a value that is not
-a boolean, is off. Cues are off the same way until `cue = true`: `hook cue`
-then prints nothing (`--json` reports `reason: "cue off"`). Recall and
+Capture and cues are on unless this turns them off (#341, the owner's
+answer to #308). Off, `hook capture` stores nothing (`--json` reports
+`stored: false, reason: "capture off"`) and `hook recall` keeps no prompt
+for it. A missing file or key is on; an unreadable file, or a value that is
+not a boolean, is off (`doctor` names the error). Cues turn off the same way
+with `cue = false`: `hook cue` then prints nothing (`--json` reports
+`reason: "cue off"`). Recall and
 `hook settle` are not switched here, and
 `[hooks]` refuses unknown keys like every other table: `recall = false` or a
 misspelt `captur` makes the file fail to load, which leaves the hooks

@@ -182,8 +182,8 @@ pub static HERMES: Harness = Harness {
     note: "Hermes asks for consent the first time it runs a new (event, command) \
            pair: approve it in the session, or export HERMES_ACCEPT_HOOKS=1 for \
            non-interactive runs. Start a new session to load the anamn-memory skill; \
-           with --mcp, /reload-mcp loads the anamn MCP server. Turn capture on with \
-           `[hooks] capture = true` in anamn's config.toml (`anamn config-path`).",
+           with --mcp, /reload-mcp loads the anamn MCP server. Capture is on; opt out \
+           with `[hooks] capture = false` in anamn's config.toml (`anamn config-path`).",
 };
 
 /// pi — **evidence:** the installed pi package's own docs, read on this
@@ -228,8 +228,8 @@ pub static PI: Harness = Harness {
     ],
     note: "Restart pi (or run /reload) to load the extension and the anamn-memory skill \
            (and, with --mcp, the anamn MCP server). \
-           Turn capture on with `[hooks] capture = true` in anamn's config.toml \
-           (`anamn config-path`).",
+           Capture and cues are on; opt out with `[hooks] capture = false` (or \
+           `cue = false`) in anamn's config.toml (`anamn config-path`).",
 };
 
 /// omp — **evidence:** omp's own extension docs, read on this machine
@@ -269,8 +269,8 @@ pub static OMP: Harness = Harness {
     ],
     note: "Restart omp (or run /reload) to load the extension and the anamn-memory skill \
            (and, with --mcp, the anamn MCP server). \
-           Turn capture on with `[hooks] capture = true` in anamn's config.toml \
-           (`anamn config-path`).",
+           Capture and cues are on; opt out with `[hooks] capture = false` (or \
+           `cue = false`) in anamn's config.toml (`anamn config-path`).",
 };
 
 /// The `anamn mcp` server, for a harness that reads `mcpServers` from an
@@ -424,9 +424,9 @@ const HERMES_CAPTURE_SCRIPT: &str = r#"#!/usr/bin/env python3
 # Written by `anamn setup --install hermes`; `anamn setup --uninstall hermes`
 # removes it. Hermes runs this after every successful turn (post_llm_call):
 # it passes the user message and the reply to `anamn hook capture`, which
-# keeps only what the user asked to last or corrected, quarantined until
-# promoted, once `[hooks] capture = true` in anamn's config.toml turns capture
-# on. Any failure is silent, so a turn never breaks.
+# keeps only what the user asked to last or corrected and serves it from the
+# next turn, unless `[hooks] capture = false` in anamn's config.toml turns
+# capture off. Any failure is silent, so a turn never breaks.
 import json
 import os
 import subprocess
@@ -549,11 +549,11 @@ const EXTENSION_TS: &str = r#"// Written by `anamn setup --install {HARNESS}`; `
 // the memory that fits the prompt and adds it to the run as a hidden
 // message, using the documented `before_agent_start` return shape; when the run ends it
 // hands the prompt and the reply to `anamn hook capture`, which keeps only
-// what the user asked to last or corrected, quarantined until promoted (once
-// `[hooks] capture = true` in anamn's config.toml turns capture on); after
-// a tool call it asks `anamn hook cue` for a memory cued by that command,
-// path or error and appends it to the tool's result (once `[hooks] cue =
-// true`); and when the session closes it starts `anamn hook settle` in the
+// what the user asked to last or corrected and serves it from the next turn
+// (unless `[hooks] capture = false` in anamn's config.toml); after a tool
+// call it asks `anamn hook cue` for a memory cued by that command, path or
+// error and appends it to the tool's result (unless `[hooks] cue = false`);
+// and when the session closes it starts `anamn hook settle` in the
 // background.
 // Nothing leaves the machine, and a missing store or key does nothing.
 import { spawn, spawnSync } from "node:child_process";
@@ -951,8 +951,8 @@ pub static CLAUDE_PLUGIN: Harness = Harness {
            session, link it where Claude Code loads plugins from (it is your machine's \
            to change): `ln -s \"${XDG_DATA_HOME:-$HOME/.local/share}/anamn/claude-plugin\" \
            ~/.claude/skills/anamn`, and remove the link before `--uninstall \
-           claude-plugin`. Turn capture on with `[hooks] capture = true` in anamn's \
-           config.toml (`anamn config-path`).",
+           claude-plugin`. Capture is on; opt out with `[hooks] capture = false` in \
+           anamn's config.toml (`anamn config-path`).",
 };
 
 /// The plugin's manifest: the name Claude Code shows (`anamn@…`), and
