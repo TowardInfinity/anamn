@@ -17,7 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pi/omp extension also sends each user message steered into a run to
   `hook capture`, paired with the reply that followed it. The opening prompt
   is still sent once, a `willContinue` retry run is still skipped, and the
-  salience gate is unchanged (#335, #346).
+  salience gate is unchanged (#335, #346). Existing pi and omp installs get
+  the steered capture, and pi the `exposure` key, only after `anamn setup
+  --uninstall <harness>` then `anamn setup --install <harness> --mcp`.
 - `hook recall` answers a time-scoped prompt ("what did we save today",
   "anything you remembered recently", "what did I tell you last session",
   "what did we do yesterday", "this week") by packing the newest live rows,

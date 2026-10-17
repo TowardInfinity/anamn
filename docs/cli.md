@@ -901,16 +901,26 @@ anamn forget <id> [--hard] [--json]
   two messages, never the raw payload (its `conversation_history` can run
   to megabytes). The pi/omp extension keeps the prompt from
   `before_agent_start` and, on `agent_end`, runs `hook capture` detached
-  with the last assistant message's text (never tool results). A user
-  message steered into the run while it was underway (#335) is in the run's
-  `messages` after the opening prompt: each one is sent to `hook capture` too,
-  paired with the assistant reply that followed it, so the salience gate
-  judges it like any other turn. The opening prompt is still sent once. A run omp
-  marks `willContinue`, or one that ended in an error, keeps the prompt for
-  the run that finishes it; an aborted run, a new session and a pi-subagents
-  child (`PI_SUBAGENT_CHILD=1`) capture nothing. Hermes keeps the text parts
-  of a multimodal message. An install made before this has no capture hook:
-  `--uninstall` then `--install` to add it.
+  with the last non-empty assistant text before the next user message
+  (never tool results).
+
+  A user message steered into the run while it was underway (#335) is in
+  the run's `messages` after the opening prompt. The opening prompt is the
+  run's first user message, found by position (pi may put a system update
+  before it or append hints to its text), and is sent once, as the
+  `before_agent_start` prompt. Each later user message is sent to
+  `hook capture` too, paired with the last non-empty assistant text before
+  the next user message, so the salience gate judges it like any other turn;
+  one with no text or no reply is left out. The captures of a run, and of
+  runs that end close together, go one after another, so two `hook capture`
+  processes never open the store at once.
+
+  A run omp marks `willContinue`, or one that ended in an error, keeps the
+  prompt for the run that finishes it, and so do the messages steered into
+  it: they are sent with that run's last reply. An aborted run, a new
+  session and a pi-subagents child (`PI_SUBAGENT_CHILD=1`) capture nothing.
+  Hermes keeps the text parts of a multimodal message. An install made
+  before this has no capture hook: `--uninstall` then `--install` to add it.
 
   When a session closes they also settle (#318): `hook settle` runs
   detached, so the close never waits on it, and its own window keeps

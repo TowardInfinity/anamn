@@ -19,6 +19,8 @@ const BUDGET = "1200";
 const CUE_TIMEOUT_MS = 1500;
 // The most error text a failed call sends to `hook cue`.
 const CUE_ERROR_CHARS = 4000;
+// One capture waits at most this long before the next starts.
+const CAPTURE_TIMEOUT_MS = 20000;
 
 function anamnEnv(): Record<string, string> {
   const env = { ...process.env } as Record<string, string>;
@@ -50,32 +52,82 @@ function textOf(m: { content?: unknown } | undefined): string {
 }
 
 type Msg = { role?: unknown; content?: unknown; stopReason?: unknown };
+type Turn = { user: string; reply: string };
 
-// The run's exchanges: the opening prompt first, then every other user message
-// in `messages` (one steered in while the run was underway), each paired with
-// the last assistant message before the next user message. The opening prompt
-// is the user message whose text is the `before_agent_start` prompt, else the
-// run's first message; it is sent once, with the prompt as the host gave it.
-function turnsOf(messages: unknown, opening: string): { user: string; reply?: Msg }[] {
+// The text of each user message in a run. The first is the opening prompt (pi
+// may put a system update before it or append hints to its text, so it is
+// found by position, not by text); the rest were steered in while the run was
+// underway (#335).
+function userTexts(messages: unknown): { opening: boolean; text: string }[] {
   const list = (Array.isArray(messages) ? messages : []) as Msg[];
-  const isUser = (m: Msg | undefined) => m?.role === "user";
-  let open = list.findIndex((m) => isUser(m) && textOf(m) === opening);
-  if (open < 0 && isUser(list[0])) open = 0;
-  const turns: { user: string; reply?: Msg }[] = [{ user: opening }];
-  let current = turns[0];
-  list.forEach((m, i) => {
-    if (isUser(m) && i !== open) {
-      current = { user: textOf(m) };
-      if (current.user) turns.push(current);
-    } else if (m?.role === "assistant") {
-      current.reply = m;
+  return list
+    .filter((m) => m?.role === "user")
+    .map((m, i) => ({ opening: i === 0, text: textOf(m) }));
+}
+
+// The run's exchanges: the opening prompt (sent as `opening`, the
+// `before_agent_start` prompt) and each steered message, each paired with the
+// last non-empty assistant text before the next user message. A steered
+// message with no text or no reply is left out.
+function turnsOf(messages: unknown, opening: string): Turn[] {
+  const list = (Array.isArray(messages) ? messages : []) as Msg[];
+  const first: Turn = { user: opening, reply: "" };
+  const steered: Turn[] = [];
+  let current: Turn | undefined = first;
+  let seenUser = false;
+  for (const m of list) {
+    if (m?.role === "user") {
+      if (!seenUser) {
+        seenUser = true;
+        current = first;
+        continue;
+      }
+      const text = textOf(m);
+      current = text ? { user: text, reply: "" } : undefined;
+      if (current) steered.push(current);
+    } else if (m?.role === "assistant" && current) {
+      const t = textOf(m);
+      if (t) current.reply = t;
     }
-  });
-  return turns;
+  }
+  return [first, ...steered.filter((t) => t.reply)];
+}
+
+// Hand each turn to `hook capture`, waiting for one to exit before the next
+// starts; a child that hangs is let go after CAPTURE_TIMEOUT_MS.
+// Runs that end close together queue behind one another too.
+let captureQueue: Promise<void> = Promise.resolve();
+function captureInOrder(turns: Turn[]): void {
+  captureQueue = captureQueue.then(() => captureAll(turns)).catch(() => {});
+}
+async function captureAll(turns: Turn[]): Promise<void> {
+  for (const turn of turns) {
+    await new Promise<void>((resolve) => {
+      try {
+        const child = spawn("anamn", ["hook", "capture"], {
+          env: anamnEnv(),
+          stdio: ["pipe", "ignore", "ignore"],
+          detached: true,
+        });
+        const timer = setTimeout(resolve, CAPTURE_TIMEOUT_MS);
+        timer.unref();
+        child.on("error", () => resolve());
+        child.on("close", () => resolve());
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(JSON.stringify({ user: turn.user, assistant: turn.reply }));
+        child.unref();
+      } catch {
+        resolve();
+      }
+    });
+  }
 }
 
 export default function anamnRecall(pi: ExtensionAPI) {
   let lastPrompt = "";
+  // Steered messages of a run that was not over (a retry, an error): they wait
+  // for the run that finishes it, like the prompt.
+  let carried: string[] = [];
   let ranTurn = false;
   // `hook cue` answered `cue off`: no more cue calls this session.
   let cueOff = false;
@@ -95,12 +147,14 @@ export default function anamnRecall(pi: ExtensionAPI) {
   // that never ended must not pair with a later run's reply.
   pi.on("session_start", async () => {
     lastPrompt = "";
+    carried = [];
     ranTurn = false;
     cueOff = false;
     injected = new Set<string>();
   });
   pi.on("session_shutdown", async (event) => {
     lastPrompt = "";
+    carried = [];
     // Settle (A4) once the session closes, if it ran a turn: maintenance
     // proposals (never applied) and a sync round, rate-limited per device.
     // A reload keeps the session going, so it does not settle.
@@ -122,29 +176,35 @@ export default function anamnRecall(pi: ExtensionAPI) {
     ranTurn = true;
     if (!lastPrompt || process.env.PI_SUBAGENT_CHILD === "1") return;
     // A run omp will retry, or one that ended in an error, is not over:
-    // the prompt waits for the run that finishes it. An aborted run is
-    // dropped with its prompt.
-    if ((event as { willContinue?: unknown }).willContinue === true) return;
+    // the prompt, and the messages steered into it, wait for the run that
+    // finishes it. An aborted run is dropped with its prompt.
+    const steered = userTexts(event.messages)
+      .filter((u) => !u.opening && u.text)
+      .map((u) => u.text);
+    if ((event as { willContinue?: unknown }).willContinue === true) {
+      carried.push(...steered);
+      return;
+    }
     const reply = lastReply(event.messages);
-    if (reply?.stopReason === "error") return;
+    if (reply?.stopReason === "error") {
+      carried.push(...steered);
+      return;
+    }
     const opening = lastPrompt;
     lastPrompt = "";
+    const waiting = carried;
+    carried = [];
     if (reply?.stopReason === "aborted") return;
-    // The opening prompt, then each message steered into the run (#335), each
-    // with the reply that followed it.
-    for (const turn of turnsOf(event.messages, opening)) {
-      try {
-        const child = spawn("anamn", ["hook", "capture"], {
-          env: anamnEnv(),
-          stdio: ["pipe", "ignore", "ignore"],
-          detached: true,
-        });
-        child.on("error", () => {});
-        child.stdin?.on("error", () => {});
-        child.stdin?.end(JSON.stringify({ user: turn.user, assistant: textOf(turn.reply) }));
-        child.unref();
-      } catch {}
+    // The opening prompt, then each message steered into the run (#335) with
+    // the reply that followed it; a steered message carried from a run that
+    // did not finish takes this run's last reply. The captures run one after
+    // another, in the background, so they never open the store together.
+    const turns = turnsOf(event.messages, opening);
+    const final = textOf(reply);
+    for (const text of waiting) {
+      if (final && !turns.some((t) => t.user === text)) turns.push({ user: text, reply: final });
     }
+    captureInOrder(turns);
   });
 
   // Cue recall (A7): a memory cued by this call's command, path or error
