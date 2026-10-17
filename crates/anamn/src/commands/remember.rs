@@ -6,11 +6,24 @@ use anamn_core::store::{self, Error, NewMemory, Store, WriteResult};
 
 use crate::{Failure, compose_provenance, emit, parse_when, print_envelope};
 
+/// Validate `--cue` specs (A7) into the `cue:` tags that store them.
+pub fn cue_tags(specs: &[String]) -> Result<Vec<String>, Failure> {
+    specs
+        .iter()
+        .map(|spec| {
+            anamn_core::cue::Cue::parse_spec(spec)
+                .map(|c| c.tag())
+                .map_err(|e| Failure::new(Error::Invalid(e)))
+        })
+        .collect()
+}
+
 /// The `remember` flags, grouped so the moved body keeps its bindings.
 pub struct Options {
     pub text: String,
     pub facets: Vec<String>,
     pub tags: Vec<String>,
+    pub cues: Vec<String>,
     pub id: Option<String>,
     pub harness: Option<String>,
     pub session: Option<String>,
@@ -25,7 +38,8 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
     let Options {
         text,
         facets,
-        tags,
+        mut tags,
+        cues,
         id,
         harness,
         session,
@@ -34,6 +48,10 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
         scrub,
         dedup,
     } = opts;
+
+    // A7: a cue is a tag; a bad spec is refused before anything is written.
+    let cue_tags = cue_tags(&cues)?;
+    tags.extend(cue_tags.iter().cloned());
 
     // ADR-0003: no explicit facet means `project`.
     let facets = if facets.is_empty() {
@@ -87,16 +105,26 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
         )
         .map_err(Failure::new)?
     {
-        let data = serde_json::json!({
+        let mut data = serde_json::json!({
             "id": id,
             "deduplicated": true,
             "similarity": score,
         });
+        // The existing memory keeps its own tags: a cue asked for here is
+        // reported, and `supersede --cue` adds it.
+        if !cue_tags.is_empty() {
+            data["cues_not_added"] = serde_json::json!(cue_tags);
+        }
         emit(json, &data, |r| {
             format!(
-                "deduplicated: near-duplicate of {} (Jaccard {:.3}); nothing stored",
+                "deduplicated: near-duplicate of {} (Jaccard {:.3}); nothing stored{}",
                 r["id"].as_str().unwrap_or("?"),
-                r["similarity"].as_f64().unwrap_or(0.0)
+                r["similarity"].as_f64().unwrap_or(0.0),
+                if r.get("cues_not_added").is_some() {
+                    " (cue not added: use supersede --cue)"
+                } else {
+                    ""
+                }
             )
         });
         return Ok(());

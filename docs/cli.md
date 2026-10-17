@@ -22,13 +22,13 @@ anamn --token=<token> <command> # authenticate CLI call with scoped token (or AN
 
 ## Commands (WP1)
 
-anamn remember --text ... [--facet f]... [--tag t]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--scrub[=MODE]] [--dedup] [--json]
+anamn remember --text ... [--facet f]... [--tag t]... [--cue KIND:PATTERN]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--scrub[=MODE]] [--dedup] [--json]
 anamn link <from> <to> [--as follows|relates|duplicates|extends|derives] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
 anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--fusion MODE] [--weight NAME=VALUE]... [--explain] [--json]
 anamn history <id> [--as-of TS] [--json]
-anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--json]
+anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--cue KIND:PATTERN]... [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
 anamn context --budget 4000 <question> [--as-of TS] [--prefer-harness H] [--entity NAME] [--semantic URL] [--semantic-model M] [--semantic-candidates N] [--facet F]... [--tag T]... [--record] [--detail] [--fusion MODE] [--weight NAME=VALUE]... [--explain] [--json]
 anamn export [--out PATH] [--plaintext --confirm] [--json]
@@ -40,6 +40,7 @@ anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
 anamn hook recall [--budget N] [<question>...] (plain text only)
 anamn hook capture [--all] [--json] (payload JSON on stdin)
+anamn hook cue [--json] (tool payload JSON on stdin)
 anamn hook settle [--every <minutes>] [--json]
 anamn hook install --hermes [--json]
 anamn mcp [--read-only] [--json]
@@ -180,6 +181,34 @@ anamn forget <id> [--hard] [--json]
   refused before anything is written (#133, #161).
 - `supersede` appends a new version carrying facets/tags over; the old row
   is kept and marked replaced (visible in `history`).
+- `remember --cue KIND:PATTERN` (repeatable) names the situation a memory
+  is for, so `hook cue` can surface it when a tool call hits it (#321).
+  `cmd:<prefix>` matches a shell command segment that starts with the
+  prefix. Segments split on `;`, `&`, `|`, `(`, `)`, backticks and newlines
+  outside quotes; quotes are removed, a backslash-newline joins lines, and
+  heredoc bodies are skipped, so a commit message that mentions a command
+  is not that command. A segment is read from its program: leading
+  `VAR=value` assignments, the wrappers `env`, `sudo`, `time`, `nohup`,
+  `exec`, `command`, `nice` and `timeout` with their options, and the
+  directory of a program named by an absolute or `~` path are dropped; the
+  pattern is read the same way. For `sh|bash|zsh|dash <script>` the script
+  alone matches too, so `cmd:scripts/validate.sh` fires on `env -u X sh
+  scripts/validate.sh`. A prefix ending in a letter or digit must end a
+  word: `cmd:make test` fires on `make test -j4`, not on `make test-unit`,
+  `make test_x` or `make test.sh`. Options before a subcommand (`git -C x
+  push`) are not skipped. `path:<glob>` matches a path the tool named,
+  whole or any suffix after a `/` (`*` and `?` stop at `/`, `**` spans
+  directories; empty and `.` components are ignored), so `path:Cargo.toml`
+  fires on `/repo/Cargo.toml`; a pattern ending in `/` matches everything
+  under that directory. Paths inside a shell command are not read.
+  `err:<text>` matches a failed call's error text, case-insensitively. The
+  cue is stored as the tag `cue:<kind>:<pattern>` (kind lowercased,
+  whitespace in a command collapsed, a leading `./` dropped from a path),
+  so it syncs, exports and is searched with the memory. An unknown kind,
+  an empty pattern or one over 200 characters is refused before anything is
+  written. `supersede --cue` adds cues to an existing memory, keeping its
+  other tags. With `--dedup`, a near-duplicate stores nothing, so its cue
+  is not added either: the report lists it as `cues_not_added`.
 - `history <id> --json` carries a `journey` array beside `versions`: one
   entry per stored version plus each dismissed conflicting attempt, each
   with `version`, `body`, a `reason` (`current`, `superseded`,
@@ -605,6 +634,27 @@ anamn forget <id> [--hard] [--json]
   never breaks a turn — any failure prints nothing and exits 0 — and it
   prints only with `--json` (`stored`, `id`, `salience`; or `stored: false`
   with `reason` or `reinforced`).
+- `hook cue` is the tool-time trigger for cued memories (#321). It reads
+  the host's tool-event JSON on stdin (at most 1 MiB): the command from
+  `command` or `tool_input.command`/`input.command`, paths from `paths`
+  (string or array), `path`, `file_path` or `notebook_path` at the top
+  level or under `tool_input`/`input`, the error text from `error` (set it
+  only for a failed call; Claude's `PostToolUseFailure` does), and the
+  session from `session`/`session_id`, else `ANAMN_SESSION`. It prints the
+  bodies of at most two live memories whose cue matches, newest first, each
+  at most 400 characters (a longer one ends in `…`), as plain text. A
+  memory outside its validity window or in the quarantined (imported) tier
+  is never cued; a local `promote` lifts that. A memory synced from
+  another device of the same owner (the foreign tier) is cued like a local
+  one. An error text is read up to 16 384 characters. Each memory is served once per session: the serve
+  is claimed in a local table before anything prints, so parallel tool
+  calls serve it once, and the claim expires after 24 h. A call without
+  any session shares one key, so a cue still fires once a day rather than
+  on every call. A serve is recorded in the serve log like a `hook recall`
+  serve (#310), under the same 150 ms lock wait. Off unless `[hooks] cue =
+  true`; off, or on any failure, it prints nothing and exits 0. `--json`
+  prints the report instead of the bodies: `served` (`id`, `cue`, `body`)
+  and `matched`, or `reason` (`cue off`, `nothing to match`).
 - `hook settle [--every <minutes>]` is the session-end consolidation step
   (#316), meant to run detached after a session closes. It runs at most
   once per window per device (default 30 minutes, `--every 0` for no
@@ -1293,7 +1343,7 @@ Which automatic jobs the harness hooks may run is policy as well (#320):
 ```toml
 [hooks]
 capture = true                  # default false: `hook capture` stores nothing
-cue = false                     # reserved for cue recall; default false
+cue = true                      # default false: `hook cue` prints nothing
 ```
 
 Capture is off until this says otherwise, as the active-memory plan keeps it
@@ -1301,7 +1351,9 @@ until the owner settles how captured rows are promoted (#308) and whether a
 model may extract from them (#309). Off, `hook capture` stores nothing
 (`--json` reports `stored: false, reason: "capture off"`) and `hook recall`
 keeps no prompt for it. A missing or unreadable file, or a value that is not
-a boolean, is off. Recall and `hook settle` are not switched here, and
+a boolean, is off. Cues are off the same way until `cue = true`: `hook cue`
+then prints nothing (`--json` reports `reason: "cue off"`). Recall and
+`hook settle` are not switched here, and
 `[hooks]` refuses unknown keys like every other table: `recall = false` or a
 misspelt `captur` makes the file fail to load, which leaves the hooks
 running with capture off but makes `context` and `search` refuse the file.

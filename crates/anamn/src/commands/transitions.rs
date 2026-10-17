@@ -11,6 +11,7 @@ pub struct SupersedeOptions {
     pub text: String,
     pub valid_from: Option<String>,
     pub valid_until: Option<String>,
+    pub cues: Vec<String>,
 }
 
 /// Replace a memory's current version, optionally setting its window.
@@ -20,7 +21,9 @@ pub fn supersede(store: &mut Store, opts: SupersedeOptions, json: bool) -> Resul
         text,
         valid_from,
         valid_until,
+        cues,
     } = opts;
+    let cue_tags = crate::commands::remember::cue_tags(&cues)?;
 
     let valid_from = valid_from
         .as_deref()
@@ -33,7 +36,7 @@ pub fn supersede(store: &mut Store, opts: SupersedeOptions, json: bool) -> Resul
         .transpose()
         .map_err(Failure::new)?;
     let mem = store
-        .supersede(&old, &text, valid_from, valid_to)
+        .supersede_adding_tags(&old, &text, valid_from, valid_to, &cue_tags)
         .map_err(Failure::new)?;
     emit(json, &mem, |m| {
         format!("superseded {} -> v{}", m.id, m.version)

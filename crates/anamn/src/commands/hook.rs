@@ -55,9 +55,12 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                             None,
                             prefer.as_deref(),
                         ) {
-                            for item in &pack.items {
-                                println!("{}", item.memory.body);
-                            }
+                            let text: String = pack
+                                .items
+                                .iter()
+                                .map(|i| format!("{}\n", i.memory.body))
+                                .collect();
+                            print_quietly(&text);
                             served = pack
                                 .items
                                 .iter()
@@ -98,23 +101,33 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
             // Swallowed like recall: a missing key, an unreadable store or
             // a malformed payload stores nothing, prints nothing (unless
             // --json asked for the report) and exits 0.
-            let mut raw = String::new();
-            use std::io::{IsTerminal as _, Read as _};
-            if std::io::stdin().is_terminal()
-                || std::io::stdin()
-                    .take(PAYLOAD_MAX_BYTES)
-                    .read_to_string(&mut raw)
-                    .is_err()
-            {
-                return Ok(());
-            }
-            let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            let Some(payload) = read_payload() else {
                 return Ok(());
             };
             if let Some(report) = capture(&payload, *all)
                 && json
             {
                 emit(json, &report, |_| String::new());
+            }
+        }
+        HookAction::Cue => {
+            // Swallowed like capture. The bodies print only after their
+            // serve is claimed, so a failure prints nothing.
+            let Some(payload) = read_payload() else {
+                return Ok(());
+            };
+            if let Some(report) = cue(&payload) {
+                if json {
+                    emit(json, &report, |_| String::new());
+                } else {
+                    let text: String = report["served"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|s| format!("{}\n", s["body"].as_str().unwrap_or_default()))
+                        .collect();
+                    print_quietly(&text);
+                }
             }
         }
         HookAction::Settle { every } => {
@@ -151,6 +164,31 @@ const CAPTURE_MAX_CHARS: usize = 4000;
 /// The most payload a capture reads: a turn-end event is a few KB, and a
 /// pipe that never closes must not grow without bound.
 const PAYLOAD_MAX_BYTES: u64 = 1 << 20;
+
+/// Write a hook's text to stdout in one go, ignoring a failure: a host
+/// that closed the pipe (a timeout) must not see a panic on stderr or a
+/// non-zero exit.
+fn print_quietly(text: &str) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
+
+/// The host's JSON payload on stdin, capped at [`PAYLOAD_MAX_BYTES`].
+/// `None` for a terminal, a read error or anything but JSON.
+fn read_payload() -> Option<serde_json::Value> {
+    use std::io::{IsTerminal as _, Read as _};
+    let mut raw = String::new();
+    if std::io::stdin().is_terminal()
+        || std::io::stdin()
+            .take(PAYLOAD_MAX_BYTES)
+            .read_to_string(&mut raw)
+            .is_err()
+    {
+        return None;
+    }
+    serde_json::from_str(&raw).ok()
+}
 
 /// A session id as one provenance token: whitespace becomes `_`, so a
 /// session can never smuggle a `harness:` token in, capped at 128 chars.
@@ -300,6 +338,150 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
         })),
         _ => skipped("not created"),
     }
+}
+
+/// The most cued bodies one tool call prints: a cue is a nudge, not a pack.
+const CUE_MAX_SERVED: usize = 2;
+
+/// The longest cued body printed, in characters; a longer one is cut to
+/// fit with a closing `…`.
+const CUE_BODY_CHARS: usize = 400;
+
+/// The most paths, and the longest command or error text, a cue reads
+/// from one call.
+const CUE_MAX_PATHS: usize = 64;
+const CUE_MAX_COMMAND_CHARS: usize = 16_384;
+
+/// What one tool call did, read from the host's payload: the top level
+/// (the lean shape a wrapper builds), then Claude's `tool_input`, then
+/// pi's `input`. `error` is the text of a failed call only.
+fn cue_event(payload: &serde_json::Value) -> anamn_core::cue::Event {
+    let scopes: Vec<&serde_json::Value> = [
+        Some(payload),
+        payload.get("tool_input"),
+        payload.get("input"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let command = scopes
+        .iter()
+        .find_map(|s| field(s, &["command", "cmd"]))
+        .map(|c| c.chars().take(CUE_MAX_COMMAND_CHARS).collect());
+    let mut paths: Vec<String> = Vec::new();
+    for scope in &scopes {
+        for key in ["paths", "path", "file_path", "notebook_path"] {
+            let found: Vec<&str> = match scope.get(key) {
+                Some(serde_json::Value::String(p)) => vec![p.as_str()],
+                Some(serde_json::Value::Array(ps)) => {
+                    ps.iter().filter_map(|p| p.as_str()).collect()
+                }
+                _ => Vec::new(),
+            };
+            for p in found {
+                let p = p.trim();
+                if !p.is_empty() && p.len() <= 4096 && !paths.iter().any(|q| q == p) {
+                    paths.push(p.to_string());
+                }
+            }
+        }
+    }
+    paths.truncate(CUE_MAX_PATHS);
+    anamn_core::cue::Event {
+        command,
+        paths,
+        error: field(payload, &["error"]).map(|e| e.chars().take(CUE_MAX_COMMAND_CHARS).collect()),
+    }
+}
+
+/// Cut `body` to [`CUE_BODY_CHARS`] on a character boundary.
+fn cap_body(body: &str) -> String {
+    if body.chars().count() <= CUE_BODY_CHARS {
+        return body.to_string();
+    }
+    let mut cut: String = body.chars().take(CUE_BODY_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// Serve the cued memories this tool call hits (A7). `None` when the store
+/// cannot be opened or the serve claimed: the caller stays silent.
+/// Otherwise the report, whose `served` bodies the caller prints.
+fn cue(payload: &serde_json::Value) -> Option<serde_json::Value> {
+    use anamn_core::cue::Cue;
+    use anamn_core::store::TrustTier;
+    use serde_json::json;
+    let none = |reason: &str| Some(json!({"served": [], "matched": 0, "reason": reason}));
+
+    // Opt-in like capture (#320): `[hooks] cue = true` in config.toml.
+    if !crate::config::hook_enabled("cue") {
+        return none("cue off");
+    }
+    let event = cue_event(payload);
+    if event.command.is_none() && event.paths.is_empty() && event.error.is_none() {
+        return none("nothing to match");
+    }
+    // Without a session every caller shares one key, so a cue still fires
+    // once (per day) rather than on every tool call.
+    let session = field(payload, &["session", "session_id"])
+        .and_then(|s| clean_session(&s))
+        .or_else(env_session)
+        .unwrap_or_default();
+
+    let path = Store::default_path().ok()?;
+    let (mut store, _) = Store::open_with_resolved_key(&path).ok()?;
+    let now = now_secs();
+    let mut hits = Vec::new();
+    for mem in store.cued_live().ok()? {
+        // Never looser than recall: a row outside its validity window is
+        // not cued, nor is a quarantined one (or one whose tier is unread).
+        if mem.valid_to.is_some_and(|t| t < now) || mem.valid_from.is_some_and(|f| f > now) {
+            continue;
+        }
+        let Some(cue) = mem
+            .tags
+            .iter()
+            .filter_map(|t| Cue::from_tag(t))
+            .find(|c| c.matches(&event))
+        else {
+            continue;
+        };
+        if !matches!(store.trust_tier(&mem), Ok(t) if t != TrustTier::Imported) {
+            continue;
+        }
+        hits.push((mem, cue.tag()));
+    }
+    let matched = hits.len();
+    if matched == 0 {
+        return Some(json!({"served": [], "matched": 0}));
+    }
+
+    // Claim before printing, under SERVE_LOG_WAIT: a tool call waits on
+    // another writer at most that long, and a failed claim prints nothing.
+    store.set_busy_timeout(SERVE_LOG_WAIT).ok()?;
+    let ids: Vec<String> = hits.iter().map(|(m, _)| m.id.clone()).collect();
+    let claimed = store
+        .claim_cue_serves(&session, &ids, now, CUE_MAX_SERVED)
+        .ok()?;
+    let served: Vec<_> = hits
+        .iter()
+        .filter(|(m, _)| claimed.contains(&m.id))
+        .collect();
+    // #310: a cue serve is reuse evidence, like a recall serve.
+    let log: Vec<(String, String)> = served
+        .iter()
+        .map(|(m, _)| (m.id.clone(), m.body.clone()))
+        .collect();
+    if !log.is_empty() {
+        let _ = store.record_served(&log, now);
+    }
+    Some(json!({
+        "served": served
+            .iter()
+            .map(|(m, cue)| json!({"id": m.id, "cue": cue, "body": cap_body(&m.body)}))
+            .collect::<Vec<_>>(),
+        "matched": matched,
+    }))
 }
 
 /// The `hook_runs` job `hook settle` claims.

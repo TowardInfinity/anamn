@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Cue recall: `remember --cue cmd:<prefix>|path:<glob>|err:<text>` (and
+  `supersede --cue`) names the situation a memory is for, stored as a
+  `cue:` tag, and `anamn hook cue` prints up to two cued memories when a
+  tool call's command, paths or error text hits one — once per memory per
+  session, never a quarantined row, silent on any failure. Off until
+  `[hooks] cue = true` (#321).
 - `[hooks] capture = true` in `config.toml` turns on automatic turn capture;
   it is off by default until the owner settles how captured rows are
   promoted (#308) and whether a model may extract from them (#309). Off,
