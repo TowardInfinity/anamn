@@ -1837,6 +1837,186 @@ fn hermes_settle_hook_starts_settle_from_local_bin_and_prints_nothing() {
     assert_eq!(seen, "hermes hook settle\n");
 }
 
+/// J8 (#347): the installed opencode plugin, run by node against a fake host
+/// (`tests/fixtures/opencode-host.mjs`, event shapes captured from opencode
+/// 2.0.26) with a fake `anamn` in `~/.local/bin`. Recall reaches the system
+/// prompt of a turn and of a compaction, a succeeded turn is captured with
+/// its last assistant message, a subagent's session is skipped, an
+/// interrupted turn is dropped, and unloading settles once — every call
+/// carrying harness `opencode` and its session id.
+#[cfg(unix)]
+#[test]
+fn the_opencode_plugin_recalls_captures_and_settles_through_the_host() {
+    let Some(node) = std::env::var_os("PATH").and_then(|p| {
+        std::env::split_paths(&p)
+            .map(|d| d.join("node"))
+            .find(|f| f.is_file())
+    }) else {
+        eprintln!("skipped: no node on PATH");
+        return;
+    };
+    let path = home("opencode-plugin-run");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode"]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    let bin_dir = path.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).expect("local bin");
+    std::fs::create_dir_all(path.join("calls")).expect("calls");
+    let stub = bin_dir.join("anamn");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\n\
+         f=$(mktemp \"$HOME/calls/c.XXXXXX\")\n\
+         printf '%s\\n%s\\n%s\\n' \"$*\" \"$ANAMN_HARNESS\" \"$ANAMN_SESSION\" > \"$f\"\n\
+         case \"$*\" in\n\
+         *'hook recall'*) printf '{\"data\":{\"items\":[{\"id\":\"m1\",\"body\":\"Deploys go through make ship.\"}]}}\\n' ;;\n\
+         *'hook capture'*) cat >> \"$f\" ;;\n\
+         esac\n",
+    )
+    .expect("stub");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode-host.mjs");
+    let run = Command::new(node)
+        .arg(&driver)
+        .arg(path.join(".config/opencode/plugin/anamn.js"))
+        .env_clear()
+        .env("HOME", &*path)
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("run node");
+    assert!(run.status.success(), "{run:?}");
+    let seen: serde_json::Value =
+        serde_json::from_slice(&run.stdout).expect("the driver prints JSON");
+
+    let memory = "<anamn-context>\nDeploys go through make ship.\n</anamn-context>";
+    assert_eq!(seen["id"], "anamn", "{seen}");
+    assert_eq!(seen["disposable"], true, "{seen}");
+    assert_eq!(
+        seen["hooks"],
+        serde_json::json!(["compaction", "context", "prompt"])
+    );
+    assert_eq!(
+        seen["rootSystem"],
+        serde_json::json!(["base", memory]),
+        "{seen}"
+    );
+    assert_eq!(
+        seen["childSystem"],
+        serde_json::json!(["base"]),
+        "a subagent: {seen}"
+    );
+    assert_eq!(
+        seen["compactionSystem"],
+        serde_json::json!([memory]),
+        "{seen}"
+    );
+
+    let mut calls: Vec<Vec<String>> = std::fs::read_dir(path.join("calls"))
+        .expect("calls")
+        .map(|e| {
+            let text = std::fs::read_to_string(e.expect("entry").path()).expect("call");
+            text.lines().map(str::to_string).collect()
+        })
+        .collect();
+    calls.sort();
+    let recall = |prompt: &str| {
+        vec![
+            format!("--json hook recall --budget 1200 -- {prompt}"),
+            "opencode".to_string(),
+            "ses_root".to_string(),
+        ]
+    };
+    let mut want = vec![
+        vec![
+            r#"hook capture"#.to_string(),
+            "opencode".to_string(),
+            "ses_root".to_string(),
+            r#"{"user":"how do I deploy","assistant":"final answer"}"#.to_string(),
+        ],
+        vec![
+            "hook settle".to_string(),
+            "opencode".to_string(),
+            String::new(),
+        ],
+        recall("dropped prompt"),
+        recall("how do I deploy"),
+        recall("how do I deploy"),
+    ];
+    want.sort();
+    assert_eq!(
+        calls, want,
+        "recall x3 (two prompts, one compaction), capture, settle"
+    );
+}
+
+/// An opencode install from before J8 holds the skill and (with `--mcp`) the
+/// server but no plugin: `doctor` calls the companion absent, and `--install`
+/// again adds the plugin without touching the rest.
+#[test]
+fn an_opencode_install_from_before_the_plugin_gains_it_on_reinstall() {
+    let path = home("opencode-before-plugin");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode", "--mcp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let plugin = path.join(".config/opencode/plugin/anamn.js");
+    let full = tree(&path);
+    let at = path.join(".config/anamn/wiring.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&at).expect("record")).expect("JSON");
+    record["harnesses"]["opencode"]["files"]
+        .as_array_mut()
+        .expect("files")
+        .retain(|f| {
+            !f["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("plugin/anamn.js"))
+        });
+    std::fs::write(&at, serde_json::to_vec_pretty(&record).expect("JSON")).expect("record");
+    std::fs::remove_file(&plugin).expect("drop the plugin");
+
+    let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    let row = env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["name"] == "opencode")
+        .expect("opencode")
+        .clone();
+    assert_eq!(row["companion_state"], "absent", "{row}");
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode", "--mcp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(plugin.exists(), "the plugin is back");
+    let again = without_store(&tree(&path));
+    assert_eq!(
+        again.keys().collect::<Vec<_>>(),
+        full.keys().collect::<Vec<_>>(),
+        "the same files as a fresh install"
+    );
+}
+
+/// A second anamn file in opencode's `plugin/` would run beside ours, so
+/// install refuses and names it, writing nothing (J8, #347).
+#[test]
+fn a_second_anamn_plugin_in_opencodes_plugin_directory_is_refused() {
+    let (_guard, path) = seeded("opencode", "before");
+    let dir = path.join(".config/opencode/plugin");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let other = dir.join("anamn-old.js");
+    std::fs::write(&other, "export default {}\n").expect("plugin");
+    let before = tree(&path);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "opencode"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        err.contains(&other.display().to_string()) && err.contains("run twice"),
+        "{err}"
+    );
+    assert_eq!(tree(&path), before, "nothing may be written");
+}
+
 /// The skill's path under HOME for `harness`, read from its `fresh` fixture —
 /// `None` for a harness that has no skill.
 fn skill_path(harness: &str) -> Option<String> {

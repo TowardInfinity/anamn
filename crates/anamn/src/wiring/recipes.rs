@@ -335,25 +335,37 @@ const PI_MCP_SERVER: ConfigEntry = ConfigEntry {
 /// into a dotfiles checkout, and a server already there would load twice, so
 /// install refuses one it finds in it.
 ///
-/// No recall step. opencode 2.0.26 does not load the config's `instructions`
+/// No recall file. opencode 2.0.26 does not load the config's `instructions`
 /// list: in a throwaway session only `AGENTS.md` reached the model's
 /// `core/instructions`, and files named in `instructions` never did, relative
 /// or absolute. It does inject an MCP server's `initialize` instructions
 /// (`core/mcp-guidance`), so the server carries the guidance.
 ///
-/// Do **not** guess a hook here. opencode's local plugin files load from the
-/// config dir's `plugin/` and `plugins/` (the owner's live `secretgate.js`,
-/// `herdr-agent-state.js`; the binary's own diagnostic text names those
-/// directories), but the module contract disagrees with itself in this
-/// version: the installed `@opencode-ai/plugin` 1.18.1 types say a plugin is
-/// `async (input) => Hooks`, while the working `secretgate.js` exports
-/// `{ id, setup }`. Wiring a hook on a shape we cannot verify would be a
-/// guess, so a hook waits for a verified contract.
+/// The hooks are a local plugin, `plugin/anamn.js` in the config dir (J8,
+/// #347). **Evidence** (opencode 2.0.26, a throwaway HOME and `XDG_*`, a
+/// local Ollama `qwen3:8b`, a logging probe plugin): the config dir's
+/// `plugin/` is loaded; the module is `export default { id, setup(ctx) }`
+/// (`setup` may return a dispose function, which ran at shutdown);
+/// `ctx.session.hook("prompt" | "context" | "compaction")` run with
+/// `sessionID` and, for `context` and `compaction`, a `system` array of
+/// `{type: "text", text}` parts — a part pushed in `context` reached the
+/// model; `ctx.event.subscribe` yields `session.execution.started /
+/// succeeded`, `session.text.ended` (`data.text`, `assistantMessageID`) and
+/// `session.created`. The v1 names (`experimental.chat.system.transform`,
+/// `experimental.session.compacting`, `session.idle`) are absent from the 2.0
+/// binary, so none is used. See the plugin's own header for the jobs.
 pub static OPENCODE: Harness = Harness {
     name: "opencode",
     root_env: Some("XDG_CONFIG_HOME"),
     root: ".config",
     steps: &[
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "opencode/plugin/anamn.js",
+            body: OPENCODE_PLUGIN_JS,
+            executable: false,
+            loaded: Loaded::Dir,
+        }),
         Step::File(OwnedFile {
             env_path: None,
             path: "opencode/skills/anamn-memory/SKILL.md",
@@ -378,9 +390,15 @@ pub static OPENCODE: Harness = Harness {
             mcp: true,
         }),
     ],
-    note: "Restart opencode to load the anamn-memory skill (and, with --mcp, the anamn \
-           MCP server).",
+    note: "Restart opencode (`opencode service restart`) to load the plugin and the \
+           anamn-memory skill (and, with --mcp, the anamn MCP server). \
+           Capture is on; opt out with `[hooks] capture = false` in anamn's config.toml \
+           (`anamn config-path`).",
 };
+
+/// The opencode 2 plugin: recall into the system prompt, capture, recall
+/// into a compaction, and settle. Its own header says what each does.
+const OPENCODE_PLUGIN_JS: &str = include_str!("opencode-plugin.js");
 
 /// Hermes' `pre_llm_call` hook: the documented JSON wire protocol, in the
 /// standard library only (no `jq`, no third-party import), and a silent `{}`

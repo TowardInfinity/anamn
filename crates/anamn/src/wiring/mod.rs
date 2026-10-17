@@ -3589,11 +3589,9 @@ mod tests {
                         .path
                         .split('/')
                         .any(|part| part == "anamn" || part.contains(COMPANION_STEM)),
-                    _ => f
-                        .path
-                        .split('/')
-                        .next_back()
-                        .is_some_and(|name| name.contains(COMPANION_STEM)),
+                    _ => f.path.split('/').next_back().is_some_and(|name| {
+                        name.contains(COMPANION_STEM) || name.starts_with("anamn.")
+                    }),
                 };
                 assert!(marked, "{}: {} must carry the maker's mark", h.name, f.path);
                 // Wiring never writes a URL or a credential into a host config.
