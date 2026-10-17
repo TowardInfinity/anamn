@@ -2162,6 +2162,8 @@ fn doctor_report(
         Some(dir) => Some(notes::check_vault(&dir, store)?),
         None => None,
     };
+    let wiring = wiring::report();
+    let hooks = hooks_report(store)?;
     Ok(DoctorReport {
         db_path: path.display().to_string(),
         journal_mode: store.journal_mode()?,
@@ -2177,8 +2179,9 @@ fn doctor_report(
         vault: vault_report,
         fts_rebuilt,
         sketches_rebuilt,
-        wiring: wiring::report(),
-        hooks: hooks_report(store)?,
+        harnesses: commands::doctor::harness_matrix(&wiring, &hooks),
+        wiring,
+        hooks,
         llm: llm_report(),
     })
 }
@@ -2196,13 +2199,36 @@ fn llm_report() -> serde_json::Value {
         return serde_json::json!({"configured": false});
     }
     match config::resolve_extract(&file, None, None, None, None) {
-        Ok(s) => serde_json::json!({
-            "configured": true,
-            "provider": s.provider,
-            "model": s.model,
-            "base_url": s.base_url,
-            "transport": extract::transport_class(&s.base_url, &s.allow_hosts).as_str(),
-        }),
+        Ok(s) if std::env::var("ANAMN_DOCTOR_PROBE").is_ok_and(|v| v == "off") => {
+            serde_json::json!({
+                "configured": true,
+                "provider": s.provider,
+                "model": s.model,
+                "base_url": s.base_url,
+                "transport": extract::transport_class(&s.base_url, &s.allow_hosts).as_str(),
+                "probe": "skipped (ANAMN_DOCTOR_PROBE=off)",
+            })
+        }
+        Ok(s) => {
+            let (reachable, probe) = match extract::probe(&s, extract::PROBE_TIMEOUT) {
+                extract::Probe::Reachable { status } => (true, format!("answered HTTP {status}")),
+                extract::Probe::Refused => (false, "refused by the transport guard".to_string()),
+                extract::Probe::Timeout => (
+                    false,
+                    format!("no answer in {}s", extract::PROBE_TIMEOUT.as_secs()),
+                ),
+                extract::Probe::Unreachable(e) => (false, e),
+            };
+            serde_json::json!({
+                "configured": true,
+                "provider": s.provider,
+                "model": s.model,
+                "base_url": s.base_url,
+                "transport": extract::transport_class(&s.base_url, &s.allow_hosts).as_str(),
+                "reachable": reachable,
+                "probe": probe,
+            })
+        }
         Err(e) => serde_json::json!({"configured": true, "error": e.to_string()}),
     }
 }
@@ -2305,7 +2331,12 @@ struct DoctorReport {
     /// The automatic hooks on this device (A12): their `[hooks]` switches,
     /// when each fired for each harness, and the last settle report.
     hooks: serde_json::Value,
-    /// The LLM endpoint and its transport class (#340); nothing is sent.
+    /// Per harness, which jobs its recipe wires and when each last fired
+    /// (J10, #348).
+    harnesses: serde_json::Value,
+    /// The LLM endpoint, its transport class (#340) and whether it answers
+    /// (J10, #348); only a bounded `GET /models` is sent, and only to a
+    /// base the owner named.
     llm: serde_json::Value,
 }
 

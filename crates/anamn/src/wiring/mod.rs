@@ -369,6 +369,65 @@ fn file_bytes(h: &Harness, f: &OwnedFile) -> String {
     f.body.replace("{HARNESS}", h.name)
 }
 
+/// Which automatic jobs a harness's recipe wires (J10, #348), read from the
+/// bytes install writes rather than listed by hand, so a recipe that gains
+/// or loses a hook changes `doctor` with it. Each pair is the job and
+/// whether a hook run notes it in the `hook_fired` matrix (`compact` is
+/// noted only where the hook itself says it is a compaction: Claude's
+/// `SessionStart` matcher; opencode's compaction hook reuses the turn's
+/// recall, which runs no process of its own). Comment lines and the usage
+/// skill are skipped: they document these commands without running them.
+/// `skip` names what the owner's own `settings.json` already runs, which the
+/// plugin leaves out.
+fn recipe_jobs(h: &Harness, skip: recipes::Skip) -> Vec<(&'static str, bool)> {
+    let mut jobs: Vec<(&'static str, bool)> = Vec::new();
+    let mut add = |job: &'static str, tracked: bool| match jobs.iter_mut().find(|(j, _)| *j == job)
+    {
+        Some(row) => row.1 |= tracked,
+        None => jobs.push((job, tracked)),
+    };
+    for f in h.files() {
+        if matches!(f.loaded, Loaded::Skill { .. }) || f.body == recipes::SKILL_MD {
+            continue;
+        }
+        let raw: String = file_bytes(h, f)
+            .lines()
+            .filter(|l| {
+                let t = l.trim_start();
+                !(t.starts_with("//") || (t.starts_with('#') && !t.starts_with("#!")))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        // The scripts spell argv as a list (`"hook", "recall"`), the plugin
+        // as a command line: one spacing for both.
+        let text = raw
+            .replace(['"', '\'', ',', '[', ']'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for job in ["recall", "capture", "cue", "settle"] {
+            if text.contains(&format!("hook {job}")) {
+                add(job, true);
+            }
+        }
+        if raw.contains("\"matcher\": \"compact\"") {
+            add("compact", true);
+        }
+        if raw.contains("hook(\"compaction\"") {
+            add("compact", false);
+        }
+    }
+    if h.plugins().next().is_some() {
+        if skip.recall {
+            add("recall", true);
+        }
+        if skip.capture {
+            add("capture", true);
+        }
+    }
+    jobs
+}
+
 /// A hook of the owner's own that already runs an anamn command.
 #[derive(Clone, PartialEq, Eq)]
 struct ForeignHook {
@@ -3214,8 +3273,13 @@ pub fn report() -> serde_json::Value {
             };
             let overlap = (skip.recall && carries("anamn hook recall"))
                 || (skip.capture && carries("anamn hook capture"));
+            let jobs: Vec<serde_json::Value> = recipe_jobs(h, skip)
+                .into_iter()
+                .map(|(job, tracked)| serde_json::json!({"job": job, "tracked": tracked}))
+                .collect();
             serde_json::json!({
                 "name": h.name,
+                "jobs": jobs,
                 "wired": done.is_some()
                     && configs.iter().all(|(_, state)| state == "wired")
                     && plugin.is_none_or(|state| state == "registered")

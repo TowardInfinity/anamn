@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `anamn doctor` shows a per-harness job matrix (`harnesses` in `--json`, a
+  table in the human output): for each recorded harness, which of recall,
+  capture, settle, cue and compact its recipe wires and when each last fired,
+  and an `llm` reachability check for a configured `[extract]` base (a 2 s
+  `GET /models` through the transport guard; never sent for an unconfigured
+  LLM or a refused base). The post-`/compact` recall is now noted as its own
+  job, `compact`, in `hooks.fired`. `scripts/e2e-harnesses.sh` installs every
+  harness into a throwaway HOME, drives the hook payloads and checks that a
+  memory remembered through one harness is recalled through another (#348).
 - `anamn setup --refresh [--dry-run] [--json]` re-wires every recorded
   harness that is outdated or whose recipe now renders other bytes than the
   record holds (pi's `exposure`, a changed extension, the 0.8.0 `claude`

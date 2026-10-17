@@ -36,6 +36,8 @@ fn run(db: &Path, harness: Option<&str>, args: &[&str], stdin: &str) -> (i32, St
         .env("ANAMN_TEST_KEY", KEY)
         .env("ANAMN_TEST_KEYSTORE", "off")
         .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        // The base this suite names is a real tailnet address: never ask it.
+        .env("ANAMN_DOCTOR_PROBE", "off")
         .env("HOME", db.with_extension("home"))
         .env_remove("ANAMN_KEY")
         .env_remove("ANAMN_EXTRACT_PROVIDER")

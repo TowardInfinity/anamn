@@ -377,6 +377,47 @@ pub(crate) fn complete(
     .map_err(|f| f.error)
 }
 
+/// How long `doctor` waits for the configured LLM to answer (J10, #348):
+/// short enough that an offline machine does not stall a health report.
+pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The outcome of [`probe`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// The server answered an HTTP request (any status: a 401 or a 404 on
+    /// `/models` still proves something is listening and speaking HTTP).
+    Reachable { status: u16 },
+    /// The guard refuses this base; nothing was sent.
+    Refused,
+    /// No answer within the timeout.
+    Timeout,
+    /// The connection failed (closed port, DNS, TLS).
+    Unreachable(String),
+}
+
+/// A bounded reachability check of the endpoint `settings` names: the same
+/// guard as every LLM POST, then one `GET {base_url}/models` with
+/// [`PROBE_TIMEOUT`]. It sends no memory text and asks for no completion,
+/// so it costs no tokens. Only called for a base the owner named
+/// (`config::extract_named`); `doctor` never probes the default remote preset.
+pub fn probe(settings: &ExtractSettings, timeout: std::time::Duration) -> Probe {
+    if guard_base_url("extract", &settings.base_url, &settings.allow_hosts).is_err() {
+        return Probe::Refused;
+    }
+    let url = format!("{}/models", settings.base_url.trim_end_matches('/'));
+    let mut req = llm_agent(timeout).get(&url);
+    if let Some(k) = settings.api_key.as_deref() {
+        req = req.header("Authorization", &format!("Bearer {k}"));
+    }
+    match req.call() {
+        Ok(resp) => Probe::Reachable {
+            status: resp.status().as_u16(),
+        },
+        Err(ureq::Error::Timeout(_)) => Probe::Timeout,
+        Err(e) => Probe::Unreachable(e.to_string()),
+    }
+}
+
 /// The one global request timeout every product LLM call uses.
 pub(crate) const LLM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 

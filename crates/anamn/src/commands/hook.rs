@@ -154,7 +154,11 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                         }
                         // A12: the matrix `doctor` prints, after the turn's
                         // own writes; a read, and a write once a minute.
-                        note_fired(&mut store, "recall", FIRED_NOTE_GAP_SECS);
+                        // J10: the post-compaction recall (a `SessionStart`
+                        // payload) is the compact job, noted apart from the
+                        // per-prompt recall so `doctor` can tell them apart.
+                        let job = if project_ask { "compact" } else { "recall" };
+                        note_fired(&mut store, job, FIRED_NOTE_GAP_SECS);
                     }
                 }
             }
