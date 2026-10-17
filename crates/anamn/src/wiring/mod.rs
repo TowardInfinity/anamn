@@ -2221,6 +2221,14 @@ mod tests {
                     && body.contains("return { message: {"),
                 "{name}: recall is a hidden message"
             );
+            // The message stays in the transcript, so a memory already
+            // injected this session is skipped until compaction drops it.
+            assert!(
+                body.contains(r#"["--json", "hook", "recall""#)
+                    && body.contains("!injected.has(i.id)")
+                    && body.contains(r#"pi.on("session_compact", forgetInjected)"#),
+                "{name}: recall skips what this session already holds"
+            );
         }
     }
 

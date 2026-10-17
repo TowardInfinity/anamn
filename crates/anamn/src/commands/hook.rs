@@ -55,11 +55,30 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                             None,
                             prefer.as_deref(),
                         ) {
-                            let text: String = pack
-                                .items
-                                .iter()
-                                .map(|i| format!("{}\n", i.memory.body))
-                                .collect();
+                            // `--json` names each memory (#328), so the
+                            // pi/omp extension can skip what it already
+                            // added to the session; an abstention prints
+                            // nothing either way.
+                            let text: String = if json && !pack.items.is_empty() {
+                                let items: Vec<serde_json::Value> = pack
+                                    .items
+                                    .iter()
+                                    .map(|i| serde_json::json!({"id": i.memory.id, "body": i.memory.body}))
+                                    .collect();
+                                format!(
+                                    "{}\n",
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "schema": anamn_core::store::SCHEMA_VERSION,
+                                        "data": {"items": items},
+                                    })
+                                )
+                            } else {
+                                pack.items
+                                    .iter()
+                                    .map(|i| format!("{}\n", i.memory.body))
+                                    .collect()
+                            };
                             print_quietly(&text);
                             served = pack
                                 .items

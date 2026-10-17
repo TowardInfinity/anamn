@@ -140,7 +140,7 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
 /// so `context` is for a prompt without one. This is guidance, not recall.
 const INSTRUCTIONS: &str = "anamn is your long-term memory across sessions and agents: \
      recall what is known before you plan, and keep what will matter later.
-- If the prompt holds no <anamn-context> block, call `context` with the task; \
+- If the conversation holds no <anamn-context> block, call `context` with the task; \
      if it does, that block is the recall already.
 - To look something up, `search`, then `get` or `history`.
 - Call `remember` only for a durable fact (a preference, a convention, a quirk, \
@@ -149,7 +149,7 @@ const INSTRUCTIONS: &str = "anamn is your long-term memory across sessions and a
 /// [`INSTRUCTIONS`] for a server that refuses `remember`.
 const READ_ONLY_INSTRUCTIONS: &str = "anamn is your long-term memory across sessions and agents \
      (read-only here): recall what is known before you plan.
-- If the prompt holds no <anamn-context> block, call `context` with the task; \
+- If the conversation holds no <anamn-context> block, call `context` with the task; \
      if it does, that block is the recall already.
 - To look something up, `search`, then `get` or `history`.";
 
