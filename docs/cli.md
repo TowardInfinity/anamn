@@ -986,8 +986,14 @@ anamn forget <id> [--hard] [--json]
   `UserPromptSubmit` nor `SessionStart`; with a capture hook, no `Stop`.
   Settle is always the plugin's. `doctor` lists those hooks and flags
   `DUPLICATE` (`foreign_hooks_overlap`) when you add one after install that
-  the plugin also carries; run `--uninstall claude` then `--install claude`
-  to regenerate the plugin's hooks. A 0.8.0 `claude` install (its skill in
+  the plugin also carries; run `--install claude` again and it renders the
+  plugin's `hooks.json` anew (reported as `updated`, not `already wired`)
+  without the events yours covers. Only the user-level `settings.json` is
+  read, not a project's `.claude/settings.json` or `settings.local.json`.
+  Claude Code itself records the marketplace and the plugin in that file
+  (`extraKnownMarketplaces.anamn-local`, `enabledPlugins`) when `claude
+  plugin` runs; anamn never edits the file, and `--uninstall claude` has
+  `claude` remove both entries. A 0.8.0 `claude` install (its skill in
   `~/.claude/skills`) or `claude-plugin` install is refused with the
   command to run: `--uninstall` it, then `--install claude`.
 

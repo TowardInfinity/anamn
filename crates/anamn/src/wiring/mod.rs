@@ -836,6 +836,10 @@ struct Companion {
     /// The bytes were already on disk when we installed (so uninstall leaves
     /// them: they are not ours to delete).
     already_ours: bool,
+    /// The file is in the record already and its bytes are rendered anew
+    /// (the plugin's hooks, once the owner's own hooks changed): the record's
+    /// row takes the new hash, and uninstall still removes it.
+    rewrite: bool,
 }
 
 fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
@@ -848,8 +852,9 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
                 &format!(
                     "{old} was wired by an older anamn (or under another root), and \
                      {name} is wired differently now; run --uninstall {name}, then \
-                     --install {name} again",
-                    name = h.name
+                     --install {name}{mcp} again",
+                    name = h.name,
+                    mcp = if done.has_mcp() { " --mcp" } else { "" }
                 ),
             ));
         }
@@ -903,11 +908,36 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
         } else {
             plan_plugins(h)?
         };
-        if missing.is_empty() && plugins.is_empty() {
+        // The plugin's hooks follow the owner's own: when those changed since
+        // install, the file is rendered again. The record's hash held (drift
+        // above), so the bytes on disk are ours to replace.
+        let mut rewrites = Vec::new();
+        for f in h.files().filter(|f| f.loaded == Loaded::Plugin) {
+            let path = file_path(h, f).map_err(Failure::new)?;
+            let bytes = file_bytes(h, f);
+            let on_disk = std::fs::read(&path).map_err(|e| Failure::new(e.into()))?;
+            if on_disk != bytes.as_bytes() {
+                rewrites.push(Companion {
+                    path,
+                    bytes,
+                    executable: f.executable,
+                    write: true,
+                    already_ours: false,
+                    rewrite: true,
+                });
+            }
+        }
+        if missing.is_empty() && plugins.is_empty() && rewrites.is_empty() {
             return Ok(Decision::Wired);
         }
-        let companions = plan_companions(h, missing, &record)?;
-        let dirs = new_dirs(companions.iter().map(|c| c.path.as_path()))?;
+        let mut companions = plan_companions(h, missing, &record)?;
+        companions.extend(rewrites);
+        let dirs = new_dirs(
+            companions
+                .iter()
+                .filter(|c| !c.rewrite)
+                .map(|c| c.path.as_path()),
+        )?;
         return Ok(Decision::Apply(Plan {
             extends: true,
             mcp: done.has_mcp(),
@@ -1086,6 +1116,7 @@ fn plan_companions(
             executable: f.executable,
             write: !already_ours,
             already_ours,
+            rewrite: false,
         });
     }
     Ok(companions)
@@ -1622,7 +1653,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             .map(|c| {
                 serde_json::json!({
                     "path": c.path.display().to_string(),
-                    "action": if c.write { "write" } else { "present" },
+                    "action": if c.rewrite { "update" } else if c.write { "write" } else { "present" },
                     "bytes": c.bytes.len(),
                 })
             })
@@ -1663,7 +1694,8 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             }
             for c in plan.companions.iter().filter(|c| c.write) {
                 out.push_str(&format!(
-                    "\nwould write {} ({} bytes)",
+                    "\nwould {} {} ({} bytes)",
+                    if c.rewrite { "update" } else { "write" },
                     c.path.display(),
                     c.bytes.len()
                 ));
@@ -1728,7 +1760,17 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             },
         });
     }
-    for companion in &plan.companions {
+    for companion in plan.companions.iter().filter(|c| c.rewrite) {
+        let path = companion.path.display().to_string();
+        if let Some(row) = record.harnesses.get_mut(h.name).and_then(|d| {
+            d.files
+                .iter_mut()
+                .find(|f| f.kind == FileKind::Companion && f.path == path)
+        }) {
+            row.sha = sha256_hex(companion.bytes.as_bytes());
+        }
+    }
+    for companion in plan.companions.iter().filter(|c| !c.rewrite) {
         files.push(InstalledFile {
             path: companion.path.display().to_string(),
             kind: FileKind::Companion,
@@ -1822,13 +1864,14 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         .map(|c| {
             serde_json::json!({
                 "path": c.path.display().to_string(),
-                "action": if c.write { "create" } else { "present" },
+                "action": if c.rewrite { "update" } else if c.write { "create" } else { "present" },
             })
         })
         .collect();
     let report = serde_json::json!({
         "harness": h.name,
         "installed": true,
+        "updated": plan.companions.iter().filter(|c| c.rewrite).map(|c| c.path.display().to_string()).collect::<Vec<_>>(),
         "dry_run": false,
         "binary": std::env::current_exe().ok().map(|p| p.display().to_string()),
         "config": configs.first(),
@@ -1840,7 +1883,15 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         "note": h.note,
     });
     crate::emit(json, &report, |_r| {
-        let mut out = format!("wired {}", h.name);
+        let only_updates = plan.extends
+            && plan.plugins.is_empty()
+            && !plan.companions.is_empty()
+            && plan.companions.iter().all(|c| c.rewrite);
+        let mut out = format!(
+            "{} {}",
+            if only_updates { "updated" } else { "wired" },
+            h.name
+        );
         for (i, p) in plan.configs.iter().enumerate() {
             let what = match p {
                 Patch::Create { path, .. } => format!("created {}", path.display()),
@@ -1864,7 +1915,11 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             ));
         }
         for c in plan.companions.iter().filter(|c| c.write) {
-            out.push_str(&format!("\nwrote {}", c.path.display()));
+            out.push_str(&format!(
+                "\n{} {}",
+                if c.rewrite { "updated" } else { "wrote" },
+                c.path.display()
+            ));
         }
         for p in &plan.plugins {
             out.push_str(&format!("\nran {}", p.shown(&p.add)));
@@ -1966,7 +2021,7 @@ fn apply(plan: &Plan) -> Result<(), Error> {
         std::fs::create_dir_all(dir)?;
     }
     let mut written: Vec<&Path> = Vec::new();
-    for companion in plan.companions.iter().filter(|c| c.write) {
+    for companion in plan.companions.iter().filter(|c| c.write && !c.rewrite) {
         let wrote = std::fs::write(&companion.path, &companion.bytes).map_err(Error::from);
         let wrote = wrote.and_then(|()| {
             if companion.executable {
@@ -2028,6 +2083,11 @@ fn apply(plan: &Plan) -> Result<(), Error> {
             take_back(&written, &patched);
             return Err(e);
         }
+    }
+    // Rendered anew last, so nothing after it can fail and leave the old
+    // hooks promised to a plugin that was not registered.
+    for c in plan.companions.iter().filter(|c| c.rewrite) {
+        std::fs::write(&c.path, &c.bytes)?;
     }
     Ok(())
 }
@@ -2341,7 +2401,14 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             )),
         }
     }
-    if plugin_rows.is_empty() && h.plugins().next().is_some() {
+    // Only an install that wrote the marketplace could have loaded it; a 0.8.0
+    // `claude` record holds none of it.
+    let has_marketplace = marketplace_dir().is_ok_and(|dir| {
+        done.files
+            .iter()
+            .any(|f| f.kind == FileKind::Companion && Path::new(&f.path).starts_with(&dir))
+    });
+    if plugin_rows.is_empty() && has_marketplace && h.plugins().next().is_some() {
         let mut cmds = Vec::new();
         for p in h.plugins() {
             let remove: Vec<String> = p.remove.iter().map(|a| a.to_string()).collect();

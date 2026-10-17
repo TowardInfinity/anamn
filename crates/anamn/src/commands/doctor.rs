@@ -136,7 +136,7 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
             if h["foreign_hooks_overlap"].as_bool() == Some(true) {
                 part.push_str(&format!(
                     ", DUPLICATE: {foreign} anamn hook(s) in settings.json also run from the \
-                     plugin; reinstall claude to drop the plugin's"
+                     plugin; run --install claude to drop the plugin's"
                 ));
             } else {
                 part.push_str(&format!(

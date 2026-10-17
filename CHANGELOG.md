@@ -27,7 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both. With no `claude` on `PATH` the files are written and the two
   commands printed. Hooks of your own in `settings.json` that run `anamn
   hook recall`, `anamn context` or `anamn hook capture` are reported (and in
-  `doctor`), never edited, and the plugin omits the events they cover.
+  `doctor`), never edited, and the plugin omits the events they cover;
+  `--install claude` again renders the plugin's hooks anew after your hooks
+  change. Only the user-level `settings.json` is read. Claude Code records
+  `extraKnownMarketplaces.anamn-local` and `enabledPlugins` in it through
+  `claude plugin` (anamn never edits it; uninstall has `claude` remove both).
   `hook recall --payload` on a `SessionStart` payload asks about the
   project (the `cwd` directory name).
 

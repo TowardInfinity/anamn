@@ -142,6 +142,7 @@ fn anamn_with(
     cmd.args(args)
         .env("HOME", home)
         .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
         .env_remove("PI_CODING_AGENT_DIR")
         .env_remove("HERMES_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
@@ -2520,6 +2521,79 @@ fn foreign_anamn_hooks_in_settings_json_are_reported_and_not_doubled() {
     let (code, out, err) = anamn(&path, &["doctor"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("DUPLICATE"), "{out}");
+
+    // Installing again renders the plugin's hooks anew, without the Stop
+    // hook the owner's now covers; it is an update, not "already wired".
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.starts_with("updated claude"), "{out}");
+    assert!(!out.contains("already wired"), "{out}");
+    let hooks = std::fs::read_to_string(
+        path.join(".local/share/anamn/claude-plugin-marketplace/plugins/anamn/hooks/hooks.json"),
+    )
+    .expect("hooks");
+    assert!(
+        !hooks.contains("hook capture") && hooks.contains("hook settle"),
+        "{hooks}"
+    );
+    assert_eq!(report(&path)["foreign_hooks_overlap"], false);
+    assert_eq!(report(&path)["wired"], true);
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("already wired"), "settled: {out}");
+    // The record follows the new bytes, so uninstall takes the file back.
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        !path
+            .join(".local/share/anamn/claude-plugin-marketplace")
+            .exists(),
+        "the marketplace is gone"
+    );
+}
+
+/// A 0.8.0 `claude` record holds no marketplace and no plugin row: its
+/// uninstall must not claim anamn "did not load the plugin", and the refusal
+/// to reinstall over it keeps `--mcp` when it had the server.
+#[test]
+fn a_0_8_0_claude_record_has_no_plugin_to_blame() {
+    let (_guard, path) = seeded("claude", "");
+    let skill = path.join(".claude/skills/anamn-memory/SKILL.md");
+    std::fs::create_dir_all(skill.parent().expect("dir")).expect("mkdir");
+    std::fs::write(&skill, "old skill\n").expect("skill");
+    let record = serde_json::json!({
+        "schema": 1,
+        "created": true,
+        "harnesses": {"claude": {
+            "installed_at": 1, "binary": "anamn", "mcp": true,
+            "files": [{
+                "path": skill.display().to_string(),
+                "kind": "companion",
+                "created": true,
+                "sha": sha256_hex(b"old skill\n"),
+            }],
+            "dirs": [
+                skill.parent().expect("dir").display().to_string(),
+                path.join(".claude/skills").display().to_string(),
+                path.join(".claude").display().to_string(),
+            ],
+        }},
+    });
+    std::fs::create_dir_all(path.join(".config/anamn")).expect("record dir");
+    std::fs::write(
+        path.join(".config/anamn/wiring.json"),
+        serde_json::to_vec_pretty(&record).expect("json"),
+    )
+    .expect("record");
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude", "--mcp"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("--install claude --mcp again"), "{err}");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!out.contains("did not load the plugin"), "{out}{err}");
+    assert!(!skill.exists(), "the old skill goes");
 }
 
 /// `CLAUDE_CONFIG_DIR` moves the settings.json the foreign-hook check reads.
