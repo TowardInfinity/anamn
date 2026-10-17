@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a config error. `doctor` gains an
   `llm:` line naming the endpoint and its transport class, sending nothing
   (#340).
+- `anamn search --since <dur|unix>`, `--until` and `--sort recent`: one call
+  answers "what was saved today". Durations are back from now (`30m`, `2h`,
+  `1d`, `7d`); the filter is the current version's `updated_at`. With a
+  query of `*` or empty, they list the live rows in range, paged by
+  `--limit`/`--offset`. The MCP `search` tool takes `since`, `until` and
+  `sort`. The `--json` envelope is unchanged (#342).
 
 ## [0.8.0] — 2026-10-17
 

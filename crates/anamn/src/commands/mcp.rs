@@ -296,6 +296,24 @@ fn tool_argv(name: &str, args: &Value, read_only: bool) -> Result<Vec<String>, S
             if let Some(n) = number("limit") {
                 flag(&mut v, "--limit", &n.to_string());
             }
+            // `since`/`until` take a duration back from now or a unix
+            // timestamp, exactly as on the CLI; `limit`/`offset` page the
+            // filtered set.
+            for (key, name) in [
+                ("since", "--since"),
+                ("until", "--until"),
+                ("sort", "--sort"),
+            ] {
+                // A unix timestamp may arrive as a JSON number; never drop
+                // it and run unfiltered.
+                let value = match obj.get(key) {
+                    Some(Value::Number(n)) => Some(n.to_string()),
+                    _ => text(key),
+                };
+                if let Some(t) = value {
+                    flag(&mut v, name, &t);
+                }
+            }
             for f in list("facet") {
                 flag(&mut v, "--facet", &f);
             }
@@ -364,12 +382,15 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "search",
-            "description": "Rank live memories for a query and return the versioned JSON envelope.",
+            "description": "Rank live memories for a query and return the versioned JSON envelope. To list what was saved recently, pass query \"*\" with `since` (e.g. \"1d\") and/or sort \"recent\".",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Search text." },
+                    "query": { "type": "string", "description": "Search text. \"*\" or empty (with since/until/sort) lists live memories instead of ranking." },
                     "limit": { "type": "integer", "minimum": 1, "description": "Maximum hits." },
+                    "since": { "type": "string", "description": "Only memories last written within this long (\"30m\", \"2h\", \"1d\", \"7d\", \"2w\") or at/after this unix timestamp." },
+                    "until": { "type": "string", "description": "Only memories last written at or before this time (same forms as since)." },
+                    "sort": { "type": "string", "enum": ["relevance", "recent"], "description": "relevance (default) or recent (newest first)." },
                     "facet": string_array,
                     "tag": string_array
                 },

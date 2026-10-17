@@ -26,7 +26,7 @@ anamn remember --text ... [--facet f]... [--tag t]... [--cue KIND:PATTERN]... [-
 anamn link <from> <to> [--as follows|relates|duplicates|extends|derives] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]
-anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--fusion MODE] [--weight NAME=VALUE]... [--explain] [--json]
+anamn search <query> [--as-of TS] [--prefer-harness H] [--limit N] [--offset N] [--recency-half-life DAYS] [--facet F]... [--tag T]... [--sketch] [--fusion MODE] [--weight NAME=VALUE]... [--since DUR|TS] [--until DUR|TS] [--sort relevance|recent] [--explain] [--json]
 anamn history <id> [--as-of TS] [--json]
 anamn supersede <old> --text ... [--valid-from W] [--valid-until W] [--cue KIND:PATTERN]... [--json]
 anamn resolve <conflict> (--promote|--keep) [--json]
@@ -437,6 +437,28 @@ anamn forget <id> [--hard] [--json]
   `search "*"` returns the whole live set and ignores `--limit`/`--offset`;
   an **empty** query is refused (`invalid`) rather than treated as `*`, so
   a typo or an unquoted shell variable cannot dump the bank (#127).
+  `--since`/`--until` and `--sort recent` answer "what was saved today /
+  recently" in one call (#342). `--since 1d` (also `30m`, `2h`, `7d`, `2w`)
+  means "within that long before now"; a bare integer is a unix timestamp.
+  Both bounds are inclusive and filter on the **current version's
+  `updated_at`**, so a memory superseded today matches today and not on the
+  day its first version was written. `--sort recent` orders newest
+  `updated_at` first (ties by id, descending) and skips the trust
+  partition, since it asks for a timeline rather than a ranking; the
+  default `--sort relevance` is unchanged. With a text query the bounds
+  narrow the ranked set before paging. With a query of `*` **or an empty
+  one**, any of the three flags switches `search` to an explicit listing of
+  the live rows in range (a plain SQL scan, no full-text match) and, unlike
+  the bare `*` dump, `--limit`/`--offset` apply after filtering. A bad
+  duration is a usage error (exit 2); `--since` later than `--until` is
+  refused as `invalid` (exit 1).
+  The flags are refused with `--as-of` and `--sketch`; `--sort` is also
+  refused with `--recency-half-life`, `--fusion` and `--weight`, and a text
+  query with `--sort recent` is refused (exit 1) when `[search] fusion`
+  names a mode in config.toml; a time listing of `*` ignores that mode. The
+  `--json` envelope is unchanged. The MCP `search` tool takes the same
+  `since`, `until` and `sort` (`since`/`until` also as a JSON number, read
+  as a unix timestamp).
   `--sketch` ranks by the offline binary embedding instead of BM25: every
   current row carries a 256-bit SimHash of its body's token bigrams
   (computed on write, local-only), and the query's sketch orders them by
@@ -1602,7 +1624,8 @@ or that carries a rejected secret-looking key, fails them too.
 Only `search` paginates: `--limit`/`--offset` window the ranked,
 tier-partitioned sequence, and `--json` adds top-level `total`/`truncated`
 so a caller can tell a full page from a truncated one. `search "*"` is the
-explicit whole-set dump and ignores both.
+explicit whole-set dump and ignores both, unless `--since`/`--until`/`--sort`
+turns it into a listing, which pages.
 
 The other list commands are deliberately not paged: each is bounded by
 something other than the size of the bank, and a silent window would hide

@@ -231,6 +231,39 @@ fn search_returns_the_json_envelope() {
 }
 
 #[test]
+fn search_takes_since_until_and_sort() {
+    let dir = tmp("since");
+    let db = dir.join("m.db");
+    init(&db);
+    let remembered = env_cmd(&db)
+        .args(["remember", "--text", "a fresh heron note", "--json"])
+        .output()
+        .expect("run remember");
+    assert!(remembered.status.success());
+    let out = serve(
+        &db,
+        false,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"*","since":"1d","sort":"recent"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"query":"heron","until":1000}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search","arguments":{"query":"*","since":"later"}}}"#,
+        ],
+    );
+    let env: Value = serde_json::from_str(content_text(&out[0])).expect("envelope");
+    assert_eq!(env["total"], 1, "{env}");
+    assert!(
+        env["data"][0]["body"]
+            .as_str()
+            .unwrap_or("")
+            .contains("heron")
+    );
+    let env: Value = serde_json::from_str(content_text(&out[1])).expect("envelope");
+    assert_eq!(env["total"], 0, "{env}");
+    assert_eq!(out[2]["result"]["isError"], true, "{:?}", out[2]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn an_argument_that_looks_like_a_flag_stays_data() {
     let dir = tmp("flags");
     let db = dir.join("m.db");

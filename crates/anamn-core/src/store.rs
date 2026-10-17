@@ -669,9 +669,31 @@ pub struct RankingOptions {
     /// `Some` names the mode and weights the ranking applies, and `--explain`
     /// reports them.
     pub fusion: Option<crate::recommend::FusionChoice>,
+    /// Only rows whose current version was written at or after this unix
+    /// second (`updated_at`; J4, #342). `None` is no bound.
+    pub since: Option<i64>,
+    /// Only rows whose current version was written at or before this unix
+    /// second.
+    pub until: Option<i64>,
+    /// Order newest first (`updated_at` descending, ties by id descending)
+    /// instead of by relevance. Skips the trust partition: the request is
+    /// a timeline, not a ranking.
+    pub newest_first: bool,
 }
 
 impl RankingOptions {
+    /// True when a time bound or the newest-first order is in play, which
+    /// also lets an empty query list the live set instead of erroring.
+    pub fn is_timeline(&self) -> bool {
+        self.since.is_some() || self.until.is_some() || self.newest_first
+    }
+
+    /// True when the row's `updated_at` is inside the requested bounds.
+    fn in_range(&self, memory: &Memory) -> bool {
+        self.since.is_none_or(|t| memory.updated_at >= t)
+            && self.until.is_none_or(|t| memory.updated_at <= t)
+    }
+
     /// True when the row satisfies every requested facet and tag.
     fn admits(&self, memory: &Memory) -> bool {
         matches_filter(memory, &self.require_facets, &self.require_tags)

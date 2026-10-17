@@ -308,7 +308,9 @@ impl Store {
         // An empty query is a typo or an unquoted variable, not "everything":
         // dumping the bank is a surprise and an information-leak class (P4d,
         // #127). `*` stays the explicit whole-set request.
-        if trimmed.is_empty() {
+        // A time bound or `--sort recent` is an explicit listing request, so
+        // an empty query is accepted there and means `*` (J4, #342).
+        if trimmed.is_empty() && !opts.is_timeline() {
             return Err(Error::Invalid(
                 "search: empty query; use \"*\" for the whole live set".to_string(),
             ));
@@ -322,6 +324,9 @@ impl Store {
             if !opts.require_tags.is_empty() {
                 notes.push("tag-filter");
             }
+        }
+        if opts.is_timeline() && (trimmed == "*" || trimmed.is_empty()) {
+            return self.timeline_page(limit, offset, &opts, notes, want_detail);
         }
         if trimmed == "*" {
             let live: Vec<Memory> = self
@@ -389,6 +394,16 @@ impl Store {
             } else {
                 all.into_iter().filter(|(m, _)| opts.admits(m)).collect()
             };
+        // Time bounds (J4, #342) narrow the ranked set before paging for the
+        // same reason: `total` counts only rows that can be returned.
+        let all: Vec<(Memory, f64)> = if opts.since.is_none() && opts.until.is_none() {
+            all
+        } else {
+            all.into_iter().filter(|(m, _)| opts.in_range(m)).collect()
+        };
+        if opts.newest_first {
+            return Ok(self.newest_first_page(all, limit, offset, notes, want_detail));
+        }
         // Recency blend (P3d, #178), opt-in: reorders the BM25 list before
         // the tier partition, so tiers still dominate and ties fall back
         // to id order.
@@ -510,6 +525,87 @@ impl Store {
             },
         )?;
         Ok(self.explained_page(window, &terms, want_detail))
+    }
+
+    /// The listing path behind `search "*"`/`""` with a time bound or
+    /// `--sort recent` (J4, #342): one SQL scan of the current live rows
+    /// inside the bounds, no FTS. Unlike the bare `*`, this page honours
+    /// `limit`/`offset`. Newest first when asked, otherwise id order with
+    /// the usual trust partition.
+    fn timeline_page(
+        &self,
+        limit: usize,
+        offset: usize,
+        opts: &RankingOptions,
+        notes: Vec<&'static str>,
+        want_detail: bool,
+    ) -> Result<ExplainedPage, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.id, m.body, m.facets, m.tags, m.provenance, m.version,
+                    m.tombstone, m.valid_from, m.valid_to, m.origin, m.created_at, m.updated_at,
+                    m.lifecycle
+             FROM memories m
+             WHERE m.version = (SELECT MAX(version) FROM memories m2 WHERE m2.id = m.id)
+               AND m.tombstone = 0
+               AND m.updated_at >= ?1 AND m.updated_at <= ?2
+             ORDER BY m.id ASC",
+        )?;
+        let rows = stmt.query_map(
+            [
+                opts.since.unwrap_or(i64::MIN),
+                opts.until.unwrap_or(i64::MAX),
+            ],
+            memory_from_row,
+        )?;
+        let live = rows.collect::<SqliteResult<Vec<_>>>()?;
+        let hits: Vec<(Memory, f64)> = live
+            .into_iter()
+            .filter(|m| opts.admits(m))
+            .map(|m| (m, 0.0))
+            .collect();
+        if opts.newest_first {
+            return Ok(self.newest_first_page(hits, limit, offset, notes, want_detail));
+        }
+        let window = self.finish_page(
+            hits,
+            None,
+            limit,
+            offset,
+            want_detail,
+            DetailContext {
+                notes,
+                fusion: None,
+            },
+        )?;
+        Ok(self.explained_page(window, &std::collections::HashMap::new(), want_detail))
+    }
+
+    /// Order `hits` newest first and take the window. No trust partition or
+    /// harness preference: the caller asked for a timeline.
+    fn newest_first_page(
+        &self,
+        mut hits: Vec<(Memory, f64)>,
+        limit: usize,
+        offset: usize,
+        notes: Vec<&'static str>,
+        want_detail: bool,
+    ) -> ExplainedPage {
+        hits.sort_by(|a, b| {
+            b.0.updated_at
+                .cmp(&a.0.updated_at)
+                .then_with(|| b.0.id.cmp(&a.0.id))
+        });
+        let total = hits.len();
+        let hits: Vec<(Memory, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+        let window = RankedWindow {
+            total,
+            hits,
+            detail: DetailContext {
+                notes,
+                fusion: None,
+            },
+        };
+        self.explained_page(window, &std::collections::HashMap::new(), want_detail)
     }
 
     /// Offline sketch search (#201 item 10): rank the live rows by Hamming
