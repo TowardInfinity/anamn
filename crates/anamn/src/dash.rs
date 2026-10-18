@@ -93,7 +93,7 @@ pub fn serve(
             Err(_) => continue,
         };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        if let Err(e) = handle(store, &mut stream, token.as_deref()) {
+        if let Err(e) = handle(store, &mut stream, token.as_deref(), addr.port()) {
             let body = format!("error: {e}");
             let _ = write_res(
                 &mut stream,
@@ -137,7 +137,12 @@ fn loopback_host(bind: &str) -> Result<&'static str, Error> {
     }
 }
 
-fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Result<(), Error> {
+fn handle(
+    store: &mut Store,
+    stream: &mut TcpStream,
+    token: Option<&str>,
+    port: u16,
+) -> Result<(), Error> {
     let (method, target, headers, body) = match read_req(stream) {
         Req::Ok(m, t, h, b) => (m, t, h, b),
         other => {
@@ -149,6 +154,18 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
             return Ok(());
         }
     };
+    // DNS rebinding: a foreign name resolved to 127.0.0.1 reaches this
+    // socket with its own Host. Refuse it, or none, before anything is
+    // read (#381).
+    if !header_value(&headers, "host").is_some_and(|h| loopback_authority(h, port)) {
+        let _ = write_res(
+            stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            b"forbidden: Host is not this loopback console",
+        );
+        return Ok(());
+    }
     // Every route — including `/api/shutdown` — needs the token when one
     // is configured: the point is that other local users cannot read or
     // stop the store (W4, #80). With no token configured nothing below is
@@ -216,10 +233,30 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
 
     let path = target.split('?').next().unwrap_or("/");
     if path == "/api/shutdown" {
+        // POST only: a cross-site `<img src>` is a GET that carries no
+        // Origin, so the Origin check below cannot see it (#381).
+        if method != "POST" {
+            let _ = write_res(
+                stream,
+                "405 Method Not Allowed",
+                "text/plain; charset=utf-8",
+                b"POST only",
+            );
+            return Ok(());
+        }
         // Stopping the console is write-class, like `/api/action`: `read` is
         // documented as "read Dash routes", and a read credential used to be
         // able to stop the operator's server (#273 finding 5).
         if deny_without_write(auth_record.as_ref(), stream, "/api/shutdown") {
+            return Ok(());
+        }
+        if !same_origin_post(&headers, port) {
+            let _ = write_res(
+                stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                b"cross-origin shutdown refused",
+            );
             return Ok(());
         }
         let is_json = target.contains("json");
@@ -249,7 +286,7 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
         // CSRF guard: a browser sends `Origin` on a cross-origin POST.
         // Accept a missing Origin (curl/scripts) or a loopback one; refuse
         // a foreign page even when no token is configured (#138).
-        if !origin_is_loopback(&headers) {
+        if !same_origin_post(&headers, port) {
             let _ = write_res(
                 stream,
                 "403 Forbidden",
@@ -273,12 +310,21 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
     match path {
         "/" | "/index.html" => {
             let q = query_param(&target, "q").unwrap_or_default();
-            let html = page(store, &q)?;
-            let _ = write_res(
+            let nonce = script_nonce()?;
+            let html = page(store, &q, &nonce)?;
+            // Only the script this response carries may run: injected markup
+            // gets no script, no outbound fetch, no foreign form target (#381).
+            let csp = format!(
+                "Content-Security-Policy: default-src 'none'; script-src 'nonce-{nonce}'; \
+                 style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; \
+                 form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n"
+            );
+            let _ = write_res_with(
                 stream,
                 "200 OK",
                 "text/html; charset=utf-8",
                 html.as_bytes(),
+                &csp,
             );
         }
         "/health" => {
@@ -482,20 +528,48 @@ fn handle(store: &mut Store, stream: &mut TcpStream, token: Option<&str>) -> Res
 }
 
 /// True when a POST is same-origin or not from a browser. Only the
-/// `/api/action` route needs this: the read routes do not mutate.
-fn origin_is_loopback(headers: &str) -> bool {
-    for line in headers.lines() {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case("origin") {
-            let v = value.trim().to_ascii_lowercase();
-            return v.starts_with("http://127.0.0.1")
-                || v.starts_with("http://localhost")
-                || v.starts_with("http://[::1]");
-        }
+/// state-changing routes need this: the read routes do not mutate. A
+/// missing `Origin` (curl, scripts) passes; a present one must be exactly
+/// this console, never a name that merely starts like it (#381).
+fn same_origin_post(headers: &str, port: u16) -> bool {
+    if let Some(site) = header_value(headers, "sec-fetch-site")
+        && !matches!(site.to_ascii_lowercase().as_str(), "same-origin" | "none")
+    {
+        return false;
     }
-    true
+    match header_value(headers, "origin") {
+        None => true,
+        // The port is part of the origin: a portless one is port 80.
+        Some(o) => o
+            .to_ascii_lowercase()
+            .strip_prefix("http://")
+            .is_some_and(|auth| {
+                auth.ends_with(&format!(":{port}")) && loopback_authority(auth, port)
+            }),
+    }
+}
+
+/// `127.0.0.1`, `localhost` or `[::1]`, optionally with this console's
+/// port, and nothing else.
+fn loopback_authority(auth: &str, port: u16) -> bool {
+    let auth = auth.to_ascii_lowercase();
+    let (host, p) = match auth.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && !p.contains(']') => (h, Some(p)),
+        _ => (auth.as_str(), None),
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]") && p.is_none_or(|p| p == port.to_string())
+}
+
+/// First value of a header, trimmed; names compare case-insensitively.
+/// Only the head is searched, never a body line that looks like a header.
+fn header_value<'a>(headers: &'a str, want: &str) -> Option<&'a str> {
+    let head = headers.split("\r\n\r\n").next().unwrap_or("");
+    head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case(want)
+            .then_some(value.trim())
+    })
 }
 
 /// Handle a POSTed action form. Reuses the exact store methods the CLI
@@ -583,7 +657,26 @@ fn dash_action(
     }
 }
 
-fn page(store: &Store, q: &str) -> Result<String, Error> {
+/// Fresh per-response CSP nonce: 128 random bits, hex.
+fn script_nonce() -> Result<String, Error> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| Error::Invalid(format!("dash: no randomness for the page nonce: {e}")))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// JSON safe inside an inline `<script>`: no `</script>`, no comment or
+/// CDATA openers, no JS line terminators (#381).
+fn script_json(v: &serde_json::Value) -> String {
+    v.to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+fn page(store: &Store, q: &str, nonce: &str) -> Result<String, Error> {
     let items: Vec<Memory> = if q.trim().is_empty() {
         store.list_live()?.into_iter().take(100).collect()
     } else {
@@ -650,7 +743,7 @@ fn page(store: &Store, q: &str) -> Result<String, Error> {
 <a href=\"/api/memory/{}\" class=\"card-id\"><code>{}</code></a>\
 <a href=\"/api/history/{}\" class=\"hist-link\" data-id=\"{}\">history</a></div></div>\
 <pre class=\"card-body\">{}</pre>\
-<div class=\"card-footer\">{}<button class=\"copy-btn\" onclick=\"navigator.clipboard.writeText('{}');this.innerText='copied!';setTimeout(()=>this.innerText='copy id',1200)\">copy id</button></div></li>",
+<div class=\"card-footer\">{}<button class=\"copy-btn\" data-copy=\"{}\">copy id</button></div></li>",
             esc(&m.id),
             esc(&m.facets.join(" ")),
             esc(&m.tags.join(" ")),
@@ -718,11 +811,10 @@ fn page(store: &Store, q: &str) -> Result<String, Error> {
         }
     }
 
-    let graph_data_json = serde_json::json!({
+    let graph_data_json = script_json(&serde_json::json!({
         "nodes": initial_nodes,
         "links": initial_links
-    })
-    .to_string();
+    }));
 
     Ok(format!(
         r#"<!doctype html>
@@ -816,16 +908,16 @@ svg.graph-svg {{ width: 100%; height: 100%; }}
     <div class="status-pill"><span class="pulse-dot"></span>loopback only</div>
   </div>
   <nav class="nav-links" id="nav">
-    <button class="nav-tab active" onclick="setTab('memories')">Memories ({})</button>
-    <button class="nav-tab" onclick="setTab('graph')">Graph Explorer</button>
-    <button class="nav-tab" onclick="setTab('review')">Review Queue ({})</button>
-    <button class="nav-tab" onclick="setTab('conflicts')">Conflicts ({})</button>
-    <button class="nav-tab" onclick="setTab('sync')">Sync Status</button>
+    <button class="nav-tab active" data-tab="memories">Memories ({})</button>
+    <button class="nav-tab" data-tab="graph">Graph Explorer</button>
+    <button class="nav-tab" data-tab="review">Review Queue ({})</button>
+    <button class="nav-tab" data-tab="conflicts">Conflicts ({})</button>
+    <button class="nav-tab" data-tab="sync">Sync Status</button>
   </nav>
   <div class="actions">
-    <button class="theme-btn" onclick="toggleTheme()" title="Toggle theme">◐</button>
-    <form method="post" action="/api/shutdown" style="display:inline">
-      <button class="stop-btn" onclick="return confirm('Stop anamn dash?')">stop dash</button>
+    <button class="theme-btn" id="theme-btn" title="Toggle theme">◐</button>
+    <form method="post" action="/api/shutdown" style="display:inline" id="stop-form">
+      <button class="stop-btn" type="submit">stop dash</button>
     </form>
   </div>
 </header>
@@ -838,12 +930,12 @@ svg.graph-svg {{ width: 100%; height: 100%; }}
       </form>
     </div>
     <div class="facet-chips" id="facet-chips">
-      <button class="chip active" onclick="filterFacet('all')">All</button>
-      <button class="chip" onclick="filterFacet('project')">project</button>
-      <button class="chip" onclick="filterFacet('user')">user</button>
-      <button class="chip" onclick="filterFacet('convention')">convention</button>
-      <button class="chip" onclick="filterFacet('tech')">tech</button>
-      <button class="chip" onclick="filterFacet('failure')">failure</button>
+      <button class="chip active" data-facet="all">All</button>
+      <button class="chip" data-facet="project">project</button>
+      <button class="chip" data-facet="user">user</button>
+      <button class="chip" data-facet="convention">convention</button>
+      <button class="chip" data-facet="tech">tech</button>
+      <button class="chip" data-facet="failure">failure</button>
     </div>
     <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:1rem">
       {} live · {} open conflicts · {} review candidates (90d) · 
@@ -886,23 +978,21 @@ svg.graph-svg {{ width: 100%; height: 100%; }}
   </div>
 </main>
 
-<div class="modal-overlay" id="hist-modal" onclick="if(event.target===this)closeModal()">
+<div class="modal-overlay" id="hist-modal">
   <div class="modal-box">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem">
       <h3 style="font-size:1.1rem" id="modal-title">Memory History</h3>
-      <button class="theme-btn" onclick="closeModal()">✕ Close</button>
+      <button class="theme-btn" data-close>✕ Close</button>
     </div>
     <div id="modal-content">Loading...</div>
   </div>
 </div>
 
-<script>
+<script nonce="{}">
 const graphData = {};
 function setTab(name) {{
-  document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
   document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
-  const targetBtn = Array.from(document.querySelectorAll('.nav-tab')).find(b => b.innerText.toLowerCase().includes(name));
-  if (targetBtn) targetBtn.classList.add('active');
   const panel = document.getElementById('tab-' + name);
   if (panel) panel.classList.add('active');
   if (name === 'graph') renderGraph();
@@ -916,9 +1006,9 @@ function toggleTheme() {{
 const savedTheme = localStorage.getItem('anamn-theme');
 if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
 
-function filterFacet(facet) {{
+function filterFacet(facet, chip) {{
   document.querySelectorAll('#facet-chips .chip').forEach(c => c.classList.remove('active'));
-  event.target.classList.add('active');
+  chip.classList.add('active');
   const cards = document.querySelectorAll('.memory-card');
   cards.forEach(c => {{
     if (facet === 'all') {{ c.style.display = 'block'; return; }}
@@ -934,46 +1024,67 @@ document.addEventListener('keydown', e => {{
   }}
 }});
 
-// History modal opener
-document.addEventListener('click', async e => {{
-  if (e.target.matches('.hist-link')) {{
-    e.preventDefault();
-    const id = e.target.getAttribute('data-id');
-    openHistoryModal(id);
+// Every control is wired here: the CSP admits no inline handlers (#381).
+document.addEventListener('click', e => {{
+  const t = e.target.closest('[data-tab],[data-facet],[data-copy],[data-close],#theme-btn,.hist-link,.graph-link');
+  if (!t) {{
+    if (e.target.id === 'hist-modal') closeModal();
+    return;
   }}
-  if (e.target.matches('.graph-link')) {{
+  if (t.dataset.tab) setTab(t.dataset.tab);
+  else if (t.dataset.facet) filterFacet(t.dataset.facet, t);
+  else if (t.dataset.copy) {{
+    navigator.clipboard.writeText(t.dataset.copy);
+    t.textContent = 'copied!';
+    setTimeout(() => {{ t.textContent = 'copy id'; }}, 1200);
+  }}
+  else if (t.hasAttribute('data-close')) closeModal();
+  else if (t.id === 'theme-btn') toggleTheme();
+  else if (t.matches('.hist-link')) {{
+    e.preventDefault();
+    openHistoryModal(t.getAttribute('data-id'));
+  }}
+  else if (t.matches('.graph-link')) {{
     e.preventDefault();
     setTab('graph');
   }}
 }});
+document.getElementById('stop-form').addEventListener('submit', e => {{
+  if (!confirm('Stop anamn dash?')) e.preventDefault();
+}});
 
+// Memory text is only ever text here: built with textContent, never markup.
+function el(tag, style, text) {{
+  const n = document.createElement(tag);
+  if (style) n.style.cssText = style;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}}
 async function openHistoryModal(id) {{
   const modal = document.getElementById('hist-modal');
   const title = document.getElementById('modal-title');
   const content = document.getElementById('modal-content');
-  title.innerText = 'History for ' + id;
-  content.innerHTML = '<p style="color:var(--text-muted)">Loading versions...</p>';
+  title.textContent = 'History for ' + id;
+  content.replaceChildren(el('p', 'color:var(--text-muted)', 'Loading versions...'));
   modal.classList.add('open');
   try {{
     const res = await fetch('/api/history/' + encodeURIComponent(id));
     const data = await res.json();
-    if (!data.versions) {{ content.innerHTML = '<p>No history found.</p>'; return; }}
-    let html = '<div style="display:flex;flex-direction:column;gap:1rem">';
+    if (!data.versions) {{ content.replaceChildren(el('p', '', 'No history found.')); return; }}
+    const list = el('div', 'display:flex;flex-direction:column;gap:1rem');
     data.versions.forEach(v => {{
-      const d = new Date(v.created_at * 1000).toLocaleString();
-      const t = v.tombstone ? '<span style="color:var(--danger)">[TOMBSTONE]</span>' : '';
-      html += '<div style="background:var(--surface-alt);padding:1rem;border-radius:8px">' +
-        '<div style="display:flex;justify-content:space-between;margin-bottom:0.5rem;font-size:0.8rem;color:var(--text-muted)">' +
-          '<span><strong>v' + v.version + '</strong> ' + t + '</span>' +
-          '<span>' + d + '</span>' +
-        '</div>' +
-        '<pre style="white-space:pre-wrap;font-family:var(--font-mono);font-size:0.9rem">' + v.body + '</pre>' +
-      '</div>';
+      const meta = el('div', 'display:flex;justify-content:space-between;margin-bottom:0.5rem;font-size:0.8rem;color:var(--text-muted)');
+      const left = el('span');
+      left.append(el('strong', '', 'v' + v.version));
+      if (v.tombstone) left.append(' ', el('span', 'color:var(--danger)', '[TOMBSTONE]'));
+      meta.append(left, el('span', '', new Date(v.created_at * 1000).toLocaleString()));
+      const item = el('div', 'background:var(--surface-alt);padding:1rem;border-radius:8px');
+      item.append(meta, el('pre', 'white-space:pre-wrap;font-family:var(--font-mono);font-size:0.9rem', v.body));
+      list.append(item);
     }});
-    html += '</div>';
-    content.innerHTML = html;
+    content.replaceChildren(list);
   }} catch (err) {{
-    content.innerHTML = '<p style="color:var(--danger)">Failed to load history: ' + err + '</p>';
+    content.replaceChildren(el('p', 'color:var(--danger)', 'Failed to load history: ' + err));
   }}
 }}
 function closeModal() {{
@@ -986,13 +1097,13 @@ function renderGraph() {{
   if (!svg || !graphData.nodes || graphData.nodes.length === 0) return;
   const w = svg.clientWidth || 800;
   const h = svg.clientHeight || 520;
-  svg.innerHTML = '';
+  svg.replaceChildren();
   const cx = w / 2;
   const cy = h / 2;
   const r = Math.min(w, h) * 0.38;
   const n = graphData.nodes.length;
   
-  const nodeMap = {{}};
+  const nodeMap = Object.create(null);
   graphData.nodes.forEach((node, i) => {{
     const angle = (i / n) * 2 * Math.PI - (Math.PI / 2);
     nodeMap[node.id] = {{
@@ -1069,6 +1180,7 @@ function renderGraph() {{
         conflict_rows,
         esc(&sync_url),
         esc(&dev_id),
+        nonce,
         graph_data_json
     ))
 }
@@ -1254,8 +1366,12 @@ fn write_res(
     write_res_with(stream, status, ctype, body, "")
 }
 
+/// Policy for every response but the page: nothing loads, nothing frames
+/// it. The page sends its own, with a per-response script nonce (#381).
+const LOCKED_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
 /// Like [`write_res`], plus caller-supplied header lines (already CRLF
-/// terminated). Only the token cookie redirect needs this (W4 review).
+/// terminated): the token cookie redirect and the page's own CSP.
 fn write_res_with(
     stream: &mut TcpStream,
     status: &str,
@@ -1263,8 +1379,13 @@ fn write_res_with(
     body: &[u8],
     extra_headers: &str,
 ) -> std::io::Result<()> {
+    let csp = if extra_headers.contains("Content-Security-Policy:") {
+        String::new()
+    } else {
+        format!("Content-Security-Policy: {LOCKED_CSP}\r\n")
+    };
     let hdr = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n{extra_headers}\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n{csp}{extra_headers}\r\n",
         body.len()
     );
     stream.write_all(hdr.as_bytes())?;

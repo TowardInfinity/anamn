@@ -32,6 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prompts, runs them; uninstall takes back exactly those approvals, and
   doctor names a hook without consent. Running install again on an existing
   install records it (#374).
+- `anamn dash` renders memory text and ids only as text: a body could run
+  script through the history modal or the graph data, and a synced id through
+  the copy button. The page now carries a nonce CSP with no inline handlers.
+  Every route refuses a foreign `Host` (DNS rebinding could read the store).
+  `/api/shutdown` is POST-only and checks `Origin` like `/api/action`, and
+  both match the loopback origin and port exactly instead of by prefix.
+  Memory, event and link ids must be plain tokens (1–128 of `A-Z a-z 0-9 -
+  _ . :`): sync skips an event that breaks this as malformed, and `import`
+  stops at such an id with an error naming it, since no peer would accept it. A `file://` pull now skips
+  a malformed event, counted as `skipped_invalid` and warned, instead of
+  stopping at it, as the HTTP pull already did. `--token`'s help no longer
+  calls the minted token admin; it is `write` scope (#381).
 
 ## [0.9.0] — 2026-10-18
 

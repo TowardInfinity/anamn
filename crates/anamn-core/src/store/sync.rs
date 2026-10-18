@@ -210,6 +210,18 @@ impl Store {
                 "sync event needs event_id and memory_id".to_string(),
             ));
         }
+        // Ids reach HTML attributes, JS and file names on every surface; a
+        // peer must not be able to plant markup through one (#381).
+        for id in [Some(&ev.event_id), Some(&ev.memory_id), ev.link_to.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if !super::plain_sync_id(id) {
+                return Err(Error::Invalid(
+                    "sync event id is not a plain token".to_string(),
+                ));
+            }
+        }
         // Edge ops carry no body (empty by construction, so old readers
         // skip them as poison instead of misapplying a memory conflict).
         // Truly unknown ops are poison, never a silent create.
