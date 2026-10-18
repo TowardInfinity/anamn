@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "memory": {
+      "command": "anamn",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

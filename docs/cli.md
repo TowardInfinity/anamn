@@ -953,7 +953,8 @@ anamn forget <id> [--hard] [--json]
   is refused the envelope is the error envelope (`ok: false`, `error.code`
   `wiring-refused`) with the same report added as `data`.
 
-  The harnesses are `hermes`, `pi`, `omp`, `opencode` and `claude`, plus two
+  The harnesses are `hermes`, `pi`, `omp`, `opencode`, `claude` and
+  `claude-desktop`, plus two
   daily settle timers, `launchd` and `systemd` (`claude-plugin`, below, is a
   deprecated alias of `claude`), and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
@@ -967,6 +968,7 @@ anamn forget <id> [--hard] [--json]
   | omp      | with `--mcp`, `<agent-dir>/mcp.json` (`~/.omp/agent`), `mcpServers` | `<agent-dir>/extensions/anamn-recall.ts`, `<agent-dir>/skills/anamn-memory/SKILL.md` |
   | opencode | with `--mcp`, `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | `$XDG_CONFIG_HOME/opencode/plugin/anamn.js`, `$XDG_CONFIG_HOME/opencode/skills/anamn-memory/SKILL.md` |
   | claude   | with `--mcp`, `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | `$XDG_DATA_HOME/anamn/claude-plugin-marketplace/` (`~/.local/share`): `.claude-plugin/marketplace.json` and `plugins/anamn/` (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `skills/anamn-memory/SKILL.md`), loaded through `claude plugin` |
+  | claude-desktop | macOS only: `~/Library/Application Support/Claude/claude_desktop_config.json`, `mcpServers` (the read-only server, without `--mcp`) | none |
   | launchd  | none                                               | `$XDG_DATA_HOME/anamn/launchd/anamn-settle.plist` (`~/.local/share`) |
   | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
 
@@ -978,7 +980,12 @@ anamn forget <id> [--hard] [--json]
   codes. Each harness loads it from its own skills directory, so it is the
   surface every harness gets; the MCP server is opt-in with `--mcp`, which
   only a harness with a server takes (`--mcp` on `launchd` or `systemd` is
-  refused). A skill directory named `anamn-memory` that anamn did not write
+  refused). `claude-desktop` (#378) is the exception: the Claude Desktop app
+  has no shell for the CLI or a skill, so its server is all it gets and is
+  wired without `--mcp`, as `anamn mcp --read-only` (recall and look-ups, no
+  `remember`) run through `/bin/sh -c` with the timers' `PATH`, since the app
+  starts with a bare one. Quit and reopen the app to load it.
+  A skill directory named `anamn-memory` that anamn did not write
   — a copy or a link from dotfiles — is refused, at the native path and at
   each path the harness also reads skills from (`~/.agents/skills` for pi;
   `~/.claude/skills` and `~/.agents/skills` for omp and opencode), where
@@ -1346,11 +1353,17 @@ anamn forget <id> [--hard] [--json]
   flags at once, is a usage error rather than a guess. `anamn doctor` reports
   the wiring state: which harnesses are
   wired, to which config and which binary, and anything foreign it found
-  (`wired`/`wired-edited`/`outdated`/`not-wired`/`absent`/`foreign`/
+  (`wired`/`wired-edited`/`wired-rewritten`/`outdated`/`not-wired`/`absent`/`foreign`/
   `changed`/`duplicated`, and for Claude Code's server `removed` — taken out by hand —
   or `unreadable`), read-only. `wired-edited` is our entry in a file that
   changed elsewhere since install: still wired, but uninstall will ask you to
-  remove the entry by hand. `outdated` is an install made by an older anamn
+  remove the entry by hand. `wired-rewritten` is a harness that rewrites
+  its whole config (Claude Desktop, on every preference change) having
+  reflowed our entry: the text install inserted is gone, but the server is
+  still ours by value, so it is wired, and uninstall takes out that member
+  alone (and the `mcpServers` install made, once it holds nothing else). A
+  server whose value changed is the owner's, and uninstall refuses it.
+  `outdated` is an install made by an older anamn
   that lacks an entry the recipe now wires (#336) — hermes from before
   `post_llm_call`, say. It is not `wired`, and `--install` over it is
   refused rather than reported as wired; `--uninstall`, then `--install`

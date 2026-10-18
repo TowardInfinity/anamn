@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **CLI.** `anamn maintain --accept sp_<id>` applies one proposal and leaves the rest pending; `--reject sp_<id>` discards one without touching memories. Each prints a receipt and needs `write` scope.
   - **Dash.** The Review tab lists pending proposals with a text diff of what each one changes, and accept/reject buttons that post to `/api/action`.
   - **Receipts and confirms.** Every dash write now asks for confirmation and shows a receipt of what changed. `/api/action?json` returns it as `receipt`.
+- `anamn setup --install claude-desktop` wires the Claude Desktop app (#378). The app has no shell, so it gets the read-only MCP server (`anamn mcp --read-only`) by default, with no `--mcp`, in `claude_desktop_config.json`. The app rewrites that file on every preference change, so the record keeps the server's value: `doctor` shows `wired-rewritten`, and uninstall still takes out only our server.
 
 ### Fixed
 

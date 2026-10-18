@@ -127,6 +127,7 @@ pub static HERMES: Harness = Harness {
             fresh: "hooks:\n  pre_llm_call:\n    - command: \"{ITEM}\"\n",
             beside: &[],
             mcp: false,
+            host_rewrites: false,
         }),
         // Capture (A3): `post_llm_call` fires once per successful,
         // non-interrupted turn with `user_message` and `assistant_response`
@@ -152,6 +153,7 @@ pub static HERMES: Harness = Harness {
             fresh: "hooks:\n  post_llm_call:\n    - command: \"{ITEM}\"\n",
             beside: &[],
             mcp: false,
+            host_rewrites: false,
         }),
         // Settle (A4): `on_session_finalize` fires once when a session
         // really closes (`on_session_end` fires per turn). The gateway runs
@@ -177,6 +179,7 @@ pub static HERMES: Harness = Harness {
             fresh: "hooks:\n  on_session_finalize:\n    - command: \"{ITEM}\"\n",
             beside: &[],
             mcp: false,
+            host_rewrites: false,
         }),
         Step::File(OwnedFile {
             env_path: None,
@@ -198,6 +201,7 @@ pub static HERMES: Harness = Harness {
             fresh: "{ITEM}",
             beside: &[],
             mcp: true,
+            host_rewrites: false,
         }),
     ],
     note: "Install records Hermes' consent for the three anamn hooks in \
@@ -312,6 +316,7 @@ const MCP_SERVER: ConfigEntry = ConfigEntry {
     fresh: "{\n  \"mcpServers\": {\n    \"anamn\": {ITEM}\n  }\n}\n",
     beside: &[],
     mcp: true,
+    host_rewrites: false,
 };
 
 /// pi's copy of [`MCP_SERVER`] adds `"exposure": "direct"` (J7, #346) —
@@ -394,6 +399,7 @@ pub static OPENCODE: Harness = Harness {
             fresh: "{\n  \"mcp\": {\n    \"servers\": {\n      \"anamn\": {ITEM}\n    }\n  }\n}\n",
             beside: &["opencode/opencode.json"],
             mcp: true,
+            host_rewrites: false,
         }),
     ],
     note: "Restart opencode (`opencode service restart`) to load the plugin and the \
@@ -405,6 +411,44 @@ pub static OPENCODE: Harness = Harness {
 /// The opencode 2 plugin: recall into the system prompt, capture, recall
 /// into a compaction, and settle. Its own header says what each does.
 const OPENCODE_PLUGIN_JS: &str = include_str!("opencode-plugin.js");
+
+/// Claude Desktop (#378) — **evidence:** the MCP quickstart for Claude
+/// Desktop (local servers go under `mcpServers` in
+/// `~/Library/Application Support/Claude/claude_desktop_config.json`, each with
+/// `command`, `args` and `env`, loaded when the app starts) and the owner's
+/// live file, which the app rewrites as `JSON.stringify(config, null, 2)` with
+/// no final newline whenever a preference changes. So the record keeps the
+/// member's value as well as its text, and uninstall takes the member out by
+/// value once the app has reflowed it (see `Recorded::Rewritten`).
+///
+/// The app has no shell, so the server is its only surface and is wired
+/// without `--mcp`, read-only: the model can recall and look up, while
+/// keeping a fact stays with the owner's own tools. A GUI app starts with
+/// launchd's bare `PATH`, so the entry runs `/bin/sh -c` with the same `PATH`
+/// as the settle timer's. macOS only: no other path is evidenced.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub static CLAUDE_DESKTOP: Harness = Harness {
+    name: "claude-desktop",
+    root_env: None,
+    root: "Library/Application Support/Claude",
+    steps: &[Step::Entry(ConfigEntry {
+        config: "claude_desktop_config.json",
+        format: Format::Json,
+        wiring: Wiring::Member(&["mcpServers"]),
+        value: Value::Json(
+            r#"{"command": "/bin/sh", "args": ["-c", "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/usr/bin:/bin\" exec anamn mcp --read-only"], "env": {"ANAMN_HARNESS": "{HARNESS}"}}"#,
+        ),
+        fresh: "{\n  \"mcpServers\": {\n    \"anamn\": {ITEM}\n  }\n}",
+        beside: &[],
+        mcp: true,
+        host_rewrites: true,
+    })],
+    note: "Quit Claude (Cmd-Q, not just the window) and open it again to load the \
+           read-only anamn server. If Claude was open while this ran, it may have \
+           written its own copy over the file: `anamn doctor` after reopening shows \
+           whether the server is still there. Claude rewrites this file while it \
+           runs; uninstall still finds the server by its value.",
+};
 
 /// Hermes' `pre_llm_call` hook: the documented JSON wire protocol, in the
 /// standard library only (no `jq`, no third-party import), and a silent `{}`

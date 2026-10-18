@@ -344,6 +344,9 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("opencode", "append", "append-after", &["--mcp"]),
     ("claude", "before", "after", &[]),
     ("claude", "before", "mcp-after", &["--mcp"]),
+    // Claude Desktop has no shell, so its server is the default (#378).
+    ("claude-desktop", "before", "after", &[]),
+    ("claude-desktop", "append", "append-after", &[]),
     ("launchd", "before", "after", &[]),
     ("systemd", "before", "after", &[]),
     ("hermes", "", "fresh", &[]),
@@ -351,6 +354,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("omp", "", "fresh", &[]),
     ("opencode", "", "fresh", &[]),
     ("claude", "", "fresh", &[]),
+    ("claude-desktop", "", "fresh", &[]),
     ("launchd", "", "fresh", &[]),
     ("systemd", "", "fresh", &[]),
     ("hermes", "", "mcp-fresh", &["--mcp"]),
@@ -361,6 +365,21 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     // uninstall leaves it, as `claude_with_no_config_yet_keeps_the_file_claude_made`
     // pins.
 ];
+
+/// [`CASES`] for the harnesses this platform has: Claude Desktop's is macOS
+/// only (#378).
+fn cases() -> impl Iterator<
+    Item = &'static (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+    ),
+> {
+    CASES
+        .iter()
+        .filter(|c| cfg!(target_os = "macos") || c.0 != "claude-desktop")
+}
 
 /// Whether `harness` has an MCP server to opt into — read from the CLI's own
 /// refusal of `--mcp`, so it cannot drift from the registry.
@@ -438,7 +457,7 @@ fn has_config(harness: &str) -> bool {
 /// config is byte-identical — per harness, for every config shape.
 #[test]
 fn install_then_uninstall_is_byte_identical() {
-    for (harness, before, after, flags) in CASES {
+    for (harness, before, after, flags) in cases() {
         let (_guard, path) = seeded(harness, before);
         let snapshot = tree(&path);
 
@@ -833,9 +852,10 @@ fn doctor_reports_every_harness_wired_after_install() {
                 "{}: {row}",
                 tag(&harness, case)
             );
+            // Claude Desktop's server is all it has (#378).
             assert_eq!(
                 row["surfaces"]["mcp"],
-                false,
+                harness == "claude-desktop",
                 "{}: {row}",
                 tag(&harness, case)
             );
@@ -1360,6 +1380,157 @@ fn uninstall_removes_every_directory_install_created() {
         "no directory left behind"
     );
     assert!(tree(&path).is_empty(), "no file left behind");
+}
+
+/// Claude Desktop's server, as the app writes it back: `JSON.stringify(config,
+/// null, 2)`, one level in from `indent`.
+#[cfg(target_os = "macos")]
+fn desktop_server(indent: &str) -> String {
+    let path = r#"PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/usr/bin:/bin\" exec anamn mcp --read-only"#;
+    [
+        "{".to_string(),
+        format!("{indent}  \"command\": \"/bin/sh\","),
+        format!("{indent}  \"args\": ["),
+        format!("{indent}    \"-c\","),
+        format!("{indent}    \"{path}\""),
+        format!("{indent}  ],"),
+        format!("{indent}  \"env\": {{"),
+        format!("{indent}    \"ANAMN_HARNESS\": \"claude-desktop\""),
+        format!("{indent}  }}"),
+        format!("{indent}}}"),
+    ]
+    .join("\n")
+}
+
+/// Claude Desktop rewrites its whole config whenever a preference changes
+/// (#378), so the text install inserted is reflowed while the server is still
+/// ours. It stays wired by value: `doctor` says so, a second install writes
+/// nothing, and uninstall takes out our member alone — wherever it sits, and
+/// with the `mcpServers` install made once nothing else is in it.
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_desktop_keeps_its_server_through_the_apps_rewrite() {
+    let server = desktop_server("    ");
+    let prefs = "  \"preferences\": {\n    \"sidebarMode\": \"code\",\n    \"quickEntryShortcut\": \"off\"\n  }";
+    let files = "    \"files\": {\n      \"command\": \"npx\",\n      \"args\": [\n        \"-y\"\n      ]\n    }";
+    // (seeded case, the file as the app rewrites it, what uninstall leaves)
+    let cases: Vec<(&str, String, String)> = vec![
+        (
+            "before",
+            format!(
+                "{{\n  \"coworkUserFilesPath\": \"/Users/someone/Documents/Claude\",\n{prefs},\n  \"mcpServers\": {{\n    \"anamn\": {server}\n  }}\n}}"
+            ),
+            format!(
+                "{{\n  \"coworkUserFilesPath\": \"/Users/someone/Documents/Claude\",\n{prefs}\n}}"
+            ),
+        ),
+        (
+            "append",
+            format!(
+                "{{\n  \"mcpServers\": {{\n{files},\n    \"anamn\": {server}\n  }},\n{prefs}\n}}"
+            ),
+            format!("{{\n  \"mcpServers\": {{\n{files}\n  }},\n{prefs}\n}}"),
+        ),
+        (
+            // A server the owner added after ours keeps the object install made.
+            "before",
+            format!(
+                "{{\n  \"mcpServers\": {{\n    \"anamn\": {server},\n{files}\n  }},\n{prefs}\n}}"
+            ),
+            format!("{{\n  \"mcpServers\": {{\n{files}\n  }},\n{prefs}\n}}"),
+        ),
+        (
+            // The file install created is the app's now: only ours goes.
+            "",
+            format!("{{\n  \"mcpServers\": {{\n    \"anamn\": {server}\n  }},\n{prefs}\n}}"),
+            format!("{{\n{prefs}\n}}"),
+        ),
+    ];
+    for (case, rewritten, left) in cases {
+        let (_guard, path) = seeded("claude-desktop", case);
+        let config = path.join("Library/Application Support/Claude/claude_desktop_config.json");
+        let (code, out, err) = anamn(&path, &["setup", "--install", "claude-desktop"]);
+        assert_eq!(code, 0, "{case}: {out}{err}");
+        std::fs::write(&config, &rewritten).expect("the app rewrites it");
+
+        let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        let row = env["data"]["wiring"]["harnesses"]
+            .as_array()
+            .expect("harnesses")
+            .iter()
+            .find(|h| h["name"] == "claude-desktop")
+            .expect("reported")
+            .clone();
+        assert_eq!(row["wired"], true, "{case}: {row}");
+        assert_eq!(row["files"][0]["state"], "wired-rewritten", "{case}: {row}");
+
+        let (code, out, err) = anamn(&path, &["setup", "--install", "claude-desktop"]);
+        assert_eq!(code, 0, "{case}: still wired: {out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("config"),
+            rewritten,
+            "{case}: a second install writes nothing"
+        );
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude-desktop"]);
+        assert_eq!(code, 0, "{case}: {out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("config"),
+            left,
+            "{case}: only our member goes"
+        );
+        assert!(
+            !path.join(".config/anamn/wiring.json").exists(),
+            "{case}: the record goes with the wiring"
+        );
+    }
+}
+
+/// A server the owner changed after the app rewrote the file is theirs: by
+/// value it is no longer ours, so uninstall refuses and leaves it.
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_desktop_uninstall_refuses_a_server_changed_since_install() {
+    let (_guard, path) = seeded("claude-desktop", "before");
+    let config = path.join("Library/Application Support/Claude/claude_desktop_config.json");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude-desktop"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let changed = format!(
+        "{{\n  \"mcpServers\": {{\n    \"anamn\": {}\n  }}\n}}",
+        desktop_server("    ").replace(" --read-only", "")
+    );
+    std::fs::write(&config, &changed).expect("edit");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude-desktop"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("still holds a server named"), "{err}");
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), changed);
+}
+
+/// The Desktop app gets the read-only server: it can recall and look up, and
+/// `--mcp` is accepted but changes nothing, since the server is all it has.
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_desktop_runs_the_read_only_server() {
+    let (_guard, path) = seeded("claude-desktop", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude-desktop", "--mcp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        visible(&path),
+        expected("claude-desktop", "after", &path),
+        "--mcp installs what the default does"
+    );
+    let text = std::fs::read_to_string(
+        path.join("Library/Application Support/Claude/claude_desktop_config.json"),
+    )
+    .expect("config");
+    let config: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let server = &config["mcpServers"]["anamn"];
+    let script = server["args"][1].as_str().expect("the shell script");
+    assert!(script.ends_with("exec anamn mcp --read-only"), "{script}");
+    assert_eq!(server["env"]["ANAMN_HARNESS"], "claude-desktop");
 }
 
 /// Uninstall goes by the record, not by finding our text: a config that was
@@ -2121,7 +2292,13 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
     let mut with_skill = 0;
     for harness in harness_names() {
         let Some(rel) = skill_path(&harness) else {
-            assert!(!takes_mcp(&harness), "{harness}: a server without a skill");
+            // Claude Desktop has no shell for a skill: its server is all it
+            // has (#378).
+            assert_eq!(
+                takes_mcp(&harness),
+                harness == "claude-desktop",
+                "{harness}: a server without a skill"
+            );
             continue;
         };
         with_skill += 1;
@@ -2893,7 +3070,7 @@ fn the_foreign_hook_check_follows_claude_config_dir() {
 /// as `outdated` (#336): what install records is what `outdated` counts.
 #[test]
 fn a_fresh_install_is_never_outdated() {
-    for (harness, before, _after, flags) in CASES.iter().filter(|c| c.1.is_empty()) {
+    for (harness, before, _after, flags) in cases().filter(|c| c.1.is_empty()) {
         let (_guard, path) = seeded(harness, before);
         let mut args = vec!["setup", "--install", harness];
         args.extend_from_slice(flags);
@@ -3262,7 +3439,7 @@ fn refresh_of_current_wiring_writes_nothing() {
     assert!(out.contains("pi: already current"), "{out}");
     assert_eq!(tree(&path), before);
 
-    for (harness, case, _after, flags) in CASES.iter().filter(|c| c.1.is_empty()) {
+    for (harness, case, _after, flags) in cases().filter(|c| c.1.is_empty()) {
         let (_guard, path) = seeded(harness, case);
         let mut args = vec!["setup", "--install", harness];
         args.extend_from_slice(flags);
