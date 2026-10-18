@@ -15,6 +15,24 @@ use crate::{Failure, HookAction, caller_harness, emit, recommend};
 /// (#310): a skipped record only delays reuse evidence to the next turn.
 const SERVE_LOG_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
+/// The envelopes a host wraps its own messages in when it delivers them
+/// through the user-turn path: Claude Code's subagent hand-backs,
+/// background-task events and reminders (#391).
+const HOST_MESSAGE_PREFIXES: &[&str] = &[
+    "<agent-message",
+    "<task-notification>",
+    "<system-reminder>",
+    "[SYSTEM NOTIFICATION",
+];
+
+/// Whether `text` is a message the host generated rather than the user's
+/// words. Only the start counts, so a user who quotes a tag mid-sentence is
+/// still a turn.
+fn host_message(text: &str) -> bool {
+    let text = text.trim_start();
+    HOST_MESSAGE_PREFIXES.iter().any(|p| text.starts_with(p))
+}
+
 /// Run a hook action. Injection failures are swallowed by design; the only
 /// errors are JSON-emission ones the caller reports.
 pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
@@ -72,7 +90,9 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 question.join(" ")
             };
             let prompt = prompt.trim().to_string();
-            if !prompt.is_empty() {
+            // A host message (#391) is not a turn: nothing is recalled for
+            // it and nothing stashed for capture to pair with.
+            if !prompt.is_empty() && !host_message(&prompt) {
                 // Any failure — no key, unreadable store, abstention —
                 // injects nothing. Success prints the bare bodies the
                 // caller can paste into the prompt.
@@ -448,6 +468,9 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     let Some(user) = field(payload, &["user", "prompt", "user_message"]).or(stashed) else {
         return skipped("no user turn");
     };
+    if host_message(&user) {
+        return skipped("host message");
+    }
     let salience = salience::assess(&user);
     if salience.is_none() && !all {
         return skipped("not salient");

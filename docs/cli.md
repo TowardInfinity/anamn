@@ -690,7 +690,12 @@ anamn forget <id> [--hard] [--json]
   ("remember", "always", "from now on", "I prefer", …) or a correction
   ("no, …", "that's wrong", "not what I asked", …); `--all` stores every
   primary turn. A turn with `agent_id` (a subagent) or an `agent_context`
-  other than `primary` is skipped, as is a user turn over 4000 chars. The
+  other than `primary` is skipped, as is a user turn over 4000 chars. A
+  host message is not a turn (#391): text that starts with `<agent-message`,
+  `<task-notification>`, `<system-reminder>` or `[SYSTEM NOTIFICATION` (how
+  Claude Code delivers subagent hand-backs and background-task events through
+  `UserPromptSubmit`) is skipped as `host message`, and `hook recall` injects
+  and stashes nothing for it. The
   body is the user's words, plus the first 600 chars of the reply for a
   correction or an `--all` turn, each redacted by the secret scrubber
   before the reply is cut. A payload over 1 MiB is read only that far. Rows are
