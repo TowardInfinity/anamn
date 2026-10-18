@@ -142,6 +142,39 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// One whole HTTP request from a test's stub server: the headers and the
+/// `Content-Length` body. A stub that answers after a single `read` can drop
+/// the socket with the body still unread; the kernel then resets the
+/// connection, and macOS fails the client's next socket call with `EINVAL`
+/// (#373), which reads as a product failure in a test that has none.
+pub fn read_request(s: &mut impl std::io::Read) -> String {
+    let mut req = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = s.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        req.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&req);
+        let done = text.find("\r\n\r\n").is_some_and(|h| {
+            let len: usize = text[..h]
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            req.len() >= h + 4 + len
+        });
+        if done || req.len() > 1_048_576 {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&req).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
