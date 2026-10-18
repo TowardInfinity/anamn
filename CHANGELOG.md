@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it is at the version settle saw (else `stale`); `review --drop sp_<id>`
   discards one (#353).
 
+### Changed
+
+- The `anamn-memory` skill's command card covers more of the CLI: time-scoped
+  and as-of `search`, `get --linked`, `link`, `entity`, `feedback`, `review`
+  and `maintain`, so an agent reaches them through its shell without the MCP
+  server (#376).
+
 ### Fixed
 
 - `anamn setup --install hermes` records Hermes' consent for its three hooks

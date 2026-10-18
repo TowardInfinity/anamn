@@ -28,15 +28,21 @@ description: Long-term memory across sessions and agents, through the anamn CLI.
 **Commands** (add `--json` for one envelope per call):
 
 ```sh
-anamn search --since 1d --sort recent '*'
-anamn search -- "words to find"
-anamn remember --text "..." --facet preference
-anamn supersede <id> --text "..."
-anamn forget <id>
+anamn search --since 1d --sort recent '*'  # what was saved lately (`*`: all in range)
+anamn search --since 2w --facet preference -- "words"  # in a window and a facet
+anamn search --as-of 1790000000 -- "words"  # as it stood then (unix time; no --facet/--tag/--sort)
+anamn get <id> --linked  # one memory and the memories linked to it
+anamn remember --text "..." --facet preference  # keep a durable fact
+anamn supersede <id> --text "..."  # replace a fact that changed
+anamn link <from> <to> --as relates  # or follows, extends, duplicates, derives
+anamn entity  # the known entity names
+anamn feedback <id> up  # a recalled memory helped (down: it misled; local only)
+anamn review  # stale memories; the owner decides what to --drop
+anamn maintain  # proposed clean-up and distilled facts; the owner runs --apply
+anamn forget <id>  # only when the user asks; --hard erases for good
 ```
 
-In order: what was saved lately, look something up, keep a durable fact,
-replace a fact that changed, drop one (`--hard` erases it for good).
+`anamn <command> --help` has the rest.
 
 # anamn memory
 
