@@ -114,6 +114,62 @@ pub fn json_member_foreign(text: &str, path: &[&str], marker: &str) -> Result<()
     Ok(())
 }
 
+/// Take the member `key` out of the object at `path` (`[]` for the top level)
+/// with the comma that joined it to a neighbour, and nothing else: the
+/// members around it keep their bytes, and an object it was alone in is left
+/// as `{}`. Used where the harness rewrote the text install inserted (#378),
+/// so there is no exact text to take back.
+pub fn json_member_remove(text: &str, path: &[&str], key: &str) -> Result<String, Refuse> {
+    let not_object = || "the config's top level is not a JSON object".to_string();
+    let mut open = first_structural(text, b'{').ok_or_else(not_object)?;
+    let mut close = matching(text, open, b'{', b'}').ok_or_else(not_object)?;
+    for (depth, step) in path.iter().enumerate() {
+        let label = path[..=depth].join(".");
+        let span = Span {
+            open,
+            close,
+            empty: false,
+        };
+        let m = member_named(text, span, step, &label)?
+            .ok_or_else(|| format!("`{label}` is not in the config"))?;
+        if !text[m.value_start..].starts_with('{') {
+            return Err(format!("`{label}` does not hold a JSON object"));
+        }
+        open = m.value_start;
+        close = matching(text, open, b'{', b'}')
+            .ok_or_else(|| format!("the `{label}` object is not closed"))?;
+    }
+    let label = path
+        .iter()
+        .chain(std::iter::once(&key))
+        .copied()
+        .collect::<Vec<_>>()
+        .join(".");
+    let members = json_members(text, open, close)?;
+    let ours: Vec<usize> = (0..members.len())
+        .filter(|&i| json_key(text, members[i].start).as_deref() == Some(key))
+        .collect();
+    let at = match ours[..] {
+        [at] => at,
+        [] => return Err(format!("`{label}` is not in the config")),
+        _ => return Err(format!("`{label}` appears {} times", ours.len())),
+    };
+    let end = |m: &Member| skip_value(text, m.value_start);
+    let (from, to) = if at > 0 {
+        // `, "key": value` after the member before it.
+        (end(&members[at - 1])?, end(&members[at])?)
+    } else if let Some(next) = members.get(1) {
+        // `"key": value, ` up to the member after it.
+        (members[at].start, next.start)
+    } else {
+        (open + 1, close)
+    };
+    let out = format!("{}{}", &text[..from], &text[to..]);
+    serde_json::from_str::<serde_json::Value>(&strip_jsonc(&out))
+        .map_err(|e| format!("taking `{label}` out would leave it unparseable ({e})"))?;
+    Ok(out)
+}
+
 /// The insertion, only if the file still parses with it: a comma placed after
 /// a trailing `// comment` would land inside it, and a config the harness can
 /// no longer read is worse than a refusal.
@@ -1130,6 +1186,49 @@ mod tests {
             after.contains(&format!("/* here */,\n  {SERVER}")),
             "{after}"
         );
+    }
+
+    /// Taking a member out (#378) leaves every other byte: first, between,
+    /// last and alone, at the top level and one in.
+    #[test]
+    fn json_member_remove_takes_out_the_member_and_one_comma() {
+        let remove = |text: &str, path: &[&str]| json_member_remove(text, path, MARKER).unwrap();
+        let a = "\"a\": {\n    \"x\": 1\n  }";
+        let b = "\"b\": [\n    2\n  ]";
+        let ours = "\"anamn\": {\n    \"c\": \"}\"\n  }";
+        for (before, after) in [
+            (
+                format!("{{\n  {ours},\n  {a},\n  {b}\n}}"),
+                format!("{{\n  {a},\n  {b}\n}}"),
+            ),
+            (
+                format!("{{\n  {a},\n  {ours},\n  {b}\n}}"),
+                format!("{{\n  {a},\n  {b}\n}}"),
+            ),
+            (
+                format!("{{\n  {a},\n  {b},\n  {ours}\n}}"),
+                format!("{{\n  {a},\n  {b}\n}}"),
+            ),
+            (format!("{{\n  {ours}\n}}"), "{}".to_string()),
+        ] {
+            assert_eq!(remove(&before, &[]), after);
+        }
+        let nested =
+            "{\n  \"mcpServers\": {\n    \"anamn\": {},\n    \"fs\": {}\n  },\n  \"anamn\": 1\n}";
+        assert_eq!(
+            remove(nested, &["mcpServers"]),
+            "{\n  \"mcpServers\": {\n    \"fs\": {}\n  },\n  \"anamn\": 1\n}"
+        );
+    }
+
+    #[test]
+    fn json_member_remove_refuses_what_it_cannot_place() {
+        let err = json_member_remove("{\"a\": 1}", &[], MARKER).unwrap_err();
+        assert!(err.contains("not in the config"), "{err}");
+        let err = json_member_remove("{\"anamn\": 1, \"anamn\": 2}", &[], MARKER).unwrap_err();
+        assert!(err.contains("2 times"), "{err}");
+        let err = json_member_remove("{\"mcpServers\": []}", &["mcpServers"], MARKER).unwrap_err();
+        assert!(err.contains("does not hold a JSON object"), "{err}");
     }
 
     #[test]

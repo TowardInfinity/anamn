@@ -142,6 +142,10 @@ pub struct ConfigEntry {
     /// The entry is the `anamn mcp` server, which install adds only with
     /// `--mcp` (#306): the usage skill and the CLI are the default surface.
     pub mcp: bool,
+    /// The harness rewrites the whole config while it runs (Claude Desktop,
+    /// #378), so the record keeps the member's value and uninstall finds it
+    /// by that once the text install inserted is reflowed.
+    pub host_rewrites: bool,
 }
 
 /// An MCP server put in place by the harness's own CLI, for a config the
@@ -182,6 +186,12 @@ impl Harness {
     /// Whether any step is the MCP server, so `--mcp` means something here.
     pub fn has_mcp(&self) -> bool {
         self.steps.iter().any(Step::is_mcp)
+    }
+
+    /// Whether the server is all there is (Claude Desktop, #378: no shell for
+    /// the CLI or a skill), so install adds it without `--mcp`.
+    pub fn server_only(&self) -> bool {
+        self.has_mcp() && self.steps.iter().all(Step::is_mcp)
     }
 
     /// The entries an install with or without `--mcp` splices.
@@ -279,6 +289,10 @@ pub static HARNESSES: &[&Harness] = &[
     &recipes::OPENCODE,
     &recipes::CLAUDE,
     &recipes::CLAUDE_PLUGIN,
+    // The app's config path is macOS's; elsewhere the target does not exist
+    // (#378).
+    #[cfg(target_os = "macos")]
+    &recipes::CLAUDE_DESKTOP,
     &recipes::LAUNCHD,
     &recipes::SYSTEMD,
 ];
@@ -732,9 +746,14 @@ struct InstalledFile {
     /// sha256 of the bytes anamn left behind (empty for a CLI step's config,
     /// which the harness rewrites).
     sha: String,
-    /// A CLI step's server: the key path of the object holding it.
+    /// A CLI step's server, or a config the harness rewrites: the key path of
+    /// the object holding it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     member: Vec<String>,
+    /// A config the harness rewrites (#378): the member's JSON value, which
+    /// still identifies it once the inserted text is reflowed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    value: String,
     /// A CLI step's server: the program and argv that remove it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     remove: Vec<String>,
@@ -1512,25 +1531,71 @@ enum Recorded {
     Changed,
     /// Our entry is in there more than once.
     Duplicated,
+    /// The harness rewrote the file (#378): the text install inserted is
+    /// gone, but the member is still ours by value.
+    Rewritten,
 }
 
 /// Whether the bytes at `path` still hold the entry the record describes. A
 /// config anamn created has no inserted text to look for, so its whole file is
 /// compared instead.
 fn recorded_state(text: &str, file: &InstalledFile) -> Recorded {
-    if file.created {
-        return if sha256_hex(text.as_bytes()) == file.sha {
+    let state = if file.created {
+        if sha256_hex(text.as_bytes()) == file.sha {
             Recorded::Ours
         } else {
             Recorded::Changed
-        };
+        }
+    } else {
+        match occurrences(text, &file.added) {
+            1 if sha256_hex(text.as_bytes()) == file.sha => Recorded::Ours,
+            1 => Recorded::Edited,
+            0 => Recorded::Changed,
+            _ => Recorded::Duplicated,
+        }
+    };
+    match state {
+        Recorded::Edited | Recorded::Changed if member_by_value(text, file) => Recorded::Rewritten,
+        state => state,
     }
-    match occurrences(text, &file.added) {
-        1 if sha256_hex(text.as_bytes()) == file.sha => Recorded::Ours,
-        1 => Recorded::Edited,
-        0 => Recorded::Changed,
-        _ => Recorded::Duplicated,
+}
+
+/// Whether a config the harness rewrites still holds our member with the
+/// value install gave it, whatever its bytes (#378).
+fn member_by_value(text: &str, file: &InstalledFile) -> bool {
+    if file.value.is_empty() {
+        return false;
     }
+    let (Ok(config), Ok(ours)) = (
+        serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(text)),
+        serde_json::from_str::<serde_json::Value>(&file.value),
+    ) else {
+        return false;
+    };
+    file.member
+        .iter()
+        .try_fold(&config, |v, key| v.get(key))
+        .and_then(|v| v.get(MARKER))
+        == Some(&ours)
+}
+
+/// `text` without our member, found by value (#378), and without the object
+/// that held it when install made that object and nothing else is in it now.
+fn without_member(text: &str, file: &InstalledFile) -> Result<String, splice::Refuse> {
+    let keys: Vec<&str> = file.member.iter().map(String::as_str).collect();
+    let out = splice::json_member_remove(text, &keys, MARKER)?;
+    let Some((holder, parents)) = keys.split_last() else {
+        return Ok(out);
+    };
+    let made = file.created || file.added.contains(&format!("{}:", json_string(holder)));
+    let empty = serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(&out))
+        .ok()
+        .and_then(|v| keys.iter().try_fold(v, |v, key| v.get(*key).cloned()))
+        .is_some_and(|v| v.as_object().is_some_and(serde_json::Map::is_empty));
+    if made && empty {
+        return splice::json_member_remove(&out, parents, holder);
+    }
+    Ok(out)
 }
 
 /// How a config stands against every step that wrote it, in step order: the
@@ -1542,7 +1607,7 @@ fn steps_state(text: &str, steps: &[&InstalledFile]) -> Option<Recorded> {
         .iter()
         .all(|f| f.created || occurrences(text, &f.added) == 1);
     Some(match recorded_state(text, last) {
-        Recorded::Ours | Recorded::Edited if !intact => Recorded::Changed,
+        Recorded::Ours | Recorded::Edited | Recorded::Rewritten if !intact => Recorded::Changed,
         state => state,
     })
 }
@@ -1594,7 +1659,7 @@ fn drift(done: &Installed) -> Result<Option<String>, Failure> {
                     .collect();
                 if !matches!(
                     steps_state(&text, &steps),
-                    Some(Recorded::Ours | Recorded::Edited)
+                    Some(Recorded::Ours | Recorded::Edited | Recorded::Rewritten)
                 ) {
                     return Ok(Some(format!(
                         "our entry in {} changed since install; unwire or restore it first",
@@ -1705,6 +1770,7 @@ fn refused(h: &Harness, why: &str) -> Failure {
 
 /// `anamn setup --install <harness>`.
 pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Result<(), Failure> {
+    let mcp = mcp || h.server_only();
     let plan = match plan_install(h, mcp)? {
         Decision::Wired => {
             let shown = |rel: &str| -> Result<String, Failure> {
@@ -1861,6 +1927,23 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         .unwrap_or_else(|_| "anamn".to_string());
     let mut files = Vec::new();
     for patch in &plan.configs {
+        // A config the harness rewrites keeps the member by value too (#378).
+        let (Patch::Create { path, .. } | Patch::Insert { path, .. }) = patch;
+        let (member, value) = match h
+            .entries_with(plan.mcp)
+            .find(|e| e.host_rewrites && path.ends_with(e.config))
+        {
+            Some(
+                e @ ConfigEntry {
+                    wiring: Wiring::Member(keys),
+                    ..
+                },
+            ) => (
+                keys.iter().map(|k| k.to_string()).collect(),
+                entry_value(h, e).map_err(unrun)?,
+            ),
+            _ => (Vec::new(), String::new()),
+        };
         files.push(match patch {
             Patch::Create { path, bytes } => InstalledFile {
                 path: path.display().to_string(),
@@ -1869,7 +1952,8 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
                 before_sha: String::new(),
                 added: String::new(),
                 sha: sha256_hex(bytes.as_bytes()),
-                member: Vec::new(),
+                member,
+                value,
                 remove: Vec::new(),
             },
             Patch::Insert {
@@ -1883,7 +1967,8 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
                 before_sha: sha256_hex(before.as_bytes()),
                 added: insert.text.clone(),
                 sha: sha256_hex(insert.apply(before).as_bytes()),
-                member: Vec::new(),
+                member,
+                value,
                 remove: Vec::new(),
             },
         });
@@ -1907,6 +1992,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             added: String::new(),
             sha: sha256_hex(companion.bytes.as_bytes()),
             member: Vec::new(),
+            value: String::new(),
             remove: Vec::new(),
         });
     }
@@ -1919,6 +2005,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             added: c.value.clone(),
             sha: String::new(),
             member: c.path.iter().map(|k| k.to_string()).collect(),
+            value: String::new(),
             remove: std::iter::once(c.program.to_string())
                 .chain(c.remove.iter().cloned())
                 .collect(),
@@ -1933,6 +2020,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             added: p.shown(&p.add),
             sha: String::new(),
             member: Vec::new(),
+            value: String::new(),
             remove: std::iter::once(p.program.to_string())
                 .chain(p.remove.iter().cloned())
                 .collect(),
@@ -2355,6 +2443,20 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                     text = text.replacen(&file.added, "", 1);
                     rewritten = true;
                 }
+                // The harness rewrote the file: only our member goes, found by
+                // its value (#378).
+                Recorded::Rewritten => match without_member(&text, file) {
+                    Ok(out) => {
+                        text = out;
+                        rewritten = true;
+                    }
+                    Err(why) => by_hand.push(format!(
+                        "{} was rewritten since install and anamn cannot take its server \
+                         out ({why}). Remove the {MARKER:?} server by hand, then run \
+                         --uninstall again",
+                        path.display()
+                    )),
+                },
                 Recorded::Edited => {
                     by_hand.push(format!(
                         "{} changed since install; anamn will not rewrite a file it did \
@@ -3352,7 +3454,9 @@ pub fn report() -> serde_json::Value {
                 "name": h.name,
                 "jobs": jobs,
                 "wired": done.is_some()
-                    && configs.iter().all(|(_, state)| state == "wired")
+                    && configs
+                        .iter()
+                        .all(|(_, state)| state == "wired" || state == "wired-rewritten")
                     && plugin.is_none_or(|state| state == "registered")
                     && (!configs.is_empty() || companions.iter().all(|(_, s)| s == "ours")),
                 "plugin": plugin,
@@ -3401,6 +3505,7 @@ fn config_state(done: Option<&Installed>, path: &Path) -> String {
             Recorded::Edited => "wired-edited".to_string(),
             Recorded::Changed => "changed".to_string(),
             Recorded::Duplicated => "duplicated".to_string(),
+            Recorded::Rewritten => "wired-rewritten".to_string(),
         };
     }
     if text.to_lowercase().contains(MARKER) {
@@ -3853,9 +3958,14 @@ mod tests {
                 h.name
             );
         }
+        let desktop = if cfg!(target_os = "macos") {
+            "claude-desktop, "
+        } else {
+            ""
+        };
         assert_eq!(
             known(),
-            "hermes, pi, omp, opencode, claude, claude-plugin, launchd, systemd"
+            format!("hermes, pi, omp, opencode, claude, claude-plugin, {desktop}launchd, systemd")
         );
     }
 

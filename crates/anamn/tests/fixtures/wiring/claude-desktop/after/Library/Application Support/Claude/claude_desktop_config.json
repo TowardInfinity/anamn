@@ -1,0 +1,10 @@
+{
+  "coworkUserFilesPath": "/Users/someone/Documents/Claude",
+  "preferences": {
+    "sidebarMode": "chat",
+    "quickEntryShortcut": "off"
+  },
+  "mcpServers": {
+    "anamn": {"command": "/bin/sh", "args": ["-c", "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/usr/bin:/bin\" exec anamn mcp --read-only"], "env": {"ANAMN_HARNESS": "claude-desktop"}}
+  }
+}

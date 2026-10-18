@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/Users/someone/Documents"
+      ]
+    }
+  },
+  "preferences": {
+    "sidebarMode": "chat"
+  }
+}
