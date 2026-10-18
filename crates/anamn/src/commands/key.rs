@@ -65,11 +65,23 @@ pub fn status(json: bool) -> Result<(), Failure> {
     let (os_present, os_error) = match &os_state {
         OsKeyState::Present => (true, None),
         OsKeyState::Absent => (false, None),
-        OsKeyState::Fault(msg) => (false, Some(msg.clone())),
+        OsKeyState::Fault(msg) | OsKeyState::Locked(msg) => (false, Some(msg.clone())),
+    };
+    // The key file (#297) is read only to say whether it holds a key; a
+    // file anamn will not trust is reported, not a reason to fail status.
+    let file = anamn_core::keystore::KeyFile::from_env();
+    let (file_present, file_error) = match file.as_ref().map(|f| f.read()) {
+        None | Some(Ok(None)) => (false, None),
+        Some(Ok(Some(_))) => (true, None),
+        Some(Err(e)) => (false, Some(e.to_string())),
     };
     let source = match (env_present, &os_state) {
         (true, _) => "env",
         (false, OsKeyState::Present) => "os-keystore",
+        // A locked store stops resolution before the file is read.
+        (false, OsKeyState::Locked(_)) => "os-error",
+        (false, _) if file_present => "key-file",
+        (false, _) if file_error.is_some() => "key-file-error",
         (false, OsKeyState::Fault(_)) => "os-error",
         (false, OsKeyState::Absent) => "missing",
     };
@@ -77,6 +89,9 @@ pub fn status(json: bool) -> Result<(), Failure> {
         "env_present": env_present,
         "os_present": os_present,
         "os_error": os_error,
+        "file_path": file.as_ref().map(|f| f.path().display().to_string()),
+        "file_present": file_present,
+        "file_error": file_error,
         "source": source,
     });
     emit(json, &report, |r| {
@@ -86,8 +101,14 @@ pub fn status(json: bool) -> Result<(), Failure> {
             r["env_present"],
             r["os_present"]
         );
+        if let Some(p) = r["file_path"].as_str() {
+            s.push_str(&format!(" (key file {p}: {})", r["file_present"]));
+        }
         if let Some(e) = r["os_error"].as_str() {
             s.push_str(&format!(" [os store fault: {e}]"));
+        }
+        if let Some(e) = r["file_error"].as_str() {
+            s.push_str(&format!(" [{e}]"));
         }
         if r["source"] == "missing" {
             s.push_str("; run `anamn init` to create a store, or set a key env");
@@ -126,6 +147,25 @@ pub fn rekey(store: &mut Store, key_source: KeySource, json: bool) -> Result<(),
                 ),
             })?;
     }
+    // The same for a key file: prove its directory takes a new file.
+    let key_file = match key_source {
+        KeySource::File => {
+            let file = anamn_core::keystore::KeyFile::from_env().ok_or_else(|| Failure {
+                code: "keystore-error".to_string(),
+                message: "keystore error: the key came from a key file that is no longer named; nothing rekeyed".to_string(),
+            })?;
+            file.holds(&new_key)
+                .and_then(|()| file.probe_write())
+                .map_err(|e| Failure {
+                    code: "keystore-error".to_string(),
+                    message: format!(
+                        "{e} (nothing rekeyed; the store still opens with the old key)"
+                    ),
+                })?;
+            Some(file)
+        }
+        _ => None,
+    };
     // Unconditional recovery hint, before anything irreversible: no later
     // failure can leave the user without the instruction.
     eprintln!(
@@ -147,6 +187,18 @@ pub fn rekey(store: &mut Store, key_source: KeySource, json: bool) -> Result<(),
                 })?;
             "os-keystore"
         }
+        KeySource::File => {
+            let file = key_file.expect("probed above");
+            file.write(&new_key).map_err(|e| Failure {
+                code: "keystore-error".to_string(),
+                message: format!(
+                    "{e} (DB already rekeyed; write {} into {} yourself, mode 600)",
+                    store::REKEY_ENV,
+                    file.path().display()
+                ),
+            })?;
+            "key-file"
+        }
         KeySource::Env => {
             if anamn_core::keystore::os_key_present(&anamn_core::keystore::OsStore) {
                 eprintln!(
@@ -156,6 +208,17 @@ pub fn rekey(store: &mut Store, key_source: KeySource, json: bool) -> Result<(),
             "env-var (update it yourself)"
         }
     };
+    // A key file behind the env or OS key still holds the old one (#297).
+    if !matches!(key_source, KeySource::File)
+        && let Some(file) = anamn_core::keystore::KeyFile::from_env()
+        && let Ok(Some(old)) = file.read()
+        && old != new_key
+    {
+        eprintln!(
+            "anamn: warning: key file {} still holds the OLD key; update or remove it",
+            file.path().display()
+        );
+    }
     let report = serde_json::json!({
         "rekeyed": true,
         "key_source": store::REKEY_ENV,
@@ -182,18 +245,13 @@ pub fn export_recovery(json: bool) -> Result<(), Failure> {
                 .to_string(),
         });
     }
-    let key = match store::key_from_env() {
-        Some(k) => k,
-        None => anamn_core::keystore::OsStore
-            .get_key()
-            .map_err(keystore_fault)?
-            .filter(|k| !k.is_empty())
-            .ok_or_else(|| Failure {
-                code: "missing-key".to_string(),
-                message: "missing key: no key in the environment and none in the OS keystore"
-                    .to_string(),
-            })?,
-    };
+    // The resolution `open` uses (#297), so this prints the key that opens
+    // the store: env, else the OS store, else the key file.
+    let file = anamn_core::keystore::KeyFile::from_env();
+    let (key, _) =
+        anamn_core::keystore::resolve_db_key(&anamn_core::keystore::OsStore, file.as_ref())
+            .map_err(Failure::new)?;
+
     eprintln!(
         "This prints the store key to stderr. It is the only copy of the store and of\n\
          every backup made with it, and it will sit in this terminal's scrollback.\n\

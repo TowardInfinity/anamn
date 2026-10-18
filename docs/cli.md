@@ -1,8 +1,10 @@
 # anamn CLI reference (stable)
 
 Key: `ANAMN_KEY` (preferred production name), else the legacy
-`ANAMN_TEST_KEY` (what tests and CI use; still honored, missing/empty
-aborts). Backups use `ANAMN_EXPORT_PASSPHRASE` when set (recommended: it
+`ANAMN_TEST_KEY` (what tests and CI use; still honored), else the OS
+keystore, else a key file (`ANAMN_KEY_FILE`, else
+`$XDG_CONFIG_HOME/anamn/key`, i.e. `~/.config/anamn/key`). When none of
+them yields a key, the command aborts with `missing-key`. Backups use `ANAMN_EXPORT_PASSPHRASE` when set (recommended: it
 separates the backup secret from the store key) and otherwise the same key.
 Database:
 `$ANAMN_DB`, else XDG data `anamn/memory.db`.
@@ -1679,9 +1681,11 @@ anamn forget <id> [--hard] [--json]
   `default-src 'none'`. Memory text and ids render only as text (#381).
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
-  If the key came from the OS keystore, the new key is written back there.
-  A failed write-back is fatal with recovery (`anamn key set`); if env
-  shadows an OS key, rekey warns that the OS copy is stale.
+  If the key came from the OS keystore, the new key is written back there;
+  if it came from a key file, the file is replaced (written `0600` beside
+  it, then renamed over it). Either destination is probed for a write
+  before the rekey, and a failed write-back after it is fatal with
+  recovery; if env shadows an OS key, rekey warns that the OS copy is stale.
 - `get --json` has two shapes and they are **not** the same path: without
   `--linked`, `data` is the memory object itself; with `--linked`, `data` is
   `{"memory": …, "linked": […]}`. Human output shows the neighbor lines in
@@ -1708,12 +1712,35 @@ anamn forget <id> [--hard] [--json]
   recovery value errors with `nothing stored` and leaves the keystore
   untouched.
   Refuses piped stdin and refuses while `ANAMN_TEST_KEY` is set (env would
-  shadow it). Resolution order everywhere: env, then OS keystore.
+  shadow it). Resolution order everywhere: env, then OS keystore, then key
+  file.
+- The key file (#297) is for a headless machine with no OS keystore, so the
+  key need not sit in the environment of every process. anamn reads it only
+  when it is a regular file owned by the current user with no group or
+  other permission bits (`0600` or stricter); anything else fails with
+  `keystore-error`, naming the file and `chmod 600`, never a fall-through to
+  `missing-key`. One trailing newline is dropped; an empty file is refused.
+  A file named by `ANAMN_KEY_FILE` must exist; the default path is only
+  looked at. Off unix a key file is refused (no mode or owner to check).
+  A FIFO or anything over 4096 bytes is refused without blocking. `key
+  rekey` refuses a new key ending in a newline before rekeying (the read
+  would drop it), and replaces the file by rename, so a symlinked key file
+  becomes a regular file and its old target keeps the old key. When the
+  key came from env or the OS keystore, rekey warns if a key file still
+  holds the old one. `sync snapshot`, `sync catch-up` and `import` fall
+  back to the key file's key when there is no env key.
+  `ANAMN_TEST_KEYSTORE=off` (debug builds) hides the default path, not a
+  named one. To move a key from the environment:
+  `mkdir -p ~/.config/anamn; (umask 077; printf '%s' "$ANAMN_TEST_KEY" > ~/.config/anamn/key)`,
+  then unset the variable.
 - `key status` says where the key came from, and when there is none it
   names the next step (`anamn init`).
 - `key status` reports key sources only (`env_present`, `os_present`,
-  `os_error`, `source` — `env`, `os-keystore`, `os-error`, or `missing`);
-- `doctor` reports the resolved key source (`env` or `os-keystore`).
+  `os_error`, `file_path`, `file_present`, `file_error`, `source` — `env`,
+  `os-keystore`, `key-file`, `key-file-error`, `os-error`, or `missing`);
+- `doctor` reports the resolved key source (`env`, `os-keystore`, or
+  `key-file`). A release build whose key came from `ANAMN_TEST_KEY` (with no
+  `ANAMN_KEY`) also reports `key_warning`, pointing at the key file.
 - `update` self-updates from signed mirror artifacts (same trust root
   and asset names as install.sh): `--check` only reports
   (`current`, `latest`, `update_available`); applying needs `--yes`. After

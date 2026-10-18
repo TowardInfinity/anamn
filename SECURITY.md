@@ -195,7 +195,8 @@ listener and no network path: the transport is the process's own pipes, so
 reachability is exactly the reachability of the CLI. It inherits the CLI's
 trust posture in full, because it calls the same binary:
 
-- The store key comes from the same sources (`ANAMN_KEY`, the OS keystore),
+- The store key comes from the same sources (`ANAMN_KEY`, the OS keystore,
+  the `0600` key file),
   and a call that needs a key the process cannot resolve fails the same way
   the CLI does.
 - Every tool is a thin call into the existing `--json` envelope, so MCP can

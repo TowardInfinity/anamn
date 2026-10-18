@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A key file for headless machines (#297). After the environment and the OS keystore, anamn reads the store key from `ANAMN_KEY_FILE`, else `~/.config/anamn/key` (under `$XDG_CONFIG_HOME`), so the key need not be exported to every process.
+  - It reads the file only when it is a regular file of the user's own with mode `0600` or stricter. Anything else is a `keystore-error` naming the file and `chmod 600`, never "missing key".
+  - `key status` reports the file (`file_path`, `file_present`, `file_error`, source `key-file`), `key rekey` rewrites it atomically after probing its directory, and `key export-recovery` reads it.
+  - `doctor` warns (`key_warning`) when a release build's key comes from the test variable `ANAMN_TEST_KEY`.
+  - An unreachable OS keystore now warns only when no key file answers either.
+
 ## [0.10.1] — 2026-10-18
 
 ### Added

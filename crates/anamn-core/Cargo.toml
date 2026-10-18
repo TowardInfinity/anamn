@@ -25,6 +25,9 @@ getrandom = "0.4"
 sha2 = "0.11"
 keyring = { version = "4", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["os-keystore"]
 os-keystore = ["dep:keyring"]

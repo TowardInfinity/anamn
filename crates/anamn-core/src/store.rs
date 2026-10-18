@@ -176,8 +176,10 @@ impl std::fmt::Display for Error {
                 // (P6g, #205).
                 write!(
                     f,
-                    "missing key: nothing in {} / {} or the OS keystore; run `anamn init` to create a store, or `anamn key set` to store its key",
-                    KEY_ENV, TEST_KEY_ENV
+                    "missing key: nothing in {} / {}, the OS keystore, or a key file ({}, else ~/.config/anamn/key); run `anamn init` to create a store, or `anamn key set` to store its key",
+                    KEY_ENV,
+                    TEST_KEY_ENV,
+                    crate::keystore::KEY_FILE_ENV
                 )
             }
             Error::EmptyKey => write!(f, "refusing empty key"),
@@ -1005,7 +1007,9 @@ impl Store {
     pub fn open_with_resolved_key(
         path: &Path,
     ) -> Result<(Self, crate::keystore::KeySource), Error> {
-        let (key, source) = crate::keystore::resolve_db_key(&crate::keystore::OsStore)?;
+        let file = crate::keystore::KeyFile::from_env();
+        let (key, source) =
+            crate::keystore::resolve_db_key(&crate::keystore::OsStore, file.as_ref())?;
         Ok((Store::open(path, &key)?, source))
     }
 
