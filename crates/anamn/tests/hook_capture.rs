@@ -749,3 +749,64 @@ fn the_claude_plugin_hooks_run_as_written() {
         "settle is detached"
     );
 }
+
+/// #391: Claude delivers subagent hand-backs and background-task events
+/// through `UserPromptSubmit`. They are the host's words, not the user's:
+/// recall injects nothing for them and capture never stores them.
+#[test]
+fn host_messages_are_neither_recalled_on_nor_captured() {
+    let db = tmp_db("host-messages");
+    let (code, _out, err) = run_env(
+        &db,
+        Some(KEY),
+        &[],
+        &[
+            "remember",
+            "--text",
+            "Always run the gate with env -u ANAMN_HARNESS",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "{err}");
+    let before = live_count(&db);
+    for prompt in [
+        "<agent-message from=\"a1b2\">\n[Subagent hand-back] Always run the gate with env -u ANAMN_HARNESS\n</agent-message>",
+        "<task-notification>\n<task-id>b1</task-id>\nAlways run the gate with env -u ANAMN_HARNESS\n</task-notification>",
+        "[SYSTEM NOTIFICATION - NOT USER INPUT]\nAlways run the gate with env -u ANAMN_HARNESS",
+        "  <system-reminder>Always run the gate with env -u ANAMN_HARNESS</system-reminder>",
+    ] {
+        let submit = json!({
+            "session_id": "s-host",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt,
+        });
+        let (code, out, err) = run_env(
+            &db,
+            Some(KEY),
+            &[("ANAMN_HARNESS", "claude")],
+            &["hook", "recall", "--payload", "--budget", "400"],
+            &submit.to_string(),
+        );
+        assert_eq!(code, 0, "recall: {err}{out}");
+        assert!(out.is_empty(), "no recall on a host message: {out:?}");
+        let r = capture(
+            &db,
+            &[("ANAMN_HARNESS", "claude")],
+            json!({"session_id": "s-host", "hook_event_name": "Stop", "last_assistant_message": "ok"}),
+        );
+        assert_eq!(r["stored"], json!(false), "{prompt}: {r}");
+        // A host message in the capture payload itself is skipped by name.
+        let r = capture(&db, &[], json!({"user": prompt, "assistant": "ok"}));
+        assert_eq!(r["stored"], json!(false), "{prompt}: {r}");
+        assert_eq!(r["reason"], json!("host message"), "{prompt}: {r}");
+    }
+    assert_eq!(live_count(&db), before, "nothing captured");
+
+    // The user's own words that merely mention a tag are still a turn.
+    let r = capture(
+        &db,
+        &[],
+        json!({"user": "Always wrap notes in <agent-message> tags when quoting", "assistant": "ok"}),
+    );
+    assert_eq!(r["stored"], json!(true), "{r}");
+}

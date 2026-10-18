@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Claude Code delivers subagent hand-backs and background-task notifications through the user-prompt hook. The hooks now ignore them (#391):
+  - `hook capture` no longer stores them as the user's own words; it skips them as `host message`.
+  - `hook recall` no longer injects memories for them, so background events stop costing tokens.
+
 - `anamn update` takes the highest `anamn-v*` release by version, then build
   suffix, across the mirror's first 300 releases (three pages), skipping drafts and
   prereleases. It used to take the first one the API listed, which put
