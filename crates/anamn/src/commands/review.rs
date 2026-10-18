@@ -43,7 +43,14 @@ pub fn review(
     json: bool,
 ) -> Result<(), Failure> {
     use anamn_core::maintain;
-    if let Some(id) = drop {
+    if let Some(id) = drop.as_deref().filter(|id| id.starts_with("sp_")) {
+        // A pending settle proposal (J3b, #353) is discarded; no memory changes.
+        if !store.drop_pending_proposal(id).map_err(Failure::new)? {
+            return Err(Failure::new(Error::NotFound(id.to_string())));
+        }
+        let report = serde_json::json!({"id": id, "dropped": true, "proposal": true});
+        emit(json, &report, |_| format!("dropped proposal {id}"));
+    } else if let Some(id) = drop {
         // Drops target memories only; open conflicts on the id
         // stay open for explicit resolve (never auto-dismissed).
         store.tombstone(&id).map_err(Failure::new)?;

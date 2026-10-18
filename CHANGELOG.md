@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `anamn hook settle` distils the turns captured since the last settle with
+  the named `[extract]` LLM into pending proposals — `distil` for a new fact,
+  `supersede` for one that contradicts a live memory — and writes no memory
+  (`distil` in the report: counts only). `maintain` lists them with their
+  `sp_` id and fact; `maintain --apply` writes a fact linked to its sources
+  with `derives` and retires the sources, or supersedes the memory only while
+  it is at the version settle saw (else `stale`); `review --drop sp_<id>`
+  discards one (#353).
+
 ## [0.9.0] — 2026-10-18
 
 ### Added
