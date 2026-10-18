@@ -281,6 +281,10 @@ const RELEASE_PAGES: usize = 3;
 /// ours instead, following pages, because one product's releases can fill an
 /// entire page (#252).
 fn latest_tag(api_base: &str, repo: &str) -> Result<String, Error> {
+    // The API does not list releases newest-version-first (it put
+    // anamn-v0.9.0-1 ahead of anamn-v0.10.0-1), so take the highest version
+    // across every page, never the first one listed (#387).
+    let mut best: Option<((u64, u64, u64), u64, String)> = None;
     for page in 1..=RELEASE_PAGES {
         let url =
             format!("{api_base}/repos/{repo}/releases?per_page={RELEASES_PER_PAGE}&page={page}");
@@ -288,20 +292,34 @@ fn latest_tag(api_base: &str, repo: &str) -> Result<String, Error> {
         let releases = value
             .as_array()
             .ok_or_else(|| Error::Invalid("update: releases list is not an array".to_string()))?;
-        if let Some(tag) = releases
-            .iter()
-            .filter_map(|r| r["tag_name"].as_str())
-            .find(|t| t.starts_with("anamn-v"))
-        {
-            return Ok(tag.to_string());
+        for r in releases {
+            if r["draft"].as_bool() == Some(true) || r["prerelease"].as_bool() == Some(true) {
+                continue;
+            }
+            let Some(tag) = r["tag_name"].as_str() else {
+                continue;
+            };
+            let Some(version) = tag_version(tag) else {
+                continue;
+            };
+            let key = (version, tag_build(tag));
+            if best.as_ref().is_none_or(|(v, n, _)| key > (*v, *n)) {
+                best = Some((key.0, key.1, tag.to_string()));
+            }
         }
         if releases.len() < RELEASES_PER_PAGE {
             break; // a short page means there is nothing older to scan
         }
     }
-    Err(Error::Invalid(
-        "update: no anamn-v release found".to_string(),
-    ))
+    best.map(|(_, _, tag)| tag)
+        .ok_or_else(|| Error::Invalid("update: no anamn-v release found".to_string()))
+}
+
+/// The `-N` build suffix of a mirror tag (`anamn-v0.10.0-2` → 2), 0 if none.
+fn tag_build(tag: &str) -> u64 {
+    tag.rsplit_once('-')
+        .and_then(|(v, n)| v.contains('.').then(|| n.parse().ok()).flatten())
+        .unwrap_or(0)
 }
 
 /// Download URLs for the release files: from the API asset list, or

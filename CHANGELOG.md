@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `anamn update` takes the highest `anamn-v*` release by version, then build
+  suffix, across the mirror's first 300 releases (three pages), skipping drafts and
+  prereleases. It used to take the first one the API listed, which put
+  `anamn-v0.9.0-1` ahead of `anamn-v0.10.0-1`, so 0.9.0 reported "already
+  current". On 0.9.0, update with `anamn update --yes --version
+  anamn-v0.10.0-1` (#387).
+
 ## [0.10.0] — 2026-10-18
 
 ### Added
