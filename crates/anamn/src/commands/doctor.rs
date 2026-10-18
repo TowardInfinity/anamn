@@ -8,7 +8,7 @@ use anamn_core::store::Store;
 
 use anamn_core::store::now_secs;
 
-use crate::{Failure, doctor_report, emit};
+use crate::{Failure, LlmProbe, doctor_report, emit};
 
 /// Report store health, optionally with vault-side note checks.
 #[allow(clippy::too_many_arguments)]
@@ -29,7 +29,11 @@ pub fn run(
         vault,
         rebuild_fts,
         rebuild_sketches,
-        probe,
+        if probe {
+            LlmProbe::All
+        } else {
+            LlmProbe::Local
+        },
     )
     .map_err(Failure::new)?;
     emit(json, &report, |r| {
@@ -256,7 +260,7 @@ pub fn harness_matrix(wiring: &serde_json::Value, hooks: &serde_json::Value) -> 
 }
 
 /// How long ago, in one short token: `9s`, `4m`, `3h`, `2d`.
-fn ago(now: i64, at: i64) -> String {
+pub(crate) fn ago(now: i64, at: i64) -> String {
     let d = (now - at).max(0);
     match d {
         0..=59 => format!("{d}s"),

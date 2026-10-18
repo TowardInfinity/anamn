@@ -1932,7 +1932,11 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .ok()
                     .filter(|t| !t.is_empty()),
             };
-            dash::serve(&mut store, &bind, port, json, token).map_err(Failure::new)?;
+            let health = dash::Health {
+                db_path: &path,
+                key_source: key_source.name(),
+            };
+            dash::serve(&mut store, &bind, port, json, token, health).map_err(Failure::new)?;
         }
         Cmd::ConfigPath => {
             return Err(Failure {
@@ -2144,7 +2148,7 @@ fn doctor_report(
     vault: Option<std::path::PathBuf>,
     rebuild_fts: bool,
     rebuild_sketches: bool,
-    probe: bool,
+    probe: LlmProbe,
 ) -> Result<DoctorReport, Error> {
     let fts_rebuilt = if rebuild_fts {
         Some(store.rebuild_fts()?)
@@ -2198,7 +2202,17 @@ fn doctor_report(
 /// call and the transport class the guard gives it, without sending
 /// anything. Unconfigured when neither `[extract]` nor its env vars name a
 /// provider or base URL — the steps that need a model are then skipped.
-fn llm_report(force_probe: bool) -> serde_json::Value {
+/// How far `doctor`'s LLM section may reach: `Never` for the dash, whose
+/// single-threaded listener must not wait on a base (#382); `Local` asks
+/// loopback and tailnet bases (the CLI default); `All` is `--probe`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LlmProbe {
+    Never,
+    Local,
+    All,
+}
+
+fn llm_report(probe: LlmProbe) -> serde_json::Value {
     let file = match config::load_file() {
         Ok(f) => f,
         Err(e) => return serde_json::json!({"configured": false, "error": e.to_string()}),
@@ -2219,9 +2233,11 @@ fn llm_report(force_probe: bool) -> serde_json::Value {
             // Local-first: loopback and tailnet bases are asked by default;
             // a remote one only when `--probe` says so. The env opt-out
             // beats the flag.
-            if std::env::var("ANAMN_DOCTOR_PROBE").is_ok_and(|v| v == "off") {
+            if probe == LlmProbe::Never {
+                out["probe"] = "skipped (dash)".into();
+            } else if std::env::var("ANAMN_DOCTOR_PROBE").is_ok_and(|v| v == "off") {
                 out["probe"] = "skipped (ANAMN_DOCTOR_PROBE=off)".into();
-            } else if class == extract::TransportClass::PublicTls && !force_probe {
+            } else if class == extract::TransportClass::PublicTls && probe != LlmProbe::All {
                 out["probe"] = "skipped-remote".into();
             } else {
                 let (reachable, probe) = match extract::probe(&s, extract::PROBE_TIMEOUT) {

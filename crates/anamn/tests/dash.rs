@@ -826,3 +826,251 @@ fn dash_refuses_cross_site_shutdown_and_lookalike_origins() {
     assert_eq!(st, 200, "same-origin shutdown: {res}");
     let _ = std::fs::remove_file(&db);
 }
+
+/// Run the CLI against a throwaway store with a throwaway HOME, so neither
+/// the store nor the wiring checks ever see the real machine.
+fn anamn(db: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let home = db.with_extension("home");
+    std::fs::create_dir_all(&home).unwrap();
+    Command::new(bin())
+        .args(args)
+        .env("ANAMN_DB", db)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
+        .output()
+        .expect("anamn")
+}
+
+/// 130 memories in one import: 120 `project`, 10 `experience` (a facet the
+/// old hard-coded chips omitted), the first one already expired.
+fn seed_many(db: &std::path::Path) {
+    let rows: Vec<_> = (0..130)
+        .map(|i| {
+            serde_json::json!({
+                "id": format!("01J0000000000000000000{i:04}"),
+                "body": format!("bulk row {i}\nsecond line {i}"),
+                "facets": [if i < 120 { "project" } else { "experience" }],
+                "tags": [],
+                "provenance": null,
+                "valid_from": null,
+                "valid_to": if i == 0 { Some(1) } else { None },
+            })
+        })
+        .collect();
+    let file = db.with_extension("import.json");
+    std::fs::write(&file, serde_json::to_vec(&rows).unwrap()).unwrap();
+    let out = anamn(db, &["import", "--json", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+fn spawn_home_console(db: &std::path::Path) -> (Console, String) {
+    let home = db.with_extension("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut child = Command::new(bin())
+        .args([
+            "dash",
+            "--json",
+            "--port",
+            "0",
+            "--token=dash-v2-secret-value",
+        ])
+        .env("ANAMN_DB", db)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("dash spawn");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("listen json");
+    let env: serde_json::Value = serde_json::from_str(&line).expect("json");
+    let url = env["data"]["url"].as_str().expect("url").to_string();
+    (Console(child), addr_of(&url))
+}
+
+fn body_of(res: &str) -> &str {
+    res.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")
+}
+
+const TOK: &str = "dash-v2-secret-value";
+
+/// #382: the list pages through the whole store, the count is the real
+/// total, and the facet chips come from the store's own facets.
+#[test]
+fn dash_pages_past_100_with_real_total_and_store_facets() {
+    let db = tmp_db();
+    seed_many(&db);
+    let (_c, addr) = spawn_home_console(&db);
+
+    let (st, res) = http_get_authed("/api/memories", &addr, TOK);
+    assert_eq!(st, 200, "{res}");
+    assert_eq!(header(&res, "X-Total-Count"), Some("130"), "{res}");
+    let page1: Vec<serde_json::Value> = serde_json::from_str(body_of(&res)).unwrap();
+    assert_eq!(page1.len(), 100);
+    let (_, res) = http_get_authed("/api/memories?offset=100", &addr, TOK);
+    let page2: Vec<serde_json::Value> = serde_json::from_str(body_of(&res)).unwrap();
+    assert_eq!(page2.len(), 30);
+    let (_, res) = http_get_authed("/api/memories?offset=120&limit=5", &addr, TOK);
+    let page3: Vec<serde_json::Value> = serde_json::from_str(body_of(&res)).unwrap();
+    assert_eq!(page3.len(), 5);
+
+    let (st, res) = http_get_authed("/api/facets", &addr, TOK);
+    assert_eq!(st, 200, "{res}");
+    let facets: Vec<serde_json::Value> = serde_json::from_str(body_of(&res)).unwrap();
+    assert!(
+        facets.contains(&serde_json::json!({"facet": "project", "count": 120})),
+        "{facets:?}"
+    );
+    assert!(
+        facets.contains(&serde_json::json!({"facet": "experience", "count": 10})),
+        "{facets:?}"
+    );
+
+    let (st, html) = http_get_authed("/", &addr, TOK);
+    assert_eq!(st, 200);
+    assert!(html.contains("Memories (130)"), "tab shows the real total");
+    assert!(html.contains("data-facet=\"experience\""), "chip from data");
+    assert!(
+        !html.contains("data-facet=\"failure\""),
+        "no hard-coded chip"
+    );
+    assert_eq!(html.matches("class=\"memory-card\"").count(), 100);
+    assert!(html.contains("href=\"/?page=2\""), "next-page link");
+
+    let (_, html) = http_get_authed("/?page=2", &addr, TOK);
+    assert_eq!(html.matches("class=\"memory-card\"").count(), 30);
+    assert!(html.contains("href=\"/?page=1\""), "previous-page link");
+
+    // Out-of-range pages clamp; a stray bare pair does not drop the page.
+    let (_, html) = http_get_authed("/?page=999", &addr, TOK);
+    assert_eq!(html.matches("class=\"memory-card\"").count(), 30);
+    let (_, html) = http_get_authed("/?page=0", &addr, TOK);
+    assert_eq!(html.matches("class=\"memory-card\"").count(), 100);
+    let (_, html) = http_get_authed("/?x&page=2", &addr, TOK);
+    assert_eq!(html.matches("class=\"memory-card\"").count(), 30);
+
+    // The facet filters the whole store server-side, not just one page.
+    let (_, html) = http_get_authed("/?facet=experience", &addr, TOK);
+    assert_eq!(html.matches("class=\"memory-card\"").count(), 10);
+    assert!(html.contains("10 of 130"), "filtered count is honest");
+}
+
+/// #382: each edge is drawn once, nodes are labelled by their first line, and
+/// the review reason is a word, not a Rust `Debug` string.
+#[test]
+fn dash_graph_draws_each_edge_once_and_review_reason_is_text() {
+    let db = tmp_db();
+    seed_many(&db);
+    // Both ends on one page: the ten `experience` rows fit on one.
+    let a = "01J00000000000000000000120";
+    let b = "01J00000000000000000000121";
+    let out = anamn(&db, &["link", a, b, "--as", "relates"]);
+    assert!(out.status.success(), "{out:?}");
+    let (_c, addr) = spawn_home_console(&db);
+
+    let (_, html) = http_get_authed("/?facet=experience", &addr, TOK);
+    let script = html.split("<script").nth(1).expect("script");
+    assert_eq!(script.matches("\"rel\":").count(), 1, "one edge: {script}");
+    assert!(script.contains("\"label\":\"bulk row 120\""), "first line");
+    assert!(!script.contains("id.substring(0, 8)"), "label, not id");
+    let (_, html) = http_get_authed("/", &addr, TOK);
+    assert!(html.contains(">expired<"), "reason as a word");
+    assert!(!html.contains(">Expired<"), "no Debug formatting");
+
+    let (st, res) = http_get_authed(&format!("/api/graph?id={a}"), &addr, TOK);
+    assert_eq!(st, 200, "{res}");
+    let g: serde_json::Value = serde_json::from_str(body_of(&res)).unwrap();
+    assert_eq!(g["edges"].as_array().unwrap().len(), 1, "{g}");
+    assert!(
+        g["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["label"].is_string()),
+        "{g}"
+    );
+}
+
+/// #382: the sync and health panels are local, read-only, and never carry a
+/// key or a token.
+#[test]
+fn dash_sync_and_health_panels_are_local_and_keyless() {
+    let db = tmp_db();
+    seed(&db, "sync panel fixture");
+    let mailbox = db.with_extension("mailbox");
+    std::fs::create_dir_all(&mailbox).unwrap();
+    let url = format!("file://{}", mailbox.display());
+    let out = anamn(&db, &["sync", "on", &url]);
+    assert!(out.status.success(), "{out:?}");
+    let device = String::from_utf8(anamn(&db, &["sync", "status", "--json"]).stdout).unwrap();
+    let device: serde_json::Value = serde_json::from_str(&device).unwrap();
+    let device = device["data"]["device_id"].as_str().unwrap().to_string();
+    let (_c, addr) = spawn_home_console(&db);
+
+    let (st, res) = http_get_authed("/api/sync", &addr, TOK);
+    assert_eq!(st, 200, "{res}");
+    let s: serde_json::Value = serde_json::from_str(body_of(&res)).unwrap();
+    assert_eq!(s["enabled"], true, "{s}");
+    assert_eq!(s["url"], url.as_str(), "{s}");
+    assert_eq!(s["device_id"], device.as_str(), "{s}");
+    assert!(s["pending"].as_u64().unwrap() >= 1, "{s}");
+    assert!(s["last_sync_at"].is_null(), "{s}");
+    assert_eq!(
+        s["stale"], false,
+        "a fresh unpushed write is not stale: {s}"
+    );
+    assert!(s["oldest_pending_at"].is_i64(), "{s}");
+    assert!(s["stale_after_secs"].as_i64().unwrap() > 0, "{s}");
+    let seen = s["devices_seen"].as_array().unwrap();
+    assert!(
+        seen.iter().any(|d| d["device_id"] == device.as_str()
+            && d["memories"] == 1
+            && d["last_write_at"].is_i64()),
+        "{s}"
+    );
+
+    let (st, res) = http_get_authed("/api/doctor", &addr, TOK);
+    assert_eq!(st, 200, "{res}");
+    let d: serde_json::Value = serde_json::from_str(body_of(&res)).unwrap();
+    assert!(d["key_source"].is_string(), "{d}");
+    assert!(d["harnesses"].is_array(), "{d}");
+    assert_eq!(d["memories_live"], 1, "{d}");
+    // The panel reads the census by its serialized name.
+    assert!(d["lifecycle"]["long-term"].is_u64(), "{d}");
+    let (_, page) = http_get_authed("/", &addr, TOK);
+    assert!(page.contains("d.lifecycle['long-term']"), "panel key");
+    assert_eq!(d["llm"]["probe"], serde_json::Value::Null, "{d}");
+
+    // The mailbox roster is a network call: its own route, never the page.
+    // A file:// mailbox has none, and says so instead of failing.
+    let (st, res) = http_get_authed("/api/sync/devices", &addr, TOK);
+    assert_eq!(st, 200, "{res}");
+    let r: serde_json::Value = serde_json::from_str(body_of(&res)).unwrap();
+    assert_eq!(r["available"], false, "{r}");
+    assert!(r["reason"].is_string(), "{r}");
+
+    let (_, html) = http_get_authed("/", &addr, TOK);
+    assert!(html.contains("id=\"tab-health\""), "health tab");
+    assert!(html.contains(&device), "own device on the sync tab");
+    for res in [&html, &res] {
+        assert!(!res.contains(TOK), "token leaked");
+        assert!(!res.contains("wp-dash-key"), "store key leaked");
+    }
+    for route in ["/api/sync", "/api/doctor"] {
+        let (_, res) = http_get_authed(route, &addr, TOK);
+        assert!(!body_of(&res).contains(TOK), "{route} leaked the token");
+        assert!(
+            !body_of(&res).contains("wp-dash-key"),
+            "{route} leaked the key"
+        );
+    }
+}

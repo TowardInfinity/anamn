@@ -4,7 +4,21 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-use anamn_core::store::{Error, Memory, Store};
+use anamn_core::store::{Error, LinkDirection, Memory, Store};
+
+/// Memories per page, in the list and on `/api/memories` by default.
+const PAGE_SIZE: usize = 100;
+
+/// An unpushed write older than this marks sync stale (#382): with sync on,
+/// something should have pushed it within a day.
+pub const SYNC_STALE_AFTER_SECS: i64 = 24 * 3600;
+
+/// What the read-only health panel needs that the store does not know: the
+/// store path and the name of the key source, exactly as `doctor` gets them.
+pub struct Health<'a> {
+    pub db_path: &'a std::path::Path,
+    pub key_source: &'a str,
+}
 
 pub fn serve(
     store: &mut Store,
@@ -12,6 +26,7 @@ pub fn serve(
     port: u16,
     json: bool,
     token: Option<String>,
+    health: Health<'_>,
 ) -> Result<(), Error> {
     let host = loopback_host(bind)?;
     let listener = TcpListener::bind((host, port)).map_err(Error::from)?;
@@ -93,7 +108,7 @@ pub fn serve(
             Err(_) => continue,
         };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        if let Err(e) = handle(store, &mut stream, token.as_deref(), addr.port()) {
+        if let Err(e) = handle(store, &mut stream, token.as_deref(), addr.port(), &health) {
             let body = format!("error: {e}");
             let _ = write_res(
                 &mut stream,
@@ -142,6 +157,7 @@ fn handle(
     stream: &mut TcpStream,
     token: Option<&str>,
     port: u16,
+    health: &Health<'_>,
 ) -> Result<(), Error> {
     let (method, target, headers, body) = match read_req(stream) {
         Req::Ok(m, t, h, b) => (m, t, h, b),
@@ -309,9 +325,16 @@ fn handle(
     let path = target.split('?').next().unwrap_or("/");
     match path {
         "/" | "/index.html" => {
-            let q = query_param(&target, "q").unwrap_or_default();
+            let view = View {
+                q: query_param(&target, "q").unwrap_or_default(),
+                facet: query_param(&target, "facet").filter(|f| !f.is_empty()),
+                page: query_param(&target, "page")
+                    .and_then(|p| p.parse().ok())
+                    .filter(|p| *p >= 1)
+                    .unwrap_or(1),
+            };
             let nonce = script_nonce()?;
-            let html = page(store, &q, &nonce)?;
+            let html = page(store, &view, &nonce)?;
             // Only the script this response carries may run: injected markup
             // gets no script, no outbound fetch, no foreign form target (#381).
             let csp = format!(
@@ -337,20 +360,95 @@ fn handle(
             );
         }
         "/api/memories" => {
-            let items: Vec<_> = store.list_live()?.into_iter().take(100).collect();
-            let _ = write_res(
+            // Paged: `offset` and `limit` (default 100, at most 1000); the
+            // whole live count rides in `X-Total-Count` (#382).
+            let live = store.list_live()?;
+            let total = live.len();
+            let offset = query_param(&target, "offset")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let limit = query_param(&target, "limit")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(PAGE_SIZE)
+                .min(1000);
+            let items: Vec<_> = live.into_iter().skip(offset).take(limit).collect();
+            let _ = write_res_with(
                 stream,
                 "200 OK",
                 "application/json",
                 serde_json::to_vec(&items)
                     .unwrap_or_else(|_| b"[]".to_vec())
                     .as_slice(),
+                &format!("X-Total-Count: {total}\r\n"),
+            );
+        }
+        "/api/facets" => {
+            let rows: Vec<_> = crate::commands::profile::facet_counts(&store.list_live()?)
+                .into_iter()
+                .map(|(facet, count)| serde_json::json!({"facet": facet, "count": count}))
+                .collect();
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "application/json",
+                serde_json::Value::Array(rows).to_string().as_bytes(),
+            );
+        }
+        "/api/sync" => {
+            let body = sync_panel(store)?;
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "application/json",
+                body.to_string().as_bytes(),
+            );
+        }
+        "/api/sync/devices" => {
+            // The mailbox roster is a signed call to the Worker, so it is
+            // fetched only when asked, never while the page renders, and a
+            // failure is reported, not raised (#382).
+            let body = match crate::commands::sync::roster_report(store) {
+                Ok((report, note)) => serde_json::json!({
+                    "available": true,
+                    "mode": report["mode"],
+                    "devices": report["devices"],
+                    "note": note,
+                }),
+                Err(f) => serde_json::json!({"available": false, "reason": f.message}),
+            };
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "application/json",
+                body.to_string().as_bytes(),
+            );
+        }
+        "/api/doctor" => {
+            // `doctor --json` with nothing rebuilt and no LLM probe at all:
+            // the panel only reads, and this listener must not wait on a
+            // base that does not answer (#382).
+            let report = crate::doctor_report(
+                health.db_path,
+                store,
+                health.key_source,
+                None,
+                false,
+                false,
+                crate::LlmProbe::Never,
+            )?;
+            let _ = write_res(
+                stream,
+                "200 OK",
+                "application/json",
+                serde_json::to_vec(&report)
+                    .unwrap_or_else(|_| b"{}".to_vec())
+                    .as_slice(),
             );
         }
         "/api/search" => {
             let q = query_param(&target, "q").unwrap_or_default();
             let items = if q.trim().is_empty() {
-                store.list_live()?.into_iter().take(100).collect()
+                store.list_live()?.into_iter().take(PAGE_SIZE).collect()
             } else {
                 store.search(&q)?
             };
@@ -424,22 +522,30 @@ fn handle(
             }
             let neighbors = store.neighbors(&id)?;
             let mut seen = std::collections::HashSet::new();
+            let mut drawn = std::collections::HashSet::new();
             let mut nodes = Vec::new();
             let mut edges = Vec::new();
             if let Ok(root) = store.get(&id) {
                 seen.insert(root.id.clone());
-                nodes.push(serde_json::json!({"id": root.id, "facets": root.facets, "version": root.version}));
+                nodes.push(serde_json::json!({"id": root.id, "facets": root.facets, "version": root.version, "label": short_label(&root.body)}));
             }
             for n in &neighbors {
-                edges.push(
-                    serde_json::json!({"from": id, "to": n.id, "relation": n.relation.name()}),
-                );
+                // Each stored edge once, in its own direction (#382).
+                let (from, to) = match n.direction {
+                    LinkDirection::Out => (id.as_str(), n.id.as_str()),
+                    LinkDirection::In => (n.id.as_str(), id.as_str()),
+                };
+                if drawn.insert((from.to_string(), to.to_string(), n.relation.name())) {
+                    edges.push(
+                        serde_json::json!({"from": from, "to": to, "relation": n.relation.name()}),
+                    );
+                }
                 if seen.insert(n.id.clone()) {
                     match store.get(&n.id) {
                         Ok(m) => nodes.push(
-                            serde_json::json!({"id": m.id, "facets": m.facets, "version": m.version}),
+                            serde_json::json!({"id": m.id, "facets": m.facets, "version": m.version, "label": short_label(&m.body)}),
                         ),
-                        Err(_) => nodes.push(serde_json::json!({"id": n.id})),
+                        Err(_) => nodes.push(serde_json::json!({"id": n.id, "label": n.id})),
                     }
                 }
             }
@@ -676,21 +782,235 @@ fn script_json(v: &serde_json::Value) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-fn page(store: &Store, q: &str, nonce: &str) -> Result<String, Error> {
-    let items: Vec<Memory> = if q.trim().is_empty() {
-        store.list_live()?.into_iter().take(100).collect()
+/// The `sync status --json` report plus what the panel adds (#382): the
+/// age of the oldest unpushed write, whether that makes sync stale, and the
+/// devices this store has seen write. Local only, so it works offline.
+fn sync_panel(store: &Store) -> Result<serde_json::Value, Error> {
+    let mut report =
+        crate::commands::sync::status_report(store).map_err(|f| Error::Invalid(f.message))?;
+    let now = anamn_core::store::now_secs();
+    let oldest_pending_at = store.outbox_pending()?.iter().map(|e| e.created_at).min();
+    let enabled = report["enabled"] == true;
+    report["oldest_pending_at"] = serde_json::json!(oldest_pending_at);
+    report["stale"] = serde_json::json!(sync_stale(enabled, oldest_pending_at, now));
+    report["stale_after_secs"] = serde_json::json!(SYNC_STALE_AFTER_SECS);
+    report["now"] = serde_json::json!(now);
+    report["devices_seen"] =
+        serde_json::to_value(store.devices_seen()?).unwrap_or_else(|_| serde_json::json!([]));
+    Ok(report)
+}
+
+/// The sync tab, from [`sync_panel`]: every value escaped, no credential in
+/// it (the report carries only whether credentials are stored).
+fn sync_html(r: &serde_json::Value) -> String {
+    if let Some(e) = r["error"].as_str() {
+        return format!(
+            "<div class=\"panel\"><p class=\"warn\">sync status unavailable: {}</p></div>",
+            esc(e)
+        );
+    }
+    let now = r["now"].as_i64().unwrap_or(0);
+    let ago = |at: &serde_json::Value| match at.as_i64() {
+        Some(t) => format!("{} ago", crate::commands::doctor::ago(now, t)),
+        None => "never".to_string(),
+    };
+    let s = |v: &serde_json::Value| esc(v.as_str().unwrap_or("(none)"));
+    let enabled = r["enabled"] == true;
+    let stale_hours = r["stale_after_secs"].as_i64().unwrap_or(0) / 3600;
+    let state = if !enabled {
+        "<span class=\"warn\">off</span> — this store is local only".to_string()
+    } else if r["stale"] == true {
+        format!(
+            "<span class=\"warn\">stale</span> — a write has waited over {stale_hours}h to be pushed; run <code>anamn sync now</code>"
+        )
+    } else {
+        "<span class=\"ok\">on</span>".to_string()
+    };
+    let pending = r["pending"].as_u64().unwrap_or(0);
+    let pending_line = if pending == 0 {
+        "0".to_string()
+    } else {
+        format!("{pending} (oldest {})", ago(&r["oldest_pending_at"]))
+    };
+    let mut devices = String::new();
+    for d in r["devices_seen"].as_array().into_iter().flatten() {
+        let id = d["device_id"].as_str().unwrap_or("?");
+        let me = if d["device_id"] == r["device_id"] {
+            " <small>(this device)</small>"
+        } else {
+            ""
+        };
+        devices.push_str(&format!(
+            "<tr><td><code>{}</code>{me}</td><td>{}</td><td>{}</td></tr>",
+            esc(id),
+            d["memories"],
+            ago(&d["last_write_at"]),
+        ));
+    }
+    if devices.is_empty() {
+        devices.push_str("<tr><td colspan=\"3\">no memories yet</td></tr>");
+    }
+    format!(
+        "<div class=\"panel\"><dl class=\"kv\">\
+<dt>state</dt><dd>{state}</dd>\
+<dt>mailbox</dt><dd>{}</dd>\
+<dt>this device</dt><dd>{}</dd>\
+<dt>unpushed writes</dt><dd>{pending_line}</dd>\
+<dt>last remote event applied</dt><dd>{}</dd>\
+<dt>mailbox credentials</dt><dd>{}</dd>\
+<dt>open conflicts</dt><dd>{}</dd>\
+<dt>local-only changes</dt><dd>{}</dd></dl></div>\
+<div class=\"panel\"><h3>Devices seen in this store</h3>\
+<table class=\"grid\"><tr><th>device</th><th>memories</th><th>newest write</th></tr>{devices}</table></div>\
+<div class=\"panel\"><h3>Mailbox roster</h3>\
+<p style=\"font-size:0.85rem;color:var(--text-muted);margin-bottom:0.5rem\">The allowlist lives on the mailbox, so reading it is a network call; it runs only when you ask, and the console waits for it (up to 30s).</p>\
+<button class=\"theme-btn\" id=\"roster-btn\">check mailbox roster</button><div id=\"roster-out\" style=\"margin-top:0.6rem\"></div></div>\
+<p style=\"color:var(--text-muted);font-size:0.85rem\">Sync and pairing stay in the terminal: <code>anamn sync now</code>, <code>anamn sync invite</code>.</p>",
+        if r["url"].is_string() {
+            s(&r["url"])
+        } else {
+            "(none: local only)".to_string()
+        },
+        s(&r["device_id"]),
+        ago(&r["last_sync_at"]),
+        s(&r["mailbox_creds"]),
+        r["conflicts_open"],
+        if r["diverged_risk"] == true {
+            "<span class=\"warn\">yes</span> — promotions, aliases or drops other replicas cannot learn"
+        } else {
+            "none"
+        },
+    )
+}
+
+/// Sync is stale when it is on and a write has waited longer than
+/// [`SYNC_STALE_AFTER_SECS`] to be pushed.
+fn sync_stale(enabled: bool, oldest_pending_at: Option<i64>, now: i64) -> bool {
+    enabled && oldest_pending_at.is_some_and(|t| now - t > SYNC_STALE_AFTER_SECS)
+}
+
+/// A node or chip label: the body's first non-empty line, at most 32 chars.
+fn short_label(body: &str) -> String {
+    let line = body
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut out: String = line.chars().take(32).collect();
+    if line.chars().count() > 32 {
+        out.push('…');
+    }
+    out
+}
+
+/// Query-string escape for a value placed in a link the page builds.
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// What the index shows: a search, or a page of the live set, optionally
+/// narrowed to one facet.
+struct View {
+    q: String,
+    facet: Option<String>,
+    page: usize,
+}
+
+fn page(store: &Store, view: &View, nonce: &str) -> Result<String, Error> {
+    let q = view.q.as_str();
+    let live = store.list_live()?;
+    let total = live.len();
+    let facet_rows = crate::commands::profile::facet_counts(&live);
+    let matching: Vec<Memory> = if q.trim().is_empty() {
+        live
     } else {
         store.search(q)?
     };
+    let matching: Vec<Memory> = match &view.facet {
+        Some(f) => matching
+            .into_iter()
+            .filter(|m| m.facets.iter().any(|x| x == f))
+            .collect(),
+        None => matching,
+    };
+    let shown_total = matching.len();
+    let pages = shown_total.div_ceil(PAGE_SIZE).max(1);
+    let page_no = view.page.min(pages);
+    let items: Vec<Memory> = matching
+        .into_iter()
+        .skip((page_no - 1) * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .collect();
+    let on_page: std::collections::HashSet<&str> = items.iter().map(|m| m.id.as_str()).collect();
     let review =
         anamn_core::maintain::review_candidates(store, anamn_core::store::now_secs(), 90 * 86_400)
             .unwrap_or_default();
     let conflicts = store.all_open_conflicts().unwrap_or_default();
-    let sync_url = store
-        .sync_url()
-        .unwrap_or_default()
-        .unwrap_or_else(|| "(local only)".to_string());
-    let dev_id = store.device_id().unwrap_or_else(|_| "unknown".to_string());
+    // A sync-status failure (a keystore that will not answer) must not take
+    // the whole console down: the tab says so instead.
+    let sync = sync_panel(store).unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}));
+
+    // Links keep the current search and facet; only the page changes.
+    let mut keep = String::new();
+    if !q.is_empty() {
+        keep.push_str(&format!("q={}&amp;", url_encode(q)));
+    }
+    if let Some(f) = &view.facet {
+        keep.push_str(&format!("facet={}&amp;", url_encode(f)));
+    }
+    let mut pager = String::new();
+    if pages > 1 {
+        if page_no > 1 {
+            pager.push_str(&format!(
+                "<a class=\"chip\" href=\"/?{keep}page={}\">← prev</a>",
+                page_no - 1
+            ));
+        }
+        pager.push_str(&format!(
+            "<span class=\"pager-pos\">page {page_no} of {pages}</span>"
+        ));
+        if page_no < pages {
+            pager.push_str(&format!(
+                "<a class=\"chip\" href=\"/?{keep}page={}\">next →</a>",
+                page_no + 1
+            ));
+        }
+    }
+    let count_line = if shown_total == total {
+        format!("{total} live")
+    } else {
+        format!("{shown_total} of {total} live")
+    };
+    let q_keep = if q.is_empty() {
+        String::new()
+    } else {
+        format!("q={}&amp;", url_encode(q))
+    };
+    let mut chips = format!(
+        "<a class=\"chip{}\" href=\"/?{}\">All ({total})</a>",
+        if view.facet.is_none() { " active" } else { "" },
+        q_keep.trim_end_matches("&amp;"),
+    );
+    for (f, n) in &facet_rows {
+        chips.push_str(&format!(
+            "<a class=\"chip{}\" data-facet=\"{}\" href=\"/?{q_keep}facet={}\">{} ({n})</a>",
+            if view.facet.as_deref() == Some(f.as_str()) {
+                " active"
+            } else {
+                ""
+            },
+            esc(f),
+            url_encode(f),
+            esc(f),
+        ));
+    }
 
     let mut rows = String::new();
     let mut initial_nodes = Vec::new();
@@ -767,9 +1087,15 @@ fn page(store: &Store, q: &str, nonce: &str) -> Result<String, Error> {
         initial_nodes.push(serde_json::json!({
             "id": m.id,
             "facet": facet_primary,
-            "label": m.body.chars().take(28).collect::<String>()
+            "label": short_label(&m.body)
         }));
-        for n in &links {
+        // `neighbors()` reports a link from both ends; drawing only the
+        // outgoing side draws each edge once (#382).
+        for n in links
+            .iter()
+            .filter(|n| matches!(n.direction, LinkDirection::Out))
+            .filter(|n| on_page.contains(n.id.as_str()))
+        {
             initial_links.push(serde_json::json!({
                 "from": m.id,
                 "to": n.id,
@@ -782,10 +1108,10 @@ fn page(store: &Store, q: &str, nonce: &str) -> Result<String, Error> {
     for c in review.iter().take(50) {
         review_rows.push_str(&format!(
             "<li class=\"review-card\"><div class=\"card-header\"><a href=\"/api/memory/{}\" class=\"card-id\"><code>{}</code></a>\
-<span class=\"badge badge-convention\">{:?}</span></div><p class=\"review-detail\">{}</p><form method='post' action='/api/action'><input type='hidden' name='action' value='drop'><input type='hidden' name='id' value='{}'><button type='submit'>drop</button></form></li>",
+<span class=\"badge badge-convention\">{}</span></div><p class=\"review-detail\">{}</p><form method='post' action='/api/action'><input type='hidden' name='action' value='drop'><input type='hidden' name='id' value='{}'><button type='submit'>drop</button></form></li>",
             esc(&c.memory_id),
             esc(&c.memory_id),
-            c.reason,
+            c.reason.name(),
             esc(&c.detail),
             esc(&c.memory_id)
         ));
@@ -810,6 +1136,8 @@ fn page(store: &Store, q: &str, nonce: &str) -> Result<String, Error> {
             ));
         }
     }
+
+    let sync_html = sync_html(&sync);
 
     let graph_data_json = script_json(&serde_json::json!({
         "nodes": initial_nodes,
@@ -899,6 +1227,18 @@ svg.graph-svg {{ width: 100%; height: 100%; }}
 .modal-overlay.open {{ display: flex; }}
 .modal-box {{ background: var(--surface); border: 1px solid var(--border); border-radius: 12px; max-width: 48rem; width: 90%; max-height: 80vh; overflow-y: auto; padding: 1.5rem; }}
 .empty-msg {{ text-align: center; color: var(--text-muted); padding: 3rem 1rem; }}
+a.chip {{ text-decoration: none; }}
+.pager {{ display: flex; gap: 0.6rem; align-items: center; justify-content: center; margin-top: 1rem; font-size: 0.85rem; color: var(--text-muted); }}
+.kv {{ display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1rem; font-size: 0.88rem; }}
+.kv dt {{ color: var(--text-muted); }}
+.kv dd {{ font-family: var(--font-mono); word-break: break-all; }}
+.warn {{ color: var(--warning); }}
+.ok {{ color: var(--success); }}
+table.grid {{ width: 100%; border-collapse: collapse; font-size: 0.85rem; }}
+table.grid th, table.grid td {{ text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--border); }}
+table.grid th {{ color: var(--text-muted); font-weight: 500; }}
+.panel {{ background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }}
+.panel h3 {{ font-size: 0.95rem; margin-bottom: 0.6rem; }}
 </style>
 </head>
 <body>
@@ -912,7 +1252,8 @@ svg.graph-svg {{ width: 100%; height: 100%; }}
     <button class="nav-tab" data-tab="graph">Graph Explorer</button>
     <button class="nav-tab" data-tab="review">Review Queue ({})</button>
     <button class="nav-tab" data-tab="conflicts">Conflicts ({})</button>
-    <button class="nav-tab" data-tab="sync">Sync Status</button>
+    <button class="nav-tab" data-tab="sync">Sync{}</button>
+    <button class="nav-tab" data-tab="health">Health</button>
   </nav>
   <div class="actions">
     <button class="theme-btn" id="theme-btn" title="Toggle theme">◐</button>
@@ -929,28 +1270,23 @@ svg.graph-svg {{ width: 100%; height: 100%; }}
         <button type="submit" class="theme-btn" style="padding:0.6rem 1rem;font-weight:600">Search</button>
       </form>
     </div>
-    <div class="facet-chips" id="facet-chips">
-      <button class="chip active" data-facet="all">All</button>
-      <button class="chip" data-facet="project">project</button>
-      <button class="chip" data-facet="user">user</button>
-      <button class="chip" data-facet="convention">convention</button>
-      <button class="chip" data-facet="tech">tech</button>
-      <button class="chip" data-facet="failure">failure</button>
-    </div>
+    <div class="facet-chips" id="facet-chips">{}</div>
     <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:1rem">
-      {} live · {} open conflicts · {} review candidates (90d) · 
+      {} · {} open conflicts · {} review candidates (90d) · 
       <a href="/api/memories" style="color:var(--primary)">memories</a> · 
       <a href="/api/conflicts" style="color:var(--primary)">conflicts</a> · 
       <a href="/api/review" style="color:var(--primary)">review</a> · 
       <a href="/api/maintain" style="color:var(--primary)">maintain</a>
     </p>
     <ul class="memory-list" id="memory-list">{}</ul>
+    <div class="pager">{}</div>
   </div>
 
   <div id="tab-graph" class="view-panel">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem">
-      <h2 style="font-size:1.1rem">Memory Relation Graph</h2>
-      <small style="color:var(--text-muted)">Click a node to view connections</small>
+      <h2 style="font-size:1.1rem" id="graph-title">Links among this page's memories</h2>
+      <span><small style="color:var(--text-muted)">Click a node to open it</small>
+      <button class="theme-btn" id="graph-all">whole page</button></span>
     </div>
     <div class="graph-container" id="graph-container">
       <svg class="graph-svg" id="graph-svg"></svg>
@@ -969,12 +1305,13 @@ svg.graph-svg {{ width: 100%; height: 100%; }}
   </div>
 
   <div id="tab-sync" class="view-panel">
-    <h2 style="font-size:1.1rem;margin-bottom:1rem">Sync Information</h2>
-    <div class="memory-card">
-      <p style="margin-bottom:0.5rem"><strong>Mailbox URL:</strong> <code>{}</code></p>
-      <p style="margin-bottom:0.5rem"><strong>Local Device ID:</strong> <code>{}</code></p>
-      <p style="color:var(--text-muted);font-size:0.85rem">Use <code>anamn sync now</code> to sync or <code>anamn sync invite</code> to pair a new device.</p>
-    </div>
+    <h2 style="font-size:1.1rem;margin-bottom:1rem">Sync</h2>
+    {}
+  </div>
+
+  <div id="tab-health" class="view-panel">
+    <h2 style="font-size:1.1rem;margin-bottom:1rem">Health <small style="color:var(--text-muted);font-weight:400">(<code>anamn doctor</code>, read-only)</small></h2>
+    <div id="health-out"><p class="empty-msg">Loading…</p></div>
   </div>
 </main>
 
@@ -995,7 +1332,8 @@ function setTab(name) {{
   document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
   const panel = document.getElementById('tab-' + name);
   if (panel) panel.classList.add('active');
-  if (name === 'graph') renderGraph();
+  if (name === 'graph') renderGraph(graphData);
+  if (name === 'health') loadHealth();
 }}
 function toggleTheme() {{
   const cur = document.documentElement.getAttribute('data-theme') || 'dark';
@@ -1006,17 +1344,6 @@ function toggleTheme() {{
 const savedTheme = localStorage.getItem('anamn-theme');
 if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
 
-function filterFacet(facet, chip) {{
-  document.querySelectorAll('#facet-chips .chip').forEach(c => c.classList.remove('active'));
-  chip.classList.add('active');
-  const cards = document.querySelectorAll('.memory-card');
-  cards.forEach(c => {{
-    if (facet === 'all') {{ c.style.display = 'block'; return; }}
-    const facets = (c.getAttribute('data-facets') || '').split(' ');
-    c.style.display = facets.includes(facet) ? 'block' : 'none';
-  }});
-}}
-
 document.addEventListener('keydown', e => {{
   if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {{
     e.preventDefault();
@@ -1026,13 +1353,12 @@ document.addEventListener('keydown', e => {{
 
 // Every control is wired here: the CSP admits no inline handlers (#381).
 document.addEventListener('click', e => {{
-  const t = e.target.closest('[data-tab],[data-facet],[data-copy],[data-close],#theme-btn,.hist-link,.graph-link');
+  const t = e.target.closest('[data-tab],[data-copy],[data-close],#theme-btn,#graph-all,#roster-btn,.hist-link,.graph-link');
   if (!t) {{
     if (e.target.id === 'hist-modal') closeModal();
     return;
   }}
   if (t.dataset.tab) setTab(t.dataset.tab);
-  else if (t.dataset.facet) filterFacet(t.dataset.facet, t);
   else if (t.dataset.copy) {{
     navigator.clipboard.writeText(t.dataset.copy);
     t.textContent = 'copied!';
@@ -1040,13 +1366,18 @@ document.addEventListener('click', e => {{
   }}
   else if (t.hasAttribute('data-close')) closeModal();
   else if (t.id === 'theme-btn') toggleTheme();
+  else if (t.id === 'graph-all') {{
+    document.getElementById('graph-title').textContent = "Links among this page's memories";
+    renderGraph(graphData);
+  }}
+  else if (t.id === 'roster-btn') loadRoster(t);
   else if (t.matches('.hist-link')) {{
     e.preventDefault();
     openHistoryModal(t.getAttribute('data-id'));
   }}
   else if (t.matches('.graph-link')) {{
     e.preventDefault();
-    setTab('graph');
+    focusGraph(t.getAttribute('data-id'));
   }}
 }});
 document.getElementById('stop-form').addEventListener('submit', e => {{
@@ -1087,24 +1418,133 @@ async function openHistoryModal(id) {{
     content.replaceChildren(el('p', 'color:var(--danger)', 'Failed to load history: ' + err));
   }}
 }}
+// One memory and its direct links, from the same route scripts use.
+async function focusGraph(id) {{
+  setTab('graph');
+  try {{
+    const res = await fetch('/api/graph?id=' + encodeURIComponent(id));
+    const g = await res.json();
+    const root = (g.nodes || []).find(n => n.id === id);
+    document.getElementById('graph-title').textContent = 'Links of ' + (root ? root.label : id);
+    renderGraph({{
+      nodes: (g.nodes || []).map(n => ({{ id: n.id, facet: (n.facets || [])[0], label: n.label }})),
+      links: (g.edges || []).map(l => ({{ from: l.from, to: l.to, rel: l.relation }}))
+    }});
+  }} catch (err) {{
+    document.getElementById('graph-title').textContent = 'Graph failed to load: ' + err;
+  }}
+}}
+
+function ago(now, at) {{
+  if (at === null || at === undefined) return 'never';
+  const d = Math.max(0, now - at);
+  if (d < 60) return d + 's ago';
+  if (d < 3600) return Math.floor(d / 60) + 'm ago';
+  if (d < 86400) return Math.floor(d / 3600) + 'h ago';
+  return Math.floor(d / 86400) + 'd ago';
+}}
+function kvList(pairs) {{
+  const dl = el('dl');
+  dl.className = 'kv';
+  pairs.forEach(([k, v]) => dl.append(el('dt', '', k), el('dd', '', String(v))));
+  return dl;
+}}
+function panel(title, ...children) {{
+  const p = el('div');
+  p.className = 'panel';
+  if (title) p.append(el('h3', '', title));
+  p.append(...children);
+  return p;
+}}
+let healthLoaded = false;
+async function loadHealth() {{
+  if (healthLoaded) return;
+  const out = document.getElementById('health-out');
+  try {{
+    const res = await fetch('/api/doctor');
+    if (!res.ok) throw new Error(res.status + ' ' + await res.text());
+    const d = await res.json();
+    healthLoaded = true;
+    const now = Math.floor(Date.now() / 1000);
+    const store = kvList([
+      ['db', d.db_path], ['key source', d.key_source], ['journal mode', d.journal_mode],
+      ['file mode', d.file_mode], ['installed via', d.install_method],
+      ['live memories', d.memories_live], ['db size', d.db_bytes + ' bytes'],
+      ['versions', d.rows ? d.rows.versions : '?'], ['fts rows', d.rows ? d.rows.fts_rows : '?'],
+      ['lifecycle', d.lifecycle ? ('working ' + d.lifecycle.working + ', episodic ' + d.lifecycle.episodic + ', long-term ' + d.lifecycle['long-term']) : '?']
+    ]);
+    const table = el('table');
+    table.className = 'grid';
+    const head = el('tr');
+    ['harness', 'wired', 'config'].concat(['recall', 'capture', 'settle', 'cue', 'compact']).forEach(h => head.append(el('th', '', h)));
+    table.append(head);
+    const rows = d.harnesses || [];
+    rows.forEach(h => {{
+      const tr = el('tr');
+      tr.append(el('td', '', h.name), el('td', h.wired ? 'color:var(--success)' : 'color:var(--warning)', h.wired ? 'yes' : 'no'),
+        el('td', '', typeof h.state === 'string' ? h.state : JSON.stringify(h.state)));
+      ['recall', 'capture', 'settle', 'cue', 'compact'].forEach(j => {{
+        const job = (h.jobs || {{}})[j];
+        if (!job) {{ tr.append(el('td', 'color:var(--text-muted)', '—')); return; }}
+        const txt = !job.wired ? 'not wired' : !job.enabled ? 'off' : (job.last_at ? 'fired ' + ago(now, job.last_at) : 'wired, not fired');
+        tr.append(el('td', job.wired && job.enabled ? '' : 'color:var(--text-muted)', txt));
+      }});
+      table.append(tr);
+    }});
+    if (rows.length === 0) {{
+      const tr = el('tr');
+      const td = el('td', '', 'no harness wired (anamn setup --install <harness>)');
+      td.colSpan = 8;
+      tr.append(td);
+      table.append(tr);
+    }}
+    const llm = d.llm || {{}};
+    out.replaceChildren(
+      panel('Store', store),
+      panel('Harness wiring', table),
+      panel('LLM', el('pre', 'white-space:pre-wrap;font-family:var(--font-mono);font-size:0.8rem', JSON.stringify(llm, null, 2)))
+    );
+  }} catch (err) {{
+    out.replaceChildren(el('p', 'color:var(--danger)', 'Health check failed: ' + err));
+  }}
+}}
+async function loadRoster(btn) {{
+  const out = document.getElementById('roster-out');
+  btn.disabled = true;
+  out.replaceChildren(el('p', 'color:var(--text-muted)', 'Asking the mailbox…'));
+  try {{
+    const r = await (await fetch('/api/sync/devices')).json();
+    if (!r.available) {{ out.replaceChildren(el('p', 'color:var(--warning)', 'Unavailable: ' + r.reason)); return; }}
+    if (r.note) {{ out.replaceChildren(el('p', '', r.note)); return; }}
+    const ul = el('ul', 'list-style:none;font-family:var(--font-mono);font-size:0.85rem');
+    (r.devices || []).forEach(id => ul.append(el('li', '', id)));
+    out.replaceChildren(el('p', '', (r.devices || []).length + ' device(s) on the allowlist:'), ul);
+  }} catch (err) {{
+    out.replaceChildren(el('p', 'color:var(--danger)', 'Roster failed: ' + err));
+  }} finally {{
+    btn.disabled = false;
+  }}
+}}
+
 function closeModal() {{
   document.getElementById('hist-modal').classList.remove('open');
 }}
 
 // SVG Graph renderer
-function renderGraph() {{
+function renderGraph(data) {{
   const svg = document.getElementById('graph-svg');
-  if (!svg || !graphData.nodes || graphData.nodes.length === 0) return;
+  if (!svg) return;
+  svg.replaceChildren();
+  if (!data.nodes || data.nodes.length === 0) return;
   const w = svg.clientWidth || 800;
   const h = svg.clientHeight || 520;
-  svg.replaceChildren();
   const cx = w / 2;
   const cy = h / 2;
   const r = Math.min(w, h) * 0.38;
-  const n = graphData.nodes.length;
+  const n = data.nodes.length;
   
   const nodeMap = Object.create(null);
-  graphData.nodes.forEach((node, i) => {{
+  data.nodes.forEach((node, i) => {{
     const angle = (i / n) * 2 * Math.PI - (Math.PI / 2);
     nodeMap[node.id] = {{
       x: cx + r * Math.cos(angle),
@@ -1115,7 +1555,7 @@ function renderGraph() {{
   }});
 
   // Draw links
-  (graphData.links || []).forEach(l => {{
+  (data.links || []).forEach(l => {{
     const s = nodeMap[l.from];
     const t = nodeMap[l.to];
     if (!s || !t) return;
@@ -1158,7 +1598,7 @@ function renderGraph() {{
     text.setAttribute('fill', 'currentColor');
     text.setAttribute('font-size', '11px');
     text.setAttribute('font-family', 'system-ui');
-    text.textContent = id.substring(0, 8);
+    text.textContent = pt.label || id;
     
     g.appendChild(circle);
     g.appendChild(text);
@@ -1168,18 +1608,20 @@ function renderGraph() {{
 </script>
 </body>
 </html>"#,
-        items.len(),
+        total,
         review.len(),
         conflicts.len(),
+        if sync["stale"] == true { " ⚠" } else { "" },
         esc(q),
-        items.len(),
+        chips,
+        count_line,
         conflicts.len(),
         review.len(),
         rows,
+        pager,
         review_rows,
         conflict_rows,
-        esc(&sync_url),
-        esc(&dev_id),
+        sync_html,
         nonce,
         graph_data_json
     ))
@@ -1328,7 +1770,9 @@ fn parse_form(body: &str) -> Vec<(String, String)> {
 fn query_param(target: &str, key: &str) -> Option<String> {
     let q = target.split_once('?')?.1;
     for pair in q.split('&') {
-        let (k, v) = pair.split_once('=')?;
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
         if k == key {
             return Some(url_decode(v));
         }
@@ -1391,4 +1835,33 @@ fn write_res_with(
     stream.write_all(hdr.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_is_stale_only_when_on_with_an_old_unpushed_write() {
+        let now = 1_000_000;
+        let old = now - SYNC_STALE_AFTER_SECS - 1;
+        assert!(sync_stale(true, Some(old), now));
+        assert!(!sync_stale(true, Some(now - 60), now));
+        assert!(!sync_stale(true, None, now), "nothing waiting");
+        assert!(!sync_stale(false, Some(old), now), "sync off is not stale");
+    }
+
+    #[test]
+    fn short_label_is_the_first_nonempty_line_capped() {
+        assert_eq!(short_label("\n  title here \nrest"), "title here");
+        let long = "x".repeat(40);
+        assert_eq!(short_label(&long), format!("{}…", "x".repeat(32)));
+        assert_eq!(short_label(""), "");
+    }
+
+    #[test]
+    fn url_encode_escapes_everything_but_unreserved() {
+        assert_eq!(url_encode("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
+        assert_eq!(url_encode("tech-1_x.y~"), "tech-1_x.y~");
+    }
 }
