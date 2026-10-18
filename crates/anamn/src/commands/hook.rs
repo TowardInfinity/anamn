@@ -840,6 +840,14 @@ fn settle_distil(store: &mut Store) -> serde_json::Value {
     let Some(last) = captures.last() else {
         return json!({"ran": false, "reason": "no new captures"});
     };
+    // A full queue could keep nothing the model said, and the turns would
+    // be spent: leave them for a settle after the owner has caught up.
+    if store
+        .pending_proposals()
+        .is_ok_and(|p| p.len() as i64 >= anamn_core::store::PENDING_PROPOSALS_MAX)
+    {
+        return json!({"ran": false, "reason": "pending full"});
+    }
 
     // Live memories that share words with the turns, for a contradiction.
     let mut related: Vec<anamn_core::store::Memory> = Vec::new();
@@ -894,14 +902,23 @@ fn settle_distil(store: &mut Store) -> serde_json::Value {
     ) else {
         return json!({"ran": false, "reason": "llm unreachable"});
     };
+    let lines: Vec<_> = reply
+        .lines()
+        .filter_map(|line| settle_line(line, captures, &related))
+        .take(SETTLE_FACTS_MAX)
+        .collect();
+    // The turns are spent once the model has answered them: with NONE, or
+    // with at least one line in the asked-for shape. A reply in no shape at
+    // all leaves them for the next settle.
+    if lines.is_empty() && !reply.trim().eq_ignore_ascii_case("none") {
+        return json!({"ran": true, "captures": captures.len(), "proposed": 0,
+            "supersede": 0, "known": 0, "skipped": 0, "reason": "reply unusable"});
+    }
     let _ = store.set_distil_cursor(last.created_at, &last.id);
 
     let provenance = format!("extract:{}:{}", settings.provider, settings.model);
     let (mut proposed, mut supersede, mut known, mut skipped) = (0, 0, 0, 0);
-    for line in reply.lines().take(SETTLE_FACTS_MAX) {
-        let Some((kind, target, sources, fact)) = settle_line(line, captures, &related) else {
-            continue;
-        };
+    for (kind, target, sources, fact) in lines {
         let Some(fact) = usable_fact(fact) else {
             continue;
         };
@@ -964,8 +981,12 @@ fn settle_line<'a>(
 )> {
     use anamn_core::store::PendingKind;
     let (head, fact) = line.trim().split_once(':')?;
-    let mut words = head.split_whitespace();
-    let kind = match words.next()? {
+    // A small model decorates: `**ADD**`, `- add c1,c2`.
+    let mut words = head
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .map(|w| w.trim_matches(|ch| matches!(ch, '[' | ']' | '*' | '-' | '`')))
+        .filter(|w| !w.is_empty());
+    let kind = match words.next()?.to_ascii_uppercase().as_str() {
         "ADD" => PendingKind::Distil,
         "SUPERSEDE" => PendingKind::Supersede,
         _ => return None,
@@ -978,7 +999,8 @@ fn settle_line<'a>(
     };
     let (mut sources, mut targets) = (Vec::new(), Vec::new());
     for w in words {
-        let w = w.trim_matches(|ch| ch == '[' || ch == ']' || ch == ',');
+        let w = w.to_ascii_lowercase();
+        let w = w.as_str();
         if let Some(i) = label(w, 'c') {
             sources.push(captures.get(i)?.id.clone());
         } else if let Some(i) = label(w, 'm') {

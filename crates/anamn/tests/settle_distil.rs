@@ -420,3 +420,27 @@ fn without_a_named_llm_settle_sends_nothing() {
         "{report}"
     );
 }
+
+#[test]
+fn a_decorated_reply_still_parses() {
+    let db = tmp_db("decorated");
+    let (url, _) = stub("Here are the facts:\n\n- **add** c1,c2: Deploys go out on Tuesdays.");
+    config(&db, &llm_config(&url));
+    data(&db, &["init", "--json"]);
+    let a = capture(&db, "always deploy on tuesdays, never on fridays");
+    let b = capture(&db, "remember that tuesday is the deploy day");
+    assert_eq!(settle(&db)["distil"]["proposed"], 1);
+    assert_eq!(pending(&db)[0]["ids"], json!([a, b]));
+}
+
+#[test]
+fn a_reply_in_no_shape_leaves_the_turns_for_the_next_settle() {
+    let db = tmp_db("unusable");
+    let (url, seen) = stub("I cannot help with that.");
+    config(&db, &llm_config(&url));
+    data(&db, &["init", "--json"]);
+    capture(&db, "always deploy on tuesdays, never on fridays");
+    assert_eq!(settle(&db)["distil"]["reason"], "reply unusable");
+    assert_eq!(settle(&db)["distil"]["captures"], 1, "re-sent");
+    assert_eq!(seen.lock().expect("log").len(), 2);
+}

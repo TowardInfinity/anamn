@@ -160,8 +160,9 @@ anamn forget <id> [--hard] [--json]
   `id`, `sources`). A `supersede` replaces the memory's body only while it
   is still at the version settle saw, then retires its sources the same way
   (`superseded`: the memory ids). A proposal whose source or target changed
-  since is discarded without a write (`stale`: the `sp_` ids). Applied and
-  stale proposals leave the list; `review --drop sp_<id>` discards one.
+  since is discarded without a write (`stale`: the `sp_` ids); one whose
+  write fails is kept and reported (`failed`: `id`, `error`) while the rest
+  still apply. Applied and stale proposals leave the list; `review --drop sp_<id>` discards one.
 - Near-duplicate detection is **blocked** by shared tokens (a Jaccard
   above the threshold needs one), so unrelated rows are never compared;
   a pathological bank is stopped by a pair budget (`DUP_PAIR_BUDGET`,
@@ -749,13 +750,15 @@ anamn forget <id> [--hard] [--json]
   `maintain --apply` applies them, `review --drop` discards one — and a
   fact the store already holds (near-duplicate, its sources aside) is
   counted as `known`, not proposed. The model gets 20 s; the turns stay
-  queued until it answers, so an unreachable model leaves them for the next
-  settle. At most 50 proposals are kept pending. The report — `settled`,
+  queued until it answers with `NONE` or at least one line in the asked-for
+  shape, so an unreachable model or a reply in no shape (`reply unusable`)
+  leaves them for the next settle. At most 50 proposals are kept pending;
+  with that many, settle sends nothing (`pending full`). The report — `settled`,
   `at`, `proposals` (counts by kind), `sync` (`ran` plus `report` and
   `warnings`, or `reason`/`error`), `distil` (`ran` with `captures`,
   `proposed`, `supersede`, `known`, `skipped`, or `ran: false` with
   `reason`: `distil off`, `no llm configured`, `no new captures`,
-  `llm unreachable`; counts only, never text) — is stored on the device in the local
+  `pending full`, `llm unreachable`; counts only, never text) — is stored on the device in the local
   `hook_runs` table (`doctor` shows the last one under `hooks.settle`), and
   printed only with `--json`. Inside the
   window it reports `settled: false, reason: "rate-limited"` with the

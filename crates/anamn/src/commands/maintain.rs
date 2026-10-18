@@ -117,6 +117,7 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
     let mut distilled: Vec<serde_json::Value> = Vec::new();
     let mut superseded: Vec<String> = Vec::new();
     let mut stale: Vec<String> = Vec::new();
+    let mut failed: Vec<serde_json::Value> = Vec::new();
     if apply {
         for p in &props {
             match (&p.kind, &p.drop_id) {
@@ -149,13 +150,18 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
             .map_err(Failure::new)?;
         // Settle proposals (J3b, #353) last, so a source or target dropped
         // above makes its proposal stale instead of resurrecting it.
+        // One that fails is kept and reported, and the rest still apply.
         for p in store.pending_proposals().map_err(Failure::new)? {
-            match apply_pending(store, &p).map_err(Failure::new)? {
-                Applied::Distilled(id) => {
+            match apply_pending(store, &p) {
+                Ok(Applied::Distilled(id)) => {
                     distilled.push(serde_json::json!({"id": id, "sources": p.sources}))
                 }
-                Applied::Superseded(id) => superseded.push(id),
-                Applied::Stale => stale.push(p.id.clone()),
+                Ok(Applied::Superseded(id)) => superseded.push(id),
+                Ok(Applied::Stale) => stale.push(p.id.clone()),
+                Err(e) => {
+                    failed.push(serde_json::json!({"id": p.id, "error": e.to_string()}));
+                    continue;
+                }
             }
             store.drop_pending_proposal(&p.id).map_err(Failure::new)?;
         }
@@ -169,6 +175,7 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
         "distilled": distilled,
         "superseded": superseded,
         "stale": stale,
+        "failed": failed,
         "skipped_nudges": skipped_nudge,
         "dry_run": !apply,
     });
