@@ -38,13 +38,14 @@ fn our_page() -> String {
 
 /// Routes: page 1 foreign-only, page 2 ours, tag detail for ours.
 fn serve() -> String {
+    serve_pages(foreign_page(), our_page(), TAG)
+}
+
+/// Routes: `list1` for page 1, `list2` for page 2, tag detail for `tag`.
+fn serve_pages(list1: String, list2: String, tag: &str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("addr"));
-    let (list1, list2, tags) = (
-        foreign_page(),
-        our_page(),
-        format!(r#"{{"tag_name":"{TAG}","assets":[]}}"#),
-    );
+    let tags = format!(r#"{{"tag_name":"{tag}","assets":[]}}"#);
     std::thread::spawn(move || {
         for incoming in listener.incoming().take(16) {
             let mut s = match incoming {
@@ -135,4 +136,42 @@ fn update_looks_past_a_page_of_another_products_releases() {
         value["data"]["update_available"], true,
         "9.9.9 is newer than any built version: {stdout}"
     );
+}
+
+/// #387: the API does not list releases newest-version-first (it listed
+/// `anamn-v0.9.0-1` before `anamn-v0.10.0-1`), so "latest" is the highest
+/// version across every page, compared numerically, then by build suffix;
+/// prereleases and drafts never count.
+#[test]
+fn update_picks_the_highest_version_not_the_first_listed() {
+    let mut page1: Vec<String> = (0..96)
+        .map(|i| format!(r#"{{"tag_name":"dots-v0.9.{i}"}}"#))
+        .collect();
+    page1.extend([
+        r#"{"tag_name":"anamn-v9.9.0-1"}"#.to_string(),
+        r#"{"tag_name":"anamn-v9.10.0-1"}"#.to_string(),
+        r#"{"tag_name":"anamn-v99.0.0-1","prerelease":true}"#.to_string(),
+        r#"{"tag_name":"anamn-v98.0.0-1","draft":true}"#.to_string(),
+    ]);
+    let page2 = r#"[{"tag_name":"anamn-v9.10.0-2"},{"tag_name":"anamn-v9.2.0-7"},{"tag_name":"anamn-vbogus"}]"#;
+    let want = "anamn-v9.10.0-2";
+    let base = serve_pages(format!("[{}]", page1.join(",")), page2.to_string(), want);
+    let db = tmp_base("order-db");
+    let cfg = tmp_base("order-cfg");
+    let out = Command::new(bin())
+        .args(["update", "--check", "--json"])
+        .env("ANAMN_API_BASE", &base)
+        .env("ANAMN_SOURCE_REPO", "test/repo")
+        .env("ANAMN_DB", db.join("a.db"))
+        .env("XDG_CONFIG_HOME", &cfg)
+        .env("ANAMN_KEY", "paging-test-key")
+        .output()
+        .expect("run anamn update --check");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}; stdout: {stdout}");
+    let value: serde_json::Value =
+        serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {stdout}"));
+    assert_eq!(value["data"]["latest_tag"], want, "{stdout}");
+    assert_eq!(value["data"]["latest"], "9.10.0", "{stdout}");
 }
