@@ -441,3 +441,67 @@ fn typed_temporal_edges_roundtrip() {
     drop(b);
     cleanup_pair(&pa, &pb);
 }
+
+/// #381: a synced id is markup-safe before it reaches any surface. Ids that
+/// carry quotes, angle brackets, whitespace or control characters, or that
+/// are absurdly long, are poison (`Invalid`, which the HTTP pull counts as
+/// skipped) and leave no trace in the store.
+#[test]
+fn apply_rejects_ids_that_are_not_plain_tokens() {
+    let (mut a, mut b, pa, pb) = two_stores("ids");
+    let x = remember(&mut a, "xray ids wisteria");
+    let y = remember(&mut a, "yankee ids wisteria");
+    a.link(&x, &y, LinkRelation::Relates).expect("link");
+    let create = a
+        .outbox_pending()
+        .expect("outbox")
+        .into_iter()
+        .find(|e| e.op == "create")
+        .expect("create");
+    let edge = edge_event(&a, "link");
+    let bad = [
+        "X');document.title='pwned-id';('",
+        "<img src=x>",
+        "a b",
+        "a\"b",
+        "a\nb",
+        &"A".repeat(129),
+    ];
+    for id in bad {
+        let mut ev = create.clone();
+        ev.memory_id = id.to_string();
+        let err = b.apply_remote_event(&ev).expect_err(id);
+        assert!(
+            matches!(err, anamn_core::store::Error::Invalid(_)),
+            "{id}: {err:?}"
+        );
+        assert!(b.get(id).is_err(), "{id} left no memory");
+        let mut ev = create.clone();
+        ev.event_id = id.to_string();
+        assert!(b.apply_remote_event(&ev).is_err(), "event_id {id}");
+        let mut ev = edge.clone();
+        ev.link_to = Some(id.to_string());
+        assert!(b.apply_remote_event(&ev).is_err(), "link_to {id}");
+    }
+    // The sender side refuses the same ids, so none is stored only to be
+    // dropped by every replica.
+    for id in bad {
+        let err = a
+            .remember(NewMemory {
+                id: Some(id.to_string()),
+                body: "imported with a hostile id".to_string(),
+                ..Default::default()
+            })
+            .expect_err(id);
+        assert!(matches!(err, anamn_core::store::Error::Invalid(_)), "{id}");
+    }
+    // Plain ids still apply: a ULID, and an imported foreign-style id.
+    assert!(b.apply_remote_event(&create).expect("ulid applies"));
+    let mut foreign = create.clone();
+    foreign.event_id = "import:01a03532-e04c-7574-a60d-13c51c06d824".to_string();
+    foreign.memory_id = "01a03532-e04c-7574-a60d-13c51c06d824".to_string();
+    assert!(b.apply_remote_event(&foreign).expect("foreign id applies"));
+    drop(a);
+    drop(b);
+    cleanup_pair(&pa, &pb);
+}

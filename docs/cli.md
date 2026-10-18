@@ -1604,7 +1604,18 @@ anamn forget <id> [--hard] [--json]
   dashboard. A cross-origin browser `Origin` is refused (CSRF guard), while
   a script with no `Origin` or a same-origin form passes. Conflict cards
   render promote/keep buttons and review cards a drop button (#138).
-  `/api/shutdown` stops the server from the browser (UI includes a "stop dash" button) or curl.
+  `POST /api/shutdown` stops the server from the browser (UI includes a
+  "stop dash" button) or curl; any other method gets 405.
+  Every route refuses (403) a missing `Host` or one that is not `127.0.0.1`,
+  `localhost` or `[::1]`, bare or with the listening port, so a rebinding DNS
+  name cannot read the store. The write routes refuse an `Origin` that is not
+  exactly `http://` plus such a host plus the listening port (a name that only
+  starts like one, a portless origin, or `null` is foreign) and a
+  `Sec-Fetch-Site` other than `same-origin` or `none`.
+  The page sends a `Content-Security-Policy` whose `script-src` is a fresh
+  per-response nonce (no inline handlers, no `unsafe-inline`; `connect-src`
+  and `form-action` are `'self'`); every other response sends
+  `default-src 'none'`. Memory text and ids render only as text (#381).
 - `key rekey` rewrites the SQLCipher file under `ANAMN_REKEY` (never printed).
   After success, `ANAMN_TEST_KEY` must be the new value. Old key fails to open.
   If the key came from the OS keystore, the new key is written back there.

@@ -151,6 +151,9 @@ pub struct PullReport {
     /// configured key (wrong key, or corruption). Counted so a wrong key
     /// is visible instead of silently skipping the whole mailbox (#115).
     pub skipped_undecryptable: usize,
+    /// Events that decoded but failed validation (bad id, unknown op,
+    /// empty body): skipped as poison and counted (#381).
+    pub skipped_invalid: usize,
 }
 
 /// Read remote events from the mailbox dir and apply them. Skips our
@@ -173,6 +176,7 @@ pub fn pull_apply_with_key(
         applied: 0,
         skipped_over_budget: 0,
         skipped_undecryptable: 0,
+        skipped_invalid: 0,
     };
     if !dir.exists() {
         return Ok(report);
@@ -230,8 +234,14 @@ pub fn pull_apply_with_key(
             Err(_) => continue,
         };
         report.seen += 1;
-        if store.apply_remote_event(&ev)? {
-            report.applied += 1;
+        match store.apply_remote_event(&ev) {
+            Ok(true) => report.applied += 1,
+            Ok(false) => {}
+            // A malformed event skips as poison, as on the HTTP transport,
+            // instead of wedging every later file behind it (#381);
+            // storage failures still abort.
+            Err(Error::Invalid(_)) => report.skipped_invalid += 1,
+            Err(e) => return Err(e),
         }
     }
     Ok(report)
@@ -245,6 +255,7 @@ pub struct SyncReport {
     pub applied: usize,
     pub skipped_over_budget: usize,
     pub skipped_undecryptable: usize,
+    pub skipped_invalid: usize,
     pub mailbox: String,
 }
 
@@ -268,6 +279,7 @@ pub fn sync_now_with_key(
         applied: pull.applied,
         skipped_over_budget: pull.skipped_over_budget,
         skipped_undecryptable: pull.skipped_undecryptable,
+        skipped_invalid: pull.skipped_invalid,
         mailbox: dir.display().to_string(),
     })
 }

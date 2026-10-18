@@ -265,3 +265,33 @@ fn link_edges_converge_then_unlink() {
     drop(b);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// #381: an event that fails validation (here a planted id carrying script)
+/// skips as poison, counted, and does not stop the files after it.
+#[test]
+fn pull_skips_an_invalid_event_and_keeps_going() {
+    let base = tmp_base();
+    std::fs::create_dir_all(&base).expect("temp dir");
+    let mailbox = base.join("mailbox");
+    let mut a = Store::open(&base.join("a.db"), KEY).expect("open A");
+    let mut b = Store::open(&base.join("b.db"), KEY).expect("open B");
+    a.remember(NewMemory {
+        body: "poison neighbour wisteria".to_string(),
+        ..Default::default()
+    })
+    .expect("remember");
+    let mut poison = a.outbox_pending().expect("outbox").remove(0);
+    assert_eq!(anamn_sync::push(&mut a, &mailbox).expect("push"), 1);
+    poison.event_id = "poison-event".to_string();
+    poison.memory_id = "X');document.title='pwned-id';('".to_string();
+    // Sorts first, so a wedge would hide the real event behind it.
+    std::fs::write(
+        mailbox.join("0000-poison.json"),
+        serde_json::to_vec(&poison).expect("json"),
+    )
+    .expect("plant");
+
+    let rep = anamn_sync::pull_apply(&mut b, &mailbox).expect("pull");
+    assert_eq!((rep.applied, rep.skipped_invalid), (1, 1), "{rep:?}");
+    assert_eq!(b.search("wisteria").expect("search").len(), 1);
+}

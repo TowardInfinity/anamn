@@ -33,7 +33,7 @@ struct Cli {
     json: bool,
 
     /// Scoped auth token for dispatch authentication (or ANAMN_TOKEN).
-    /// Pass with no value on `dash` to mint a startup admin token.
+    /// Pass with no value on `dash` to mint a startup `write`-scope token.
     /// `--token=<token>`: `=` is required because the value is optional, so
     /// a space-separated form would swallow the next positional
     /// (`anamn --token get mem_1` reads `get` as the credential).

@@ -559,6 +559,7 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                         applied,
                         skipped_over_budget: 0,
                         skipped_undecryptable: skipped,
+                        skipped_invalid: 0,
                     }
                 }
                 Some(url) if store.sync_enabled().map_err(Failure::new)? => {
@@ -572,6 +573,7 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
                     applied: 0,
                     skipped_over_budget: 0,
                     skipped_undecryptable: 0,
+                    skipped_invalid: 0,
                 },
             };
             if pull.skipped_over_budget > 0 {
@@ -681,6 +683,12 @@ pub(crate) fn sync_once(
         warn(format!(
             "{} mailbox file(s) did not decrypt; every device needs the same ANAMN_MAILBOX_KEY (#115)",
             report.skipped_undecryptable
+        ));
+    }
+    if report.skipped_invalid > 0 {
+        warn(format!(
+            "{} mailbox event(s) skipped as malformed (bad id, unknown op, or empty body)",
+            report.skipped_invalid
         ));
     }
     Ok(SyncRound::File(report))

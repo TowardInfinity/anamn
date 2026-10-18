@@ -178,6 +178,23 @@ fn http_get(url_path: &str, addr: &str) -> (u16, String) {
     (status, buf)
 }
 
+fn http_post_authed(url_path: &str, addr: &str, token: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).expect("connect dash");
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let req = format!(
+        "POST {url_path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    let status = buf
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, buf)
+}
+
 fn http_get_authed(url_path: &str, addr: &str, token: &str) -> (u16, String) {
     let mut s = TcpStream::connect(addr).expect("connect dash");
     s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -816,7 +833,7 @@ fn dash_shutdown_needs_write_scope() {
     let (st, _) = http_get_authed("/health", &addr, &read);
     assert_eq!(st, 200, "a read credential may read the console");
 
-    let (st, body) = http_get_authed("/api/shutdown?json", &addr, &read);
+    let (st, body) = http_post_authed("/api/shutdown?json", &addr, &read);
     assert_eq!(
         st, 403,
         "a read credential must not stop the console: {body}"
@@ -825,7 +842,7 @@ fn dash_shutdown_needs_write_scope() {
     assert_eq!(st, 200, "the listener must survive a refused shutdown");
 
     // A write-or-better credential stops it.
-    let (st, body) = http_get_authed("/api/shutdown?json", &addr, &admin);
+    let (st, body) = http_post_authed("/api/shutdown?json", &addr, &admin);
     assert_eq!(st, 200, "{body}");
     let _ = child.wait();
 }

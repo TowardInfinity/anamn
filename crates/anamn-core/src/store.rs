@@ -855,6 +855,16 @@ impl SearchPage {
     }
 }
 
+/// A synced id is 1..=128 ASCII alphanumerics or `-_.:`: ULIDs, UUIDs and
+/// prefixed import ids fit; quotes, markup and whitespace never do. Ids reach
+/// HTML attributes, JS and file names on every surface (#381).
+pub(crate) fn plain_sync_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
 /// Fresh ULID. ulid 3 generates through `Generator` (`Ulid::new()` is
 /// gone). A fresh generator per call matches the old behaviour: ulid 1's
 /// `Ulid::new()` was `from_datetime(now)`, i.e. random per call and not
@@ -1038,6 +1048,13 @@ impl Store {
         let tx = self.conn.transaction()?;
         let origin = device_id_tx(&tx)?;
         let id = match m.id {
+            // A caller-supplied id (import) must be one every peer accepts,
+            // or it is stored here and dropped by every replica (#381).
+            Some(id) if !plain_sync_id(&id) => {
+                return Err(Error::Invalid(format!(
+                    "memory id {id:?} is not a plain token (1-128 of A-Z a-z 0-9 - _ . :)"
+                )));
+            }
             Some(id) => id,
             None => new_ulid(),
         };

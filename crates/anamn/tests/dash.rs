@@ -80,8 +80,10 @@ fn dash_serves_loopback_and_refuses_public_bind() {
 
     let mut s = TcpStream::connect(addr).expect("post");
     s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-    s.write_all(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        .unwrap();
+    s.write_all(
+        b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
     let mut buf = String::new();
     let _ = s.read_to_string(&mut buf);
     assert!(buf.starts_with("HTTP/1.1 405"), "{buf}");
@@ -243,7 +245,7 @@ fn dash_shutdown_endpoint_stops_server_cleanly() {
     // Post to /api/shutdown
     let mut s = TcpStream::connect(&addr).expect("connect shutdown");
     s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-    s.write_all(b"POST /api/shutdown HTTP/1.1\r\nHost: loopback\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    s.write_all(b"POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         .unwrap();
     let mut buf = String::new();
     let _ = s.read_to_string(&mut buf);
@@ -608,5 +610,219 @@ fn dash_post_actions_are_token_gated_and_resolve() {
 
     let _ = child.kill();
     let _ = child.wait();
+    let _ = std::fs::remove_file(&db);
+}
+
+/// Send a raw request and return (status, whole response).
+fn http_raw(addr: &str, req: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).expect("connect dash");
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    s.write_all(req.as_bytes()).unwrap();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    let status = buf
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, buf)
+}
+
+fn header<'a>(res: &'a str, name: &str) -> Option<&'a str> {
+    let head = res.split("\r\n\r\n").next().unwrap_or("");
+    head.lines().find_map(|l| {
+        let (n, v) = l.split_once(':')?;
+        n.eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+/// True when some HTML tag carries an `on…=` event-handler attribute.
+/// Escaped memory text has no `<`, so it never counts.
+fn has_inline_handler(html: &str) -> bool {
+    html.split('<').skip(1).any(|tag| {
+        let tag = tag.split('>').next().unwrap_or("");
+        tag.split(|c: char| c.is_ascii_whitespace())
+            .skip(1)
+            .any(|attr| {
+                let a = attr.to_ascii_lowercase();
+                a.starts_with("on")
+                    && a.split('=').next().is_some_and(|n| {
+                        n.len() > 2 && n[2..].chars().all(|c| c.is_ascii_lowercase())
+                    })
+                    && a.contains('=')
+            })
+    })
+}
+
+fn seed(db: &std::path::Path, text: &str) {
+    let out = Command::new(bin())
+        .args(["remember", "--json", "--text", text])
+        .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
+        .output()
+        .expect("remember");
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// #381: memory text reaches the page only as text. A body that closes the
+/// inline script, or carries markup, must not become markup or script; the
+/// page carries no inline handlers and no `innerHTML` sinks, and a nonce CSP
+/// forbids any script the server did not send.
+#[test]
+fn dash_page_keeps_memory_text_out_of_script() {
+    let db = tmp_db();
+    seed(&db, "</script><svg onload=alert(1)> 2028\u{2028}");
+    seed(&db, "x <img src=x onerror=\"document.title=1337\"> y");
+    let (child, url, _) = spawn_console(&db, &[]);
+    let _c = Console(child);
+    let addr = addr_of(&url);
+
+    let (st, res) = http_get("/", &addr);
+    assert_eq!(st, 200, "{res}");
+    let body = res.split("\r\n\r\n").nth(1).unwrap_or("");
+    assert_eq!(
+        body.matches("</script").count(),
+        1,
+        "only the real closing tag: {body}"
+    );
+    let script = body.split("<script").nth(1).expect("script");
+    assert!(
+        !script.contains('\u{2028}'),
+        "U+2028 escaped in script JSON"
+    );
+    assert!(!has_inline_handler(body), "no on*= attributes: {body}");
+    assert!(!body.contains("innerHTML"), "no innerHTML sinks");
+    assert!(!body.contains("<svg onload"), "{body}");
+    assert!(!body.contains("<img src=x"), "{body}");
+
+    let csp = header(&res, "content-security-policy").expect("CSP on the page");
+    assert!(csp.contains("default-src 'none'"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    let script_src = csp
+        .split(';')
+        .map(str::trim)
+        .find(|d| d.starts_with("script-src"))
+        .expect("script-src");
+    assert!(!script_src.contains("unsafe-inline"), "{csp}");
+    let nonce = script_src
+        .split("'nonce-")
+        .nth(1)
+        .and_then(|s| s.split('\'').next())
+        .expect("nonce");
+    assert!(nonce.len() >= 16, "{nonce}");
+    assert!(
+        body.contains(&format!("<script nonce=\"{nonce}\">")),
+        "{body}"
+    );
+
+    // A fresh nonce per response.
+    let (_, res2) = http_get("/", &addr);
+    let csp2 = header(&res2, "content-security-policy").expect("CSP");
+    assert_ne!(csp, csp2, "nonce must not repeat");
+
+    // JSON routes carry a locked-down policy too.
+    let (st, res) = http_get("/api/memories", &addr);
+    assert_eq!(st, 200);
+    let csp = header(&res, "content-security-policy").expect("CSP on JSON");
+    assert!(csp.contains("default-src 'none'"), "{csp}");
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #381: DNS rebinding. Every route refuses a Host that is not this loopback
+/// listener, before any auth logic, so a foreign page cannot read the store.
+#[test]
+fn dash_refuses_a_foreign_host() {
+    let db = tmp_db();
+    seed(&db, "rebinding fixture note");
+    let (child, url, _) = spawn_console(&db, &[]);
+    let _c = Console(child);
+    let addr = addr_of(&url);
+    let port = addr.rsplit(':').next().unwrap();
+
+    for host in [
+        "attacker.example".to_string(),
+        format!("attacker.example:{port}"),
+        format!("127.0.0.1.attacker.example:{port}"),
+        format!("localhost.attacker.example:{port}"),
+        "127.0.0.1:1".to_string(),
+        format!("127.0.0.1:{port}x"),
+    ] {
+        for path in ["/", "/api/memories", "/health"] {
+            let (st, res) = http_raw(
+                &addr,
+                &format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+            );
+            assert_eq!(st, 403, "Host {host} {path}: {res}");
+            assert!(!res.contains("rebinding fixture"), "{res}");
+        }
+    }
+    // No Host at all is refused too: HTTP/1.1 requires one.
+    let (st, res) = http_raw(
+        &addr,
+        "GET /api/memories HTTP/1.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st, 403, "missing Host: {res}");
+    for host in [
+        format!("127.0.0.1:{port}"),
+        format!("LOCALHOST:{port}"),
+        format!("localhost:{port}"),
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+    ] {
+        let (st, res) = http_raw(
+            &addr,
+            &format!("GET /api/memories HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+        );
+        assert_eq!(st, 200, "Host {host}: {res}");
+    }
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #381: a foreign page cannot stop the console or act on the store: shutdown
+/// is POST-only and Origin-checked, and an Origin that merely *starts* like a
+/// loopback one is foreign.
+#[test]
+fn dash_refuses_cross_site_shutdown_and_lookalike_origins() {
+    let db = tmp_db();
+    seed(&db, "shutdown fixture note");
+    let (child, url, _) = spawn_console(&db, &[]);
+    let _c = Console(child);
+    let addr = addr_of(&url);
+
+    // An <img src=…/api/shutdown> is a GET with no Origin.
+    let (st, res) = http_get("/api/shutdown", &addr);
+    assert_eq!(st, 405, "{res}");
+
+    for origin in [
+        "https://attacker.example",
+        "http://127.0.0.1.attacker.example",
+        "http://localhost.attacker.example:7499",
+        "http://127.0.0.1:1@attacker.example",
+        "null",
+        // Portless is port 80: another origin.
+        "http://127.0.0.1",
+        "http://localhost",
+    ] {
+        let extra = format!("Origin: {origin}\r\n");
+        let (st, res) = http_post_with("/api/shutdown", &addr, "", &extra);
+        assert_eq!(st, 403, "shutdown from {origin}: {res}");
+        let (st, res) = http_post_with("/api/action", &addr, "action=drop&id=x", &extra);
+        assert_eq!(st, 403, "action from {origin}: {res}");
+    }
+    let (st, res) = http_post_with("/api/shutdown", &addr, "", "Sec-Fetch-Site: cross-site\r\n");
+    assert_eq!(st, 403, "cross-site fetch metadata: {res}");
+
+    let (st, _) = http_get("/health", &addr);
+    assert_eq!(st, 200, "console survived");
+
+    // The page's own forms still work: exact origin, same-origin metadata.
+    let port = addr.rsplit(':').next().unwrap();
+    let own = format!("Origin: http://localhost:{port}\r\nSec-Fetch-Site: same-origin\r\n");
+    let (st, res) = http_post_with("/api/action?json", &addr, "action=drop&id=nope", &own);
+    assert_ne!(st, 403, "same-origin action must pass the guard: {res}");
+    let (st, res) = http_post_with("/api/shutdown?json", &addr, "", &own);
+    assert_eq!(st, 200, "same-origin shutdown: {res}");
     let _ = std::fs::remove_file(&db);
 }
