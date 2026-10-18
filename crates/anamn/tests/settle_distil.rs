@@ -444,3 +444,124 @@ fn a_reply_in_no_shape_leaves_the_turns_for_the_next_settle() {
     assert_eq!(settle(&db)["distil"]["captures"], 1, "re-sent");
     assert_eq!(seen.lock().expect("log").len(), 2);
 }
+
+/// #383: two captures settle into two proposals, one per turn.
+fn two_proposals(tag: &str) -> (common::TempPath, Vec<Value>) {
+    let db = tmp_db(tag);
+    let (url, _) = stub("ADD c1: Deploys go out on Tuesdays.\nADD c2: The staging host is green.");
+    config(&db, &llm_config(&url));
+    data(&db, &["init", "--json"]);
+    capture(&db, "always deploy on tuesdays, never on fridays");
+    capture(&db, "always use the green staging host from now on");
+    assert_eq!(settle(&db)["distil"]["proposed"], 2);
+    let props = pending(&db);
+    assert_eq!(props.len(), 2, "{props:?}");
+    (db, props)
+}
+
+#[test]
+fn accept_applies_one_proposal_and_leaves_the_rest_pending() {
+    let (db, props) = two_proposals("accept-one");
+    let id = props[0]["pending"].as_str().expect("pending id");
+    let receipt = data(&db, &["maintain", "--json", "--accept", id]);
+    assert_eq!(receipt["proposal"], id, "{receipt}");
+    assert_eq!(receipt["kind"], "distil", "{receipt}");
+    assert_eq!(receipt["result"], "distilled", "{receipt}");
+    assert_eq!(receipt["retired"], props[0]["ids"], "{receipt}");
+    let fact = receipt["memory"].as_str().expect("memory id");
+    assert_eq!(
+        data(&db, &["get", "--json", fact])["body"],
+        props[0]["body"],
+        "{receipt}"
+    );
+    let left = pending(&db);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["pending"], props[1]["pending"]);
+    let src = props[1]["ids"][0].as_str().expect("source");
+    assert_eq!(data(&db, &["get", "--json", src])["tombstone"], false);
+
+    let (code, out, _) = run(&db, &["maintain", "--json", "--accept", id], "");
+    assert_ne!(code, 0, "an accepted proposal is gone: {out}");
+    let env: Value = serde_json::from_str(&out).expect("JSON");
+    assert_eq!(env["error"]["code"], "not-found", "{env}");
+}
+
+#[test]
+fn reject_discards_one_proposal_and_changes_no_memory() {
+    let (db, props) = two_proposals("reject-one");
+    let before = rows(&db);
+    let id = props[0]["pending"].as_str().expect("pending id");
+    let receipt = data(&db, &["maintain", "--json", "--reject", id]);
+    assert_eq!(receipt["proposal"], id, "{receipt}");
+    assert_eq!(receipt["kind"], "distil", "{receipt}");
+    assert_eq!(receipt["result"], "rejected", "{receipt}");
+    assert_eq!(receipt["memories_changed"], 0, "{receipt}");
+    assert_eq!(rows(&db), before, "reject wrote no memory");
+    let left = pending(&db);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["pending"], props[1]["pending"]);
+}
+
+#[test]
+fn accept_and_reject_take_only_proposal_ids() {
+    let (db, _) = two_proposals("accept-shape");
+    for flag in ["--accept", "--reject"] {
+        let (code, out, _) = run(&db, &["maintain", "--json", flag, "sp_nope"], "");
+        assert_ne!(code, 0, "{out}");
+        let env: Value = serde_json::from_str(&out).expect("JSON");
+        assert_eq!(env["error"]["code"], "not-found", "{flag}: {env}");
+    }
+    let (code, _, err) = run(&db, &["maintain", "--accept", "sp_x", "--apply"], "");
+    assert_ne!(code, 0, "--accept and --apply conflict: {err}");
+    assert_eq!(pending(&db).len(), 2, "nothing applied");
+}
+
+#[test]
+fn accept_supersedes_and_a_stale_accept_writes_nothing() {
+    let db = tmp_db("accept-supersede");
+    let (url, _) = stub("SUPERSEDE m1 c1: The staging host is green.");
+    config(&db, &llm_config(&url));
+    data(&db, &["init", "--json"]);
+    let old = data(
+        &db,
+        &["remember", "--json", "--text", "the staging host is blue"],
+    );
+    let old_id = old["id"].as_str().expect("id").to_string();
+    let cap = capture(&db, "always use the green staging host from now on");
+    settle(&db);
+    let id = pending(&db)[0]["pending"].as_str().expect("id").to_string();
+    let receipt = data(&db, &["maintain", "--json", "--accept", &id]);
+    assert_eq!(receipt["kind"], "supersede", "{receipt}");
+    assert_eq!(receipt["result"], "superseded", "{receipt}");
+    assert_eq!(receipt["memory"], old_id.as_str(), "{receipt}");
+    assert_eq!(receipt["retired"], json!([cap]), "{receipt}");
+    assert_eq!(
+        data(&db, &["get", "--json", &old_id])["body"],
+        "The staging host is green."
+    );
+
+    // Settle again, then edit the target: the accept is stale and writes nothing.
+    capture(&db, "always use the green staging host from now on, really");
+    settle(&db);
+    let Some(p) = pending(&db).into_iter().next() else {
+        return;
+    };
+    data(
+        &db,
+        &[
+            "supersede",
+            "--json",
+            &old_id,
+            "--text",
+            "the staging host is red",
+        ],
+    );
+    let before = rows(&db);
+    let id = p["pending"].as_str().expect("id");
+    let receipt = data(&db, &["maintain", "--json", "--accept", id]);
+    assert_eq!(receipt["result"], "stale", "{receipt}");
+    assert_eq!(receipt["memory"], Value::Null, "{receipt}");
+    assert_eq!(receipt["retired"], json!([]), "{receipt}");
+    assert_eq!(rows(&db), before, "a stale accept wrote nothing");
+    assert!(pending(&db).is_empty(), "and is discarded");
+}

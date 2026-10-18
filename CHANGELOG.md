@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Graph.** Each edge is drawn once, and nodes are labelled by their first line. A card's "graph" link shows that memory's own links.
   - **Review queue.** The reason reads `stale`/`expired`, not a Rust debug name.
   - **New routes.** `/api/facets`, `/api/sync`, `/api/sync/devices` and `/api/doctor`. `/api/memories` takes `offset` and `limit` and sends `X-Total-Count`.
+- Settle proposals can be accepted or rejected one at a time (#383):
+  - **CLI.** `anamn maintain --accept sp_<id>` applies one proposal and leaves the rest pending; `--reject sp_<id>` discards one without touching memories. Each prints a receipt and needs `write` scope.
+  - **Dash.** The Review tab lists pending proposals with a text diff of what each one changes, and accept/reject buttons that post to `/api/action`.
+  - **Receipts and confirms.** Every dash write now asks for confirmation and shows a receipt of what changed. `/api/action?json` returns it as `receipt`.
 
 ### Fixed
 

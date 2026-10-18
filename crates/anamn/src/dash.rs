@@ -706,16 +706,20 @@ fn dash_action(
         )
         .map_err(Error::from);
     }
+    // Every action answers with a receipt: what changed, under which ids.
+    let done = |result: &str| serde_json::json!({"result": result, "memory": id});
     let outcome = match action.as_str() {
         "resolve-promote" => store
             .resolve(&id, anamn_core::store::ResolvePreference::Promote)
-            .map(|_| ()),
+            .map(|m| serde_json::json!({"result": "resolved-promoted", "conflict": id, "memory": m.id, "version": m.version})),
         "resolve-keep" => store
             .resolve(&id, anamn_core::store::ResolvePreference::KeepCurrent)
-            .map(|_| ()),
-        "promote" => store.promote(&id),
-        "unpromote" => store.unpromote(&id),
-        "drop" => store.tombstone(&id),
+            .map(|m| serde_json::json!({"result": "resolved-kept", "conflict": id, "memory": m.id, "version": m.version})),
+        "promote" => store.promote(&id).map(|()| done("promoted")),
+        "unpromote" => store.unpromote(&id).map(|()| done("unpromoted")),
+        "drop" => store.tombstone(&id).map(|()| done("dropped")),
+        "accept-proposal" => crate::commands::maintain::accept_proposal(store, &id),
+        "reject-proposal" => crate::commands::maintain::reject_proposal(store, &id),
         other => {
             let msg = format!("unknown action {other:?}");
             return write_res(
@@ -728,9 +732,10 @@ fn dash_action(
         }
     };
     match outcome {
-        Ok(()) => {
+        Ok(receipt) => {
             if target.contains("json") {
-                let report = serde_json::json!({"ok": true, "action": action, "id": id});
+                let report =
+                    serde_json::json!({"ok": true, "action": action, "id": id, "receipt": receipt});
                 write_res(
                     stream,
                     "200 OK",
@@ -953,6 +958,7 @@ fn page(store: &Store, view: &View, nonce: &str) -> Result<String, Error> {
         anamn_core::maintain::review_candidates(store, anamn_core::store::now_secs(), 90 * 86_400)
             .unwrap_or_default();
     let conflicts = store.all_open_conflicts().unwrap_or_default();
+    let proposals = store.pending_proposals().unwrap_or_default();
     // A sync-status failure (a keystore that will not answer) must not take
     // the whole console down: the tab says so instead.
     let sync = sync_panel(store).unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}));
@@ -1104,16 +1110,22 @@ fn page(store: &Store, view: &View, nonce: &str) -> Result<String, Error> {
         }
     }
 
+    let proposal_rows = proposal_cards(store, &proposals);
     let mut review_rows = String::new();
     for c in review.iter().take(50) {
         review_rows.push_str(&format!(
             "<li class=\"review-card\"><div class=\"card-header\"><a href=\"/api/memory/{}\" class=\"card-id\"><code>{}</code></a>\
-<span class=\"badge badge-convention\">{}</span></div><p class=\"review-detail\">{}</p><form method='post' action='/api/action'><input type='hidden' name='action' value='drop'><input type='hidden' name='id' value='{}'><button type='submit'>drop</button></form></li>",
+<span class=\"badge badge-convention\">{}</span></div><p class=\"review-detail\">{}</p>{}</li>",
             esc(&c.memory_id),
             esc(&c.memory_id),
             c.reason.name(),
             esc(&c.detail),
-            esc(&c.memory_id)
+            action_form(
+                "drop",
+                &c.memory_id,
+                "drop",
+                &format!("Drop memory {}? It is tombstoned and leaves recall.", c.memory_id),
+            )
         ));
     }
 
@@ -1126,13 +1138,26 @@ fn page(store: &Store, view: &View, nonce: &str) -> Result<String, Error> {
                 "<li class=\"conflict-card\"><div class=\"card-header\"><span class=\"badge badge-failure\">conflict</span>\
 <code>{}</code></div><p>Target Memory: <code>{}</code> (at version {})</p>\
 <pre class=\"card-body\">{}</pre>\
-<div class='actions'><form method='post' action='/api/action'><input type='hidden' name='action' value='resolve-promote'><input type='hidden' name='id' value='{}'><button type='submit'>promote attempt</button></form><form method='post' action='/api/action'><input type='hidden' name='action' value='resolve-keep'><input type='hidden' name='id' value='{}'><button type='submit'>keep current</button></form></div></li>",
+<div class='actions'>{}{}</div></li>",
                 esc(&c.id),
                 esc(&c.memory_id),
                 c.current_version,
                 esc(&c.body),
-                esc(&c.id),
-                esc(&c.id),
+                action_form(
+                    "resolve-promote",
+                    &c.id,
+                    "promote attempt",
+                    &format!(
+                        "Supersede memory {} with this attempt? Its current body becomes history.",
+                        c.memory_id
+                    ),
+                ),
+                action_form(
+                    "resolve-keep",
+                    &c.id,
+                    "keep current",
+                    &format!("Keep memory {} as it is and close this conflict?", c.memory_id),
+                ),
             ));
         }
     }
@@ -1204,6 +1229,13 @@ main {{ max-width: 64rem; width: 100%; margin: 0 auto; padding: 1.5rem 1rem; fle
 .chip:hover, .chip.active {{ background: var(--surface-alt); color: var(--text); border-color: var(--text-muted); }}
 .chip.active {{ border-color: var(--primary); color: var(--primary); }}
 .memory-list, .review-list, .conflict-list {{ list-style: none; display: flex; flex-direction: column; gap: 0.75rem; }}
+.diff {{ font-size: 0.8rem; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem; margin: 0.5rem 0; }}
+.diff .del {{ color: #f87171; }}
+.diff .add {{ color: #4ade80; }}
+.diff .hunk {{ color: var(--text-muted); font-style: italic; }}
+.receipt {{ border: 1px solid var(--primary); border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 1rem; font-size: 0.9rem; }}
+.receipt.err {{ border-color: #f87171; }}
+.actions form {{ display: inline-block; margin-right: 0.5rem; }}
 .memory-card, .review-card, .conflict-card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }}
 .card-header {{ display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem; font-size: 0.8rem; }}
 .card-badges {{ display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }}
@@ -1263,6 +1295,7 @@ table.grid th {{ color: var(--text-muted); font-weight: 500; }}
   </div>
 </header>
 <main>
+  <div id="receipt" class="receipt" role="status" hidden></div>
   <div id="tab-memories" class="view-panel active">
     <div class="search-box">
       <form method="get" action="/" style="display:flex;width:100%;gap:0.5rem">
@@ -1294,7 +1327,10 @@ table.grid th {{ color: var(--text-muted); font-weight: 500; }}
   </div>
 
   <div id="tab-review" class="view-panel">
-    <h2 style="font-size:1.1rem;margin-bottom:1rem">review queue</h2>
+    <h2 style="font-size:1.1rem;margin-bottom:0.5rem">Pending proposals ({})</h2>
+    <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem">What <code>settle</code> proposed from captured turns. Accept or reject one at a time; nothing changes until you do.</p>
+    <ul class="review-list" id="proposal-list">{}</ul>
+    <h2 style="font-size:1.1rem;margin:1.5rem 0 1rem">review queue</h2>
     <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem">Memories untouched for >90 days or pending maintenance:</p>
     <ul class="review-list">{}</ul>
   </div>
@@ -1383,6 +1419,57 @@ document.addEventListener('click', e => {{
 document.getElementById('stop-form').addEventListener('submit', e => {{
   if (!confirm('Stop anamn dash?')) e.preventDefault();
 }});
+
+// Every write asks first, then posts for a JSON receipt (#383). The receipt
+// survives the reload that redraws the page, and is shown as text.
+function receiptText(d) {{
+  const r = d.receipt || {{}};
+  const ids = [];
+  if (r.memory) ids.push('memory ' + r.memory);
+  if (r.conflict) ids.push('conflict ' + r.conflict);
+  if (r.retired && r.retired.length) ids.push('retired ' + r.retired.join(', '));
+  if (r.memories_changed === 0) ids.push('no memory changed');
+  return d.action + ' ' + (r.proposal || d.id) + ': ' + (r.result || 'done') + (ids.length ? ' (' + ids.join('; ') + ')' : '');
+}}
+function showReceipt(text, err) {{
+  const box = document.getElementById('receipt');
+  box.textContent = text;
+  box.classList.toggle('err', !!err);
+  box.hidden = false;
+}}
+document.addEventListener('submit', async e => {{
+  const f = e.target.closest('form.act-form');
+  if (!f) return;
+  e.preventDefault();
+  if (!confirm(f.dataset.confirm || 'Apply this change?')) return;
+  const tab = f.closest('.view-panel')?.id.replace('tab-', '') || 'memories';
+  try {{
+    const res = await fetch('/api/action?json', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/x-www-form-urlencoded' }},
+      body: new URLSearchParams(new FormData(f)),
+    }});
+    if (!res.ok) {{
+      showReceipt('error ' + res.status + ': ' + (await res.text()), true);
+      return;
+    }}
+    const text = receiptText(await res.json());
+    try {{
+      sessionStorage.setItem('anamn-receipt', JSON.stringify({{ text, tab }}));
+      location.reload();
+    }} catch (_) {{ showReceipt(text); }}
+  }} catch (err) {{
+    showReceipt('error: ' + err, true);
+  }}
+}});
+try {{
+  const saved = JSON.parse(sessionStorage.getItem('anamn-receipt') || 'null');
+  if (saved) {{
+    sessionStorage.removeItem('anamn-receipt');
+    showReceipt(saved.text);
+    if (saved.tab === 'review' || saved.tab === 'conflicts') setTab(saved.tab);
+  }}
+}} catch (_) {{}}
 
 // Memory text is only ever text here: built with textContent, never markup.
 function el(tag, style, text) {{
@@ -1609,7 +1696,7 @@ function renderGraph(data) {{
 </body>
 </html>"#,
         total,
-        review.len(),
+        review.len() + proposals.len(),
         conflicts.len(),
         if sync["stale"] == true { " ⚠" } else { "" },
         esc(q),
@@ -1619,12 +1706,120 @@ function renderGraph(data) {{
         review.len(),
         rows,
         pager,
+        proposals.len(),
+        proposal_rows,
         review_rows,
         conflict_rows,
         sync_html,
         nonce,
         graph_data_json
     ))
+}
+
+/// A POST to `/api/action` that the page script confirms with `confirm`
+/// before sending (#383): every write in the console asks first.
+fn action_form(action: &str, id: &str, label: &str, confirm: &str) -> String {
+    format!(
+        "<form method='post' action='/api/action' class='act-form' data-confirm=\"{}\">\
+<input type='hidden' name='action' value='{}'><input type='hidden' name='id' value='{}'>\
+<button type='submit'>{}</button></form>",
+        esc(confirm),
+        esc(action),
+        esc(id),
+        esc(label)
+    )
+}
+
+/// One diff line per body line, marked `-` (goes) or `+` (arrives).
+fn diff_lines(out: &mut String, mark: char, body: &str) {
+    let class = if mark == '-' { "del" } else { "add" };
+    for line in body.lines() {
+        out.push_str(&format!(
+            "<span class=\"{class}\">{mark} {}</span>\n",
+            esc(line)
+        ));
+    }
+}
+
+/// The pending settle proposals as cards, each with a before/after diff
+/// of the memory text it changes (#383). Text is escaped here, never
+/// handed to the page script as markup.
+fn proposal_cards(store: &Store, proposals: &[anamn_core::store::PendingProposal]) -> String {
+    use anamn_core::store::PendingKind;
+    if proposals.is_empty() {
+        return "<p class=\"empty-msg\">No pending proposals.</p>".to_string();
+    }
+    let body_of = |id: &str| match store.get(id) {
+        Ok(m) if !m.tombstone => Some(m.body),
+        _ => None,
+    };
+    let mut out = String::new();
+    for p in proposals {
+        let mut diff = String::new();
+        let (kind, what) = match p.kind {
+            PendingKind::Supersede => {
+                let target = p.target.as_deref().unwrap_or("?");
+                diff.push_str(&format!(
+                    "<span class=\"hunk\">memory {} (v{})</span>\n",
+                    esc(target),
+                    p.target_version.map_or("?".to_string(), |v| v.to_string())
+                ));
+                match body_of(target) {
+                    Some(b) => diff_lines(&mut diff, '-', &b),
+                    None => diff.push_str(
+                        "<span class=\"hunk\">(gone: accepting discards this proposal)</span>\n",
+                    ),
+                }
+                diff_lines(&mut diff, '+', &p.body);
+                (
+                    "supersede",
+                    format!(
+                        "Supersede memory {target} with this text and retire {} captured turn(s)?",
+                        p.sources.len()
+                    ),
+                )
+            }
+            PendingKind::Distil => {
+                diff_lines(&mut diff, '+', &p.body);
+                (
+                    "distil",
+                    format!(
+                        "Write this fact and retire the {} captured turn(s) it came from?",
+                        p.sources.len()
+                    ),
+                )
+            }
+        };
+        for src in &p.sources {
+            diff.push_str(&format!(
+                "<span class=\"hunk\">retired turn {}</span>\n",
+                esc(src)
+            ));
+            match body_of(src) {
+                Some(b) => diff_lines(&mut diff, '-', &b),
+                None => diff.push_str(
+                    "<span class=\"hunk\">(gone: accepting discards this proposal)</span>\n",
+                ),
+            }
+        }
+        out.push_str(&format!(
+            "<li class=\"review-card proposal-card\" data-proposal=\"{}\"><div class=\"card-header\"><code class=\"card-id\">{}</code>\
+<span class=\"badge badge-convention\">{}</span></div><p class=\"review-detail\">{}</p><pre class=\"diff\">{}</pre><div class='actions'>{}{}</div></li>",
+            esc(&p.id),
+            esc(&p.id),
+            kind,
+            esc(&p.provenance),
+            diff,
+            action_form("accept-proposal", &p.id, "accept", &what),
+            action_form(
+                "reject-proposal",
+                &p.id,
+                "reject",
+                &format!("Reject proposal {}? No memory changes.", p.id)
+            ),
+        ));
+    }
+    out
 }
 
 fn esc(s: &str) -> String {
