@@ -1591,11 +1591,28 @@ anamn forget <id> [--hard] [--json]
   write routes, `POST /api/action` and `/api/shutdown`, the latter leaving the
   listener running (a console started without a token is loopback-only and
   needs no scope).
-  Index shows live memories with link neighbors, the review queue, and
-  conflict counts. APIs: `/api/memories`, `/api/search?q=`,
-  `/api/memory/<id>`, `/api/history/<id>`, `/api/conflicts`,
-  `/api/review?older_than=90`, `/api/maintain?older_than=90`,
-  `/api/graph?id=<id>` (1-hop nodes + edges). Read routes are GET; the
+  The index shows live memories with their link neighbours, the review
+  queue, and conflict counts (#382):
+  - **Paging.** The list pages 100 at a time (`/?page=N`). `/?facet=F` narrows it to one facet across the whole store, and the counts are real totals.
+  - **Facet chips.** They come from the store's facet counts, the same rows `profile` reports.
+  - **Sync tab.** It is local and works offline. It shows the `sync status --json` fields; plus `oldest_pending_at`; `stale`, which is true when sync is on and an unpushed write is older than `stale_after_secs`, 86400; and `devices_seen`, which lists every device that wrote a version this store holds, with `memories` and `last_write_at`. That list is what this replica has seen, not the mailbox allowlist.
+  - **Health tab.** It shows the `doctor --json` report, with nothing rebuilt and no LLM probe at all (`llm.probe` reads `skipped (dash)`).
+
+  APIs:
+  - `/api/memories?offset=0&limit=100`: limit 1000; the live total is in `X-Total-Count`.
+  - `/api/facets`: `[{facet, count}]`, most frequent first.
+  - `/api/sync`: the sync tab's report.
+  - `/api/sync/devices`: the `sync devices` allowlist as `{available: true, mode, devices, note}`, or `{available: false, reason}` for a `file://` mailbox, sync off, or a network failure. It is a signed call to the mailbox, made only when this route is asked; the single-threaded console waits for it, up to the sync client's 30s timeout.
+  - `/api/doctor`.
+  - `/api/search?q=`: all matches; an empty `q` gives the first 100 live.
+  - `/api/memory/<id>`.
+  - `/api/history/<id>`.
+  - `/api/conflicts`.
+  - `/api/review?older_than=90`.
+  - `/api/maintain?older_than=90`.
+  - `/api/graph?id=<id>`: one-hop nodes, each with a `label` (its first line), plus edges, each stored link once in its own direction.
+
+  No response carries a key, a token or an invite. Read routes are GET; the
   write routes are `POST /api/action` and `/api/shutdown` (both need `write`
   or better): a
   form body with `action=resolve-promote|resolve-keep|promote|unpromote|drop`

@@ -5,9 +5,23 @@
 
 use std::collections::BTreeMap;
 
-use anamn_core::store::{Store, now_secs};
+use anamn_core::store::{Memory, Store, now_secs};
 
 use crate::{Failure, emit};
+
+/// Facet counts over a live set, most frequent first (ties by name). The
+/// dash's facet chips use the same rows (#382).
+pub(crate) fn facet_counts(live: &[Memory]) -> Vec<(String, usize)> {
+    let mut facets: BTreeMap<String, usize> = BTreeMap::new();
+    for m in live {
+        for f in &m.facets {
+            *facets.entry(f.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut rows: Vec<(String, usize)> = facets.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows
+}
 
 /// Compute and print the profile.
 pub fn run(store: &Store, json: bool) -> Result<(), Failure> {
@@ -30,16 +44,11 @@ pub fn run(store: &Store, json: bool) -> Result<(), Failure> {
 
     // Dynamic: trust-tier distribution and facet counts over the live set.
     let mut by_tier: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut facets: BTreeMap<String, usize> = BTreeMap::new();
     for m in &live {
         let tier = store.trust_tier(m).map_err(Failure::new)?;
         *by_tier.entry(tier.name()).or_insert(0) += 1;
-        for f in &m.facets {
-            *facets.entry(f.clone()).or_insert(0) += 1;
-        }
     }
-    let mut facet_rows: Vec<(String, usize)> = facets.into_iter().collect();
-    facet_rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let facet_rows = facet_counts(&live);
 
     let report = serde_json::json!({
         "live": live.len(),

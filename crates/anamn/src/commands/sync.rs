@@ -17,49 +17,80 @@ fn file_mailbox_key(store: &Store) -> Result<Option<String>, Failure> {
         .filter(|s| !s.is_empty()))
 }
 
+/// The `sync status --json` report, shared with the dash sync panel (#382).
+/// Whether the mailbox credentials are present - never their values.
+/// `sync on <url>` succeeds with no creds and only fails at the first sync,
+/// so the state has to be visible here (P6g, #205).
+pub(crate) fn status_report(store: &Store) -> Result<serde_json::Value, Failure> {
+    let has_token = store.mailbox_token().map_err(Failure::new)?.is_some();
+    let has_key = store.mailbox_key().map_err(Failure::new)?.is_some();
+    let enabled = store.sync_enabled().map_err(Failure::new)?;
+    let url = store.sync_url().map_err(Failure::new)?;
+    // A file:// mailbox is a shared directory: it uses neither the
+    // token nor the key, so "missing" would be misleading there.
+    let creds = if url.as_deref().is_some_and(|u| u.starts_with("file://")) {
+        // file:// needs no creds to work; a stored mailbox key just
+        // encrypts the events it writes (#115).
+        if has_key { "stored" } else { "not-required" }
+    } else {
+        // The payload key is what a device needs; the mailbox
+        // bearer is the owner's credential and is optional (#272).
+        match (has_token, has_key) {
+            (_, true) => "stored",
+            (true, false) => "partial",
+            (false, false) => "missing",
+        }
+    };
+    // Convergence, not just enablement (#176): every field is
+    // local, so `sync status` still works offline.
+    let conflicts_open = store.open_conflict_count().map_err(Failure::new)?;
+    let last_sync_at = store.last_applied_at().map_err(Failure::new)?;
+    let diverged_risk = store.local_only_change_count().map_err(Failure::new)? > 0;
+    Ok(serde_json::json!({
+        "device_id": store.device_id().map_err(Failure::new)?,
+        "enabled": enabled,
+        "url": url,
+        "pending": store.outbox_pending().map_err(Failure::new)?.len(),
+        "mailbox_creds": creds,
+        "conflicts_open": conflicts_open,
+        "last_sync_at": last_sync_at,
+        "diverged_risk": diverged_risk,
+    }))
+}
+
+/// The `sync devices --json` report, shared with the dash (#382): the
+/// mailbox allowlist, which is a signed network call to the Worker. The note
+/// is the human line for a mailbox in shared-token mode, empty otherwise.
+pub(crate) fn roster_report(store: &Store) -> Result<(serde_json::Value, &'static str), Failure> {
+    let (url, token) = http_mailbox_creds(store)?;
+    let device = store.device_id().map_err(Failure::new)?;
+    let secret = store.device_secret().map_err(Failure::new)?;
+    Ok(
+        match anamn_sync::mailbox_membership(&url, token.as_deref(), &device, &secret)
+            .map_err(Failure::new)?
+        {
+            anamn_sync::MailboxMembership::Legacy => (
+                serde_json::json!({"mode": "shared-token", "devices": []}),
+                "shared-token mode (pre-P7 worker or empty allowlist)",
+            ),
+            anamn_sync::MailboxMembership::Open => (
+                serde_json::json!({"mode": "shared-token", "devices": []}),
+                "shared-token mode (allowlist empty; enroll to activate)",
+            ),
+            anamn_sync::MailboxMembership::Active { members } => (
+                serde_json::json!({"mode": "allowlist", "devices": members}),
+                "",
+            ),
+        },
+    )
+}
+
 /// Run a sync action. The action arrives by value, exactly as the
 /// dispatch arm owned it, so no borrow semantics change in the move.
 pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Failure> {
     match action {
         SyncAction::Status => {
-            // Whether the mailbox credentials are present - never their
-            // values. `sync on <url>` succeeds with no creds and only fails
-            // at the first sync, so the state has to be visible here
-            // (P6g, #205).
-            let has_token = store.mailbox_token().map_err(Failure::new)?.is_some();
-            let has_key = store.mailbox_key().map_err(Failure::new)?.is_some();
-            let enabled = store.sync_enabled().map_err(Failure::new)?;
-            let url = store.sync_url().map_err(Failure::new)?;
-            // A file:// mailbox is a shared directory: it uses neither the
-            // token nor the key, so "missing" would be misleading there.
-            let creds = if url.as_deref().is_some_and(|u| u.starts_with("file://")) {
-                // file:// needs no creds to work; a stored mailbox key just
-                // encrypts the events it writes (#115).
-                if has_key { "stored" } else { "not-required" }
-            } else {
-                // The payload key is what a device needs; the mailbox
-                // bearer is the owner's credential and is optional (#272).
-                match (has_token, has_key) {
-                    (_, true) => "stored",
-                    (true, false) => "partial",
-                    (false, false) => "missing",
-                }
-            };
-            // Convergence, not just enablement (#176): every field is
-            // local, so `sync status` still works offline.
-            let conflicts_open = store.open_conflict_count().map_err(Failure::new)?;
-            let last_sync_at = store.last_applied_at().map_err(Failure::new)?;
-            let diverged_risk = store.local_only_change_count().map_err(Failure::new)? > 0;
-            let report = serde_json::json!({
-                "device_id": store.device_id().map_err(Failure::new)?,
-                "enabled": enabled,
-                "url": url,
-                "pending": store.outbox_pending().map_err(Failure::new)?.len(),
-                "mailbox_creds": creds,
-                "conflicts_open": conflicts_open,
-                "last_sync_at": last_sync_at,
-                "diverged_risk": diverged_risk,
-            });
+            let report = status_report(store)?;
             emit(json, &report, |r| {
                 // Point at `sync invite` only where it can actually help:
                 // an enabled http(s) mailbox with credentials missing.
@@ -372,39 +403,21 @@ pub fn run(store: &mut Store, action: SyncAction, json: bool) -> Result<(), Fail
             });
         }
         SyncAction::Devices => {
-            let (url, token) = http_mailbox_creds(store)?;
-            let device = store.device_id().map_err(Failure::new)?;
-            let secret = store.device_secret().map_err(Failure::new)?;
-            match anamn_sync::mailbox_membership(&url, token.as_deref(), &device, &secret)
-                .map_err(Failure::new)?
-            {
-                anamn_sync::MailboxMembership::Legacy => {
-                    let report = serde_json::json!({"mode": "shared-token", "devices": []});
-                    emit(json, &report, |_| {
-                        "shared-token mode (pre-P7 worker or empty allowlist)".to_string()
-                    });
+            let (report, note) = roster_report(store)?;
+            emit(json, &report, |r| {
+                if !note.is_empty() {
+                    return note.to_string();
                 }
-                anamn_sync::MailboxMembership::Open => {
-                    let report = serde_json::json!({"mode": "shared-token", "devices": []});
-                    emit(json, &report, |_| {
-                        "shared-token mode (allowlist empty; enroll to activate)".to_string()
-                    });
-                }
-                anamn_sync::MailboxMembership::Active { members } => {
-                    let report = serde_json::json!({"mode": "allowlist", "devices": members});
-                    emit(json, &report, |r| {
-                        r["devices"]
-                            .as_array()
-                            .map(|ds| {
-                                ds.iter()
-                                    .filter_map(|d| d.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            })
-                            .unwrap_or_default()
-                    });
-                }
-            }
+                r["devices"]
+                    .as_array()
+                    .map(|ds| {
+                        ds.iter()
+                            .filter_map(|d| d.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default()
+            });
         }
         SyncAction::Revoke {
             device_id,

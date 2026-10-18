@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `anamn dash` is a read-only health view (#382):
+  - **Sync tab.** Shows the `sync status` report and the age of the oldest unpushed write. It warns "stale" when sync is on and a write has waited more than 24 hours. It lists the devices this store has seen write, with their memory counts and newest write, and has a button that reads the mailbox roster (the `sync devices` call) on demand.
+  - **Health tab.** Shows the `doctor --json` report: the store, the per-harness wiring and the jobs that last fired, and the LLM. Nothing is rebuilt and the LLM is not probed.
+  - **Memories.** The list pages 100 at a time through the whole store, and the counts are the real totals.
+  - **Facet chips.** They come from the store's own facet counts, and filter the whole store server-side.
+  - **Graph.** Each edge is drawn once, and nodes are labelled by their first line. A card's "graph" link shows that memory's own links.
+  - **Review queue.** The reason reads `stale`/`expired`, not a Rust debug name.
+  - **New routes.** `/api/facets`, `/api/sync`, `/api/sync/devices` and `/api/doctor`. `/api/memories` takes `offset` and `limit` and sends `X-Total-Count`.
+
 ### Fixed
 
 - `anamn update` takes the highest `anamn-v*` release by version, then build

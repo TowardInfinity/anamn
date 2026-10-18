@@ -526,6 +526,16 @@ pub enum LinkDirection {
     In,
 }
 
+/// A device this store has seen write, from the memory versions it holds.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DeviceSeen {
+    pub device_id: String,
+    /// Distinct memories with a version from this device.
+    pub memories: i64,
+    /// Creation time of its newest version here.
+    pub last_write_at: i64,
+}
+
 /// One linked neighbor: who, how, which way.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Neighbor {
@@ -1713,6 +1723,24 @@ impl Store {
         Ok(self
             .conn
             .query_row("SELECT MAX(applied_at) FROM sync_applied", [], |r| r.get(0))?)
+    }
+
+    /// Every device that wrote a memory version this store holds, with how
+    /// many memories it touched and its newest version's time, newest first.
+    /// Local only: what this replica has seen, not the mailbox roster (#382).
+    pub fn devices_seen(&self) -> Result<Vec<DeviceSeen>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT origin, COUNT(DISTINCT id), MAX(created_at) FROM memories
+             WHERE origin != '' GROUP BY origin ORDER BY 3 DESC, 1",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DeviceSeen {
+                device_id: r.get(0)?,
+                memories: r.get(1)?,
+                last_write_at: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<SqliteResult<Vec<_>>>()?)
     }
 
     /// Local-only state another replica cannot learn: trust promotions,
