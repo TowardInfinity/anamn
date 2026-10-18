@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `anamn dash`: the redirect that sets the token cookie stays on the console. Before, `//host` in the path sent it to another host. It also keeps the search, facet and page instead of dropping them (#394).
 - Claude Code delivers subagent hand-backs and background-task notifications through the user-prompt hook. The hooks now ignore them (#391):
   - `hook capture` no longer stores them as the user's own words; it skips them as `host message`.
   - `hook recall` no longer injects memories for them, so background events stop costing tokens.

@@ -1593,7 +1593,11 @@ anamn forget <id> [--hard] [--json]
   is not an access control on a shared host). `--token[=TOKEN]` (or
   `ANAMN_DASH_TOKEN`) requires the token on every route, accepted as
   `?token=`, a cookie, or an `Authorization: Bearer` header; with no value the
-  flag mints a random one and prints the URL that carries it.
+  flag mints a random one and prints the URL that carries it. A page load
+  (not `/api/*`) that carries `?token=` is answered with a 302. It sets the
+  token as an `HttpOnly`, `SameSite=Strict` cookie and redirects to the same
+  path and query without `token`. A path that is not a plain `/…` path goes
+  to `/`, so the redirect never leaves the console (#394).
   A supplied value is **registered**, not merely validated: while `dash` runs
   it needs a row to authenticate against, so the value is stored hashed, given
   the plain `dash-token` label, scoped `write` (the console's own actions —
