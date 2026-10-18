@@ -254,6 +254,9 @@ fn visible(root: &Path) -> BTreeMap<String, (Vec<u8>, u32)> {
     bytes_and_mode(&tree(root))
         .into_iter()
         .filter(|(rel, _)| !rel.ends_with("anamn/wiring.json"))
+        // Hermes' hook consent holds the time it was given, so no fixture
+        // can hold its bytes: the consent tests below judge it.
+        .filter(|(rel, _)| rel != ".hermes/shell-hooks-allowlist.json")
         // The store is anamn's own; the launchd plist and the Claude plugin
         // beside it are wiring.
         .filter(|(rel, _)| {
@@ -3574,4 +3577,227 @@ fn refresh_survives_an_unreadable_config() {
     assert_eq!(env["ok"], false);
     assert_eq!(env["data"]["refused"][0], "pi");
     assert_eq!(env["data"]["current"][0], "omp", "{out}");
+}
+
+// ----------------------------------------------------------- hermes consent
+
+const ALLOWLIST: &str = ".hermes/shell-hooks-allowlist.json";
+
+/// The `(event, command)` pairs in Hermes' allowlist under `home` (an entry
+/// that is not one is skipped, as Hermes skips it).
+fn approvals(home: &Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(home.join(ALLOWLIST)).expect("allowlist");
+    let v: serde_json::Value = serde_json::from_str(&text).expect("allowlist json");
+    let mut out: Vec<(String, String)> = v["approvals"]
+        .as_array()
+        .expect("approvals")
+        .iter()
+        .filter(|e| e.is_object())
+        .map(|e| {
+            (
+                e["event"].as_str().expect("event").to_string(),
+                e["command"].as_str().expect("command").to_string(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn ours(home: &Path) -> Vec<(String, String)> {
+    let hook = |s: &str| {
+        home.join(".hermes/agent-hooks")
+            .join(s)
+            .display()
+            .to_string()
+    };
+    let mut v = vec![
+        ("on_session_finalize".to_string(), hook("anamn-settle.py")),
+        ("post_llm_call".to_string(), hook("anamn-capture.py")),
+        ("pre_llm_call".to_string(), hook("anamn-recall.py")),
+    ];
+    v.sort();
+    v
+}
+
+/// #374: a gateway never prompts, so install records the consent Hermes
+/// would ask for — in Hermes' own shape, owner-only — and uninstall takes
+/// back exactly that, leaving no file it made.
+#[test]
+fn hermes_install_records_hook_consent_and_uninstall_takes_it_back() {
+    for case in ["before", ""] {
+        let (_guard, path) = seeded("hermes", case);
+        let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--json"]);
+        assert_eq!(code, 0, "{out}{err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        assert_eq!(env["data"]["consent"]["changed"], true, "{out}");
+        assert_eq!(approvals(&path), ours(&path), "{case}");
+
+        let text = std::fs::read_to_string(path.join(ALLOWLIST)).expect("allowlist");
+        let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+        for e in v["approvals"].as_array().expect("approvals") {
+            let stamp = |k: &str| e[k].as_str().expect(k).to_string();
+            assert!(stamp("approved_at").ends_with('Z'), "{e}");
+            assert!(stamp("script_mtime_at_approval").ends_with('Z'), "{e}");
+        }
+        // Hermes' `atomic_json_write(sort_keys=True, indent=2)` bytes.
+        assert_eq!(
+            text,
+            serde_json::to_string_pretty(&v).expect("pretty"),
+            "written the way Hermes writes it"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path.join(ALLOWLIST))
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "owner-only, as Hermes writes it");
+        }
+
+        let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        let row = env["data"]["wiring"]["harnesses"]
+            .as_array()
+            .expect("harnesses")
+            .iter()
+            .find(|h| h["name"] == "hermes")
+            .expect("hermes")
+            .clone();
+        assert_eq!(row["consent"], "consented", "{row}");
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes", "--json"]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(
+            !path.join(ALLOWLIST).exists(),
+            "a file only ours goes: {out}"
+        );
+    }
+}
+
+/// An install from before #374 is "already wired" yet skipped by a gateway:
+/// running install again records the consent, and a third run writes nothing.
+#[test]
+fn hermes_reinstall_records_consent_an_older_install_lacks() {
+    let (_guard, path) = seeded("hermes", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    std::fs::remove_file(path.join(ALLOWLIST)).expect("forget consent");
+
+    let (code, out, err) = anamn(&path, &["doctor"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("hooks not-consented"),
+        "doctor names it: {out}"
+    );
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["reason"], "already wired", "{out}");
+    assert_eq!(env["data"]["consent"]["changed"], true, "{out}");
+    assert_eq!(approvals(&path), ours(&path));
+
+    let before = std::fs::read(path.join(ALLOWLIST)).expect("allowlist");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["consent"]["changed"], false, "{out}");
+    assert_eq!(
+        std::fs::read(path.join(ALLOWLIST)).expect("allowlist"),
+        before
+    );
+
+    // A script rewritten since approval has its approval renewed.
+    let script = path.join(".hermes/agent-hooks/anamn-recall.py");
+    std::fs::File::options()
+        .write(true)
+        .open(&script)
+        .expect("script")
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::new(1_000_000_000, 250_000_000))
+        .expect("set mtime");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["consent"]["changed"], true, "{out}");
+    let text = std::fs::read_to_string(path.join(ALLOWLIST)).expect("allowlist");
+    assert!(text.contains("\"2001-09-09T01:46:40.250000Z\""), "{text}");
+    assert_eq!(approvals(&path), ours(&path));
+}
+
+/// The owner's other approvals, and any key Hermes keeps beside them, are
+/// not ours: install adds to them, and uninstall leaves the file byte for
+/// byte as it was. A dry run writes nothing and says what it would record.
+#[test]
+fn hermes_consent_keeps_the_owners_other_approvals() {
+    let (_guard, path) = seeded("hermes", "before");
+    let theirs = r#"{
+  "approvals": [
+    {
+      "approved_at": "2026-01-02T03:04:05.123456Z",
+      "command": "/opt/hooks/mine.sh",
+      "event": "pre_tool_call",
+      "script_mtime_at_approval": null
+    },
+    "stray"
+  ],
+  "note": "kept"
+}"#;
+    std::fs::write(path.join(ALLOWLIST), theirs).expect("seed allowlist");
+
+    let (code, out, err) = anamn(
+        &path,
+        &["setup", "--install", "hermes", "--dry-run", "--json"],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["consent"]["state"], "not-consented", "{out}");
+    assert_eq!(
+        std::fs::read_to_string(path.join(ALLOWLIST)).expect("a"),
+        theirs
+    );
+
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("recorded hook consent"), "{out}");
+    let mut want = ours(&path);
+    want.push((
+        "pre_tool_call".to_string(),
+        "/opt/hooks/mine.sh".to_string(),
+    ));
+    want.sort();
+    assert_eq!(approvals(&path), want);
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(path.join(ALLOWLIST)).expect("allowlist"),
+        theirs,
+        "only our approvals go"
+    );
+}
+
+/// An allowlist Hermes cannot read is left alone: the wiring still goes in,
+/// the report says the consent was not recorded, and doctor says why.
+#[test]
+fn hermes_consent_leaves_an_unreadable_allowlist_alone() {
+    let (_guard, path) = seeded("hermes", "before");
+    std::fs::create_dir_all(path.join(".hermes")).expect("mkdir");
+    std::fs::write(path.join(ALLOWLIST), "not json").expect("seed");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["installed"], true, "{out}");
+    assert_eq!(env["data"]["consent"]["changed"], false, "{out}");
+    assert!(env["data"]["consent"]["error"].is_string(), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(path.join(ALLOWLIST)).expect("a"),
+        "not json"
+    );
+
+    let (code, out, err) = anamn(&path, &["doctor"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("hooks unreadable"), "{out}");
 }

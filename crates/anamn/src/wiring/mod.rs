@@ -33,6 +33,7 @@
 //! the server, records the value rather than the file's bytes, and leaves the
 //! file (which is not byte-identical afterwards) to the harness.
 
+mod consent;
 mod splice;
 
 use std::collections::BTreeMap;
@@ -1718,6 +1719,13 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
                 .files()
                 .map(|f| Ok(file_path(h, f).map_err(Failure::new)?.display().to_string()))
                 .collect::<Result<Vec<_>, Failure>>()?;
+            // An install from before consent was recorded (#374) is wired
+            // but skipped by a gateway: this is the run that fixes it.
+            let consent = if dry_run {
+                None
+            } else {
+                Some(consent::grant(h))
+            };
             let report = serde_json::json!({
                 "harness": h.name,
                 "installed": false,
@@ -1726,9 +1734,14 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
                 "config": configs.first(),
                 "companion": companions.first(),
                 "files": configs.iter().chain(&companions).collect::<Vec<_>>(),
+                "consent": consent.as_ref().map_or_else(|| consent::would(h), |c| consent::shown(h, c)),
             });
             say(json, &report, |r| {
-                format!("{}: already wired", r["harness"].as_str().unwrap_or("?"))
+                let mut out = format!("{}: already wired", r["harness"].as_str().unwrap_or("?"));
+                if let Some(line) = consent.as_ref().and_then(consent::granted_line) {
+                    out.push_str(&format!("\n{line}"));
+                }
+                out
             });
             return Ok(());
         }
@@ -1776,10 +1789,17 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             "plugin_commands": plan.plugins.iter().map(|p| p.shown(&p.add)).collect::<Vec<_>>(),
             "run_by_hand": plan.by_hand,
             "foreign_hooks": plan.foreign.iter().map(ForeignHook::shown).collect::<Vec<_>>(),
+            "consent": consent::would(h),
             "note": h.note,
         });
         say(json, &report, |_r| {
             let mut out = format!("{}: dry run, wrote nothing", h.name);
+            let consent = consent::would(h);
+            if consent["state"].as_str().is_some_and(|s| s != "consented")
+                && let Some(path) = consent["allowlist"].as_str()
+            {
+                out.push_str(&format!("\nwould record hook consent in {path}"));
+            }
             for p in &plan.configs {
                 match p {
                     Patch::Create { path, .. } => {
@@ -1947,6 +1967,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         }
     }
     record.save().map_err(unrun)?;
+    let consent = consent::grant(h);
 
     let configs: Vec<serde_json::Value> = plan
         .configs
@@ -1988,6 +2009,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         "plugin_commands": plan.plugins.iter().map(|p| p.shown(&p.add)).collect::<Vec<_>>(),
         "run_by_hand": plan.by_hand,
         "foreign_hooks": plan.foreign.iter().map(ForeignHook::shown).collect::<Vec<_>>(),
+        "consent": consent::shown(h, &consent),
         "note": h.note,
     });
     say(json, &report, |_r| {
@@ -2031,6 +2053,9 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         }
         for p in &plan.plugins {
             out.push_str(&format!("\nran {}", p.shown(&p.add)));
+        }
+        if let Some(line) = consent::granted_line(&consent) {
+            out.push_str(&format!("\n{line}"));
         }
         plugin_lines(&mut out, &plan);
         out.push_str(&format!("\n{}", h.note));
@@ -2584,6 +2609,7 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             "would_remove": removed,
             "would_run": to_run,
             "left": left,
+            "consent": consent::would(h),
         });
         say(json, &report, |_r| {
             let mut out = format!("{}: dry run, wrote nothing", h.name);
@@ -2620,6 +2646,12 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
         }
     }
 
+    // The consent install recorded goes with the hooks it was for.
+    let consent = consent::revoke(h);
+    if let Err(why) = &consent {
+        left.push(format!("the hook consent install recorded ({why})"));
+    }
+
     let mut record = Record::load().map_err(Failure::new)?;
     record.harnesses.remove(h.name);
     if record.harnesses.is_empty() {
@@ -2646,9 +2678,13 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
         "removed": removed,
         "ran": to_run,
         "left": left,
+        "consent": consent::shown(h, &consent),
     });
     say(json, &report, |r| {
         let mut out = format!("unwired {}", h.name);
+        if let Ok(Some(path)) = &consent {
+            out.push_str(&format!("\nremoved hook consent from {path}"));
+        }
         for c in r["ran"].as_array().into_iter().flatten() {
             out.push_str(&format!("\nran {}", c.as_str().unwrap_or("?")));
         }
@@ -3330,6 +3366,9 @@ pub fn report() -> serde_json::Value {
                 // Which tool surface the model has (#306): the usage skill
                 // and, with `--mcp`, the server.
                 "surfaces": { "skill": skill, "mcp": mcp },
+                // Whether the host will run the hooks (#374): Hermes skips
+                // a hook it holds no consent for wherever no one can answer.
+                "consent": done.and_then(|_| consent::state(h)),
                 "files": files,
             })
         })

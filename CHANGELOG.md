@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it is at the version settle saw (else `stale`); `review --drop sp_<id>`
   discards one (#353).
 
+### Fixed
+
+- `anamn setup --install hermes` records Hermes' consent for its three hooks
+  in `$HERMES_HOME/shell-hooks-allowlist.json`, so a gateway, which never
+  prompts, runs them; uninstall takes back exactly those approvals, and
+  doctor names a hook without consent. Running install again on an existing
+  install records it (#374).
+
 ## [0.9.0] — 2026-10-18
 
 ### Added
