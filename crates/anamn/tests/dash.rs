@@ -1074,3 +1074,190 @@ fn dash_sync_and_health_panels_are_local_and_keyless() {
         );
     }
 }
+
+/// A chat-completions stub that answers every request with `content`.
+fn llm_stub(content: &'static str) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { break };
+            common::read_request(&mut s);
+            let reply =
+                serde_json::json!({"choices": [{"message": {"content": content}}]}).to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}/v1")
+}
+
+/// Two captured turns settled into two pending proposals by a stub LLM.
+fn seed_proposals(db: &std::path::Path) -> Vec<serde_json::Value> {
+    let url =
+        llm_stub("ADD c1: Deploys go out on <b>Tuesdays</b>.\nADD c2: The staging host is green.");
+    let cfg = db.with_extension("cfg").join("anamn");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(
+        cfg.join("config.toml"),
+        format!("[extract]\nprovider = \"ollama\"\nmodel = \"stub\"\nbase_url = \"{url}\"\n"),
+    )
+    .unwrap();
+    let home = db.with_extension("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let hook = |args: &[&str], stdin: &str| {
+        let mut child = Command::new(bin())
+            .args(args)
+            .env("ANAMN_DB", db)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("ANAMN_TEST_KEY", "wp-dash-key")
+            .env("ANAMN_HARNESS", "pi")
+            .env("ANAMN_SESSION", "s-dash-v3")
+            .env_remove("ANAMN_KEY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    for turn in [
+        "always deploy on tuesdays, never on fridays",
+        "always use the green staging host from now on",
+    ] {
+        hook(
+            &["hook", "capture", "--json"],
+            &serde_json::json!({"user": turn}).to_string(),
+        );
+    }
+    hook(&["hook", "settle", "--json", "--every", "0"], "");
+    pending_of(db)
+}
+
+fn pending_of(db: &std::path::Path) -> Vec<serde_json::Value> {
+    let out = anamn(db, &["maintain", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let env: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    env["data"]["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kind"] == "distil" || p["kind"] == "supersede")
+        .cloned()
+        .collect()
+}
+
+fn live_rows(db: &std::path::Path) -> serde_json::Value {
+    let out = anamn(db, &["export", "--plaintext", "--confirm"]);
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// #383: the Review tab lists pending proposals with a text diff, and
+/// accept / reject act on one at a time through `/api/action`, behind the
+/// token and the Origin check, each answering with a receipt.
+#[test]
+fn dash_accepts_and_rejects_one_proposal_with_a_receipt() {
+    let db = tmp_db();
+    anamn(&db, &["init", "--json"]);
+    let props = seed_proposals(&db);
+    assert_eq!(props.len(), 2, "{props:?}");
+    let (a, b) = (
+        props[0]["pending"].as_str().unwrap().to_string(),
+        props[1]["pending"].as_str().unwrap().to_string(),
+    );
+    let (_console, addr) = spawn_home_console(&db);
+
+    let (st, page) = http_get_authed("/", &addr, TOK);
+    assert_eq!(st, 200);
+    let html = body_of(&page);
+    assert!(html.contains("Pending proposals (2)"), "{html}");
+    assert!(html.contains(&a) && html.contains(&b));
+    assert!(
+        html.contains("+ Deploys go out on &lt;b&gt;Tuesdays&lt;/b&gt;."),
+        "the fact is an escaped + line"
+    );
+    assert!(!html.contains("<b>Tuesdays</b>"), "never markup");
+    assert!(
+        html.contains("- always deploy on tuesdays, never on fridays"),
+        "the retired turn is a - line"
+    );
+    assert!(
+        html.contains("data-confirm=\"Write this fact"),
+        "accept asks first"
+    );
+    assert!(
+        html.contains("data-confirm=\"Reject proposal"),
+        "reject asks first"
+    );
+    assert!(!has_inline_handler(html));
+
+    // No token: refused, nothing applied.
+    let (st, _) = http_post(
+        "/api/action?json",
+        &addr,
+        &format!("action=accept-proposal&id={a}"),
+    );
+    assert_eq!(st, 401);
+    // A foreign Origin with the token: refused, nothing applied.
+    let (st, _) = http_post_with(
+        "/api/action?json",
+        &addr,
+        &format!("action=accept-proposal&id={a}"),
+        &format!("Authorization: Bearer {TOK}\r\nOrigin: https://evil.example\r\n"),
+    );
+    assert_eq!(st, 403);
+    assert_eq!(pending_of(&db).len(), 2, "refused posts applied nothing");
+
+    let same = format!("Authorization: Bearer {TOK}\r\nOrigin: http://{addr}\r\n");
+    let (st, res) = http_post_with(
+        "/api/action?json",
+        &addr,
+        &format!("action=accept-proposal&id={a}"),
+        &same,
+    );
+    assert_eq!(st, 200, "{res}");
+    let r: serde_json::Value = serde_json::from_str(body_of(&res)).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["receipt"]["proposal"], a.as_str(), "{r}");
+    assert_eq!(r["receipt"]["result"], "distilled", "{r}");
+    assert_eq!(r["receipt"]["retired"], props[0]["ids"], "{r}");
+    let left = pending_of(&db);
+    assert_eq!(left.len(), 1, "accept one of two leaves one: {left:?}");
+    assert_eq!(left[0]["pending"], b.as_str());
+
+    let before = live_rows(&db);
+    let (st, res) = http_post_with(
+        "/api/action?json",
+        &addr,
+        &format!("action=reject-proposal&id={b}"),
+        &same,
+    );
+    assert_eq!(st, 200, "{res}");
+    let r: serde_json::Value = serde_json::from_str(body_of(&res)).unwrap();
+    assert_eq!(r["receipt"]["result"], "rejected", "{r}");
+    assert_eq!(r["receipt"]["memories_changed"], 0, "{r}");
+    assert_eq!(live_rows(&db), before, "reject changed no memory");
+    assert!(pending_of(&db).is_empty());
+
+    // Gone now: a clean 404, not a 500.
+    let (st, _) = http_post_with(
+        "/api/action?json",
+        &addr,
+        &format!("action=reject-proposal&id={b}"),
+        &same,
+    );
+    assert_eq!(st, 404);
+}

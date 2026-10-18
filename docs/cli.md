@@ -66,6 +66,7 @@ anamn feedback <id> up|down|clear [--json]
 anamn review [--older-than DAYS] [--drop ID] [--json]
 anamn maintain [--older-than DAYS] [--apply] [--with-llm] [--provider P] [--model M] [--json]
 anamn maintain --prune [--keep-versions N] [--older-than DAYS] [--apply] [--json]
+anamn maintain (--accept ID | --reject ID) [--json]
 anamn sync status [--json]
 anamn sync on <file://.../mailbox|https://...> [--json]
 anamn sync off [--json]
@@ -163,6 +164,17 @@ anamn forget <id> [--hard] [--json]
   since is discarded without a write (`stale`: the `sp_` ids); one whose
   write fails is kept and reported (`failed`: `id`, `error`) while the rest
   still apply. Applied and stale proposals leave the list; `review --drop sp_<id>` discards one.
+- `maintain --accept sp_<id>` applies that one proposal exactly as
+  `--apply` would and leaves the rest pending; `--reject sp_<id>` discards
+  it and writes no memory (#383). Neither runs the other proposals, drops or
+  tier moves, and neither combines with `--apply`, `--prune` or
+  `--with-llm`. Each prints a receipt (`data` in `--json`): `proposal`,
+  `kind` (`distil`|`supersede`), and `result` — `distilled` or `superseded`
+  with `memory` (the fact's or the replaced memory's id), `sources` and
+  `retired` (the source turns tombstoned); `stale` (`memory` null, `retired`
+  empty: a source or target changed since, nothing written, the proposal
+  discarded); or `rejected` with `memories_changed: 0`. An id that is not
+  pending fails `not-found`. Both need `write`, not `admin`.
 - Near-duplicate detection is **blocked** by shared tokens (a Jaccard
   above the threshold needs one), so unrelated rows are never compared;
   a pathological bank is stopped by a pair budget (`DUP_PAIR_BUDGET`,
@@ -1615,12 +1627,22 @@ anamn forget <id> [--hard] [--json]
   No response carries a key, a token or an invite. Read routes are GET; the
   write routes are `POST /api/action` and `/api/shutdown` (both need `write`
   or better): a
-  form body with `action=resolve-promote|resolve-keep|promote|unpromote|drop`
-  and `id=...` runs the same store method as the matching CLI verb. Add
-  `?json` for a small JSON result, otherwise it 303-redirects back to the
-  dashboard. A cross-origin browser `Origin` is refused (CSRF guard), while
-  a script with no `Origin` or a same-origin form passes. Conflict cards
-  render promote/keep buttons and review cards a drop button (#138).
+  form body with
+  `action=resolve-promote|resolve-keep|promote|unpromote|drop|accept-proposal|reject-proposal`
+  and `id=...` runs the same store method as the matching CLI verb
+  (`accept-proposal`/`reject-proposal` are `maintain --accept|--reject`,
+  #383). Add `?json` for a JSON result, `{ok, action, id, receipt}`,
+  otherwise it 303-redirects back to the dashboard. `receipt` is the CLI
+  receipt for a proposal, `{result: resolved-promoted|resolved-kept,
+  conflict, memory, version}` for a resolve, and `{result:
+  promoted|unpromoted|dropped, memory}` otherwise. An unknown id is 404. A
+  cross-origin browser `Origin` is refused (CSRF guard), while a script with
+  no `Origin` or a same-origin form passes. The Review tab lists the pending
+  settle proposals first, each with a text diff (`-` the memory text it
+  replaces and the source turns it retires, `+` the proposed text) and
+  accept/reject buttons; conflict cards render promote/keep buttons and
+  review cards a drop button (#138). Every write button asks for
+  confirmation first, then shows the receipt above the tabs.
   `POST /api/shutdown` stops the server from the browser (UI includes a
   "stop dash" button) or curl; any other method gets 405.
   Every route refuses (403) a missing `Host` or one that is not `127.0.0.1`,
@@ -1725,7 +1747,7 @@ anamn forget <id> [--hard] [--json]
     `unlink`, `import*`, `capture-turn`, `extract`, soft `forget`, the Dash
     write routes). Flags turn a reader into a writer: `context --record`,
     `review --drop`, `entity <name> <id>`, `reflect --provider`,
-    `doctor --rebuild-fts|--rebuild-sketches`.
+    `doctor --rebuild-fts|--rebuild-sketches`, `maintain --accept|--reject`.
   - `admin`: the store key (`key`), credentials (`token`), sync (`sync`),
     `maintain --apply`, and `forget --hard`. `key rekey` is admin-only: a
     `read` credential must never be able to take ownership of the at-rest key.

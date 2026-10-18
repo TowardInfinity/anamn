@@ -416,6 +416,13 @@ enum Cmd {
         /// Versions to keep per memory id when pruning.
         #[arg(long, default_value_t = 10)]
         keep_versions: usize,
+        /// Apply one pending settle proposal (`sp_…`) and print its receipt;
+        /// the other proposals stay pending.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["apply", "prune", "with_llm", "reject", "older_than", "provider", "model", "protocol", "keep_versions"])]
+        accept: Option<String>,
+        /// Discard one pending settle proposal (`sp_…`); no memory changes.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["apply", "prune", "with_llm", "older_than", "provider", "model", "protocol", "keep_versions"])]
+        reject: Option<String>,
     },
     /// Pack relevant memories for a question (offline BM25 + recency +
     /// facet boosts; abstains on weak signal).
@@ -1265,6 +1272,14 @@ impl Cmd {
                 ..
             } => Access::Write,
             Cmd::Maintain { apply: true, .. } => Access::Admin,
+            // One proposal, accepted or rejected (#383): the same writes as
+            // `review --drop` and `supersede`, so write scope, not admin.
+            Cmd::Maintain {
+                accept: Some(_), ..
+            }
+            | Cmd::Maintain {
+                reject: Some(_), ..
+            } => Access::Write,
             Cmd::Forget { hard: true, .. } => Access::Admin,
             _ => Access::Read,
         }
@@ -1753,7 +1768,21 @@ fn run(cli: Cli) -> Result<(), Failure> {
             protocol,
             prune,
             keep_versions,
+            accept,
+            reject,
         } => {
+            if let Some(id) = accept {
+                let receipt =
+                    commands::maintain::accept_proposal(&mut store, &id).map_err(Failure::new)?;
+                emit(json, &receipt, commands::maintain::receipt_line);
+                return Ok(());
+            }
+            if let Some(id) = reject {
+                let receipt =
+                    commands::maintain::reject_proposal(&mut store, &id).map_err(Failure::new)?;
+                emit(json, &receipt, commands::maintain::receipt_line);
+                return Ok(());
+            }
             commands::maintain::run(
                 &mut store,
                 commands::maintain::Options {
@@ -3196,6 +3225,8 @@ mod tests {
             (vec!["maintain"], Some(Access::Read)),
             (vec!["maintain", "--prune"], Some(Access::Read)),
             (vec!["maintain", "--apply"], Some(Access::Admin)),
+            (vec!["maintain", "--accept", "sp_1"], Some(Access::Write)),
+            (vec!["maintain", "--reject", "sp_1"], Some(Access::Write)),
             (vec!["forget", "mem_1"], Some(Access::Write)),
             (vec!["forget", "mem_1", "--hard"], Some(Access::Admin)),
             (vec!["remember", "--text", "x"], Some(Access::Write)),

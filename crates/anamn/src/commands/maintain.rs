@@ -312,3 +312,70 @@ fn apply_pending(store: &mut Store, p: &store::PendingProposal) -> Result<Applie
         store::PendingKind::Supersede => Applied::Superseded(fact_id),
     })
 }
+
+/// The pending proposal `id`, or `not-found`.
+fn pending_by_id(store: &Store, id: &str) -> Result<store::PendingProposal, store::Error> {
+    store
+        .pending_proposals()?
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| store::Error::NotFound(id.to_string()))
+}
+
+/// Accept one pending settle proposal (#383): apply it exactly as
+/// `maintain --apply` would, leave every other proposal pending, and
+/// return the receipt. A stale proposal writes nothing and is discarded,
+/// as `--apply` discards it; one that fails to apply is kept.
+pub(crate) fn accept_proposal(
+    store: &mut Store,
+    id: &str,
+) -> Result<serde_json::Value, store::Error> {
+    let p = pending_by_id(store, id)?;
+    let applied = apply_pending(store, &p)?;
+    store.drop_pending_proposal(&p.id)?;
+    let (result, memory, retired) = match applied {
+        Applied::Distilled(m) => ("distilled", Some(m), p.sources.clone()),
+        Applied::Superseded(m) => ("superseded", Some(m), p.sources.clone()),
+        Applied::Stale => ("stale", None, Vec::new()),
+    };
+    Ok(serde_json::json!({
+        "proposal": p.id,
+        "kind": p.kind,
+        "result": result,
+        "memory": memory,
+        "sources": p.sources,
+        "retired": retired,
+    }))
+}
+
+/// Reject one pending settle proposal (#383): discard it and write no
+/// memory, returning the receipt.
+pub(crate) fn reject_proposal(
+    store: &mut Store,
+    id: &str,
+) -> Result<serde_json::Value, store::Error> {
+    let p = pending_by_id(store, id)?;
+    store.drop_pending_proposal(&p.id)?;
+    Ok(serde_json::json!({
+        "proposal": p.id,
+        "kind": p.kind,
+        "result": "rejected",
+        "memories_changed": 0,
+    }))
+}
+
+/// One human line for an accept or reject receipt.
+pub(crate) fn receipt_line(r: &serde_json::Value) -> String {
+    let id = r["proposal"].as_str().unwrap_or("?");
+    match r["result"].as_str().unwrap_or("?") {
+        "rejected" => format!("rejected proposal {id}; no memory changed"),
+        "stale" => format!("proposal {id} was stale (its memories changed since); discarded"),
+        result => {
+            let retired = r["retired"].as_array().map_or(0, Vec::len);
+            format!(
+                "accepted proposal {id}: {result} {} ({retired} source turn(s) retired)",
+                r["memory"].as_str().unwrap_or("?")
+            )
+        }
+    }
+}
