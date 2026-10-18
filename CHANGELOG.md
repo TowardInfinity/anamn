@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-10-18
+
 ### Added
 
 - `anamn hook settle` distils the turns captured since the last settle with
