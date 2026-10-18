@@ -3583,7 +3583,8 @@ fn refresh_survives_an_unreadable_config() {
 
 const ALLOWLIST: &str = ".hermes/shell-hooks-allowlist.json";
 
-/// The `(event, command)` pairs in Hermes' allowlist under `home`.
+/// The `(event, command)` pairs in Hermes' allowlist under `home` (an entry
+/// that is not one is skipped, as Hermes skips it).
 fn approvals(home: &Path) -> Vec<(String, String)> {
     let text = std::fs::read_to_string(home.join(ALLOWLIST)).expect("allowlist");
     let v: serde_json::Value = serde_json::from_str(&text).expect("allowlist json");
@@ -3591,6 +3592,7 @@ fn approvals(home: &Path) -> Vec<(String, String)> {
         .as_array()
         .expect("approvals")
         .iter()
+        .filter(|e| e.is_object())
         .map(|e| {
             (
                 e["event"].as_str().expect("event").to_string(),
@@ -3707,6 +3709,22 @@ fn hermes_reinstall_records_consent_an_older_install_lacks() {
         std::fs::read(path.join(ALLOWLIST)).expect("allowlist"),
         before
     );
+
+    // A script rewritten since approval has its approval renewed.
+    let script = path.join(".hermes/agent-hooks/anamn-recall.py");
+    std::fs::File::options()
+        .write(true)
+        .open(&script)
+        .expect("script")
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::new(1_000_000_000, 250_000_000))
+        .expect("set mtime");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["consent"]["changed"], true, "{out}");
+    let text = std::fs::read_to_string(path.join(ALLOWLIST)).expect("allowlist");
+    assert!(text.contains("\"2001-09-09T01:46:40.250000Z\""), "{text}");
+    assert_eq!(approvals(&path), ours(&path));
 }
 
 /// The owner's other approvals, and any key Hermes keeps beside them, are
@@ -3722,7 +3740,8 @@ fn hermes_consent_keeps_the_owners_other_approvals() {
       "command": "/opt/hooks/mine.sh",
       "event": "pre_tool_call",
       "script_mtime_at_approval": null
-    }
+    },
+    "stray"
   ],
   "note": "kept"
 }"#;

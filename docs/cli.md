@@ -1260,8 +1260,9 @@ anamn forget <id> [--hard] [--json]
   in the shape and bytes Hermes writes (sorted keys, indent 2, mode 0600,
   under Hermes' `.lock` when one exists), and `hermes hooks list` shows
   them. Another approval, and any other key, is left as it was;
-  `--uninstall` removes exactly ours, and the file too when nothing else
-  was in it. An allowlist Hermes cannot read is left alone, and the report
+  `--uninstall` removes the approvals for anamn's own `(event, command)`
+  pairs, and the file too when nothing else was in it. An approval whose
+  script install has since rewritten is renewed. An allowlist Hermes cannot read is left alone, and the report
   says so (`consent.error`). An install that is already wired still records
   a missing consent, so `--install hermes` again fixes one from before.
   `consent` in the report is `{allowlist, changed}` (`{allowlist, state}`

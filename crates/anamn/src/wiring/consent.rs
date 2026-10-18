@@ -99,9 +99,13 @@ fn lock(path: &Path) -> Option<std::fs::File> {
 fn write(path: &Path, map: &serde_json::Map<String, serde_json::Value>) -> Result<(), Error> {
     let text =
         serde_json::to_string_pretty(map).map_err(|e| Error::Invalid(format!("allowlist: {e}")))?;
-    let tmp = path.with_file_name(format!(".{ALLOWLIST}.anamn-tmp"));
-    anamn_core::fs::write_private_file(&tmp, text.as_bytes())?;
-    std::fs::rename(&tmp, path)?;
+    let tmp = path.with_file_name(format!(".{ALLOWLIST}.anamn-{}", std::process::id()));
+    let written = anamn_core::fs::write_private_file(&tmp, text.as_bytes())
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
     Ok(())
 }
 
@@ -119,17 +123,25 @@ pub(super) fn grant(h: &Harness) -> Result<Option<String>, String> {
     let list = approvals(&mut map);
     let mut changed = false;
     for (event, command) in &want {
-        if list.iter().any(|e| matches(e, event, command)) {
+        let mtime = std::fs::metadata(command)
+            .and_then(|m| m.modified())
+            .ok()
+            .map(iso_utc);
+        // An approval of ours for a script anamn has since rewritten is
+        // renewed, as Hermes' own re-approval would: doctor warns otherwise.
+        if let Some(e) = list.iter_mut().find(|e| matches(e, event, command)) {
+            if e["script_mtime_at_approval"].as_str() != mtime.as_deref() {
+                e["approved_at"] = iso_utc(std::time::SystemTime::now()).into();
+                e["script_mtime_at_approval"] = mtime.into();
+                changed = true;
+            }
             continue;
         }
         list.push(serde_json::json!({
             "event": event,
             "command": command,
             "approved_at": iso_utc(std::time::SystemTime::now()),
-            "script_mtime_at_approval": std::fs::metadata(command)
-                .and_then(|m| m.modified())
-                .ok()
-                .map(iso_utc),
+            "script_mtime_at_approval": mtime,
         }));
         changed = true;
     }
