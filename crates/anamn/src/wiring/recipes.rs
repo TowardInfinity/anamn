@@ -29,14 +29,27 @@ description: Long-term memory across sessions and agents, through the anamn CLI.
 
 ```sh
 anamn search --since 1d --sort recent '*'
-anamn search -- "words to find"
+anamn search --since 2w --facet preference -- "words to find"
+anamn search --as-of 1790000000 -- "words to find"
+anamn get <id> --linked
 anamn remember --text "..." --facet preference
 anamn supersede <id> --text "..."
+anamn link <from> <to> --as relates
+anamn entity
+anamn feedback <id> up
+anamn review
+anamn maintain
 anamn forget <id>
 ```
 
-In order: what was saved lately, look something up, keep a durable fact,
-replace a fact that changed, drop one (`--hard` erases it for good).
+In order: what was saved lately; look something up, in a time window and a
+facet, or as it stood at a unix time; read one memory with its links; keep a
+durable fact; replace a fact that changed; link two related memories (also
+`follows`, `extends`, `duplicates`, `derives`); list the known entity names;
+say a recalled memory helped (`down` if it misled); list stale memories to
+keep or `--drop`; list the pending clean-up and distilled facts (the owner
+applies them with `maintain --apply`); drop one (`--hard` erases it for
+good). `anamn <command> --help` has the rest.
 
 # anamn memory
 
