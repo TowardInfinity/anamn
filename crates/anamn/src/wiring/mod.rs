@@ -3897,8 +3897,9 @@ mod tests {
                 line.starts_with("anamn "),
                 "a shell block runs anamn: {line}"
             );
-            // Split like the shell would for these lines: words, and
-            // double-quoted strings as one word.
+            // Split like the shell would for these lines: a `  # ...`
+            // comment dropped, words, and double-quoted strings as one word.
+            let line = line.split_once("  # ").map_or(line, |(cmd, _)| cmd);
             let mut words = Vec::new();
             let mut rest = line;
             while let Some(c) = rest.chars().next() {
