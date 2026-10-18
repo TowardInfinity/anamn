@@ -3,8 +3,8 @@
 Key: `ANAMN_KEY` (preferred production name), else the legacy
 `ANAMN_TEST_KEY` (what tests and CI use; still honored), else the OS
 keystore, else a key file (`ANAMN_KEY_FILE`, else
-`$XDG_CONFIG_HOME/anamn/key`, i.e. `~/.config/anamn/key`); none of them
-aborts with `missing-key`. Backups use `ANAMN_EXPORT_PASSPHRASE` when set (recommended: it
+`$XDG_CONFIG_HOME/anamn/key`, i.e. `~/.config/anamn/key`). When none of
+them yields a key, the command aborts with `missing-key`. Backups use `ANAMN_EXPORT_PASSPHRASE` when set (recommended: it
 separates the backup secret from the store key) and otherwise the same key.
 Database:
 `$ANAMN_DB`, else XDG data `anamn/memory.db`.
@@ -1722,6 +1722,13 @@ anamn forget <id> [--hard] [--json]
   `missing-key`. One trailing newline is dropped; an empty file is refused.
   A file named by `ANAMN_KEY_FILE` must exist; the default path is only
   looked at. Off unix a key file is refused (no mode or owner to check).
+  A FIFO or anything over 4096 bytes is refused without blocking. `key
+  rekey` refuses a new key ending in a newline before rekeying (the read
+  would drop it), and replaces the file by rename, so a symlinked key file
+  becomes a regular file and its old target keeps the old key. When the
+  key came from env or the OS keystore, rekey warns if a key file still
+  holds the old one. `sync snapshot`, `sync catch-up` and `import` fall
+  back to the key file's key when there is no env key.
   `ANAMN_TEST_KEYSTORE=off` (debug builds) hides the default path, not a
   named one. To move a key from the environment:
   `mkdir -p ~/.config/anamn; (umask 077; printf '%s' "$ANAMN_TEST_KEY" > ~/.config/anamn/key)`,

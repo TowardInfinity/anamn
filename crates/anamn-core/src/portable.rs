@@ -98,7 +98,11 @@ pub fn export_passphrase_candidates() -> Vec<String> {
     {
         out.push(p);
     }
-    if let Some(k) = crate::store::key_from_env()
+    // The key file too (#297): a headless machine's store key lives there,
+    // and reading it prompts no one. One anamn will not trust is skipped
+    // here; opening the store has already said why.
+    let file_key = || crate::keystore::KeyFile::from_env().and_then(|f| f.read().ok().flatten());
+    if let Some(k) = crate::store::key_from_env().or_else(file_key)
         && !out.contains(&k)
     {
         out.push(k);

@@ -65,7 +65,7 @@ pub fn status(json: bool) -> Result<(), Failure> {
     let (os_present, os_error) = match &os_state {
         OsKeyState::Present => (true, None),
         OsKeyState::Absent => (false, None),
-        OsKeyState::Fault(msg) => (false, Some(msg.clone())),
+        OsKeyState::Fault(msg) | OsKeyState::Locked(msg) => (false, Some(msg.clone())),
     };
     // The key file (#297) is read only to say whether it holds a key; a
     // file anamn will not trust is reported, not a reason to fail status.
@@ -78,6 +78,8 @@ pub fn status(json: bool) -> Result<(), Failure> {
     let source = match (env_present, &os_state) {
         (true, _) => "env",
         (false, OsKeyState::Present) => "os-keystore",
+        // A locked store stops resolution before the file is read.
+        (false, OsKeyState::Locked(_)) => "os-error",
         (false, _) if file_present => "key-file",
         (false, _) if file_error.is_some() => "key-file-error",
         (false, OsKeyState::Fault(_)) => "os-error",
@@ -152,10 +154,14 @@ pub fn rekey(store: &mut Store, key_source: KeySource, json: bool) -> Result<(),
                 code: "keystore-error".to_string(),
                 message: "keystore error: the key came from a key file that is no longer named; nothing rekeyed".to_string(),
             })?;
-            file.probe_write().map_err(|e| Failure {
-                code: "keystore-error".to_string(),
-                message: format!("{e} (nothing rekeyed; the store still opens with the old key)"),
-            })?;
+            file.holds(&new_key)
+                .and_then(|()| file.probe_write())
+                .map_err(|e| Failure {
+                    code: "keystore-error".to_string(),
+                    message: format!(
+                        "{e} (nothing rekeyed; the store still opens with the old key)"
+                    ),
+                })?;
             Some(file)
         }
         _ => None,
@@ -202,6 +208,17 @@ pub fn rekey(store: &mut Store, key_source: KeySource, json: bool) -> Result<(),
             "env-var (update it yourself)"
         }
     };
+    // A key file behind the env or OS key still holds the old one (#297).
+    if !matches!(key_source, KeySource::File)
+        && let Some(file) = anamn_core::keystore::KeyFile::from_env()
+        && let Ok(Some(old)) = file.read()
+        && old != new_key
+    {
+        eprintln!(
+            "anamn: warning: key file {} still holds the OLD key; update or remove it",
+            file.path().display()
+        );
+    }
     let report = serde_json::json!({
         "rekeyed": true,
         "key_source": store::REKEY_ENV,

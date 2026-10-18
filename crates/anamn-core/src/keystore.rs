@@ -169,6 +169,9 @@ pub const KEY_FILE_ENV: &str = "ANAMN_KEY_FILE";
 /// it only when it is a regular file of the user's own that no one else
 /// can read or write, and a file it will not trust is an error, never a
 /// fall-through to "missing".
+/// A key is a short line; anything larger is not one.
+const KEY_FILE_MAX: u64 = 4096;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyFile {
     path: PathBuf,
@@ -217,7 +220,14 @@ impl KeyFile {
     /// The key, `None` when the default path holds no file. One trailing
     /// newline is dropped (an editor's), nothing else.
     pub fn read(&self) -> Result<Option<String>, Error> {
-        let mut file = match std::fs::File::open(&self.path) {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // A FIFO at the path would block `open` before the regular-file
+        // check runs; non-blocking open returns at once, and the flag is
+        // inert for the regular file read below.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        let mut file = match options.open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && !self.explicit => {
                 return Ok(None);
@@ -227,8 +237,11 @@ impl KeyFile {
         // The handle's own metadata: the inode read is the inode judged.
         let meta = file.metadata().map_err(|e| self.fault(&e.to_string()))?;
         self.trusted(&meta)?;
+        if meta.len() > KEY_FILE_MAX {
+            return Err(self.fault(&format!("is over {KEY_FILE_MAX} bytes; it is not a key")));
+        }
         let mut text = String::new();
-        std::io::Read::read_to_string(&mut file, &mut text)
+        std::io::Read::read_to_string(&mut std::io::Read::take(&mut file, KEY_FILE_MAX), &mut text)
             .map_err(|e| self.fault(&format!("not readable as UTF-8 text ({e})")))?;
         let key = text
             .strip_suffix("\r\n")
@@ -269,6 +282,19 @@ impl KeyFile {
     #[cfg(not(unix))]
     fn trusted(&self, _meta: &std::fs::Metadata) -> Result<(), Error> {
         Err(self.fault("key files are supported on unix only; use the OS keystore"))
+    }
+
+    /// Whether `key` survives a write and a read unchanged: [`KeyFile::read`]
+    /// drops a trailing newline, so a key ending in one would lock the
+    /// store out once written. Checked before an irreversible rekey.
+    pub fn holds(&self, key: &str) -> Result<(), Error> {
+        if key.is_empty() || key.ends_with('\n') || key.ends_with('\r') {
+            return Err(self.fault("refusing a new key that is empty or ends in a newline"));
+        }
+        if key.len() as u64 > KEY_FILE_MAX {
+            return Err(self.fault(&format!("refusing a new key over {KEY_FILE_MAX} bytes")));
+        }
+        Ok(())
     }
 
     /// Prove a later [`KeyFile::write`] can land, before an irreversible
@@ -327,7 +353,7 @@ pub fn test_key_warning() -> Option<String> {
     let set = |name| std::env::var(name).is_ok_and(|v| !v.is_empty());
     test_key_warning_from(cfg!(debug_assertions), set(KEY_ENV), set(TEST_KEY_ENV)).then(|| {
         format!(
-            "the key comes from {TEST_KEY_ENV}, a test variable every child process inherits; move it to a key file (mkdir -p ~/.config/anamn; umask 077; printf '%s' \"${TEST_KEY_ENV}\" > ~/.config/anamn/key) and unset {TEST_KEY_ENV}"
+            "the key comes from {TEST_KEY_ENV}, a test variable every child process inherits; move it to a key file (mkdir -p ~/.config/anamn; (umask 077; printf '%s' \"${TEST_KEY_ENV}\" > ~/.config/anamn/key)) and unset {TEST_KEY_ENV}"
         )
     })
 }
@@ -366,7 +392,10 @@ pub fn resolve_db_key(
 pub enum OsKeyState {
     Present,
     Absent,
+    /// Unreachable: resolution moves on to the key file.
     Fault(String),
+    /// Locked or denied: resolution stops here, loudly (#297 review).
+    Locked(String),
 }
 
 /// Best-effort OS-key presence probe. Never fails.
@@ -375,7 +404,8 @@ pub fn os_key_state(store: &dyn SecretStore) -> OsKeyState {
         Ok(Some(pw)) if !pw.is_empty() => OsKeyState::Present,
         Ok(_) => OsKeyState::Absent,
         Err(StoreFault::Absent) => OsKeyState::Absent,
-        Err(StoreFault::Unavailable(msg)) | Err(StoreFault::Denied(msg)) => OsKeyState::Fault(msg),
+        Err(StoreFault::Unavailable(msg)) => OsKeyState::Fault(msg),
+        Err(StoreFault::Denied(msg)) => OsKeyState::Locked(msg),
     }
 }
 
@@ -512,7 +542,7 @@ mod tests {
                 Err(Error::Keystore(msg)) => assert!(msg.contains("locked")),
                 other => panic!("expected Keystore error, got {other:?}"),
             }
-            assert!(matches!(os_key_state(&mock), OsKeyState::Fault(_)));
+            assert!(matches!(os_key_state(&mock), OsKeyState::Locked(_)));
         });
     }
 
@@ -629,6 +659,29 @@ mod tests {
         std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
         let file = KeyFile::at(&sub, false);
         assert!(file.read().is_err(), "a directory is not a key file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_fifo_or_oversize_is_refused_without_blocking() {
+        let dir = key_dir("fifo");
+        let fifo = dir.join("key");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(matches!(
+            KeyFile::at(&fifo, false).read(),
+            Err(Error::Keystore(m)) if m.contains("not a regular file")
+        ));
+        std::fs::remove_file(&fifo).unwrap();
+        let big = "k".repeat(KEY_FILE_MAX as usize + 1);
+        let file = key_file_with(&dir, &big, 0o600);
+        assert!(matches!(file.read(), Err(Error::Keystore(m)) if m.contains("bytes")));
+        assert!(file.holds("ok").is_ok());
+        for bad in ["", "k\n", "k\r", &big] {
+            assert!(file.holds(bad).is_err(), "{bad:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
