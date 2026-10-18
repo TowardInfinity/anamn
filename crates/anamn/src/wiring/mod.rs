@@ -968,7 +968,11 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
                      {name} is wired differently now; run --uninstall {name}, then \
                      --install {name}{mcp} again",
                     name = h.name,
-                    mcp = if done.has_mcp() { " --mcp" } else { "" }
+                    mcp = if done.has_mcp() && !h.server_only() {
+                        " --mcp"
+                    } else {
+                        ""
+                    }
                 ),
             ));
         }
@@ -992,7 +996,11 @@ fn plan_install(h: &'static Harness, mcp: bool) -> Result<Decision, Failure> {
         // record already holds, so, like the server above, it waits for a
         // fresh install (#336).
         if outdated(h, done).map_err(Failure::new)? {
-            let mcp = if done.has_mcp() { " --mcp" } else { "" };
+            let mcp = if done.has_mcp() && !h.server_only() {
+                " --mcp"
+            } else {
+                ""
+            };
             return Err(refused(
                 h,
                 &format!(
@@ -3120,7 +3128,11 @@ fn refresh_one(name: &str, done: &Installed, dry_run: bool) -> Result<serde_json
     let retry = format!(
         "anamn setup --install {}{}",
         h.name,
-        if mcp && h.has_mcp() { " --mcp" } else { "" }
+        if mcp && h.has_mcp() && !h.server_only() {
+            " --mcp"
+        } else {
+            ""
+        }
     );
     let removed = match captured(|| uninstall(h, false, true)) {
         Ok(report) => report,

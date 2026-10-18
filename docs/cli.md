@@ -984,7 +984,8 @@ anamn forget <id> [--hard] [--json]
   has no shell for the CLI or a skill, so its server is all it gets and is
   wired without `--mcp`, as `anamn mcp --read-only` (recall and look-ups, no
   `remember`) run through `/bin/sh -c` with the timers' `PATH`, since the app
-  starts with a bare one. Quit and reopen the app to load it. A skill directory named `anamn-memory` that anamn did not write
+  starts with a bare one. Quit and reopen the app to load it.
+  A skill directory named `anamn-memory` that anamn did not write
   — a copy or a link from dotfiles — is refused, at the native path and at
   each path the harness also reads skills from (`~/.agents/skills` for pi;
   `~/.claude/skills` and `~/.agents/skills` for omp and opencode), where
