@@ -795,12 +795,44 @@ fn host_messages_are_neither_recalled_on_nor_captured() {
             json!({"session_id": "s-host", "hook_event_name": "Stop", "last_assistant_message": "ok"}),
         );
         assert_eq!(r["stored"], json!(false), "{prompt}: {r}");
+        assert_eq!(r["reason"], json!("no user turn"), "nothing stashed: {r}");
         // A host message in the capture payload itself is skipped by name.
         let r = capture(&db, &[], json!({"user": prompt, "assistant": "ok"}));
         assert_eq!(r["stored"], json!(false), "{prompt}: {r}");
         assert_eq!(r["reason"], json!("host message"), "{prompt}: {r}");
     }
     assert_eq!(live_count(&db), before, "nothing captured");
+
+    // A real prompt stashed before a hand-back still pairs with its Stop.
+    for prompt in [
+        "From now on always squash-merge pull requests",
+        "<agent-message from=\"a1b2\">\n[Subagent hand-back] done\n</agent-message>",
+    ] {
+        let submit = json!({"session_id": "s-host", "hook_event_name": "UserPromptSubmit", "prompt": prompt});
+        let (code, _, err) = run_env(
+            &db,
+            Some(KEY),
+            &[("ANAMN_HARNESS", "claude")],
+            &["hook", "recall", "--payload", "--budget", "0"],
+            &submit.to_string(),
+        );
+        assert_eq!(code, 0, "{err}");
+    }
+    let r = capture(
+        &db,
+        &[("ANAMN_HARNESS", "claude")],
+        json!({"session_id": "s-host", "hook_event_name": "Stop", "last_assistant_message": "ok"}),
+    );
+    assert_eq!(
+        r["stored"],
+        json!(true),
+        "the user's prompt survives the hand-back: {r}"
+    );
+    let body = get(&db, r["id"].as_str().expect("id"))["body"].clone();
+    assert!(
+        body.as_str().unwrap_or_default().contains("squash-merge"),
+        "{body}"
+    );
 
     // The user's own words that merely mention a tag are still a turn.
     let r = capture(

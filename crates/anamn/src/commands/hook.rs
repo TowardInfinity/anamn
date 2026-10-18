@@ -15,8 +15,6 @@ use crate::{Failure, HookAction, caller_harness, emit, recommend};
 /// (#310): a skipped record only delays reuse evidence to the next turn.
 const SERVE_LOG_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// Run a hook action. Injection failures are swallowed by design; the only
-/// errors are JSON-emission ones the caller reports.
 /// The envelopes a host wraps its own messages in when it delivers them
 /// through the user-turn path: Claude Code's subagent hand-backs,
 /// background-task events and reminders (#391).
@@ -35,6 +33,8 @@ fn host_message(text: &str) -> bool {
     HOST_MESSAGE_PREFIXES.iter().any(|p| text.starts_with(p))
 }
 
+/// Run a hook action. Injection failures are swallowed by design; the only
+/// errors are JSON-emission ones the caller reports.
 pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
     match action {
         HookAction::Recall {
