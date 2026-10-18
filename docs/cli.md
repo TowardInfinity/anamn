@@ -1038,9 +1038,8 @@ anamn forget <id> [--hard] [--json]
   can take the window; it frees after the window or, if the run was killed,
   after 10 minutes. The Hermes scripts put `~/.local/bin` first on `PATH`,
   since a gateway under launchd or systemd has a minimal one. An install made
-  before this does not settle: `--uninstall` then `--install` to add it, and
-  Hermes asks consent for the new (event, command) pair — a non-interactive
-  gateway skips it unless `HERMES_ACCEPT_HOOKS=1`.
+  before this does not settle: `--uninstall` then `--install` to add it; the
+  install records Hermes' consent for the new pair (below).
 
   A device whose sessions rarely close cleanly can settle on a clock
   instead (#330). `--install launchd` and `--install systemd` write a
@@ -1255,9 +1254,20 @@ anamn forget <id> [--hard] [--json]
   Every recall hook (hermes, pi, omp, opencode) shells out to the local `anamn` binary
   (`anamn hook recall --budget 1200` on the turn's prompt); nothing else is
   written, and a missing key or an unreachable store injects nothing.
-  Hermes asks for consent the first time it runs a new `(event, command)`
-  pair: approve it in the session, or set `HERMES_ACCEPT_HOOKS=1` for
-  non-interactive runs. pi and omp need a restart (`/reload`) to load the
+  Hermes runs a hook only once its `(event, command)` pair is approved, and
+  a gateway never asks (#374). The install is the owner's consent: it adds
+  one approval per anamn hook to `$HERMES_HOME/shell-hooks-allowlist.json`,
+  in the shape and bytes Hermes writes (sorted keys, indent 2, mode 0600,
+  under Hermes' `.lock` when one exists), and `hermes hooks list` shows
+  them. Another approval, and any other key, is left as it was;
+  `--uninstall` removes exactly ours, and the file too when nothing else
+  was in it. An allowlist Hermes cannot read is left alone, and the report
+  says so (`consent.error`). An install that is already wired still records
+  a missing consent, so `--install hermes` again fixes one from before.
+  `consent` in the report is `{allowlist, changed}` (`{allowlist, state}`
+  in a dry run), `null` for every other harness; doctor's `consent` is
+  `consented`, `not-consented` or `unreadable`, and its line names a hook
+  without consent. pi and omp need a restart (`/reload`) to load the
   extension and the MCP server; opencode and Claude Code need one to load the
   MCP server, and Hermes a new session (or `/reload-mcp`).
 

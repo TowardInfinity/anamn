@@ -194,9 +194,9 @@ pub static HERMES: Harness = Harness {
             mcp: true,
         }),
     ],
-    note: "Hermes asks for consent the first time it runs a new (event, command) \
-           pair: approve it in the session, or export HERMES_ACCEPT_HOOKS=1 for \
-           non-interactive runs. Start a new session to load the anamn-memory skill; \
+    note: "Install records Hermes' consent for the three anamn hooks in \
+           shell-hooks-allowlist.json, so a gateway runs them too; `hermes hooks list` \
+           shows them, and uninstall takes the consent back. Start a new session to load the anamn-memory skill; \
            with --mcp, /reload-mcp loads the anamn MCP server. Capture is on; opt out \
            with `[hooks] capture = false` in anamn's config.toml (`anamn config-path`).",
 };

@@ -135,6 +135,16 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
         {
             part.push_str(&format!(", skill {s}"));
         }
+        // A host that skips hooks it holds no consent for (#374).
+        if state == "wired"
+            && let Some(c) = h["consent"].as_str()
+            && c != "consented"
+        {
+            part.push_str(&format!(
+                ", hooks {c}: run --install {} to record consent",
+                h["name"].as_str().unwrap_or("?")
+            ));
+        }
         // The owner's own hooks that run anamn (J6, #345): named, and the
         // duplicate flagged when the plugin carries the same hook.
         let foreign = h["foreign_hooks"].as_array().map_or(0, Vec::len);
