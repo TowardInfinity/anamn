@@ -1261,3 +1261,35 @@ fn dash_accepts_and_rejects_one_proposal_with_a_receipt() {
     );
     assert_eq!(st, 404);
 }
+
+/// #394: the redirect that sets the token cookie stays on this console and
+/// keeps every query parameter but the token.
+#[test]
+fn dash_cookie_redirect_stays_on_host_and_keeps_the_view() {
+    let db = tmp_db();
+    anamn(&db, &["init", "--json"]);
+    let (_console, addr) = spawn_home_console(&db);
+    let get = |target: &str| {
+        http_raw(
+            &addr,
+            &format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+    };
+    for (target, want) in [
+        (format!("//evil.example/?token={TOK}"), "/"),
+        (format!("/\\evil.example/?token={TOK}"), "/"),
+        (
+            format!("/?token={TOK}&q=deploy&page=2"),
+            "/?q=deploy&page=2",
+        ),
+        (
+            format!("/?q=a%20b&token={TOK}&facet=project"),
+            "/?q=a%20b&facet=project",
+        ),
+        (format!("/?token={TOK}"), "/"),
+    ] {
+        let (st, res) = get(&target);
+        assert_eq!(st, 302, "{target}: {res}");
+        assert_eq!(header(&res, "location"), Some(want), "{target}");
+    }
+}

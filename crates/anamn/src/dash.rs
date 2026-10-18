@@ -233,7 +233,7 @@ fn handle(
         && cookie_token(&headers).as_deref() != Some(pres)
         && bearer_token(&headers).is_none()
     {
-        let path = target.split('?').next().unwrap_or("/");
+        let path = cookie_redirect(&target);
         let extra = format!(
             "Location: {path}\r\nSet-Cookie: anamn_dash_token={pres}; Path=/; HttpOnly; SameSite=Strict\r\n"
         );
@@ -1822,6 +1822,28 @@ fn proposal_cards(store: &Store, proposals: &[anamn_core::store::PendingProposal
     out
 }
 
+/// Where the cookie-setting redirect sends a page load (#394): the same
+/// path and query minus `token`. A path that is not a plain absolute one
+/// (`//host`, a backslash, an absolute URL) becomes `/` with the query kept,
+/// so the redirect never leaves this console.
+fn cookie_redirect(target: &str) -> String {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let path = if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') {
+        path
+    } else {
+        "/"
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && pair.split('=').next() != Some("token"))
+        .collect();
+    if kept.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", kept.join("&"))
+    }
+}
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -2035,6 +2057,20 @@ fn write_res_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cookie_redirect_stays_local_and_drops_only_the_token() {
+        assert_eq!(cookie_redirect("//evil.example/x?token=t"), "/");
+        assert_eq!(cookie_redirect("/\\evil.example?token=t"), "/");
+        assert_eq!(cookie_redirect("evil?token=t"), "/");
+        assert_eq!(cookie_redirect("/?token=t"), "/");
+        assert_eq!(cookie_redirect("/?token=t&q=x&&page=2"), "/?q=x&page=2");
+        assert_eq!(cookie_redirect("/?tokenish=1&token=t"), "/?tokenish=1");
+        assert_eq!(cookie_redirect("http://evil/?token=t"), "/");
+        assert_eq!(cookie_redirect("//evil?q=x&token=t"), "/?q=x");
+        assert_eq!(cookie_redirect("/.//evil?token=t"), "/.//evil");
+        assert_eq!(cookie_redirect("/%2F%2Fevil?token=t"), "/%2F%2Fevil");
+    }
 
     #[test]
     fn sync_is_stale_only_when_on_with_an_old_unpushed_write() {
