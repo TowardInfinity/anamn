@@ -2210,6 +2210,7 @@ fn doctor_report(
         journal_mode: store.journal_mode()?,
         file_mode,
         key_source: key_source.to_string(),
+        key_warning: anamn_core::keystore::test_key_warning(),
         install_method: std::env::current_exe()
             .map(|exe| update::install_method(&exe).name().to_string())
             .unwrap_or_else(|_| "unknown".to_string()),
@@ -2366,6 +2367,9 @@ struct DoctorReport {
     journal_mode: String,
     file_mode: String,
     key_source: String,
+    /// The key came from the test-only variable in a release build (#297).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_warning: Option<String>,
     install_method: String,
     memories_live: usize,
     /// Size of the store file in bytes (where the growth shows up).

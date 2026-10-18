@@ -271,3 +271,112 @@ fn key_export_recovery_refuses_without_a_tty() {
     );
     cleanup(&db);
 }
+
+/// `run`, with the key in a file named by `ANAMN_KEY_FILE` (#297) and,
+/// optionally, a new key for `key rekey`.
+fn run_with_file(
+    db: &std::path::Path,
+    args: &[&str],
+    file: &std::path::Path,
+    rekey: Option<&str>,
+) -> Child {
+    let mut cmd = Command::new(bin());
+    cmd.args(args)
+        .env("ANAMN_DB", db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        .env("ANAMN_TEST_KEYSTORE", "off")
+        .env("ANAMN_KEY_FILE", file)
+        .env_remove("ANAMN_TEST_KEY")
+        .env_remove("ANAMN_KEY")
+        .env_remove("ANAMN_REKEY")
+        .env_remove("ANAMN_HARNESS")
+        .env_remove("ANAMN_SESSION");
+    if let Some(k) = rekey {
+        cmd.env("ANAMN_REKEY", k);
+    }
+    let out = cmd.output().expect("run anamn");
+    Child {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+    }
+}
+
+#[cfg(unix)]
+fn write_key_file(path: &std::path::Path, body: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, body).expect("write key file");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// #297: with no env key and no OS store, a `0600` key file opens the
+/// store, `key status` names it, a rekey rewrites it, and a file open to
+/// others is refused by path without the key ever printed.
+#[cfg(unix)]
+#[test]
+fn key_file_opens_reports_and_rekeys_the_store() {
+    let db = tmp_db("keyfile");
+    let file = db.with_extension("key");
+    let r = run(&db, &["init", "--json"], Some("kf-old-key-heron"));
+    assert_eq!(r.code, 0, "init: {}", r.stderr);
+    let r = run(
+        &db,
+        &["remember", "--text", "key file loop heron"],
+        Some("kf-old-key-heron"),
+    );
+    assert_eq!(r.code, 0, "remember: {}", r.stderr);
+
+    write_key_file(&file, "kf-old-key-heron\n", 0o600);
+    let r = run_with_file(&db, &["search", "--json", "heron"], &file, None);
+    assert_eq!(r.code, 0, "search with the key file: {}", r.stderr);
+    let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("envelope");
+    assert_eq!(env["data"].as_array().expect("hits").len(), 1);
+
+    let r = run_with_file(&db, &["key", "status", "--json"], &file, None);
+    assert_eq!(r.code, 0, "status: {}", r.stderr);
+    let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("envelope");
+    assert_eq!(env["data"]["source"], "key-file");
+    assert_eq!(env["data"]["file_present"], true);
+    assert_eq!(env["data"]["file_path"], file.display().to_string());
+    assert!(!r.stdout.contains("kf-old-key-heron"));
+
+    let r = run_with_file(
+        &db,
+        &["key", "rekey", "--json"],
+        &file,
+        Some("kf-new-key-egret"),
+    );
+    assert_eq!(r.code, 0, "rekey: {}", r.stderr);
+    let env: serde_json::Value = serde_json::from_str(&r.stdout).expect("envelope");
+    assert_eq!(env["data"]["stored_in"], "key-file");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "kf-new-key-egret");
+    let r = run_with_file(&db, &["search", "--json", "heron"], &file, None);
+    assert_eq!(
+        r.code, 0,
+        "the rewritten file opens the rekeyed store: {}",
+        r.stderr
+    );
+    let r = run(
+        &db,
+        &["search", "--json", "heron"],
+        Some("kf-old-key-heron"),
+    );
+    assert_ne!(r.code, 0, "the old key no longer opens it");
+
+    write_key_file(&file, "kf-new-key-egret", 0o644);
+    let r = run_with_file(&db, &["search", "--json", "heron"], &file, None);
+    assert_ne!(r.code, 0, "a world-readable key file must be refused");
+    let all = format!("{}{}", r.stdout, r.stderr);
+    assert!(all.contains("chmod 600"), "got: {all}");
+    assert!(all.contains(&file.display().to_string()), "got: {all}");
+    assert!(!all.contains("kf-new-key-egret"), "the key leaked: {all}");
+
+    let _ = std::fs::remove_file(&file);
+    let r = run_with_file(&db, &["search", "--json", "heron"], &file, None);
+    assert_ne!(
+        r.code, 0,
+        "a named key file that is gone is an error, not missing"
+    );
+    assert!(format!("{}{}", r.stdout, r.stderr).contains(&file.display().to_string()));
+    cleanup(&db);
+}

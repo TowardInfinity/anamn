@@ -83,6 +83,9 @@ pub fn run(
                 v.unreadable.len()
             ));
         }
+        if let Some(w) = r.key_warning.as_deref() {
+            out.push_str(&format!("\nkey_warning: {w}"));
+        }
         out.push_str(&format!("\nwiring: {}", wiring_line(&r.wiring)));
         out.push_str(&format!("\nhooks: {}", hooks_line(&r.hooks)));
         out.push_str(&format!("\nllm: {}", llm_line(&r.llm)));

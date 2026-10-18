@@ -176,7 +176,9 @@ anamn search "deploys"
 ```
 
 Headless or no OS store: `init` prints an `export ANAMN_KEY=…`
-line instead — set it before other commands. Details under Keys.
+line instead — set it before other commands, or put the value in a
+`0600` key file (`~/.config/anamn/key`) so it stays out of every
+process's environment. Details under Keys.
 
 Daily memories. A memory carries a body, any number of facets, and tags
 (no `--facet` means facet `project`). Reusing an id never overwrites —
@@ -212,8 +214,10 @@ a snapshot: `anamn sync snapshot --out snap.age` on A, then
 Windows is local-only (`sync on` refused).
 
 Keys. The DB key comes from `ANAMN_KEY` (preferred), the legacy
-`ANAMN_TEST_KEY`, or the OS keystore
-(Keychain / Secret Service / Credential Manager); env wins when set.
+`ANAMN_TEST_KEY`, the OS keystore
+(Keychain / Secret Service / Credential Manager), or a key file
+(`ANAMN_KEY_FILE`, else `~/.config/anamn/key`, read only at mode `0600`
+and owned by you), in that order.
 Second device: paste the first device's recovery value — it is verified
 against the store before anything is stored (wrong value errors, nothing
 changes):
