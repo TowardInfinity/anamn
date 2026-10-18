@@ -56,7 +56,7 @@ fn envelope(stdout: &str) -> serde_json::Value {
 /// connections: `accept` probes the roster, enrolls and then probes again,
 /// and `sync invite` mints (#272).
 fn serve_empty_pull() -> String {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -64,9 +64,7 @@ fn serve_empty_pull() -> String {
         let mut minted = 0u32;
         for incoming in listener.incoming().take(8) {
             let Ok(mut s) = incoming else { continue };
-            let mut buf = [0u8; 2048];
-            let _ = s.read(&mut buf);
-            let req = String::from_utf8_lossy(&buf).into_owned();
+            let req = common::read_request(&mut s);
             let body = if req.starts_with("POST /v1/invites") {
                 minted += 1;
                 format!(r#"{{"ok":true,"nonce":"stub-nonce-{minted}","expires_at":1}}"#)
@@ -688,16 +686,14 @@ fn sync_invite_human_stdout_has_no_invite_string() {
 /// both `sync accept` and `sync now` succeeding is the proof.
 #[test]
 fn sync_accept_stores_no_bearer_for_a_v3_invite() {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     std::thread::spawn(move || {
         for incoming in listener.incoming().take(12) {
             let Ok(mut s) = incoming else { continue };
-            let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
-            let req = String::from_utf8_lossy(&buf).into_owned();
+            let req = common::read_request(&mut s);
             let line = req.lines().next().unwrap_or("").to_string();
             let carries_bearer = req
                 .lines()
@@ -749,16 +745,14 @@ fn sync_accept_stores_no_bearer_for_a_v3_invite() {
 /// after accepting a v1 invite proves the embedded credential was dropped.
 #[test]
 fn sync_accept_does_not_keep_a_v1_invites_credential() {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     std::thread::spawn(move || {
         for incoming in listener.incoming().take(12) {
             let Ok(mut s) = incoming else { continue };
-            let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
-            let req = String::from_utf8_lossy(&buf).into_owned();
+            let req = common::read_request(&mut s);
             let line = req.lines().next().unwrap_or("").to_string();
             let carries_bearer = req
                 .lines()

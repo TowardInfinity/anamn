@@ -4,7 +4,7 @@
 //! A stateful stub Worker routes /v1/devices + push/pull. Temp DBs are
 //! unique per process; no real network beyond loopback.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,34 +28,7 @@ fn serve_devices(initial: Vec<String>) -> String {
     std::thread::spawn(move || {
         for incoming in listener.incoming().take(32) {
             let Ok(mut s) = incoming else { continue };
-            // Read headers + Content-Length body (POST bodies can split).
-            let mut req = Vec::new();
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = s.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                req.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&req);
-                let done = match text.find("\r\n\r\n") {
-                    Some(h) => {
-                        let len: usize = text
-                            .lines()
-                            .find_map(|l| {
-                                l.strip_prefix("Content-Length:")
-                                    .or_else(|| l.strip_prefix("content-length:"))
-                                    .and_then(|v| v.trim().parse().ok())
-                            })
-                            .unwrap_or(0);
-                        req.len() >= h + 4 + len
-                    }
-                    None => false,
-                };
-                if done || req.len() > 1_048_576 {
-                    break;
-                }
-            }
-            let req = String::from_utf8_lossy(&req).into_owned();
+            let req = common::read_request(&mut s);
             let line = req.lines().next().unwrap_or("").to_string();
             let body_after = req.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
             let mut members = members.lock().expect("lock");
@@ -228,9 +201,7 @@ fn serve_catchup(pull_b64: String) -> String {
     std::thread::spawn(move || {
         for incoming in listener.incoming().take(16) {
             let Ok(mut s) = incoming else { continue };
-            let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
-            let req = String::from_utf8_lossy(&buf).into_owned();
+            let req = common::read_request(&mut s);
             let line = req.lines().next().unwrap_or("").to_string();
             let (status, body) = if line.starts_with("GET /v1/devices") {
                 (200, r#"{"ok":true,"devices":[]}"#.to_string())
