@@ -1003,11 +1003,10 @@ fn settle_line<'a>(
         let w = w.as_str();
         if let Some(i) = label(w, 'c') {
             sources.push(captures.get(i)?.id.clone());
-        } else if let Some(i) = label(w, 'm') {
-            let m = related.get(i)?;
-            targets.push((m.id.clone(), m.version));
         } else {
-            return None;
+            // Any other word is a label the prompt never carried.
+            let m = related.get(label(w, 'm')?)?;
+            targets.push((m.id.clone(), m.version));
         }
     }
     let mut seen = std::collections::HashSet::new();
