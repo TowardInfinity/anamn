@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "anamn"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anamn-core",
  "anamn-sync",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "anamn-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "age",
  "base64 0.23.1",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "anamn-sync"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anamn-core",
  "base64 0.23.1",
