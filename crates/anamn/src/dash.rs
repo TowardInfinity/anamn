@@ -1823,8 +1823,9 @@ fn proposal_cards(store: &Store, proposals: &[anamn_core::store::PendingProposal
 }
 
 /// Where the cookie-setting redirect sends a page load (#394): the same
-/// path and query minus `token`, and `/` for any path that is not a plain
-/// absolute one, so `//host` or `/\\host` can never leave this console.
+/// path and query minus `token`. A path that is not a plain absolute one
+/// (`//host`, a backslash, an absolute URL) becomes `/` with the query kept,
+/// so the redirect never leaves this console.
 fn cookie_redirect(target: &str) -> String {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let path = if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') {
@@ -2065,6 +2066,10 @@ mod tests {
         assert_eq!(cookie_redirect("/?token=t"), "/");
         assert_eq!(cookie_redirect("/?token=t&q=x&&page=2"), "/?q=x&page=2");
         assert_eq!(cookie_redirect("/?tokenish=1&token=t"), "/?tokenish=1");
+        assert_eq!(cookie_redirect("http://evil/?token=t"), "/");
+        assert_eq!(cookie_redirect("//evil?q=x&token=t"), "/?q=x");
+        assert_eq!(cookie_redirect("/.//evil?token=t"), "/.//evil");
+        assert_eq!(cookie_redirect("/%2F%2Fevil?token=t"), "/%2F%2Fevil");
     }
 
     #[test]
