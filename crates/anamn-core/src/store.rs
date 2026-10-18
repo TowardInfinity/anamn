@@ -33,6 +33,8 @@ pub use cues::CUE_SERVED_TTL_SECS;
 mod hook_runs;
 pub use hook_runs::{HOOK_FIRED_MAX_HARNESSES, HookFired, UNFINISHED_CLAIM_SECS};
 pub mod lifecycle;
+mod proposals;
+pub use proposals::{NewPendingProposal, PENDING_PROPOSALS_MAX, PendingKind, PendingProposal};
 mod query;
 mod sync;
 pub mod token;
@@ -1819,6 +1821,20 @@ CREATE TABLE IF NOT EXISTS hook_runs(
     job TEXT PRIMARY KEY,
     last_at INTEGER NOT NULL,
     detail TEXT
+);
+-- Local-only pending settle proposals (J3b, #353): facts `hook settle`
+-- distilled with the configured LLM, held until `maintain --apply` applies
+-- or `review --drop` discards them. Additive like the turn stash: no
+-- `user_version` step. Never synced, never exported, never served.
+CREATE TABLE IF NOT EXISTS settle_proposals(
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    body TEXT NOT NULL,
+    sources TEXT NOT NULL,
+    target TEXT,
+    target_version INTEGER,
+    provenance TEXT NOT NULL,
+    created_at INTEGER NOT NULL
 );
 -- Local-only hook matrix (A12, active memory): when each hook last fired
 -- for each harness, and how often, for `doctor`. Never synced.

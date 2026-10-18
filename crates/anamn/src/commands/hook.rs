@@ -258,15 +258,7 @@ nothing durable, reply exactly NONE.";
 /// no LLM is configured (a hook never falls back to a default provider), the
 /// call failed, or the reply is not one usable line.
 fn distil_turn(text: &str) -> Result<(String, String), &'static str> {
-    if !crate::config::hook_enabled("distil") {
-        return Err("distil off");
-    }
-    let file = crate::config::load_file().map_err(|_| "config error")?;
-    if !crate::config::extract_named(&file) {
-        return Err("no llm configured");
-    }
-    let settings = crate::config::resolve_extract(&file, None, None, None, None)
-        .map_err(|_| "llm config error")?;
+    let settings = distil_settings()?;
     let reply = crate::extract::complete_classified(
         &settings,
         DISTIL_SYSTEM,
@@ -283,6 +275,20 @@ fn distil_turn(text: &str) -> Result<(String, String), &'static str> {
         fact,
         format!("extract:{}:{}", settings.provider, settings.model),
     ))
+}
+
+/// The LLM a hook distils with: the `[extract]` one, only when it is named
+/// and the `distil` switch is on. `Err` names why there is none — a hook
+/// never falls back to a default provider.
+fn distil_settings() -> Result<crate::config::ExtractSettings, &'static str> {
+    if !crate::config::hook_enabled("distil") {
+        return Err("distil off");
+    }
+    let file = crate::config::load_file().map_err(|_| "config error")?;
+    if !crate::config::extract_named(&file) {
+        return Err("no llm configured");
+    }
+    crate::config::resolve_extract(&file, None, None, None, None).map_err(|_| "llm config error")
 }
 
 /// The model's reply as a fact, or `None` when it is not one: empty, `NONE`,
@@ -753,14 +759,265 @@ fn settle(every_minutes: u64) -> Option<serde_json::Value> {
         Err(f) => json!({"ran": false, "error": f.message}),
     };
 
+    let distil = settle_distil(&mut store);
+
     let report = json!({
         "settled": true,
         "at": now,
         "proposals": proposals,
         "sync": sync,
+        "distil": distil,
     });
     let _ = store.finish_hook_run(SETTLE_JOB, &report.to_string());
     Some(report)
+}
+
+/// How long `hook settle` waits for the LLM (#353). Every harness starts
+/// settle detached, after the session, so this bounds a stuck model rather
+/// than a user's wait.
+const SETTLE_DISTIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The most captured turns one settle sends: the newest, so a long backlog
+/// costs one bounded prompt, and the older turns stay stored verbatim.
+const SETTLE_CAPTURES_MAX: usize = 20;
+
+/// The most live memories sent beside the turns, for the model to find a
+/// contradiction in.
+const SETTLE_RELATED_MAX: usize = 8;
+
+/// The most facts one settle proposes.
+const SETTLE_FACTS_MAX: usize = 5;
+
+/// The longest excerpt of one turn or memory a settle prompt carries.
+const SETTLE_EXCERPT_CHARS: usize = 600;
+
+const SETTLE_SYSTEM: &str = "You consolidate captured conversation turns into durable facts worth \
+remembering across sessions. The turns are labelled [c1], [c2], ...; existing memories are \
+labelled [m1], [m2], .... Reply with at most 5 lines, one fact per line: `ADD c1 c2: <fact>` \
+naming the turns the fact comes from, or `SUPERSEDE m1 c1: <fact>` when the turns contradict \
+memory m1 and the fact should replace it. Each fact is one plain sentence of at most 200 \
+characters stating the fact itself (no 'the user said', no quotes, no markdown). If nothing is \
+durable, reply exactly NONE.";
+
+/// Distil the turns captured since the last settle into pending proposals
+/// (J3b, #353): never a memory write — `maintain --apply` applies them and
+/// `review --drop` discards one. The report carries counts only, never
+/// text, since `doctor` keeps it. The cursor moves only once the model has
+/// answered, so an unreachable model leaves the same turns for next time.
+fn settle_distil(store: &mut Store) -> serde_json::Value {
+    use serde_json::json;
+    let settings = match distil_settings() {
+        Ok(s) => s,
+        Err(reason) => return json!({"ran": false, "reason": reason}),
+    };
+    let cursor = match store.distil_cursor() {
+        Ok(c) => c,
+        Err(e) => return json!({"ran": false, "error": e.to_string()}),
+    };
+    let live = match store.list_live() {
+        Ok(l) => l,
+        Err(e) => return json!({"ran": false, "error": e.to_string()}),
+    };
+    // Turns a hook captured and no model has condensed: a distilled one is
+    // already a fact, and an ungated `--all` one stays quarantined.
+    let mut captures: Vec<&anamn_core::store::Memory> = live
+        .iter()
+        .filter(|m| m.tags.iter().any(|t| t == "capture"))
+        .filter(|m| !m.tags.iter().any(|t| t == "distilled"))
+        .filter(|m| {
+            !m.provenance
+                .as_deref()
+                .is_some_and(|p| p.split_whitespace().any(|t| t.starts_with("import:")))
+        })
+        .filter(|m| {
+            cursor
+                .as_ref()
+                .is_none_or(|(at, id)| (m.created_at, m.id.as_str()) > (*at, id.as_str()))
+        })
+        .collect();
+    captures.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    let captures = &captures[captures.len().saturating_sub(SETTLE_CAPTURES_MAX)..];
+    let Some(last) = captures.last() else {
+        return json!({"ran": false, "reason": "no new captures"});
+    };
+    // A full queue could keep nothing the model said, and the turns would
+    // be spent: leave them for a settle after the owner has caught up.
+    if store
+        .pending_proposals()
+        .is_ok_and(|p| p.len() as i64 >= anamn_core::store::PENDING_PROPOSALS_MAX)
+    {
+        return json!({"ran": false, "reason": "pending full"});
+    }
+
+    // Live memories that share words with the turns, for a contradiction.
+    let mut related: Vec<anamn_core::store::Memory> = Vec::new();
+    for c in captures {
+        let mut words: Vec<String> = c
+            .body
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 4)
+            .map(str::to_lowercase)
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        words.retain(|w| seen.insert(w.clone()));
+        words.truncate(8);
+        if words.is_empty() {
+            continue;
+        }
+        for m in store.search(&words.join(" OR ")).unwrap_or_default() {
+            if related.len() >= SETTLE_RELATED_MAX {
+                break;
+            }
+            if !captures.iter().any(|c| c.id == m.id) && !related.iter().any(|r| r.id == m.id) {
+                related.push(m);
+            }
+        }
+    }
+
+    let excerpt = |body: &str| -> String {
+        body.chars()
+            .take(SETTLE_EXCERPT_CHARS)
+            .collect::<String>()
+            .replace('\n', " ")
+    };
+    let mut prompt = String::from("Captured turns:\n");
+    for (i, c) in captures.iter().enumerate() {
+        prompt.push_str(&format!("[c{}] {}\n", i + 1, excerpt(&c.body)));
+    }
+    prompt.push_str("\nExisting memories:\n");
+    if related.is_empty() {
+        prompt.push_str("(none)\n");
+    }
+    for (i, m) in related.iter().enumerate() {
+        prompt.push_str(&format!("[m{}] {}\n", i + 1, excerpt(&m.body)));
+    }
+    let Ok(reply) = crate::extract::complete_classified(
+        &settings,
+        SETTLE_SYSTEM,
+        &prompt,
+        "distil",
+        "distil",
+        Some(0.0),
+        SETTLE_DISTIL_TIMEOUT,
+    ) else {
+        return json!({"ran": false, "reason": "llm unreachable"});
+    };
+    let lines: Vec<_> = reply
+        .lines()
+        .filter_map(|line| settle_line(line, captures, &related))
+        .take(SETTLE_FACTS_MAX)
+        .collect();
+    // The turns are spent once the model has answered them: with NONE, or
+    // with at least one line in the asked-for shape. A reply in no shape at
+    // all leaves them for the next settle.
+    if lines.is_empty() && !reply.trim().eq_ignore_ascii_case("none") {
+        return json!({"ran": true, "captures": captures.len(), "proposed": 0,
+            "supersede": 0, "known": 0, "skipped": 0, "reason": "reply unusable"});
+    }
+    let _ = store.set_distil_cursor(last.created_at, &last.id);
+
+    let provenance = format!("extract:{}:{}", settings.provider, settings.model);
+    let (mut proposed, mut supersede, mut known, mut skipped) = (0, 0, 0, 0);
+    for (kind, target, sources, fact) in lines {
+        let Some(fact) = usable_fact(fact) else {
+            continue;
+        };
+        let fact = anamn_core::scrub::scrub(&fact, ScrubMode::Redact).text;
+        // A fact the store already holds (its own sources aside) is known.
+        if kind == anamn_core::store::PendingKind::Distil
+            && maintain::near_duplicate_of_where(
+                store,
+                &fact,
+                maintain::DUP_JACCARD_THRESHOLD,
+                |m| !sources.contains(&m.id),
+            )
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            known += 1;
+            continue;
+        }
+        let kept = store.add_pending_proposal(
+            &anamn_core::store::NewPendingProposal {
+                kind,
+                body: fact,
+                sources,
+                target,
+                provenance: provenance.clone(),
+            },
+            now_secs(),
+        );
+        match (kept, kind) {
+            (Ok(Some(_)), anamn_core::store::PendingKind::Distil) => proposed += 1,
+            (Ok(Some(_)), anamn_core::store::PendingKind::Supersede) => supersede += 1,
+            _ => skipped += 1,
+        }
+    }
+    json!({
+        "ran": true,
+        "captures": captures.len(),
+        "proposed": proposed,
+        "supersede": supersede,
+        "known": known,
+        "skipped": skipped,
+    })
+}
+
+/// One line of a settle reply: its kind, the superseded memory and the
+/// version it was seen at, the source capture ids, and the fact. `None`
+/// for anything else, or a line naming a label the prompt did not carry:
+/// `ADD` needs a turn, and `SUPERSEDE` exactly one memory.
+#[allow(clippy::type_complexity)]
+fn settle_line<'a>(
+    line: &'a str,
+    captures: &[&anamn_core::store::Memory],
+    related: &[anamn_core::store::Memory],
+) -> Option<(
+    anamn_core::store::PendingKind,
+    Option<(String, i64)>,
+    Vec<String>,
+    &'a str,
+)> {
+    use anamn_core::store::PendingKind;
+    let (head, fact) = line.trim().split_once(':')?;
+    // A small model decorates: `**ADD**`, `- add c1,c2`.
+    let mut words = head
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .map(|w| w.trim_matches(|ch| matches!(ch, '[' | ']' | '*' | '-' | '`')))
+        .filter(|w| !w.is_empty());
+    let kind = match words.next()?.to_ascii_uppercase().as_str() {
+        "ADD" => PendingKind::Distil,
+        "SUPERSEDE" => PendingKind::Supersede,
+        _ => return None,
+    };
+    let label = |w: &str, prefix: char| -> Option<usize> {
+        w.strip_prefix(prefix)?
+            .parse::<usize>()
+            .ok()?
+            .checked_sub(1)
+    };
+    let (mut sources, mut targets) = (Vec::new(), Vec::new());
+    for w in words {
+        let w = w.to_ascii_lowercase();
+        let w = w.as_str();
+        if let Some(i) = label(w, 'c') {
+            sources.push(captures.get(i)?.id.clone());
+        } else {
+            // Any other word is a label the prompt never carried.
+            let m = related.get(label(w, 'm')?)?;
+            targets.push((m.id.clone(), m.version));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    sources.retain(|s| seen.insert(s.clone()));
+    match kind {
+        PendingKind::Distil if !sources.is_empty() && targets.is_empty() => {
+            Some((kind, None, sources, fact))
+        }
+        PendingKind::Supersede if targets.len() == 1 => Some((kind, targets.pop(), sources, fact)),
+        _ => None,
+    }
 }
 
 /// The wrapper a harness calls. `hook recall` is silent and safe by

@@ -114,13 +114,20 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
     let mut applied: Vec<String> = Vec::new();
     let mut skipped_nudge = 0usize;
     let mut retiered: Vec<store::lifecycle::LifecycleTransition> = Vec::new();
+    let mut distilled: Vec<serde_json::Value> = Vec::new();
+    let mut superseded: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    let mut failed: Vec<serde_json::Value> = Vec::new();
     if apply {
         for p in &props {
             match (&p.kind, &p.drop_id) {
                 (maintain::ProposalKind::ConflictNudge, _) => skipped_nudge += 1,
-                // Lifecycle moves are applied in the second pass below:
-                // they are not drops, so they must not be reported as one.
-                (maintain::ProposalKind::Lifecycle, _) => {}
+                // Lifecycle moves and settle proposals are applied in the
+                // passes below: they are not drops, so they must not be
+                // reported as one.
+                (maintain::ProposalKind::Lifecycle, _)
+                | (maintain::ProposalKind::Distil, _)
+                | (maintain::ProposalKind::Supersede, _) => {}
                 (_, Some(id)) if !applied.contains(id) && !rejected.contains(id) => {
                     store.tombstone(id).map_err(Failure::new)?;
                     applied.push(id.clone());
@@ -141,6 +148,23 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
         retiered = store
             .apply_lifecycle_moves(&moves, now)
             .map_err(Failure::new)?;
+        // Settle proposals (J3b, #353) last, so a source or target dropped
+        // above makes its proposal stale instead of resurrecting it.
+        // One that fails is kept and reported, and the rest still apply.
+        for p in store.pending_proposals().map_err(Failure::new)? {
+            match apply_pending(store, &p) {
+                Ok(Applied::Distilled(id)) => {
+                    distilled.push(serde_json::json!({"id": id, "sources": p.sources}))
+                }
+                Ok(Applied::Superseded(id)) => superseded.push(id),
+                Ok(Applied::Stale) => stale.push(p.id.clone()),
+                Err(e) => {
+                    failed.push(serde_json::json!({"id": p.id, "error": e.to_string()}));
+                    continue;
+                }
+            }
+            store.drop_pending_proposal(&p.id).map_err(Failure::new)?;
+        }
     }
     let report = serde_json::json!({
         "proposals": props,
@@ -148,6 +172,10 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
         "rejected": rejected,
         "applied": applied,
         "retiered": retiered,
+        "distilled": distilled,
+        "superseded": superseded,
+        "stale": stale,
+        "failed": failed,
         "skipped_nudges": skipped_nudge,
         "dry_run": !apply,
     });
@@ -204,7 +232,83 @@ pub fn run(store: &mut Store, opts: Options, json: bool) -> Result<(), Failure> 
                 t["rule"].as_str().unwrap_or("?")
             ));
         }
+        for d in r["distilled"].as_array().cloned().unwrap_or_default() {
+            lines.push(format!("distilled {}", d["id"].as_str().unwrap_or("?")));
+        }
+        for id in r["superseded"].as_array().cloned().unwrap_or_default() {
+            lines.push(format!("superseded {}", id.as_str().unwrap_or("?")));
+        }
+        for id in r["stale"].as_array().cloned().unwrap_or_default() {
+            lines.push(format!("stale {} (discarded)", id.as_str().unwrap_or("?")));
+        }
         lines.join("\n")
     });
     Ok(())
+}
+
+/// What applying one pending settle proposal did.
+enum Applied {
+    /// The fact was written under this id.
+    Distilled(String),
+    /// This memory was superseded with the fact.
+    Superseded(String),
+    /// A source or the target changed since settle proposed it; nothing
+    /// was written.
+    Stale,
+}
+
+/// Whether `id` is live at exactly `version` (any version when `None`).
+fn live_at(store: &Store, id: &str, version: Option<i64>) -> Result<bool, store::Error> {
+    match store.get(id) {
+        Ok(m) => Ok(!m.tombstone && version.is_none_or(|v| v == m.version)),
+        Err(store::Error::NotFound(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Apply one pending settle proposal (J3b, #353). A distilled fact is
+/// written, linked to each source with `derives`, and the sources retired,
+/// so recall never serves the fact beside the turns it came from. A
+/// supersede replaces the target only while it is still at the version
+/// the proposal saw. Anything changed since is stale and writes nothing.
+fn apply_pending(store: &mut Store, p: &store::PendingProposal) -> Result<Applied, store::Error> {
+    for src in &p.sources {
+        if !live_at(store, src, None)? {
+            return Ok(Applied::Stale);
+        }
+    }
+    let fact_id = match p.kind {
+        store::PendingKind::Distil => {
+            let written = store.remember(store::NewMemory {
+                id: None,
+                body: p.body.clone(),
+                facets: vec!["experience".to_string()],
+                tags: vec!["capture".to_string(), "distilled".to_string()],
+                provenance: Some(p.provenance.clone()),
+                valid_from: None,
+                valid_to: None,
+            })?;
+            match written {
+                store::WriteResult::Created(m) => m.id,
+                store::WriteResult::Conflict(_) => return Ok(Applied::Stale),
+            }
+        }
+        store::PendingKind::Supersede => {
+            let Some(target) = p.target.as_deref() else {
+                return Ok(Applied::Stale);
+            };
+            if !live_at(store, target, p.target_version)? {
+                return Ok(Applied::Stale);
+            }
+            store.supersede(target, &p.body, None, None)?.id
+        }
+    };
+    for src in &p.sources {
+        store.link(&fact_id, src, store::LinkRelation::Derives)?;
+        store.tombstone(src)?;
+    }
+    Ok(match p.kind {
+        store::PendingKind::Distil => Applied::Distilled(fact_id),
+        store::PendingKind::Supersede => Applied::Superseded(fact_id),
+    })
 }

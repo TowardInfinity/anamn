@@ -78,6 +78,14 @@ pub enum ProposalKind {
     /// is tombstoned, hidden or re-versioned, and the same move is what the
     /// `profile`/`doctor` gauge reports.
     Lifecycle,
+    /// A fact `hook settle` distilled from captured turns (J3b, #353).
+    /// `apply` writes it, links it to its sources (`ids`) with `derives`,
+    /// and retires them; it is skipped as stale if a source is gone.
+    Distil,
+    /// A distilled fact that contradicts the live memory `ids[0]` (J3b,
+    /// #353). `apply` supersedes that memory with it, only while the memory
+    /// is still at the version the proposal saw; never an overwrite before.
+    Supersede,
 }
 
 /// One maintenance proposal. `apply` tombstones `drop_id` for
@@ -95,6 +103,13 @@ pub struct Proposal {
     /// exactly the same move.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<crate::store::lifecycle::LifecycleMove>,
+    /// The pending proposal's id, on Distil/Supersede kinds only: the id
+    /// `review --drop` takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending: Option<String>,
+    /// The proposed fact, on Distil/Supersede kinds only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 /// Review surface: stale live memories, expired validity windows, and
@@ -186,6 +201,8 @@ pub fn maintain_proposals_with(
                 drop_id: Some(m.id.clone()),
                 detail: format!("valid_to {} is past", to),
                 lifecycle: None,
+                pending: None,
+                body: None,
             });
         }
     }
@@ -217,6 +234,8 @@ pub fn maintain_proposals_with(
             drop_id: Some(drop),
             detail: "user-linked duplicates".to_string(),
             lifecycle: None,
+            pending: None,
+            body: None,
         });
     }
     // Blocking: a Jaccard at or above the threshold requires a shared
@@ -280,6 +299,8 @@ pub fn maintain_proposals_with(
                     drop_id: Some(drop),
                     detail: format!("near-duplicate pair (Jaccard >= {DUP_JACCARD_THRESHOLD})"),
                     lifecycle: None,
+                    pending: None,
+                    body: None,
                 });
             }
         }
@@ -294,6 +315,8 @@ pub fn maintain_proposals_with(
                 pair_budget.max(1)
             ),
             lifecycle: None,
+            pending: None,
+            body: None,
         });
     }
     for c in store.all_open_conflicts()? {
@@ -304,6 +327,8 @@ pub fn maintain_proposals_with(
                 drop_id: None,
                 detail: format!("open conflict {} needs an explicit resolve", c.id),
                 lifecycle: None,
+                pending: None,
+                body: None,
             });
         }
     }
@@ -318,6 +343,29 @@ pub fn maintain_proposals_with(
             kind: ProposalKind::Lifecycle,
             drop_id: None,
             lifecycle: Some(m),
+            pending: None,
+            body: None,
+        });
+    }
+    // Pending settle proposals last (J3b, #353), oldest first: the facts a
+    // model distilled, kept until applied or dropped.
+    for p in store.pending_proposals()? {
+        let (kind, ids) = match p.kind {
+            crate::store::PendingKind::Distil => (ProposalKind::Distil, p.sources.clone()),
+            crate::store::PendingKind::Supersede => {
+                let mut ids: Vec<String> = p.target.iter().cloned().collect();
+                ids.extend(p.sources.iter().cloned());
+                (ProposalKind::Supersede, ids)
+            }
+        };
+        out.push(Proposal {
+            kind,
+            ids,
+            drop_id: None,
+            detail: format!("settle proposal ({})", p.provenance),
+            lifecycle: None,
+            pending: Some(p.id),
+            body: Some(p.body),
         });
     }
     Ok(out)

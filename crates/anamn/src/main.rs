@@ -984,9 +984,10 @@ enum HookAction {
         all: bool,
     },
     /// Consolidate at session end: `maintain` proposals (dry-run, nothing
-    /// applied) and `sync now` when sync is on, at most once per window per
-    /// device. The report is kept for `doctor`. Silent with exit 0 on any
-    /// failure.
+    /// applied), `sync now` when sync is on, and, with a named LLM, pending
+    /// distil/supersede proposals from the turns captured since the last
+    /// settle, at most once per window per device. The report is kept for
+    /// `doctor`. Silent with exit 0 on any failure.
     Settle {
         /// Minutes a settle holds its window on this device.
         #[arg(long, default_value_t = 30)]
