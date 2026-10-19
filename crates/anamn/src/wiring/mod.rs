@@ -293,6 +293,7 @@ pub static HARNESSES: &[&Harness] = &[
     // (#378).
     #[cfg(target_os = "macos")]
     &recipes::CLAUDE_DESKTOP,
+    &recipes::GROK,
     &recipes::LAUNCHD,
     &recipes::SYSTEMD,
 ];
@@ -4185,10 +4186,18 @@ mod tests {
                     h.name,
                     f.path
                 );
-                assert_eq!(
-                    f.loaded == Loaded::Owner,
-                    !wired_by_config && f.loaded != Loaded::Plugin,
+                // Without a config, the harness loads its files itself (its
+                // directory or its skills: grok's hooks, #401), or the owner
+                // does — never through an entry.
+                assert!(
+                    f.loaded != Loaded::Owner || !wired_by_config,
                     "{}: {} is the owner's to load only on a target nothing else wires",
+                    h.name,
+                    f.path
+                );
+                assert!(
+                    wired_by_config || f.loaded != Loaded::Named,
+                    "{}: {} is named by an entry the harness lacks",
                     h.name,
                     f.path
                 );
@@ -4282,7 +4291,9 @@ mod tests {
         };
         assert_eq!(
             known(),
-            format!("hermes, pi, omp, opencode, claude, claude-plugin, {desktop}launchd, systemd")
+            format!(
+                "hermes, pi, omp, opencode, claude, claude-plugin, {desktop}grok, launchd, systemd"
+            )
         );
     }
 

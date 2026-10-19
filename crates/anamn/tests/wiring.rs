@@ -349,6 +349,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("claude-desktop", "append", "append-after", &[]),
     ("launchd", "before", "after", &[]),
     ("systemd", "before", "after", &[]),
+    ("grok", "before", "after", &[]),
     ("hermes", "", "fresh", &[]),
     ("pi", "", "fresh", &[]),
     ("omp", "", "fresh", &[]),
@@ -357,6 +358,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("claude-desktop", "", "fresh", &[]),
     ("launchd", "", "fresh", &[]),
     ("systemd", "", "fresh", &[]),
+    ("grok", "", "fresh", &[]),
     ("hermes", "", "mcp-fresh", &["--mcp"]),
     ("pi", "", "mcp-fresh", &["--mcp"]),
     ("omp", "", "mcp-fresh", &["--mcp"]),
@@ -2184,6 +2186,106 @@ fn hermes_settle_hook_starts_settle_from_local_bin_and_prints_nothing() {
     assert_eq!(seen, "hermes hook settle\n");
 }
 
+/// grok's hooks (#401), run the way grok runs them — `sh -c` with grok's
+/// camelCase payload on stdin and `~/.local/bin` the only anamn in reach: the
+/// prompt is stashed with nothing printed (grok drops it anyway), a cued
+/// tool call answers with the reply grok hands the model, and the turn end
+/// pairs the stashed prompt with the reply.
+#[cfg(unix)]
+#[test]
+fn grok_hooks_stash_cue_and_capture_through_local_bin() {
+    use serde_json::json;
+    let path = home("grok-run");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "grok"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let hooks: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(path.join(".grok/hooks/anamn.json")).expect("hooks file"),
+    )
+    .expect("the hooks file is JSON");
+    let bin_dir = path.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).expect("local bin");
+    std::os::unix::fs::symlink(bin(), bin_dir.join("anamn")).expect("link anamn");
+    let db = path.join("store.db");
+    let env = |cmd: &mut Command| {
+        cmd.env_clear()
+            .env("HOME", &path)
+            .env("PATH", "/usr/bin:/bin")
+            .env("ANAMN_DB", &db)
+            .env("ANAMN_TEST_KEY", "wiring-grok-key")
+            .env("ANAMN_TEST_KEYSTORE", "off");
+    };
+    let run = |event: &str, payload: serde_json::Value| -> String {
+        let command = hooks["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a {event} hook"));
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", command]);
+        env(&mut cmd);
+        let mut child = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run the hook");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload.to_string().as_bytes())
+            .expect("payload");
+        let out = child.wait_with_output().expect("wait");
+        assert_eq!(out.status.code(), Some(0), "{event}: {out:?}");
+        assert!(out.stderr.is_empty(), "{event}: {out:?}");
+        String::from_utf8(out.stdout).expect("utf-8")
+    };
+    let cli = |args: &[&str]| -> serde_json::Value {
+        let mut cmd = Command::new(bin());
+        cmd.args(args);
+        env(&mut cmd);
+        let out = cmd.output().expect("anamn");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).expect("envelope")["data"].clone()
+    };
+    cli(&[
+        "remember",
+        "--json",
+        "--text",
+        "the gate needs env -u ANAMN_HARNESS",
+        "--cue",
+        "cmd:scripts/validate.sh",
+    ]);
+
+    let out = run(
+        "UserPromptSubmit",
+        json!({"hookEventName": "user_prompt_submit", "sessionId": "g1",
+               "prompt": "Always squash merge pull requests"}),
+    );
+    assert_eq!(out, "", "UserPromptSubmit prints nothing");
+    let out = run(
+        "PostToolUse",
+        json!({"hookEventName": "post_tool_use", "sessionId": "g1",
+               "toolName": "run_terminal_command",
+               "toolInput": {"command": "sh scripts/validate.sh"}}),
+    );
+    let reply: serde_json::Value = serde_json::from_str(&out).expect("a hook reply");
+    assert_eq!(
+        reply["hookSpecificOutput"]["additionalContext"],
+        json!("the gate needs env -u ANAMN_HARNESS\n")
+    );
+    let out = run(
+        "Stop",
+        json!({"hookEventName": "stop", "sessionId": "g1", "reason": "end_turn",
+               "lastAssistantMessage": "Noted."}),
+    );
+    assert_eq!(out, "");
+    assert_eq!(
+        cli(&["profile", "--json"])["live"],
+        json!(2),
+        "the turn is captured"
+    );
+}
+
 /// The `node` on `PATH`, if any (the plugin tests skip cleanly without one).
 #[cfg(unix)]
 fn node_on_path() -> Option<PathBuf> {
@@ -2489,7 +2591,7 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
             "{harness}: no mcp run"
         );
     }
-    assert_eq!(with_skill, 5, "hermes, pi, omp, opencode and claude");
+    assert_eq!(with_skill, 6, "hermes, pi, omp, opencode, claude and grok");
 
     // Without `claude` on PATH at all, the plugin is written but not loaded.
     let (_guard, path) = seeded("claude", "before");

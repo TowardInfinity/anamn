@@ -1019,7 +1019,13 @@ enum HookAction {
     /// `session_id`). Prints at most two bodies, each memory once per
     /// session, never a quarantined one. On unless `[hooks] cue = false` in
     /// config.toml. Silent with exit 0 on any failure.
-    Cue,
+    Cue {
+        /// Print the bodies as a `PostToolUse` hook reply,
+        /// `{"hookSpecificOutput":{"additionalContext":…}}`, which grok
+        /// reads from stdout and hands to the model (#401).
+        #[arg(long)]
+        hook_output: bool,
+    },
     /// Print a wrapper that runs `hook recall` before each turn.
     Install {
         /// Emit the Hermes-shaped wrapper.
