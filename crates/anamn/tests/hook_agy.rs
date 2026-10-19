@@ -317,3 +317,26 @@ fn agy_ignores_a_transcript_path_that_is_not_a_transcript() {
     assert_eq!(r["stored"], json!(false), "{r}");
     assert_eq!(r["reason"], json!("no user turn"), "{r}");
 }
+
+/// Recall stashes the turn under agy's `conversationId`, so a `Stop` whose
+/// transcript can no longer be read still pairs with the prompt.
+#[test]
+fn agy_stop_falls_back_to_the_prompt_recall_stashed() {
+    let db = common::file("anamn-agy-stash");
+    let home = common::dir("anamn-agy-stash-home");
+    let t = write_transcript(
+        &home,
+        &[user_input(
+            0,
+            "From now on, always squash-merge pull requests",
+        )],
+    );
+    assert_eq!(recall(&db, &pre_invocation("g-s", &t, 1)), json!({}));
+    std::fs::remove_dir_all(&home).expect("the transcript goes");
+    let r = capture(&db, &stop("g-s", &t, "NO_TOOL_CALL"));
+    assert_eq!(r["stored"], json!(true), "{r}");
+    assert!(
+        body(&db, r["id"].as_str().expect("id")).contains("always squash-merge"),
+        "{r}"
+    );
+}
