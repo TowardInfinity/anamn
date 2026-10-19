@@ -294,6 +294,7 @@ pub static HARNESSES: &[&Harness] = &[
     #[cfg(target_os = "macos")]
     &recipes::CLAUDE_DESKTOP,
     &recipes::GROK,
+    &recipes::CURSOR,
     &recipes::LAUNCHD,
     &recipes::SYSTEMD,
 ];
@@ -570,6 +571,9 @@ fn item_text(e: &ConfigEntry, value: &str) -> Option<String> {
         (Format::Yaml, Wiring::Nested { item_key, .. }, Value::AbsPath(_)) => {
             Some(format!("{item_key}: \"{}\"", yaml_escape(value)))
         }
+        (Format::Json | Format::Jsonc, Wiring::Nested { item_key, .. }, Value::AbsPath(_)) => Some(
+            format!("{{{}: {}}}", json_string(item_key), json_string(value)),
+        ),
         (Format::Json | Format::Jsonc, Wiring::Member(_), Value::Json(_)) => {
             Some(format!("{}: {value}", json_string(MARKER)))
         }
@@ -1519,8 +1523,8 @@ fn splice(e: &ConfigEntry, text: &str, item: &str) -> Result<Insert, splice::Ref
         (Format::Json | Format::Jsonc, Wiring::Member(path)) => {
             splice::json_member_insert(text, path, item, MARKER)
         }
-        (Format::Json | Format::Jsonc, Wiring::Nested { .. }) => {
-            Err("anamn cannot add a list entry to a JSON config".to_string())
+        (Format::Json | Format::Jsonc, Wiring::Nested { key, nested, .. }) => {
+            splice::json_list_insert(text, key, nested, item, MARKER)
         }
         (Format::Yaml, wiring) => match wiring.entry() {
             Some(entry) => splice::yaml_insert(text, entry, item, MARKER),
@@ -1581,17 +1585,25 @@ fn member_by_value(text: &str, file: &InstalledFile) -> bool {
     ) else {
         return false;
     };
-    file.member
-        .iter()
-        .try_fold(&config, |v, key| v.get(key))
-        .and_then(|v| v.get(MARKER))
-        == Some(&ours)
+    match file.member.iter().try_fold(&config, |v, key| v.get(key)) {
+        // A list item (#401): ours once, by value.
+        Some(serde_json::Value::Array(items)) => items.iter().filter(|i| **i == ours).count() == 1,
+        Some(holder) => holder.get(MARKER) == Some(&ours),
+        None => false,
+    }
 }
 
 /// `text` without our member, found by value (#378), and without the object
 /// that held it when install made that object and nothing else is in it now.
 fn without_member(text: &str, file: &InstalledFile) -> Result<String, splice::Refuse> {
     let keys: Vec<&str> = file.member.iter().map(String::as_str).collect();
+    let list = serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(text))
+        .ok()
+        .and_then(|v| keys.iter().try_fold(v, |v, key| v.get(*key).cloned()))
+        .is_some_and(|v| v.is_array());
+    if list {
+        return without_item(text, file, &keys);
+    }
     let out = splice::json_member_remove(text, &keys, MARKER)?;
     let Some((holder, parents)) = keys.split_last() else {
         return Ok(out);
@@ -1607,14 +1619,35 @@ fn without_member(text: &str, file: &InstalledFile) -> Result<String, splice::Re
     Ok(out)
 }
 
+/// `text` without our list item, found by value (#401), and without the
+/// list that held it when install made that list and it is empty now.
+fn without_item(text: &str, file: &InstalledFile, keys: &[&str]) -> Result<String, splice::Refuse> {
+    let ours = serde_json::from_str::<serde_json::Value>(&file.value)
+        .map_err(|e| format!("the record's entry is not JSON ({e})"))?;
+    let out = splice::json_list_remove(text, keys, &ours)?;
+    let Some((holder, parents)) = keys.split_last() else {
+        return Ok(out);
+    };
+    let made = file.created || file.added.contains(&format!("{}:", json_string(holder)));
+    let empty = serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(&out))
+        .ok()
+        .and_then(|v| keys.iter().try_fold(v, |v, key| v.get(*key).cloned()))
+        .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty));
+    if made && empty {
+        return splice::json_member_remove(&out, parents, holder);
+    }
+    Ok(out)
+}
+
 /// How a config stands against every step that wrote it, in step order: the
 /// last one decides, and each earlier one only has to still be there once (a
 /// created file's step has no text of its own). `None` when no step did.
 fn steps_state(text: &str, steps: &[&InstalledFile]) -> Option<Recorded> {
     let (last, earlier) = steps.split_last()?;
+    // A step kept by value (#378, #401) is intact once its value is there.
     let intact = earlier
         .iter()
-        .all(|f| f.created || occurrences(text, &f.added) == 1);
+        .all(|f| f.created || occurrences(text, &f.added) == 1 || member_by_value(text, f));
     Some(match recorded_state(text, last) {
         Recorded::Ours | Recorded::Edited | Recorded::Rewritten if !intact => Recorded::Changed,
         state => state,
@@ -1935,22 +1968,29 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "anamn".to_string());
     let mut files = Vec::new();
-    for patch in &plan.configs {
-        // A config the harness rewrites keeps the member by value too (#378).
-        let (Patch::Create { path, .. } | Patch::Insert { path, .. }) = patch;
-        let (member, value) = match h
-            .entries_with(plan.mcp)
-            .find(|e| e.host_rewrites && path.ends_with(e.config))
-        {
-            Some(
-                e @ ConfigEntry {
-                    wiring: Wiring::Member(keys),
-                    ..
-                },
-            ) => (
+    // One patch per entry, in step order (`plan_configs`).
+    for (patch, e) in plan.configs.iter().zip(h.entries_with(plan.mcp)) {
+        // A config the harness rewrites keeps the member by value too (#378),
+        // and so does a list item in a config another tool rewrites (#401).
+        let (member, value) = match e {
+            ConfigEntry {
+                host_rewrites: true,
+                wiring: Wiring::Member(keys),
+                ..
+            } => (
                 keys.iter().map(|k| k.to_string()).collect(),
                 entry_value(h, e).map_err(unrun)?,
             ),
+            ConfigEntry {
+                host_rewrites: true,
+                wiring: Wiring::Nested { key, nested, .. },
+                ..
+            } => {
+                let value = entry_value(h, e).map_err(unrun)?;
+                let item = item_text(e, &value)
+                    .ok_or_else(|| unrun(Error::Invalid("a list item's shape".to_string())))?;
+                (vec![key.to_string(), nested.to_string()], item)
+            }
             _ => (Vec::new(), String::new()),
         };
         files.push(match patch {
@@ -4296,7 +4336,7 @@ mod tests {
         assert_eq!(
             known(),
             format!(
-                "hermes, pi, omp, opencode, claude, claude-plugin, {desktop}grok, launchd, systemd"
+                "hermes, pi, omp, opencode, claude, claude-plugin, {desktop}grok, cursor, launchd, systemd"
             )
         );
     }

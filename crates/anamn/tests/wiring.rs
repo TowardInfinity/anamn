@@ -350,6 +350,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("launchd", "before", "after", &[]),
     ("systemd", "before", "after", &[]),
     ("grok", "before", "after", &[]),
+    ("cursor", "before", "after", &[]),
     ("hermes", "", "fresh", &[]),
     ("pi", "", "fresh", &[]),
     ("omp", "", "fresh", &[]),
@@ -359,6 +360,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("launchd", "", "fresh", &[]),
     ("systemd", "", "fresh", &[]),
     ("grok", "", "fresh", &[]),
+    ("cursor", "", "fresh", &[]),
     ("hermes", "", "mcp-fresh", &["--mcp"]),
     ("pi", "", "mcp-fresh", &["--mcp"]),
     ("omp", "", "mcp-fresh", &["--mcp"]),
@@ -2313,6 +2315,211 @@ fn grok_hooks_stash_cue_and_capture_through_local_bin() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(seen, "grok hook settle\n");
+}
+
+/// cursor's hooks (#401), run the way cursor-agent runs them — each item's
+/// `command` through `sh -c`, cursor's snake_case payload on stdin and
+/// `~/.local/bin` the only anamn in reach: the prompt is stashed and recall
+/// answers in cursor's flat shape, a cued tool call does too, the response
+/// pairs with the stashed prompt, and session end backgrounds settle.
+#[cfg(unix)]
+#[test]
+fn cursor_hooks_recall_cue_and_capture_through_local_bin() {
+    use serde_json::json;
+    let path = home("cursor-run");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "cursor"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let hooks: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(path.join(".cursor/hooks.json")).expect("hooks file"),
+    )
+    .expect("the hooks file is JSON");
+    assert_eq!(hooks["version"], json!(1));
+    let bin_dir = path.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).expect("local bin");
+    std::os::unix::fs::symlink(bin(), bin_dir.join("anamn")).expect("link anamn");
+    let db = path.join("store.db");
+    let env = |cmd: &mut Command| {
+        cmd.env_clear()
+            .env("HOME", &path)
+            .env("PATH", "/usr/bin:/bin")
+            .env("ANAMN_DB", &db)
+            .env("ANAMN_TEST_KEY", "wiring-cursor-key")
+            .env("ANAMN_TEST_KEYSTORE", "off");
+    };
+    let run = |event: &str, payload: serde_json::Value| -> String {
+        let command = hooks["hooks"][event][0]["command"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a {event} hook"));
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", command]);
+        env(&mut cmd);
+        let mut child = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run the hook");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload.to_string().as_bytes())
+            .expect("payload");
+        let out = child.wait_with_output().expect("wait");
+        assert_eq!(out.status.code(), Some(0), "{event}: {out:?}");
+        assert!(out.stderr.is_empty(), "{event}: {out:?}");
+        String::from_utf8(out.stdout).expect("utf-8")
+    };
+    let cli = |args: &[&str]| -> serde_json::Value {
+        let mut cmd = Command::new(bin());
+        cmd.args(args);
+        env(&mut cmd);
+        let out = cmd.output().expect("anamn");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).expect("envelope")["data"].clone()
+    };
+    cli(&[
+        "remember",
+        "--json",
+        "--text",
+        "the gate needs env -u ANAMN_HARNESS",
+        "--cue",
+        "cmd:scripts/validate.sh",
+    ]);
+
+    let out = run(
+        "beforeSubmitPrompt",
+        json!({"hook_event_name": "beforeSubmitPrompt", "conversation_id": "c1",
+               "generation_id": "gen-1", "prompt": "how do I run the gate env?"}),
+    );
+    let reply: serde_json::Value = serde_json::from_str(&out).expect("a hook reply");
+    assert!(
+        reply["additional_context"]
+            .as_str()
+            .is_some_and(|c| c.contains("env -u ANAMN_HARNESS")),
+        "{reply}"
+    );
+    let out = run(
+        "postToolUse",
+        json!({"hook_event_name": "postToolUse", "conversation_id": "c1",
+               "tool_name": "Shell", "tool_input": {"command": "sh scripts/validate.sh"},
+               "tool_output": ""}),
+    );
+    let reply: serde_json::Value = serde_json::from_str(&out).expect("a hook reply");
+    assert_eq!(
+        reply,
+        json!({"additional_context": "the gate needs env -u ANAMN_HARNESS\n"})
+    );
+    run(
+        "beforeSubmitPrompt",
+        json!({"hook_event_name": "beforeSubmitPrompt", "conversation_id": "c2",
+               "prompt": "Always squash merge pull requests"}),
+    );
+    let out = run(
+        "afterAgentResponse",
+        json!({"hook_event_name": "afterAgentResponse", "conversation_id": "c2",
+               "text": "Noted."}),
+    );
+    assert_eq!(out, "");
+    assert_eq!(
+        cli(&["profile", "--json"])["live"],
+        json!(2),
+        "the response pairs with the stashed prompt"
+    );
+
+    // sessionEnd backgrounds settle and returns at once, printing nothing: a
+    // stub anamn in ~/.local/bin records how it was started.
+    let stub = bin_dir.join("anamn");
+    std::fs::remove_file(&stub).expect("unlink anamn");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nprintf '%s %s\\n' \"$ANAMN_HARNESS\" \"$*\" > \"$HOME/settle-argv\"\n",
+    )
+    .expect("stub");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let out = run(
+        "sessionEnd",
+        json!({"hook_event_name": "sessionEnd", "conversation_id": "c2"}),
+    );
+    assert_eq!(out, "");
+    let marker = path.join("settle-argv");
+    let mut seen = String::new();
+    for _ in 0..50 {
+        if let Ok(s) = std::fs::read_to_string(&marker)
+            && !s.is_empty()
+        {
+            seen = s;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(seen, "cursor hook settle\n");
+}
+
+/// cursor's `hooks.json` is shared (#401): orca and herdr write theirs there
+/// and may re-serialise the whole file. Once another tool reflows it and adds
+/// an entry of its own, anamn still reads as wired, a second install writes
+/// nothing, and uninstall takes out only our items — found by value — and
+/// the lists it made, leaving the other tools' entries as they stand.
+#[test]
+fn cursor_keeps_its_hooks_through_another_tools_rewrite() {
+    use serde_json::json;
+    let orca = json!({"command": "/bin/sh /opt/orca/agent-hooks/cursor-hook.sh", "timeout": 10});
+    for case in ["before", ""] {
+        let (_guard, path) = seeded("cursor", case);
+        let config = path.join(".cursor/hooks.json");
+        let seeded_value: serde_json::Value = match std::fs::read(&config) {
+            Ok(bytes) => serde_json::from_slice(&bytes).expect("seeded JSON"),
+            Err(_) => json!({"version": 1, "hooks": {}}),
+        };
+        let (code, out, err) = anamn(&path, &["setup", "--install", "cursor"]);
+        assert_eq!(code, 0, "{case}: {out}{err}");
+
+        // Another tool parses the file, adds its own `stop` hook and writes
+        // it back the way `JSON.stringify(_, null, 2)` does.
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).expect("config")).expect("JSON");
+        value["hooks"]["stop"] = json!([orca.clone()]);
+        let rewritten = serde_json::to_string_pretty(&value).expect("pretty");
+        std::fs::write(&config, &rewritten).expect("the other tool rewrites it");
+
+        let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        let row = env["data"]["wiring"]["harnesses"]
+            .as_array()
+            .expect("harnesses")
+            .iter()
+            .find(|h| h["name"] == "cursor")
+            .expect("reported")
+            .clone();
+        assert_eq!(row["wired"], true, "{case}: {row}");
+
+        let (code, out, err) = anamn(&path, &["setup", "--install", "cursor"]);
+        assert_eq!(code, 0, "{case}: still wired: {out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("config"),
+            rewritten,
+            "{case}: a second install writes nothing"
+        );
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "cursor"]);
+        assert_eq!(code, 0, "{case}: {out}{err}");
+        let left: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).expect("config")).expect("JSON");
+        let mut want = seeded_value.clone();
+        want["hooks"]["stop"] = json!([orca.clone()]);
+        assert_eq!(
+            left, want,
+            "{case}: only our items and the lists we made go"
+        );
+        assert!(
+            !path.join(".cursor/hooks/anamn-recall.sh").exists(),
+            "{case}: the scripts go"
+        );
+    }
 }
 
 /// The `node` on `PATH`, if any (the plugin tests skip cleanly without one).

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {"command": "@@HOME@@/.cursor/hooks/anamn-recall.sh"}
+    ],
+    "postToolUse": [
+      {"command": "@@HOME@@/.cursor/hooks/anamn-cue.sh"}
+    ],
+    "afterAgentResponse": [
+      {"command": "@@HOME@@/.cursor/hooks/anamn-capture.sh"}
+    ],
+    "sessionEnd": [
+      {"command": "@@HOME@@/.cursor/hooks/anamn-settle.sh"}
+    ]
+  }
+}
