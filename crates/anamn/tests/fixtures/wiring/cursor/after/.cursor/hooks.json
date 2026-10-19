@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "afterAgentResponse": [
+      {
+        "command": "/bin/sh /opt/orca/agent-hooks/cursor-hook.sh",
+        "timeout": 10
+      },
+      {"command": "@@HOME@@/.cursor/hooks/anamn-capture.sh"}
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "/bin/sh /opt/orca/agent-hooks/cursor-hook.sh",
+        "timeout": 10
+      },
+      {"command": "@@HOME@@/.cursor/hooks/anamn-recall.sh"}
+    ],
+    "sessionStart": [
+      {
+        "command": "bash ~/.cursor/herdr-agent-state.sh session"
+      }
+    ],
+    "postToolUse": [
+      {"command": "@@HOME@@/.cursor/hooks/anamn-cue.sh"}
+    ],
+    "sessionEnd": [
+      {"command": "@@HOME@@/.cursor/hooks/anamn-settle.sh"}
+    ]
+  },
+  "version": 1
+}

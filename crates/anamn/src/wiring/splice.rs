@@ -170,6 +170,187 @@ pub fn json_member_remove(text: &str, path: &[&str], key: &str) -> Result<String
     Ok(out)
 }
 
+/// Append `item` (a JSON value, already serialised) to the list at
+/// `key.nested` — cursor's `hooks.<event>` (#401) — creating the object and
+/// the list when they are absent. A list item already naming `marker` is
+/// refused, never merged: the harness would run anamn twice.
+pub fn json_list_insert(
+    text: &str,
+    key: &str,
+    nested: &str,
+    item: &str,
+    marker: &str,
+) -> Result<Insert, Refuse> {
+    still_json(text, list_insert(text, key, nested, item, marker)?)
+}
+
+fn list_insert(
+    text: &str,
+    key: &str,
+    nested: &str,
+    item: &str,
+    marker: &str,
+) -> Result<Insert, Refuse> {
+    let root = json_root(text, key)?;
+    let Some(m) = root.found else {
+        return Ok(new_member(
+            text,
+            root.span,
+            &[key, nested],
+            ('[', ']'),
+            item,
+        ));
+    };
+    let Some(serde_json::Value::Object(inner)) = root.map.get(key) else {
+        return Err(format!(
+            "`{key}` is not a JSON object (anamn only adds a list to one)"
+        ));
+    };
+    if !text[m.value_start..].starts_with('{') {
+        return Err(format!("`{key}` does not hold a JSON object"));
+    }
+    let close = matching(text, m.value_start, b'{', b'}')
+        .ok_or_else(|| format!("the `{key}` object is not closed"))?;
+    let span = Span {
+        open: m.value_start,
+        close,
+        empty: inner.is_empty(),
+    };
+    let label = format!("{key}.{nested}");
+    let Some(n) = member_named(text, span, nested, &label)? else {
+        return Ok(new_member(text, span, &[nested], ('[', ']'), item));
+    };
+    let Some(serde_json::Value::Array(items)) = inner.get(nested) else {
+        return Err(format!("`{label}` is not a JSON list anamn can add to"));
+    };
+    if !text[n.value_start..].starts_with('[') {
+        return Err(format!("`{label}` does not hold a JSON list"));
+    }
+    if let Some(found) = items.iter().find(|i| runs_marker(i, marker)) {
+        return Err(format!(
+            "`{label}` already holds an anamn entry anamn did not write ({found}); \
+             remove it or keep it and skip wiring"
+        ));
+    }
+    let lclose = matching(text, n.value_start, b'[', b']')
+        .ok_or_else(|| format!("the `{label}` list is not closed"))?;
+    let nl = newline_of(text);
+    let indent = format!("{}  ", line_prefix(text, lclose));
+    if items.is_empty() {
+        return Ok(Insert {
+            at: n.value_start + 1,
+            text: format!("{nl}{indent}{item}{nl}{}", line_prefix(text, n.value_start)),
+        });
+    }
+    Ok(Insert {
+        at: last_item_end(text, lclose),
+        text: format!(",{nl}{indent}{item}"),
+    })
+}
+
+/// Whether a hook item's `command` runs `marker` itself, or a script named
+/// after it (`anamn-recall.sh`): a word whose file name is the marker or
+/// starts with `marker-`. A path that merely passes through a directory of
+/// that name (a checkout called `anamn`) does not count.
+fn runs_marker(item: &serde_json::Value, marker: &str) -> bool {
+    let Some(command) = item.get("command").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    command.split_whitespace().any(|word| {
+        let word = word.trim_matches(['\'', '"']).to_lowercase();
+        let name = word.rsplit('/').next().unwrap_or_default();
+        name == marker || name.starts_with(&format!("{marker}-"))
+    })
+}
+
+/// Take the one item equal to `value` out of the list at `path` with the
+/// comma that joined it to a neighbour, and nothing else; a list it was
+/// alone in is left as `[]`. Used where another tool rewrote a shared config
+/// (cursor's `hooks.json`, #401), so there is no exact text to take back.
+pub fn json_list_remove(
+    text: &str,
+    path: &[&str],
+    value: &serde_json::Value,
+) -> Result<String, Refuse> {
+    let not_object = || "the config's top level is not a JSON object".to_string();
+    let label = path.join(".");
+    let (holder, parents) = path
+        .split_last()
+        .ok_or_else(|| "an empty list path".to_string())?;
+    let mut open = first_structural(text, b'{').ok_or_else(not_object)?;
+    let mut close = matching(text, open, b'{', b'}').ok_or_else(not_object)?;
+    for (depth, step) in parents.iter().chain(std::iter::once(holder)).enumerate() {
+        let here = path[..=depth].join(".");
+        let span = Span {
+            open,
+            close,
+            empty: false,
+        };
+        let m = member_named(text, span, step, &here)?
+            .ok_or_else(|| format!("`{here}` is not in the config"))?;
+        let (opener, closer) = if depth + 1 == path.len() {
+            (b'[', b']')
+        } else {
+            (b'{', b'}')
+        };
+        if text.as_bytes().get(m.value_start) != Some(&opener) {
+            return Err(format!("`{here}` does not hold the JSON it should"));
+        }
+        open = m.value_start;
+        close = matching(text, open, opener, closer)
+            .ok_or_else(|| format!("`{here}` is not closed"))?;
+    }
+    let items = json_elements(text, open, close)?;
+    let ours: Vec<usize> = (0..items.len())
+        .filter(|&i| {
+            serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text[items[i].0..items[i].1]))
+                .is_ok_and(|v| &v == value)
+        })
+        .collect();
+    let at = match ours[..] {
+        [at] => at,
+        [] => return Err(format!("our entry is not in `{label}`")),
+        _ => {
+            return Err(format!(
+                "our entry appears {} times in `{label}`",
+                ours.len()
+            ));
+        }
+    };
+    let (from, to) = if at > 0 {
+        (items[at - 1].1, items[at].1)
+    } else if let Some(next) = items.get(1) {
+        (items[at].0, next.0)
+    } else {
+        (open + 1, close)
+    };
+    let out = format!("{}{}", &text[..from], &text[to..]);
+    serde_json::from_str::<serde_json::Value>(&strip_jsonc(&out)).map_err(|e| {
+        format!("taking our entry out of `{label}` would leave it unparseable ({e})")
+    })?;
+    Ok(out)
+}
+
+/// The `(start, end)` of each element of the list opened at `open` (a `[`).
+fn json_elements(text: &str, open: usize, close: usize) -> Result<Vec<(usize, usize)>, Refuse> {
+    let mut out = Vec::new();
+    let mut i = open + 1;
+    loop {
+        i = skip_ws(text, i);
+        if i >= close {
+            break;
+        }
+        if text.as_bytes()[i] == b',' {
+            i += 1;
+            continue;
+        }
+        let end = skip_value(text, i)?;
+        out.push((i, end));
+        i = end;
+    }
+    Ok(out)
+}
+
 /// The insertion, only if the file still parses with it: a comma placed after
 /// a trailing `// comment` would land inside it, and a config the harness can
 /// no longer read is worse than a refusal.
@@ -1219,6 +1400,99 @@ mod tests {
             remove(nested, &["mcpServers"]),
             "{\n  \"mcpServers\": {\n    \"fs\": {}\n  },\n  \"anamn\": 1\n}"
         );
+    }
+
+    const CURSOR_ITEM: &str = "{\"command\": \"/h/.cursor/hooks/anamn-recall.sh\"}";
+
+    #[test]
+    fn json_list_insert_appends_to_cursors_hooks_in_every_shape() {
+        let ins = |text: &str| {
+            let out = json_list_insert(text, "hooks", "stop", CURSOR_ITEM, MARKER)
+                .unwrap()
+                .apply(text);
+            let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
+            (out, v)
+        };
+        let ours: serde_json::Value = serde_json::from_str(CURSOR_ITEM).unwrap();
+        // No `hooks` at all, then no event, an empty list and a full one.
+        let (out, v) = ins("{\n  \"version\": 1\n}\n");
+        assert_eq!(v["hooks"]["stop"], serde_json::json!([ours]), "{out}");
+        assert_eq!(v["version"], 1);
+        let (out, v) = ins(
+            "{\n  \"hooks\": {\n    \"afterAgentResponse\": [{\"command\": \"orca\"}]\n  }\n}\n",
+        );
+        assert_eq!(v["hooks"]["stop"], serde_json::json!([ours]), "{out}");
+        assert_eq!(v["hooks"]["afterAgentResponse"][0]["command"], "orca");
+        let (out, v) = ins("{\"hooks\": {\"stop\": []}}");
+        assert_eq!(v["hooks"]["stop"], serde_json::json!([ours]), "{out}");
+        let (out, v) = ins(
+            "{\n  \"hooks\": {\n    \"stop\": [\n      {\n        \"command\": \"orca\",\n        \"timeout\": 10\n      }\n    ]\n  },\n  \"version\": 1\n}\n",
+        );
+        assert_eq!(v["hooks"]["stop"][1], ours, "{out}");
+        assert_eq!(v["hooks"]["stop"][0]["timeout"], 10);
+        assert!(out.contains("      },\n      {\"command\""), "{out}");
+
+        // An anamn item already there, or a shape that is not a list, is refused.
+        let err = json_list_insert(
+            "{\"hooks\": {\"stop\": [{\"command\": \"anamn hook capture\"}]}}",
+            "hooks",
+            "stop",
+            CURSOR_ITEM,
+            MARKER,
+        )
+        .unwrap_err();
+        assert!(err.contains("already holds an anamn entry"), "{err}");
+        // Our own script under another home is ours twice; a hook that only
+        // lives in a checkout named anamn is someone else's.
+        assert!(
+            json_list_insert(
+                "{\"hooks\": {\"stop\": [{\"command\": \"'/old/home/.cursor/hooks/anamn-capture.sh'\"}]}}",
+                "hooks",
+                "stop",
+                CURSOR_ITEM,
+                MARKER,
+            )
+            .is_err()
+        );
+        let mine = "{\"hooks\": {\"stop\": [{\"command\": \"sh ~/Codes/Projects/anamn/scripts/notify.sh\"}]}}";
+        assert!(json_list_insert(mine, "hooks", "stop", CURSOR_ITEM, MARKER).is_ok());
+        for text in ["{\"hooks\": []}", "{\"hooks\": {\"stop\": {}}}"] {
+            assert!(
+                json_list_insert(text, "hooks", "stop", CURSOR_ITEM, MARKER).is_err(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_list_remove_takes_only_our_item_whatever_the_layout() {
+        let ours: serde_json::Value = serde_json::from_str(CURSOR_ITEM).unwrap();
+        let rm = |text: &str| json_list_remove(text, &["hooks", "stop"], &ours);
+        // Reflowed the way `JSON.stringify(_, null, 2)` writes it.
+        let text = "{\n  \"hooks\": {\n    \"stop\": [\n      {\n        \"command\": \"orca\"\n      },\n      {\n        \"command\": \"/h/.cursor/hooks/anamn-recall.sh\"\n      }\n    ]\n  }\n}\n";
+        let out = rm(text).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["hooks"]["stop"],
+            serde_json::json!([{"command": "orca"}]),
+            "{out}"
+        );
+        // First of two, and alone.
+        let out = rm("{\"hooks\": {\"stop\": [{\"command\": \"/h/.cursor/hooks/anamn-recall.sh\"}, {\"command\": \"orca\"}]}}").unwrap();
+        assert_eq!(out, "{\"hooks\": {\"stop\": [{\"command\": \"orca\"}]}}");
+        let out =
+            rm("{\"hooks\": {\"stop\": [ {\"command\":\"/h/.cursor/hooks/anamn-recall.sh\"} ]}}")
+                .unwrap();
+        assert_eq!(out, "{\"hooks\": {\"stop\": []}}");
+        // Not there, twice, or an edited value: refused.
+        assert!(rm("{\"hooks\": {\"stop\": [{\"command\": \"orca\"}]}}").is_err());
+        assert!(
+            rm(&format!(
+                "{{\"hooks\": {{\"stop\": [{CURSOR_ITEM}, {CURSOR_ITEM}]}}}}"
+            ))
+            .is_err()
+        );
+        assert!(rm("{\"hooks\": {\"stop\": [{\"command\": \"/h/.cursor/hooks/anamn-recall.sh\", \"timeout\": 9}]}}").is_err());
     }
 
     #[test]

@@ -976,6 +976,146 @@ pub static GROK: Harness = Harness {
            (`anamn config-path`).",
 };
 
+/// cursor-agent (#401) — **evidence:** the cursor-agent 2026.10.16 bundle,
+/// read on this machine. `~/.cursor/hooks.json` is one file,
+/// `{"version": 1, "hooks": {"<event>": [{"command": …}]}}`, that other
+/// tools share (orca and herdr write theirs there), so anamn adds one item
+/// per event naming one script it owns, and the record keeps each item by
+/// value: a tool that rewrites the file leaves it findable. Input is
+/// snake_case with `conversation_id`; `beforeSubmitPrompt` and
+/// `postToolUse` hand a flat `additional_context` reply to the model (a
+/// reply over 10 000 characters is dropped), and a prompt is blocked only by
+/// `"continue": false`. `afterAgentResponse` carries the reply as `text` but
+/// no prompt, so capture pairs with the prompt recall stashed. Cursor's own
+/// plugins directory is never read by the CLI, so there is no plugin.
+pub static CURSOR: Harness = Harness {
+    name: "cursor",
+    root_env: None,
+    root: ".cursor",
+    steps: &[
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "hooks/anamn-recall.sh",
+            body: CURSOR_RECALL_SCRIPT,
+            executable: true,
+            loaded: Loaded::Named,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "hooks.json",
+            format: Format::Json,
+            wiring: Wiring::Nested {
+                key: "hooks",
+                nested: "beforeSubmitPrompt",
+                item_key: "command",
+            },
+            value: Value::AbsPath("hooks/anamn-recall.sh"),
+            fresh: "{\n  \"version\": 1,\n  \"hooks\": {\n    \"beforeSubmitPrompt\": [\n      {\"command\": \"{ITEM}\"}\n    ]\n  }\n}\n",
+            beside: &[],
+            mcp: false,
+            host_rewrites: true,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "hooks/anamn-cue.sh",
+            body: CURSOR_CUE_SCRIPT,
+            executable: true,
+            loaded: Loaded::Named,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "hooks.json",
+            format: Format::Json,
+            wiring: Wiring::Nested {
+                key: "hooks",
+                nested: "postToolUse",
+                item_key: "command",
+            },
+            value: Value::AbsPath("hooks/anamn-cue.sh"),
+            fresh: "{\n  \"version\": 1,\n  \"hooks\": {\n    \"postToolUse\": [\n      {\"command\": \"{ITEM}\"}\n    ]\n  }\n}\n",
+            beside: &[],
+            mcp: false,
+            host_rewrites: true,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "hooks/anamn-capture.sh",
+            body: CURSOR_CAPTURE_SCRIPT,
+            executable: true,
+            loaded: Loaded::Named,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "hooks.json",
+            format: Format::Json,
+            wiring: Wiring::Nested {
+                key: "hooks",
+                nested: "afterAgentResponse",
+                item_key: "command",
+            },
+            value: Value::AbsPath("hooks/anamn-capture.sh"),
+            fresh: "{\n  \"version\": 1,\n  \"hooks\": {\n    \"afterAgentResponse\": [\n      {\"command\": \"{ITEM}\"}\n    ]\n  }\n}\n",
+            beside: &[],
+            mcp: false,
+            host_rewrites: true,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "hooks/anamn-settle.sh",
+            body: CURSOR_SETTLE_SCRIPT,
+            executable: true,
+            loaded: Loaded::Named,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "hooks.json",
+            format: Format::Json,
+            wiring: Wiring::Nested {
+                key: "hooks",
+                nested: "sessionEnd",
+                item_key: "command",
+            },
+            value: Value::AbsPath("hooks/anamn-settle.sh"),
+            fresh: "{\n  \"version\": 1,\n  \"hooks\": {\n    \"sessionEnd\": [\n      {\"command\": \"{ITEM}\"}\n    ]\n  }\n}\n",
+            beside: &[],
+            mcp: false,
+            host_rewrites: true,
+        }),
+    ],
+    note: "Start a new cursor-agent session to load the hooks. Recall and cues come \
+           back as hook context, capture runs after each response, settle at session \
+           end. Capture and cues are on; opt out with `[hooks] capture = false` (or \
+           `cue = false`) in anamn's config.toml (`anamn config-path`).",
+};
+
+/// cursor's hook scripts: each runs one `anamn hook` job with anamn's
+/// installer directory on `PATH`, whatever cursor's own `PATH` is.
+const CURSOR_RECALL_SCRIPT: &str = r#"#!/bin/sh
+# Written by `anamn setup --install cursor`; `anamn setup --uninstall cursor`
+# removes it. cursor-agent runs it before each prompt (`beforeSubmitPrompt`):
+# the recalled memory goes back as `additional_context`, and the prompt is
+# kept for this conversation's capture. Nothing recalled prints nothing.
+PATH="$HOME/.local/bin:$PATH" ANAMN_HARNESS=cursor exec anamn hook recall --payload --hook-output=flat
+"#;
+
+const CURSOR_CUE_SCRIPT: &str = r#"#!/bin/sh
+# Written by `anamn setup --install cursor`; `anamn setup --uninstall cursor`
+# removes it. cursor-agent runs it after each tool call (`postToolUse`): a
+# memory cued by the call goes back as `additional_context`.
+PATH="$HOME/.local/bin:$PATH" ANAMN_HARNESS=cursor exec anamn hook cue --hook-output=flat
+"#;
+
+const CURSOR_CAPTURE_SCRIPT: &str = r#"#!/bin/sh
+# Written by `anamn setup --install cursor`; `anamn setup --uninstall cursor`
+# removes it. cursor-agent runs it after each response (`afterAgentResponse`):
+# a salient turn is kept, paired with the prompt the recall hook stashed.
+PATH="$HOME/.local/bin:$PATH" ANAMN_HARNESS=cursor exec anamn hook capture
+"#;
+
+const CURSOR_SETTLE_SCRIPT: &str = r#"#!/bin/sh
+# Written by `anamn setup --install cursor`; `anamn setup --uninstall cursor`
+# removes it. cursor-agent runs it when a session ends (`sessionEnd`): it
+# starts `anamn hook settle` in the background and returns at once.
+cat >/dev/null
+PATH="$HOME/.local/bin:$PATH" ANAMN_HARNESS=cursor nohup anamn hook settle </dev/null >/dev/null 2>&1 &
+"#;
+
 /// grok's hooks file. The settle hook backgrounds itself: grok waits on a
 /// hook, and settle may run `maintain` and a sync.
 const GROK_HOOKS: &str = r#"{

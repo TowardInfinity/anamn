@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "afterAgentResponse": [
+      {
+        "command": "/bin/sh /opt/orca/agent-hooks/cursor-hook.sh",
+        "timeout": 10
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "/bin/sh /opt/orca/agent-hooks/cursor-hook.sh",
+        "timeout": 10
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "bash ~/.cursor/herdr-agent-state.sh session"
+      }
+    ]
+  },
+  "version": 1
+}
