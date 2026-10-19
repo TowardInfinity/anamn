@@ -55,7 +55,8 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
             let mut compaction = false;
             let prompt = if *payload {
                 let payload = read_payload().unwrap_or_default();
-                payload_session = field(&payload, &["session_id"]).and_then(|s| clean_session(&s));
+                payload_session =
+                    field(&payload, &["session_id", "sessionId"]).and_then(|s| clean_session(&s));
                 match field(&payload, &["prompt"]) {
                     Some(prompt) => prompt,
                     None if field(&payload, &["hook_event_name"]).as_deref()
@@ -430,8 +431,20 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     // Only the primary agent's turns: a Claude subagent's `SubagentStop`
     // carries `agent_id`, and harnesses that run cron or flush turns name
     // them in `agent_context` (never retain those, #62).
-    if payload.get("agent_id").is_some_and(|v| !v.is_null()) {
+    // grok (#401) names a subagent's `subagentType` instead.
+    if ["agent_id", "subagentType"]
+        .iter()
+        .any(|k| payload.get(*k).is_some_and(|v| !v.is_null()))
+    {
         return skipped("subagent");
+    }
+    // grok fires an extra observe-only `Stop` at session end; only the one
+    // whose `reason` is `end_turn` ends a turn. Gated on grok's camelCase
+    // `hookEventName`, so no other host's `reason` is read.
+    if payload.get("hookEventName").is_some()
+        && field(payload, &["reason"]).is_some_and(|r| r != "end_turn")
+    {
+        return skipped("not a turn end");
     }
     if let Some(ctx) = field(payload, &["agent_context"]) {
         let ctx = ctx.to_ascii_lowercase();
@@ -441,7 +454,7 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     }
 
     let payload_session =
-        field(payload, &["session", "session_id"]).and_then(|s| clean_session(&s));
+        field(payload, &["session", "session_id", "sessionId"]).and_then(|s| clean_session(&s));
     let env = env_session();
     let session = payload_session.clone().or_else(|| env.clone());
     let path = Store::default_path().ok()?;
@@ -487,7 +500,12 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     if salience != Some(Salience::Explicit)
         && let Some(reply) = field(
             payload,
-            &["assistant", "last_assistant_message", "assistant_response"],
+            &[
+                "assistant",
+                "last_assistant_message",
+                "lastAssistantMessage",
+                "assistant_response",
+            ],
         )
     {
         let reply = anamn_core::scrub::scrub(&reply, ScrubMode::Redact).text;
@@ -602,6 +620,7 @@ fn cue_event(payload: &serde_json::Value) -> anamn_core::cue::Event {
     let scopes: Vec<&serde_json::Value> = [
         Some(payload),
         payload.get("tool_input"),
+        payload.get("toolInput"),
         payload.get("input"),
     ]
     .into_iter()
@@ -666,7 +685,7 @@ fn cue(payload: &serde_json::Value) -> Option<serde_json::Value> {
     }
     // Without a session every caller shares one key, so a cue still fires
     // once (per day) rather than on every tool call.
-    let session = field(payload, &["session", "session_id"])
+    let session = field(payload, &["session", "session_id", "sessionId"])
         .and_then(|s| clean_session(&s))
         .or_else(env_session)
         .unwrap_or_default();

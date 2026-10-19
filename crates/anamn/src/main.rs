@@ -981,7 +981,8 @@ enum HookAction {
         /// Character budget for the injected pack.
         #[arg(long, default_value_t = 1200)]
         budget: usize,
-        /// Read stdin as the host's JSON payload (`prompt`, `session_id`),
+        /// Read stdin as the host's JSON payload (`prompt`, `session_id`
+        /// or grok's `sessionId`),
         /// as Claude Code's `UserPromptSubmit` sends it, instead of as the
         /// prompt's bare text.
         #[arg(long, conflicts_with = "question")]
@@ -991,7 +992,8 @@ enum HookAction {
         question: Vec<String>,
     },
     /// Encode a finished turn from the harness's JSON payload on stdin
-    /// (`user`/`prompt`, `assistant`/`last_assistant_message`, `session_id`).
+    /// (`user`/`prompt`, `assistant`/`last_assistant_message`, `session_id`,
+    /// or grok's camelCase `lastAssistantMessage`/`sessionId`).
     /// Keeps only salient turns (an explicit "remember/always/from now on"
     /// or a correction), scrubbed and served from the next turn; a repeat
     /// reinforces the memory it duplicates. On unless `[hooks] capture =
