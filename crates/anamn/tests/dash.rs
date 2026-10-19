@@ -1458,13 +1458,37 @@ fn dash_admin_actions_need_an_admin_console() {
     let tok = token_of(&url).unwrap();
     let (st, res) = admin_post("/api/sync/now", &addr, &tok, "");
     assert_eq!(st, 403, "{res}");
-    assert!(body_of(&res).contains("admin scope"), "{res}");
+    assert!(body_of(&res).contains("--admin"), "{res}");
     let (_, page) = http_get_authed("/", &addr, &tok);
     assert!(
         !page.contains("id=\"sync-now-btn\""),
         "no admin controls for write scope"
     );
     drop(_c);
+    // Reusing that write-scope value with --admin refuses to start rather
+    // than serving a console whose admin actions all 403.
+    let home = db.with_extension("home");
+    let out = Command::new(bin())
+        .args(["dash", "--json", "--port", "0", "--admin"])
+        .arg(format!("--token={tok}"))
+        .env("ANAMN_DB", &db)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
+        .output()
+        .expect("dash run");
+    assert!(
+        !out.status.success(),
+        "--admin with a write token must fail"
+    );
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(all.contains("admin-scope token"), "{all}");
 
     let (_c, url, env) = spawn_home_console_with(&db, &["--admin"]);
     assert_eq!(env["data"]["auth"], "token");
@@ -1487,6 +1511,17 @@ fn dash_admin_actions_need_an_admin_console() {
     assert_eq!(st, 403, "cross-origin admin POST refused");
     let (st, _) = http_get_authed("/api/sync/now", &addr, &tok);
     assert_eq!(st, 405, "admin actions are POST only");
+    drop(_c);
+    // The same admin-scope value on a console without --admin unlocks
+    // nothing: the flag and the scope are both required.
+    let arg = format!("--token={tok}");
+    let (_c, url, _) = spawn_home_console_with(&db, &[&arg]);
+    let addr = addr_of(&url);
+    let (_, page) = http_get_authed("/", &addr, &tok);
+    assert!(!page.contains("id=\"sync-now-btn\""), "{page}");
+    let (st, res) = admin_post("/api/sync/now", &addr, &tok, "");
+    assert_eq!(st, 403, "{res}");
+    assert!(body_of(&res).contains("--admin"), "{res}");
     drop(_c);
     let _ = std::fs::remove_file(&db);
 }

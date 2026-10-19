@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Sync now.**
   - **Revoke device**, from the roster. Revoking the last device stays refused, as in the CLI.
   - **Invite a device.** The invite is minted for a named device and written to a new `0600` file beside the store. The page shows only the file's path and the command to run there (`anamn sync accept - < FILE`); the invite, which holds the mailbox key, never reaches the page, the response or a log.
-  - Token minting and revoking stay CLI-only.
+  - Token minting and revoking stay CLI-only. The actions need both `--admin` and an admin-scope token, and `--admin` refuses a token value registered with another scope. The token also works for the CLI's admin commands until it expires (24h) or `anamn token revoke` ends it.
 - The dash roster shows each device's newest write seen by this store, so a silent device stands out (#384).
 - `anamn sync accept -` reads the invite from stdin (#384).
 

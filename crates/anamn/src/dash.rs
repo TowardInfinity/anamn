@@ -60,6 +60,20 @@ pub fn serve(
         ),
         None => None,
     };
+    // A reused value keeps its row's scope, so `--admin` with a value first
+    // registered as `write` would print a console whose every admin action
+    // 403s. Refuse it up front (#384 review).
+    if admin
+        && let Some(a) = alias.as_ref()
+        && a.scope != anamn_core::store::Scope::Admin
+    {
+        return Err(Error::Invalid(format!(
+            "dash: --admin needs an admin-scope token, but `{}` is registered with {} scope; drop --token to mint a fresh one, or revoke it with `anamn token revoke {}`",
+            a.name,
+            a.scope.name(),
+            a.name
+        )));
+    }
     let base = format!("http://{addr}");
     // With a token, the printed URL carries it so a browser click works;
     // the API also accepts it as an `Authorization: Bearer` header.
@@ -115,7 +129,14 @@ pub fn serve(
             Err(_) => continue,
         };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        if let Err(e) = handle(store, &mut stream, token.as_deref(), addr.port(), &health) {
+        if let Err(e) = handle(
+            store,
+            &mut stream,
+            token.as_deref(),
+            admin,
+            addr.port(),
+            &health,
+        ) {
             let body = format!("error: {e}");
             let _ = write_res(
                 &mut stream,
@@ -163,6 +184,7 @@ fn handle(
     store: &mut Store,
     stream: &mut TcpStream,
     token: Option<&str>,
+    admin_console: bool,
     port: u16,
     health: &Health<'_>,
 ) -> Result<(), Error> {
@@ -315,8 +337,13 @@ fn handle(
             );
             return Ok(());
         }
+        // Both the flag and the scope: an admin token handed to a plain
+        // console does not turn it into an admin one (#384 review).
         let refusal = match auth_record.as_ref() {
             None => {
+                Some("forbidden: admin actions need a console started with `anamn dash --admin`")
+            }
+            Some(_) if !admin_console => {
                 Some("forbidden: admin actions need a console started with `anamn dash --admin`")
             }
             Some(a) if a.scope != anamn_core::store::Scope::Admin => Some(
@@ -386,9 +413,10 @@ fn handle(
                     .unwrap_or(1),
             };
             let nonce = script_nonce()?;
-            let admin = auth_record
-                .as_ref()
-                .is_some_and(|a| a.scope == anamn_core::store::Scope::Admin);
+            let admin = admin_console
+                && auth_record
+                    .as_ref()
+                    .is_some_and(|a| a.scope == anamn_core::store::Scope::Admin);
             let html = page(store, &view, &nonce, admin)?;
             // Only the script this response carries may run: injected markup
             // gets no script, no outbound fetch, no foreign form target (#381).
@@ -1031,7 +1059,7 @@ fn admin_action(
                         "for": target,
                         "url": url,
                         "path": shown,
-                        "command": format!("anamn sync accept - < {shown}"),
+                        "command": format!("anamn sync accept - < {}", shell_quote(&shown)),
                         "note": "copy the file to that device (e.g. scp), run the command there, then delete both copies; it holds the mailbox key",
                     }))
                 },
@@ -1071,12 +1099,23 @@ fn write_invite_file(
     target: &str,
     invite: &str,
 ) -> std::io::Result<std::path::PathBuf> {
-    let dir = db_path
+    // Absolute, so the command the page shows works from any directory.
+    let store_dir = db_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(std::path::Path::new("."))
-        .join("invites");
-    std::fs::create_dir_all(&dir)?;
+        .unwrap_or(std::path::Path::new("."));
+    let dir = std::fs::canonicalize(store_dir)?.join("invites");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(m) if !m.file_type().is_dir() => {
+            return Err(std::io::Error::other(format!(
+                "{} is not a plain directory",
+                dir.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&dir)?,
+        Err(e) => return Err(e),
+    }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -1085,14 +1124,37 @@ fn write_invite_file(
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         options.mode(0o600);
     }
+    // A random suffix: two invites for one device in one second must not
+    // collide after the mailbox has already minted the second.
+    let mut salt = [0u8; 4];
+    getrandom::fill(&mut salt).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let salt: String = salt.iter().map(|b| format!("{b:02x}")).collect();
     let path = dir.join(format!(
-        "invite-{target}-{}.txt",
+        "invite-{target}-{}-{salt}.txt",
         anamn_core::store::now_secs()
     ));
     let mut file = options.open(&path)?;
-    file.write_all(format!("{invite}\n").as_bytes())?;
-    file.sync_all()?;
+    let written = file
+        .write_all(format!("{invite}\n").as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(e) = written {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
     Ok(path)
+}
+
+/// `s` as one POSIX shell word: bare when it is plainly safe, else in
+/// single quotes with any `'` closed, escaped and reopened.
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c))
+    {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// The roster joined with what this store has seen (#384): for each
@@ -1906,6 +1968,8 @@ async function adminPost(btn, action, body, question) {{
         el('p', 'color:var(--text-muted);font-size:0.8rem', r.note));
     }} else if (action === 'revoke') {{
       out.replaceChildren(el('p', '', (r.revoked ? 'revoked ' : 'not enrolled: ') + r.device_id));
+      const roster = document.getElementById('roster-btn');
+      if (roster) loadRoster(roster);
     }} else {{
       out.replaceChildren(el('p', '', 'sync now: pushed ' + r.pushed + ', pulled ' + r.pulled + ', applied ' + r.applied));
     }}
@@ -2391,6 +2455,14 @@ mod tests {
         let long = "x".repeat(40);
         assert_eq!(short_label(&long), format!("{}…", "x".repeat(32)));
         assert_eq!(short_label(""), "");
+    }
+
+    #[test]
+    fn shell_quote_keeps_a_path_one_word() {
+        assert_eq!(shell_quote("/a/b-c_d.txt"), "/a/b-c_d.txt");
+        assert_eq!(shell_quote("/Mobile Documents/x"), "'/Mobile Documents/x'");
+        assert_eq!(shell_quote("/it's/$x"), "'/it'\\''s/$x'");
+        assert_eq!(shell_quote(""), "''");
     }
 
     #[test]

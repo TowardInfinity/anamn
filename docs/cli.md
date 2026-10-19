@@ -1631,8 +1631,13 @@ anamn forget <id> [--hard] [--json]
   needs no scope).
   `--admin` (#384) registers the console's token with `admin` scope instead
   of `write`, minting one when none is given, and unlocks three actions in
-  the sync tab. Each is a same-origin `POST` that needs an admin-scope
-  credential: a token-less or write-scope console answers 403, a GET 405.
+  the sync tab. Each is a same-origin `POST` that needs both the flag and
+  an admin-scope credential: a console without `--admin` answers 403 even
+  to an admin token, as does a write-scope token, and a GET answers 405.
+  `--admin` with a `--token`/`ANAMN_DASH_TOKEN` value already registered
+  with another scope refuses to start. The token is a full admin credential
+  for the CLI's admin commands too, for its 24h lifetime; end it early with
+  `anamn token revoke`.
   - `POST /api/sync/now`: `sync now`; answers its report.
   - `POST /api/sync/revoke` (`device_id=`): `sync revoke` without
     `--reopen-bootstrap`, so the last device is still refused (409).
@@ -1641,8 +1646,10 @@ anamn forget <id> [--hard] [--json]
     The answer is `{for, url, path, command, note}`, where `command` is
     `anamn sync accept - < PATH`; the invite, which holds the mailbox key,
     never reaches the page, the response or a log.
-  A mailbox refusal answers 409, a usage or sync-off error 400, anything
-  else from the mailbox 502. Token mint and revoke stay CLI-only.
+  A mailbox refusal answers 409; a malformed `device_id` or `for` (not
+  1–64 of `[A-Za-z0-9_-]`), a usage or a sync-off error 400; anything else
+  from the mailbox 502. Sync now and invite are network calls the
+  single-threaded console waits on. Token mint and revoke stay CLI-only.
   The index shows live memories with their link neighbours, the review
   queue, and conflict counts (#382):
   - **Paging.** The list pages 100 at a time (`/?page=N`). `/?facet=F` narrows it to one facet across the whole store, and the counts are real totals.
