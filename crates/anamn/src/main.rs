@@ -987,6 +987,13 @@ enum HookAction {
         /// prompt's bare text.
         #[arg(long, conflicts_with = "question")]
         payload: bool,
+        /// Print the bodies as a prompt hook's JSON reply instead of bare
+        /// text: `nested` (the default) is Claude's
+        /// `{"hookSpecificOutput":{"additionalContext":…}}`, `flat` is
+        /// cursor's `{"additional_context":…}` (#401). An abstention
+        /// prints nothing.
+        #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "nested")]
+        hook_output: Option<HookOutput>,
         /// The turn prompt (or the latest user message). Read from stdin
         /// when omitted.
         question: Vec<String>,
@@ -1020,11 +1027,13 @@ enum HookAction {
     /// session, never a quarantined one. On unless `[hooks] cue = false` in
     /// config.toml. Silent with exit 0 on any failure.
     Cue {
-        /// Print the bodies as a `PostToolUse` hook reply,
-        /// `{"hookSpecificOutput":{"additionalContext":…}}`, which grok
-        /// reads from stdout and hands to the model (#401).
-        #[arg(long)]
-        hook_output: bool,
+        /// Print the bodies as a tool hook's JSON reply, which the host
+        /// reads from stdout and hands to the model (#401): `nested` (the
+        /// default) is grok's and Claude's
+        /// `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":…}}`,
+        /// `flat` is cursor's `{"additional_context":…}`.
+        #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "nested")]
+        hook_output: Option<HookOutput>,
     },
     /// Print a wrapper that runs `hook recall` before each turn.
     Install {
@@ -2903,6 +2912,17 @@ fn parse_ago_arg(s: &str) -> Result<i64, String> {
         }
         other => other.to_string(),
     })
+}
+
+/// `hook recall|cue --hook-output`: the JSON a host reads a hook's
+/// context from (#401).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum HookOutput {
+    /// `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}`
+    /// (Claude Code, grok).
+    Nested,
+    /// `{"additional_context":…}` (cursor-agent).
+    Flat,
 }
 
 /// `search --sort`.

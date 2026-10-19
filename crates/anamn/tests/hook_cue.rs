@@ -205,6 +205,34 @@ fn the_gate_cue_fires_once_per_session() {
         }})
     );
     assert_eq!(hook_output("g3"), "", "served once, then silent");
+
+    // cursor-agent (#401): snake_case `conversation_id`, and its flat
+    // `{"additional_context": …}` reply.
+    let cursor = json!({
+        "hook_event_name": "postToolUse",
+        "conversation_id": "c1",
+        "generation_id": "gen-1",
+        "tool_name": "Shell",
+        "tool_input": {"command": GATE},
+        "tool_output": "",
+    });
+    let flat = || {
+        let (code, out, err) = run_env(
+            &db,
+            Some(KEY),
+            &[],
+            &["hook", "cue", "--hook-output", "flat"],
+            &cursor.to_string(),
+        );
+        assert_eq!(code, 0, "hook cue --hook-output flat: {err}{out}");
+        out
+    };
+    let reply: Value = serde_json::from_str(&flat()).expect("one JSON reply");
+    assert_eq!(
+        reply,
+        json!({"additional_context": "the gate needs env -u ANAMN_HARNESS -u ANAMN_SESSION\n"})
+    );
+    assert_eq!(flat(), "", "deduped by conversation_id");
 }
 
 #[test]

@@ -9,7 +9,7 @@ use anamn_core::salience::{self, Salience};
 use anamn_core::scrub::ScrubMode;
 use anamn_core::store::{NewMemory, Store, WriteResult, now_secs};
 
-use crate::{Failure, HookAction, caller_harness, emit, recommend};
+use crate::{Failure, HookAction, HookOutput, caller_harness, emit, recommend};
 
 /// The longest `hook recall` waits on another writer to record its serve
 /// (#310): a skipped record only delays reuse evidence to the next turn.
@@ -40,6 +40,7 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
         HookAction::Recall {
             budget,
             payload,
+            hook_output,
             question,
         } => {
             // The host's session, when its payload names one (#333).
@@ -55,8 +56,8 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
             let mut compaction = false;
             let prompt = if *payload {
                 let payload = read_payload().unwrap_or_default();
-                payload_session =
-                    field(&payload, &["session_id", "sessionId"]).and_then(|s| clean_session(&s));
+                payload_session = field(&payload, &["session_id", "sessionId", "conversation_id"])
+                    .and_then(|s| clean_session(&s));
                 match field(&payload, &["prompt"]) {
                     Some(prompt) => prompt,
                     None if field(&payload, &["hook_event_name"]).as_deref()
@@ -127,7 +128,14 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                             // pi/omp extension can skip what it already
                             // added to the session; an abstention prints
                             // nothing either way.
-                            let text: String = if json && !pack.items.is_empty() {
+                            let text: String = if let Some(shape) = hook_output {
+                                let bodies: String = pack
+                                    .items
+                                    .iter()
+                                    .map(|i| format!("{}\n", i.memory.body))
+                                    .collect();
+                                hook_reply(*shape, "UserPromptSubmit", &bodies)
+                            } else if json && !pack.items.is_empty() {
                                 let items: Vec<serde_json::Value> = pack
                                     .items
                                     .iter()
@@ -220,16 +228,9 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                         .flatten()
                         .map(|s| format!("{}\n", s["body"].as_str().unwrap_or_default()))
                         .collect();
-                    if !*hook_output {
-                        print_quietly(&text);
-                    } else if !text.is_empty() {
-                        let reply = serde_json::json!({
-                            "hookSpecificOutput": {
-                                "hookEventName": "PostToolUse",
-                                "additionalContext": text,
-                            }
-                        });
-                        print_quietly(&format!("{reply}\n"));
+                    match hook_output {
+                        Some(shape) => print_quietly(&hook_reply(*shape, "PostToolUse", &text)),
+                        None => print_quietly(&text),
                     }
                 }
             }
@@ -377,6 +378,21 @@ fn fired_harness(name: Option<&str>) -> String {
 /// Write a hook's text to stdout in one go, ignoring a failure: a host
 /// that closed the pipe (a timeout) must not see a panic on stderr or a
 /// non-zero exit.
+/// `--hook-output`: `text` as the JSON reply a host hands its model, or
+/// nothing at all when there is nothing to add (#401).
+fn hook_reply(shape: HookOutput, event: &str, text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let reply = match shape {
+        HookOutput::Nested => serde_json::json!({
+            "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
+        }),
+        HookOutput::Flat => serde_json::json!({"additional_context": text}),
+    };
+    format!("{reply}\n")
+}
+
 fn print_quietly(text: &str) {
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
@@ -463,8 +479,11 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
         }
     }
 
-    let payload_session =
-        field(payload, &["session", "session_id", "sessionId"]).and_then(|s| clean_session(&s));
+    let payload_session = field(
+        payload,
+        &["session", "session_id", "sessionId", "conversation_id"],
+    )
+    .and_then(|s| clean_session(&s));
     let env = env_session();
     let session = payload_session.clone().or_else(|| env.clone());
     let path = Store::default_path().ok()?;
@@ -515,6 +534,7 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
                 "last_assistant_message",
                 "lastAssistantMessage",
                 "assistant_response",
+                "text",
             ],
         )
     {
@@ -695,10 +715,13 @@ fn cue(payload: &serde_json::Value) -> Option<serde_json::Value> {
     }
     // Without a session every caller shares one key, so a cue still fires
     // once (per day) rather than on every tool call.
-    let session = field(payload, &["session", "session_id", "sessionId"])
-        .and_then(|s| clean_session(&s))
-        .or_else(env_session)
-        .unwrap_or_default();
+    let session = field(
+        payload,
+        &["session", "session_id", "sessionId", "conversation_id"],
+    )
+    .and_then(|s| clean_session(&s))
+    .or_else(env_session)
+    .unwrap_or_default();
 
     let path = Store::default_path().ok()?;
     let (mut store, _) = Store::open_with_resolved_key(&path).ok()?;
