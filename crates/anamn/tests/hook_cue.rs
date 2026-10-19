@@ -180,6 +180,31 @@ fn the_gate_cue_fires_once_per_session() {
     assert_eq!(served_ids(&cue_report(&db, &grok("g1"))), vec![id.clone()]);
     assert!(served_ids(&cue_report(&db, &grok("g1"))).is_empty());
     assert_eq!(served_ids(&cue_report(&db, &grok("g2"))), vec![id]);
+
+    // `--hook-output`: the reply grok hands the model, and nothing at all
+    // when there is nothing to serve.
+    let hook_output = |session: &str| {
+        let (code, out, err) = run_env(
+            &db,
+            Some(KEY),
+            &[],
+            &["hook", "cue", "--hook-output"],
+            &grok(session).to_string(),
+        );
+        assert_eq!(code, 0, "hook cue --hook-output: {err}{out}");
+        assert!(err.is_empty(), "{err:?}");
+        out
+    };
+    let out = hook_output("g3");
+    let reply: Value = serde_json::from_str(&out).expect("one JSON reply");
+    assert_eq!(
+        reply,
+        json!({"hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "the gate needs env -u ANAMN_HARNESS -u ANAMN_SESSION\n",
+        }})
+    );
+    assert_eq!(hook_output("g3"), "", "served once, then silent");
 }
 
 #[test]

@@ -293,6 +293,7 @@ pub static HARNESSES: &[&Harness] = &[
     // (#378).
     #[cfg(target_os = "macos")]
     &recipes::CLAUDE_DESKTOP,
+    &recipes::GROK,
     &recipes::LAUNCHD,
     &recipes::SYSTEMD,
 ];
@@ -4185,10 +4186,22 @@ mod tests {
                     h.name,
                     f.path
                 );
-                assert_eq!(
-                    f.loaded == Loaded::Owner,
-                    !wired_by_config && f.loaded != Loaded::Plugin,
+                // Without a config, the harness loads its files itself (its
+                // directory or its skills: grok's hooks, #401), or the owner
+                // does — never through an entry.
+                assert!(
+                    f.loaded != Loaded::Owner || !wired_by_config,
                     "{}: {} is the owner's to load only on a target nothing else wires",
+                    h.name,
+                    f.path
+                );
+                // A harness that loads its own files is an agent, so it
+                // carries the usage skill; a timer's file is the owner's.
+                assert!(
+                    wired_by_config
+                        || f.loaded != Loaded::Dir
+                        || h.files().any(|g| matches!(g.loaded, Loaded::Skill { .. })),
+                    "{}: {} is loaded from its directory by a harness with no skill",
                     h.name,
                     f.path
                 );
@@ -4282,7 +4295,9 @@ mod tests {
         };
         assert_eq!(
             known(),
-            format!("hermes, pi, omp, opencode, claude, claude-plugin, {desktop}launchd, systemd")
+            format!(
+                "hermes, pi, omp, opencode, claude, claude-plugin, {desktop}grok, launchd, systemd"
+            )
         );
     }
 

@@ -248,7 +248,8 @@ path, journal mode, file mode, which key source is in use, and which
 install method actually runs (sync health is on the roadmap).
 
 Agents. `anamn setup --dry-run` prints hook snippets per harness, and
-`anamn setup --install <harness>` wires one (Hermes, pi, omp, opencode) by
+`anamn setup --install <harness>` wires one (Hermes, pi, omp, opencode, Claude
+Code, Claude Desktop, grok) by
 writing its own config entry and the local file it names —
 `--uninstall <harness>` takes exactly that back out, and `--dry-run` prints
 the plan first. `anamn mcp` serves the same store to MCP hosts over stdio

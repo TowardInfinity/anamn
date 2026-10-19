@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "herdr notify", "timeout": 5 } ] }
+    ]
+  }
+}

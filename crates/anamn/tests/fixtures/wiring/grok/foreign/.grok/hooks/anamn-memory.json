@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "anamn hook recall --payload" } ] }
+    ]
+  }
+}

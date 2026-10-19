@@ -932,6 +932,102 @@ export default function anamnRecall(pi: ExtensionAPI) {
 }
 "#;
 
+/// grok (#401) — **evidence:** grok 1.0.52's own guide, read on this machine
+/// (`~/.grok/docs/User-guide/10-hooks.md`, `08-skills.md`): every
+/// `$GROK_HOME/hooks/*.json` loads, always trusted, in Claude Code's hooks
+/// shape, and skills load from `$GROK_HOME/skills/` beside `~/.claude/skills/`
+/// and `~/.agents/skills/`. Its `UserPromptSubmit` drops an allowing hook's
+/// stdout, so recall there only stashes the prompt for capture; a
+/// `PostToolUse` reply's `additionalContext` reaches the model, so cues do.
+/// Its input is camelCase (`sessionId`, `lastAssistantMessage`), which the
+/// hooks read, and its default 5 s timeout is set per hook. Its MCP servers
+/// live in `config.toml`, a format wiring does not splice, so there is no
+/// `--mcp` (the skill and the CLI are the default surface anyway).
+pub static GROK: Harness = Harness {
+    name: "grok",
+    root_env: Some("GROK_HOME"),
+    root: ".grok",
+    steps: &[
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "hooks/anamn.json",
+            body: GROK_HOOKS,
+            executable: false,
+            loaded: Loaded::Dir,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "skills/anamn-memory/SKILL.md",
+            body: SKILL_MD,
+            executable: false,
+            loaded: Loaded::Skill {
+                beside: &[
+                    ".claude/skills/anamn-memory/SKILL.md",
+                    ".agents/skills/anamn-memory/SKILL.md",
+                ],
+            },
+        }),
+    ],
+    note: "Start a new grok session to load the hooks and the anamn-memory skill. \
+           grok also runs the hooks in ~/.claude/settings.json: if anamn hooks are \
+           there, set `[compat.claude] hooks = false` in ~/.grok/config.toml, or turns \
+           are captured twice. Capture and cues are on; opt out with \
+           `[hooks] capture = false` (or `cue = false`) in anamn's config.toml \
+           (`anamn config-path`).",
+};
+
+/// grok's hooks file. The settle hook backgrounds itself: grok waits on a
+/// hook, and settle may run `maintain` and a sync.
+const GROK_HOOKS: &str = r#"{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=grok anamn hook recall --payload >/dev/null",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=grok anamn hook cue --hook-output",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=grok anamn hook capture",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=grok nohup anamn hook settle >/dev/null 2>&1 &",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+
 /// The daily settle timer on macOS (A4, #330) — **evidence:** `man launchd`
 /// (`~/Library/LaunchAgents` holds "per-user agents provided by the user",
 /// which launchd loads at login) and `man launchd.plist` (`Program` must be

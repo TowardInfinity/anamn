@@ -42,7 +42,7 @@ anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
 anamn hook recall [--budget N] [--payload|<question>...] (plain text; --json: ids and bodies)
 anamn hook capture [--all] [--json] (payload JSON on stdin)
-anamn hook cue [--json] (tool payload JSON on stdin)
+anamn hook cue [--json|--hook-output] (tool payload JSON on stdin)
 anamn hook settle [--every <minutes>] [--json]
 anamn hook install --hermes [--json]
 anamn mcp [--read-only] [--json]
@@ -756,6 +756,9 @@ anamn forget <id> [--hard] [--json]
   false`; off, or on any failure, it prints nothing and exits 0. `--json`
   prints the report instead of the bodies: `served` (`id`, `cue`, `body`)
   and `matched`, or `reason` (`cue off`, `nothing to match`).
+  `--hook-output` (#401) prints the bodies as one `PostToolUse` hook reply,
+  `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":…}}`,
+  which grok hands to the model; nothing is printed when nothing is served.
 - `hook settle [--every <minutes>]` is the session-end consolidation step
   (#316), meant to run detached after a session closes. It runs at most
   once per window per device (default 30 minutes, `--every 0` for no
@@ -986,8 +989,8 @@ anamn forget <id> [--hard] [--json]
   `dry_run`, `current` (it already matched: nothing to adopt), `configs` (the
   configs re-recorded) and `dropped` (the entries the record forgot).
 
-  The harnesses are `hermes`, `pi`, `omp`, `opencode`, `claude` and
-  `claude-desktop`, plus two
+  The harnesses are `hermes`, `pi`, `omp`, `opencode`, `claude`,
+  `claude-desktop` and `grok`, plus two
   daily settle timers, `launchd` and `systemd` (`claude-plugin`, below, is a
   deprecated alias of `claude`), and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
@@ -1002,6 +1005,7 @@ anamn forget <id> [--hard] [--json]
   | opencode | with `--mcp`, `$XDG_CONFIG_HOME/opencode/opencode.jsonc` (`~/.config/opencode`), `mcp.servers` | `$XDG_CONFIG_HOME/opencode/plugin/anamn.js`, `$XDG_CONFIG_HOME/opencode/skills/anamn-memory/SKILL.md` |
   | claude   | with `--mcp`, `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | `$XDG_DATA_HOME/anamn/claude-plugin-marketplace/` (`~/.local/share`): `.claude-plugin/marketplace.json` and `plugins/anamn/` (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `skills/anamn-memory/SKILL.md`), loaded through `claude plugin` |
   | claude-desktop | macOS only: `~/Library/Application Support/Claude/claude_desktop_config.json`, `mcpServers` (the read-only server, without `--mcp`) | none |
+  | grok     | none (its MCP servers live in `config.toml`, so there is no `--mcp`) | `$GROK_HOME/hooks/anamn.json` (`~/.grok`): `UserPromptSubmit` stashes the prompt (grok drops that hook's output), `PostToolUse` runs `hook cue --hook-output`, `Stop` runs `hook capture`, `SessionEnd` runs `hook settle`; `$GROK_HOME/skills/anamn-memory/SKILL.md` |
   | launchd  | none                                               | `$XDG_DATA_HOME/anamn/launchd/anamn-settle.plist` (`~/.local/share`) |
   | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
 
@@ -1021,7 +1025,7 @@ anamn forget <id> [--hard] [--json]
   A skill directory named `anamn-memory` that anamn did not write
   — a copy or a link from dotfiles — is refused, at the native path and at
   each path the harness also reads skills from (`~/.agents/skills` for pi;
-  `~/.claude/skills` and `~/.agents/skills` for omp and opencode), where
+  `~/.claude/skills` and `~/.agents/skills` for omp, opencode and grok), where
   two skills of one name would collide; an identical copy there is the same
   skill and is left alone. Remove or rename yours, then run `--install`
   again.

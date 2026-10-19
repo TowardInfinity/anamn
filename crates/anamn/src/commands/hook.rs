@@ -204,7 +204,7 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 emit(json, &report, |_| String::new());
             }
         }
-        HookAction::Cue => {
+        HookAction::Cue { hook_output } => {
             // Swallowed like capture. The bodies print only after their
             // serve is claimed, so a failure prints nothing.
             let Some(payload) = read_payload() else {
@@ -220,7 +220,17 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                         .flatten()
                         .map(|s| format!("{}\n", s["body"].as_str().unwrap_or_default()))
                         .collect();
-                    print_quietly(&text);
+                    if !*hook_output {
+                        print_quietly(&text);
+                    } else if !text.is_empty() {
+                        let reply = serde_json::json!({
+                            "hookSpecificOutput": {
+                                "hookEventName": "PostToolUse",
+                                "additionalContext": text,
+                            }
+                        });
+                        print_quietly(&format!("{reply}\n"));
+                    }
                 }
             }
         }
