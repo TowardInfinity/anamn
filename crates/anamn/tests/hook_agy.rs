@@ -287,6 +287,7 @@ fn agy_stop_captures_the_turn_from_the_full_transcript() {
 fn agy_ignores_a_transcript_path_that_is_not_a_transcript() {
     let db = common::file("anamn-agy-path");
     let home = common::dir("anamn-agy-path-home");
+    std::fs::create_dir_all(&home).expect("home");
     let other = home.join("notes.jsonl");
     std::fs::write(
         &other,

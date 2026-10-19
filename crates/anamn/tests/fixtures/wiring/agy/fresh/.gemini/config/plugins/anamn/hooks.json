@@ -1,0 +1,18 @@
+{
+  "anamn": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=agy anamn hook recall --payload --hook-output=steps 2>/dev/null || printf '{}\\n'",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "PATH=\"$HOME/.local/bin:$PATH\"; export PATH; ANAMN_HARNESS=agy anamn hook capture >/dev/null 2>&1; ANAMN_HARNESS=agy nohup anamn hook settle </dev/null >/dev/null 2>&1 & printf '{\"decision\":\"\"}\\n'",
+        "timeout": 10
+      }
+    ]
+  }
+}

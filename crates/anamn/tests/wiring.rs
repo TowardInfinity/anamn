@@ -351,6 +351,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("systemd", "before", "after", &[]),
     ("grok", "before", "after", &[]),
     ("cursor", "before", "after", &[]),
+    ("agy", "before", "after", &[]),
     ("hermes", "", "fresh", &[]),
     ("pi", "", "fresh", &[]),
     ("omp", "", "fresh", &[]),
@@ -361,6 +362,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("systemd", "", "fresh", &[]),
     ("grok", "", "fresh", &[]),
     ("cursor", "", "fresh", &[]),
+    ("agy", "", "fresh", &[]),
     ("hermes", "", "mcp-fresh", &["--mcp"]),
     ("pi", "", "mcp-fresh", &["--mcp"]),
     ("omp", "", "mcp-fresh", &["--mcp"]),
@@ -2315,6 +2317,140 @@ fn grok_hooks_stash_cue_and_capture_through_local_bin() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(seen, "grok hook settle\n");
+}
+
+/// agy's plugin hooks (#401), run the way agy runs them — each `command`
+/// through `sh -c`, agy's camelCase payload on stdin naming a transcript and
+/// `~/.local/bin` the only anamn in reach: recall answers in agy's
+/// `injectSteps` shape once a turn, `Stop` captures the turn the transcript
+/// holds, backgrounds settle and lets the agent stop, and with no anamn at
+/// all every hook still prints the JSON object agy reads.
+#[cfg(unix)]
+#[test]
+fn agy_plugin_hooks_recall_and_capture_through_local_bin() {
+    use serde_json::json;
+    let path = home("agy-run");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "agy"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let hooks: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(path.join(".gemini/config/plugins/anamn/hooks.json")).expect("hooks file"),
+    )
+    .expect("the hooks file is JSON");
+    let bin_dir = path.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).expect("local bin");
+    std::os::unix::fs::symlink(bin(), bin_dir.join("anamn")).expect("link anamn");
+    let db = path.join("store.db");
+    let env = |cmd: &mut Command| {
+        cmd.env_clear()
+            .env("HOME", &path)
+            .env("PATH", "/usr/bin:/bin")
+            .env("ANAMN_DB", &db)
+            .env("ANAMN_TEST_KEY", "wiring-agy-key")
+            .env("ANAMN_TEST_KEYSTORE", "off");
+    };
+    let run = |event: &str, payload: &serde_json::Value| -> serde_json::Value {
+        let command = hooks["anamn"][event][0]["command"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a {event} hook"));
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", command]);
+        env(&mut cmd);
+        let mut child = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run the hook");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload.to_string().as_bytes())
+            .expect("payload");
+        let out = child.wait_with_output().expect("wait");
+        assert_eq!(out.status.code(), Some(0), "{event}: {out:?}");
+        assert!(out.stderr.is_empty(), "{event}: {out:?}");
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{event} prints one JSON object: {e} {out:?}"))
+    };
+    let cli = |args: &[&str]| -> serde_json::Value {
+        let mut cmd = Command::new(bin());
+        cmd.args(args);
+        env(&mut cmd);
+        let out = cmd.output().expect("anamn");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).expect("envelope")["data"].clone()
+    };
+    cli(&[
+        "remember",
+        "--json",
+        "--text",
+        "the gate needs env -u ANAMN_HARNESS",
+    ]);
+
+    let logs = path.join(".gemini/antigravity-cli/brain/g1/.system_generated/logs");
+    std::fs::create_dir_all(&logs).expect("logs");
+    let transcript = logs.join("transcript.jsonl");
+    let write = |records: &[serde_json::Value]| {
+        let lines: String = records.iter().map(|r| format!("{r}\n")).collect();
+        std::fs::write(logs.join("transcript_full.jsonl"), &lines).expect("full");
+        std::fs::write(&transcript, &lines).expect("transcript");
+    };
+    let ask = json!({"type": "USER_INPUT", "source": "USER_EXPLICIT", "step_index": 0,
+        "content": "<USER_REQUEST>\nFrom now on, always run the gate with env -u ANAMN_HARNESS\n</USER_REQUEST>"});
+    write(std::slice::from_ref(&ask));
+    let payload = json!({"conversationId": "g1", "transcriptPath": transcript,
+        "invocationNum": 1, "initialNumSteps": 0});
+    let reply = run("PreInvocation", &payload);
+    assert_eq!(
+        reply["injectSteps"][0]["ephemeralMessage"],
+        json!("the gate needs env -u ANAMN_HARNESS\n"),
+        "{reply}"
+    );
+
+    write(&[
+        ask,
+        json!({"type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": 1,
+               "content": "Noted: the gate runs with env -u ANAMN_HARNESS."}),
+    ]);
+    assert_eq!(run("PreInvocation", &payload), json!({}), "once a turn");
+    let stop = json!({"conversationId": "g1", "transcriptPath": transcript,
+        "executionNum": 1, "terminationReason": "NO_TOOL_CALL", "fullyIdle": true});
+    assert_eq!(run("Stop", &stop), json!({"decision": ""}));
+    assert_eq!(
+        cli(&["profile", "--json"])["live"],
+        json!(2),
+        "the turn is captured"
+    );
+
+    // `Stop` backgrounds settle: a stub anamn in ~/.local/bin records how
+    // it was started.
+    let stub = bin_dir.join("anamn");
+    std::fs::remove_file(&stub).expect("unlink anamn");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nprintf '%s %s\\n' \"$ANAMN_HARNESS\" \"$*\" >> \"$HOME/argv\"\n",
+    )
+    .expect("stub");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_eq!(run("Stop", &stop), json!({"decision": ""}));
+    let marker = path.join("argv");
+    let mut seen = String::new();
+    for _ in 0..50 {
+        seen = std::fs::read_to_string(&marker).unwrap_or_default();
+        if seen.contains("settle") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(seen, "agy hook capture\nagy hook settle\n");
+
+    // No anamn in reach: agy still reads a JSON object from each hook.
+    std::fs::remove_file(&stub).expect("unlink stub");
+    assert_eq!(run("PreInvocation", &payload), json!({}));
+    assert_eq!(run("Stop", &stop), json!({"decision": ""}));
 }
 
 /// cursor's hooks (#401), run the way cursor-agent runs them — each item's
