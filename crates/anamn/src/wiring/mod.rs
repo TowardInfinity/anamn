@@ -123,6 +123,11 @@ pub enum Loaded {
     /// directory (`$XDG_DATA_HOME/…`, J6, #345): its path is under that
     /// directory whatever the harness's root, and a [`Step::Plugin`] loads it.
     Plugin,
+    /// A file of a plugin directory the harness discovers itself (agy,
+    /// #401): every directory under its plugins root loads, so the
+    /// directory, named `anamn`, carries the mark — and another anamn
+    /// directory there would load beside it, which install refuses.
+    Bundle,
 }
 
 /// One entry in one config. Entries that share a config are spliced, and
@@ -295,6 +300,7 @@ pub static HARNESSES: &[&Harness] = &[
     &recipes::CLAUDE_DESKTOP,
     &recipes::GROK,
     &recipes::CURSOR,
+    &recipes::AGY,
     &recipes::LAUNCHD,
     &recipes::SYSTEMD,
 ];
@@ -1248,6 +1254,24 @@ fn plan_companions(
                      --install again",
                     other.display(),
                     h.name
+                ),
+            ));
+        }
+        if f.loaded == Loaded::Bundle
+            && let Some(bundle) = path
+                .ancestors()
+                .find(|a| a.file_name() == Some(MARKER.as_ref()))
+            && let Some(other) = other_anamn_file(bundle).map_err(Failure::new)?
+        {
+            return Err(refused(
+                h,
+                &format!(
+                    "{} is an anamn plugin anamn did not write, and {} loads every plugin \
+                     beside {}, so recall would run twice; remove it, then run --install \
+                     again",
+                    other.display(),
+                    h.name,
+                    bundle.display()
                 ),
             ));
         }
@@ -3953,7 +3977,7 @@ mod tests {
             sorted(jobs.iter().map(|j| (*j, true)).collect())
         };
         let none = recipes::Skip::default();
-        let expected: [(&str, Vec<(&str, bool)>); 6] = [
+        let expected: [(&str, Vec<(&str, bool)>); 7] = [
             ("hermes", all(&["recall", "capture", "settle"])),
             ("pi", all(&["recall", "capture", "settle", "cue"])),
             ("omp", all(&["recall", "capture", "settle", "cue"])),
@@ -3966,6 +3990,8 @@ mod tests {
                     ("compact", false),
                 ]),
             ),
+            // agy's `PostToolUse` takes no reply, so no cue (#401).
+            ("agy", all(&["recall", "capture", "settle"])),
             ("launchd", all(&["settle"])),
             ("systemd", all(&["settle"])),
         ];
@@ -4262,7 +4288,7 @@ mod tests {
                     }
                     // A bundle the owner loads (the Claude plugin, #333)
                     // carries it in its own directory.
-                    Loaded::Owner | Loaded::Plugin => f
+                    Loaded::Owner | Loaded::Plugin | Loaded::Bundle => f
                         .path
                         .split('/')
                         .any(|part| part == "anamn" || part.contains(COMPANION_STEM)),
@@ -4336,7 +4362,7 @@ mod tests {
         assert_eq!(
             known(),
             format!(
-                "hermes, pi, omp, opencode, claude, claude-plugin, {desktop}grok, cursor, launchd, systemd"
+                "hermes, pi, omp, opencode, claude, claude-plugin, {desktop}grok, cursor, agy, launchd, systemd"
             )
         );
     }

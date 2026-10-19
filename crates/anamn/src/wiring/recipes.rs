@@ -1116,6 +1116,84 @@ cat >/dev/null
 PATH="$HOME/.local/bin:$PATH" ANAMN_HARNESS=cursor nohup anamn hook settle </dev/null >/dev/null 2>&1 &
 "#;
 
+/// agy, the Antigravity CLI (#401) — **evidence:** agy 1.4.0's own
+/// customization guide, read on this machine
+/// (`~/.gemini/antigravity-cli/builtin/skills/agy-customizations/docs/`),
+/// and `agy plugin validate` / `agy plugin list` run on a throwaway HOME: a
+/// directory under `~/.gemini/config/plugins/` with a `plugin.json` is a
+/// plugin, enabled by default, whose root `hooks.json` and `skills/` load
+/// with it. So anamn owns a whole plugin directory and splices nothing into
+/// the `hooks.json` other tools share. Its payloads carry neither the
+/// prompt nor the reply, only `transcriptPath`, which the hooks read; a
+/// `PreInvocation` reply's `injectSteps` reaches the model, while
+/// `PostToolUse` takes no reply, so there are no cues.
+pub static AGY: Harness = Harness {
+    name: "agy",
+    root_env: None,
+    root: ".gemini",
+    steps: &[
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "config/plugins/anamn/plugin.json",
+            body: AGY_PLUGIN,
+            executable: false,
+            loaded: Loaded::Bundle,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "config/plugins/anamn/hooks.json",
+            body: AGY_HOOKS,
+            executable: false,
+            loaded: Loaded::Bundle,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "config/plugins/anamn/skills/anamn-memory/SKILL.md",
+            body: SKILL_MD,
+            executable: false,
+            loaded: Loaded::Skill {
+                beside: &[
+                    ".gemini/config/skills/anamn-memory/SKILL.md",
+                    ".gemini/skills/anamn-memory/SKILL.md",
+                ],
+            },
+        }),
+    ],
+    note: "Start a new agy session to load the anamn plugin (`agy plugin list` \
+           shows it). Recall runs before the first model call of each turn, capture \
+           when a turn ends, and settle at most once per 30 minutes after one. \
+           Capture is on; opt out with `[hooks] capture = false` in anamn's \
+           config.toml (`anamn config-path`), or `agy plugin disable anamn`.",
+};
+
+const AGY_PLUGIN: &str = "{\"name\": \"anamn\"}\n";
+
+/// agy's hooks for the anamn plugin. agy runs each command through `sh -c`
+/// and reads a JSON object from every hook, so each prints one even when
+/// anamn is missing: `{}` for no change, and `Stop`'s `decision` left empty
+/// so the agent stops as it would. `Stop` backgrounds settle, which holds
+/// its own window, so it runs at most once per window however many turns
+/// end.
+const AGY_HOOKS: &str = r#"{
+  "anamn": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "PATH=\"$HOME/.local/bin:$PATH\" ANAMN_HARNESS=agy anamn hook recall --payload --hook-output=steps 2>/dev/null || printf '{}\\n'",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "PATH=\"$HOME/.local/bin:$PATH\"; export PATH; ANAMN_HARNESS=agy anamn hook capture >/dev/null 2>&1; ANAMN_HARNESS=agy nohup anamn hook settle </dev/null >/dev/null 2>&1 & printf '{\"decision\":\"\"}\\n'",
+        "timeout": 10
+      }
+    ]
+  }
+}
+"#;
+
 /// grok's hooks file. The settle hook backgrounds itself: grok waits on a
 /// hook, and settle may run `maintain` and a sync.
 const GROK_HOOKS: &str = r#"{

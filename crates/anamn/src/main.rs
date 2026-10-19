@@ -984,15 +984,18 @@ enum HookAction {
         /// Read stdin as the host's JSON payload (`prompt`, `session_id`,
         /// grok's `sessionId` or cursor's `conversation_id`),
         /// as Claude Code's `UserPromptSubmit` sends it, instead of as the
-        /// prompt's bare text.
+        /// prompt's bare text. agy's `PreInvocation` payload names its
+        /// `conversationId` and a `transcriptPath` instead, and the prompt
+        /// is read from that transcript, once per turn.
         #[arg(long, conflicts_with = "question")]
         payload: bool,
         /// Print the bodies as a prompt hook's JSON reply instead of bare
         /// text: `nested` (the default) is Claude's
         /// `{"hookSpecificOutput":{"additionalContext":…}}`, `flat` is
-        /// cursor's `{"additional_context":…}` (#401). A value needs `=`
+        /// cursor's `{"additional_context":…}` (#401), `steps` is agy's
+        /// `{"injectSteps":[{"ephemeralMessage":…}]}`. A value needs `=`
         /// (`--hook-output=flat`); wins over `--json`. An abstention
-        /// prints nothing.
+        /// prints nothing, or `{}` for `steps`.
         #[arg(
             long,
             value_enum,
@@ -1009,7 +1012,8 @@ enum HookAction {
     /// (`user`/`prompt`, `assistant`/`last_assistant_message`, `session_id`,
     /// grok's camelCase `lastAssistantMessage`/`sessionId`, or cursor's
     /// `text`/`conversation_id`, whose prompt comes only from the stash
-    /// `hook recall --payload` keeps).
+    /// `hook recall --payload` keeps, or agy's `Stop`, whose turn is read
+    /// from its `transcriptPath`).
     /// Keeps only salient turns (an explicit "remember/always/from now on"
     /// or a correction), scrubbed and served from the next turn; a repeat
     /// reinforces the memory it duplicates. On unless `[hooks] capture =
@@ -2938,6 +2942,9 @@ pub(crate) enum HookOutput {
     Nested,
     /// `{"additional_context":…}` (cursor-agent).
     Flat,
+    /// `{"injectSteps":[{"ephemeralMessage":…}]}`, and `{}` when there is
+    /// nothing to add (agy).
+    Steps,
 }
 
 /// `search --sort`.

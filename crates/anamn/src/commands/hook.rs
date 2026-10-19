@@ -56,10 +56,24 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
             let mut compaction = false;
             let prompt = if *payload {
                 let payload = read_payload().unwrap_or_default();
-                payload_session = field(&payload, &["session_id", "sessionId", "conversation_id"])
-                    .and_then(|s| clean_session(&s));
+                payload_session = field(
+                    &payload,
+                    &[
+                        "session_id",
+                        "sessionId",
+                        "conversation_id",
+                        "conversationId",
+                    ],
+                )
+                .and_then(|s| clean_session(&s));
                 match field(&payload, &["prompt"]) {
                     Some(prompt) => prompt,
+                    // agy runs this before every model call: only the first
+                    // of a turn, the one no reply follows yet, recalls.
+                    None if payload.get("transcriptPath").is_some() => agy_turn(&payload)
+                        .filter(|t| !t.answered)
+                        .and_then(|t| t.prompt)
+                        .unwrap_or_default(),
                     None if field(&payload, &["hook_event_name"]).as_deref()
                         == Some("SessionStart") =>
                     {
@@ -92,6 +106,8 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 question.join(" ")
             };
             let prompt = prompt.trim().to_string();
+            // Whether a reply went out: agy reads `{}` when none did.
+            let mut replied = false;
             // A host message (#391) is not a turn: nothing is recalled for
             // it and nothing stashed for capture to pair with.
             if !prompt.is_empty() && !host_message(&prompt) {
@@ -134,6 +150,7 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                                     .iter()
                                     .map(|i| format!("{}\n", i.memory.body))
                                     .collect();
+                                replied = !bodies.is_empty();
                                 hook_reply(*shape, "UserPromptSubmit", &bodies)
                             } else if json && !pack.items.is_empty() {
                                 let items: Vec<serde_json::Value> = pack
@@ -197,6 +214,9 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                         note_fired(&mut store, job, FIRED_NOTE_GAP_SECS);
                     }
                 }
+            }
+            if !replied && *hook_output == Some(HookOutput::Steps) {
+                print_quietly(&hook_reply(HookOutput::Steps, "PreInvocation", ""));
             }
         }
         HookAction::Capture { all } => {
@@ -381,13 +401,23 @@ fn fired_harness(name: Option<&str>) -> String {
 /// nothing at all when there is nothing to add (#401).
 fn hook_reply(shape: HookOutput, event: &str, text: &str) -> String {
     if text.is_empty() {
-        return String::new();
+        // agy reads a JSON object from every hook, an empty one for "no
+        // change".
+        return if shape == HookOutput::Steps {
+            "{}\n".to_string()
+        } else {
+            String::new()
+        };
     }
     let reply = match shape {
         HookOutput::Nested => serde_json::json!({
             "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
         }),
         HookOutput::Flat => serde_json::json!({"additional_context": text}),
+        // Ephemeral: dropped after the turn, so a memory recalled every
+        // turn never piles up in the conversation the way agy's
+        // `systemMessage` step would.
+        HookOutput::Steps => serde_json::json!({"injectSteps": [{"ephemeralMessage": text}]}),
     };
     format!("{reply}\n")
 }
@@ -436,6 +466,95 @@ fn env_session() -> Option<String> {
         .and_then(|s| clean_session(&s))
 }
 
+/// The largest agy transcript read; a bigger one is skipped, not cut.
+const AGY_TRANSCRIPT_MAX_BYTES: u64 = 64 << 20;
+
+/// The latest turn of an agy conversation (#401), from its transcript.
+#[derive(Default)]
+struct AgyTurn {
+    /// The `<USER_REQUEST>` of the last user input, without the metadata
+    /// blocks agy wraps around it.
+    prompt: Option<String>,
+    /// The last reply text the model gave after that input.
+    reply: Option<String>,
+    /// Whether the model has answered that input yet (a reply, a tool
+    /// call): agy's later model calls of a turn.
+    answered: bool,
+}
+
+/// Read the turn agy's `transcriptPath` points at. agy cuts long fields in
+/// `transcript.jsonl` and keeps them whole in `transcript_full.jsonl`
+/// beside it, which wins. `None` unless the path names one of those two
+/// files and it reads.
+fn agy_turn(payload: &serde_json::Value) -> Option<AgyTurn> {
+    use std::io::BufRead as _;
+    let path = std::path::PathBuf::from(field(payload, &["transcriptPath"])?);
+    let name = path.file_name()?.to_str()?;
+    if !matches!(name, "transcript.jsonl" | "transcript_full.jsonl") {
+        return None;
+    }
+    // A regular file only, never a link or a pipe: a FIFO would block the
+    // hook, and a link could name any file.
+    let regular = |p: &std::path::Path| {
+        std::fs::symlink_metadata(p)
+            .is_ok_and(|m| m.file_type().is_file() && m.len() <= AGY_TRANSCRIPT_MAX_BYTES)
+    };
+    let full = path.with_file_name("transcript_full.jsonl");
+    let source = [full, path].into_iter().find(|p| regular(p))?;
+    let file = std::fs::File::open(&source).ok()?;
+    let mut turn = AgyTurn::default();
+    for line in std::io::BufReader::new(file).lines() {
+        // Tool output is most of the bytes: only the two record types the
+        // turn needs are parsed. A line that does not read is skipped.
+        let Ok(line) = line else { continue };
+        if !(line.contains("USER_INPUT") || line.contains("PLANNER_RESPONSE")) {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        match record["type"].as_str() {
+            Some("USER_INPUT") => {
+                // An input with no `<USER_REQUEST>` is not the user's turn
+                // (a step another hook injected): it starts no new turn.
+                let content = record["content"].as_str().unwrap_or_default();
+                if let Some(prompt) = user_request(content) {
+                    turn = AgyTurn {
+                        prompt: Some(prompt),
+                        ..AgyTurn::default()
+                    };
+                }
+            }
+            Some("PLANNER_RESPONSE") => {
+                turn.answered = true;
+                if let Some(text) = record["content"].as_str().filter(|t| !t.trim().is_empty()) {
+                    turn.reply = Some(text.trim().to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(turn)
+}
+
+/// The text of every `<USER_REQUEST>` block in an agy user input, joined.
+fn user_request(content: &str) -> Option<String> {
+    const OPEN: &str = "<USER_REQUEST>";
+    const CLOSE: &str = "</USER_REQUEST>";
+    let mut parts = Vec::new();
+    let mut rest = content;
+    while let Some(start) = rest.find(OPEN) {
+        let after = &rest[start + OPEN.len()..];
+        let Some(end) = after.find(CLOSE) else { break };
+        let part = after[..end].trim();
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        rest = &after[end + CLOSE.len()..];
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// The first non-empty string among `keys` of `payload`.
 fn field(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
     keys.iter()
@@ -474,6 +593,11 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     {
         return skipped("not a turn end");
     }
+    // agy's `Stop` also ends a cancelled, failed or capped execution; only
+    // `NO_TOOL_CALL` is a turn the model finished.
+    if field(payload, &["terminationReason"]).is_some_and(|r| r != "NO_TOOL_CALL") {
+        return skipped("not a turn end");
+    }
     if let Some(ctx) = field(payload, &["agent_context"]) {
         let ctx = ctx.to_ascii_lowercase();
         if ctx != "primary" {
@@ -483,11 +607,20 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
 
     let payload_session = field(
         payload,
-        &["session", "session_id", "sessionId", "conversation_id"],
+        &[
+            "session",
+            "session_id",
+            "sessionId",
+            "conversation_id",
+            "conversationId",
+        ],
     )
     .and_then(|s| clean_session(&s));
     let env = env_session();
     let session = payload_session.clone().or_else(|| env.clone());
+    // agy's payload names neither the prompt nor the reply, only the
+    // transcript that holds both.
+    let agy = agy_turn(payload).unwrap_or_default();
     let path = Store::default_path().ok()?;
     let (mut store, _) = Store::open_with_resolved_key(&path).ok()?;
     store.set_busy_timeout(SERVE_LOG_WAIT).ok()?;
@@ -509,7 +642,10 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
             stashed = store.take_prompt(key, now_secs()).ok()?;
         }
     }
-    let Some(user) = field(payload, &["user", "prompt", "user_message"]).or(stashed) else {
+    let Some(user) = field(payload, &["user", "prompt", "user_message"])
+        .or(agy.prompt)
+        .or(stashed)
+    else {
         return skipped("no user turn");
     };
     if host_message(&user) {
@@ -539,6 +675,7 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
                 "text",
             ],
         )
+        .or(agy.reply)
     {
         let reply = anamn_core::scrub::scrub(&reply, ScrubMode::Redact).text;
         let excerpt: String = reply.chars().take(REPLY_EXCERPT_CHARS).collect();

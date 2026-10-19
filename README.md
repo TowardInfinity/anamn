@@ -249,7 +249,7 @@ install method actually runs (sync health is on the roadmap).
 
 Agents. `anamn setup --dry-run` prints hook snippets per harness, and
 `anamn setup --install <harness>` wires one (Hermes, pi, omp, opencode, Claude
-Code, Claude Desktop, grok, cursor-agent) by
+Code, Claude Desktop, grok, cursor-agent, Antigravity's agy) by
 writing its own config entry and the local file it names —
 `--uninstall <harness>` takes exactly that back out, and `--dry-run` prints
 the plan first. `anamn mcp` serves the same store to MCP hosts over stdio
