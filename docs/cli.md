@@ -52,7 +52,7 @@ anamn extract [--text ... | --file PATH] [--provider p] [--model m] [--base-url 
 anamn reflect [<question>...] [--ids ID,...] [--budget N] [--provider p] [--model m] [--base-url u] [--protocol chat|responses] [--dry-run] [--evidence] [--skip-served] [--consolidate] [--json]
 anamn bench --model M [--base-url U] [--provider p] [--protocol chat|responses] [--task KIND]... [--attempts N] [--timeout-secs N] [--json]
 anamn config-path [--json]
-anamn dash [--bind 127.0.0.1] [--port 7431] [--token[=TOKEN]] [--json]
+anamn dash [--bind 127.0.0.1] [--port 7431] [--token[=TOKEN]] [--admin] [--json]
 anamn completions <bash|zsh|fish>
 anamn profile [--json]
 anamn doctor [--vault DIR] [--rebuild-fts] [--rebuild-sketches] [--probe] [--json]
@@ -74,7 +74,7 @@ anamn sync on <file://.../mailbox|https://...> [--json]
 anamn sync off [--json]
 anamn sync now [--json]
 anamn sync invite [--json]
-anamn sync accept <invite> [--json]
+anamn sync accept <invite|-> [--json]
 anamn sync enroll [--json]
 anamn sync devices [--json]
 anamn sync revoke <device-id> [--json]
@@ -1447,7 +1447,9 @@ anamn forget <id> [--hard] [--json]
   and revoke. Idempotent (a keyed device signs its own refresh, and only its
   own key may replace its key). Once the allowlist is active a new id needs
   a one-time invite, and an id whose key is missing needs one minted for it:
-  `sync invite --for <id>`, then `sync accept`. `sync devices` lists
+  `sync invite --for <id>`, then `sync accept` (`sync accept -` reads the
+  invite from stdin, so `sync accept - < FILE` keeps the mailbox key out of
+  the process list). `sync devices` lists
   members, and itself needs a signed enrolled device (the roster is not
   readable with a Bearer alone); `sync revoke <device-id>` removes one
   (idempotent) and also invalidates that device's unused invites — revoking
@@ -1627,6 +1629,20 @@ anamn forget <id> [--hard] [--json]
   write routes, `POST /api/action` and `/api/shutdown`, the latter leaving the
   listener running (a console started without a token is loopback-only and
   needs no scope).
+  `--admin` (#384) registers the console's token with `admin` scope instead
+  of `write`, minting one when none is given, and unlocks three actions in
+  the sync tab. Each is a same-origin `POST` that needs an admin-scope
+  credential: a token-less or write-scope console answers 403, a GET 405.
+  - `POST /api/sync/now`: `sync now`; answers its report.
+  - `POST /api/sync/revoke` (`device_id=`): `sync revoke` without
+    `--reopen-bootstrap`, so the last device is still refused (409).
+  - `POST /api/sync/invite` (`for=`, required): `sync invite --for <id>`,
+    written to a new `0600` file in `invites/` (`0700`) beside the store.
+    The answer is `{for, url, path, command, note}`, where `command` is
+    `anamn sync accept - < PATH`; the invite, which holds the mailbox key,
+    never reaches the page, the response or a log.
+  A mailbox refusal answers 409, a usage or sync-off error 400, anything
+  else from the mailbox 502. Token mint and revoke stay CLI-only.
   The index shows live memories with their link neighbours, the review
   queue, and conflict counts (#382):
   - **Paging.** The list pages 100 at a time (`/?page=N`). `/?facet=F` narrows it to one facet across the whole store, and the counts are real totals.
@@ -1638,7 +1654,7 @@ anamn forget <id> [--hard] [--json]
   - `/api/memories?offset=0&limit=100`: limit 1000; the live total is in `X-Total-Count`.
   - `/api/facets`: `[{facet, count}]`, most frequent first.
   - `/api/sync`: the sync tab's report.
-  - `/api/sync/devices`: the `sync devices` allowlist as `{available: true, mode, devices, note}`, or `{available: false, reason}` for a `file://` mailbox, sync off, or a network failure. It is a signed call to the mailbox, made only when this route is asked; the single-threaded console waits for it, up to the sync client's 30s timeout.
+  - `/api/sync/devices`: the `sync devices` allowlist as `{available: true, mode, devices, rows, note}`, where each of `rows` is `{device_id, this_device, memories, last_write_at}`: the newest write this store has seen from that device (`null` for none), since the mailbox keeps no last-seen of its own; or `{available: false, reason}` for a `file://` mailbox, sync off, or a network failure. It is a signed call to the mailbox, made only when this route is asked; the single-threaded console waits for it, up to the sync client's 30s timeout.
   - `/api/doctor`.
   - `/api/search?q=`: all matches; an empty `q` gives the first 100 live.
   - `/api/memory/<id>`.

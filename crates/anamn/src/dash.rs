@@ -26,6 +26,7 @@ pub fn serve(
     port: u16,
     json: bool,
     token: Option<String>,
+    admin: bool,
     health: Health<'_>,
 ) -> Result<(), Error> {
     let host = loopback_host(bind)?;
@@ -46,7 +47,13 @@ pub fn serve(
             store
                 .token_register_alias(
                     t,
-                    anamn_core::store::Scope::Write,
+                    // `--admin` (#384): the console's own token may sync,
+                    // invite and revoke; otherwise it writes, as before.
+                    if admin {
+                        anamn_core::store::Scope::Admin
+                    } else {
+                        anamn_core::store::Scope::Write
+                    },
                     anamn_core::store::token::ALIAS_TTL_SECS,
                 )
                 .map_err(|e| Error::Invalid(format!("dash: cannot register --token: {e}")))?,
@@ -292,6 +299,51 @@ fn handle(
         let _ = stream.flush();
         std::process::exit(0);
     }
+    // Admin actions (#384): sync now, invite to a file, revoke. They need
+    // an admin-scope credential, which only `dash --admin` registers, so a
+    // token-less console refuses them outright.
+    if let Some(action) = path
+        .strip_prefix("/api/sync/")
+        .filter(|a| ADMIN_ACTIONS.contains(a))
+    {
+        if method != "POST" {
+            let _ = write_res(
+                stream,
+                "405 Method Not Allowed",
+                "text/plain; charset=utf-8",
+                b"POST only",
+            );
+            return Ok(());
+        }
+        let refusal = match auth_record.as_ref() {
+            None => {
+                Some("forbidden: admin actions need a console started with `anamn dash --admin`")
+            }
+            Some(a) if a.scope != anamn_core::store::Scope::Admin => Some(
+                "forbidden: this action requires admin scope (start the console with `anamn dash --admin`)",
+            ),
+            Some(_) => None,
+        };
+        if let Some(msg) = refusal {
+            let _ = write_res(
+                stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                msg.as_bytes(),
+            );
+            return Ok(());
+        }
+        if !same_origin_post(&headers, port) {
+            let _ = write_res(
+                stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                b"cross-origin admin action refused",
+            );
+            return Ok(());
+        }
+        return admin_action(store, action, &body, stream, health);
+    }
     // State-changing calls reuse the same store methods as the CLI, in one
     // route so the form is trivial (#138). They sit behind the token check
     // above, exactly like `/api/shutdown`.
@@ -334,7 +386,10 @@ fn handle(
                     .unwrap_or(1),
             };
             let nonce = script_nonce()?;
-            let html = page(store, &view, &nonce)?;
+            let admin = auth_record
+                .as_ref()
+                .is_some_and(|a| a.scope == anamn_core::store::Scope::Admin);
+            let html = page(store, &view, &nonce, admin)?;
             // Only the script this response carries may run: injected markup
             // gets no script, no outbound fetch, no foreign form target (#381).
             let csp = format!(
@@ -412,6 +467,7 @@ fn handle(
                     "available": true,
                     "mode": report["mode"],
                     "devices": report["devices"],
+                    "rows": roster_rows(store, &report["devices"])?,
                     "note": note,
                 }),
                 Err(f) => serde_json::json!({"available": false, "reason": f.message}),
@@ -807,7 +863,7 @@ fn sync_panel(store: &Store) -> Result<serde_json::Value, Error> {
 
 /// The sync tab, from [`sync_panel`]: every value escaped, no credential in
 /// it (the report carries only whether credentials are stored).
-fn sync_html(r: &serde_json::Value) -> String {
+fn sync_html(r: &serde_json::Value, admin: bool) -> String {
     if let Some(e) = r["error"].as_str() {
         return format!(
             "<div class=\"panel\"><p class=\"warn\">sync status unavailable: {}</p></div>",
@@ -822,6 +878,21 @@ fn sync_html(r: &serde_json::Value) -> String {
     let s = |v: &serde_json::Value| esc(v.as_str().unwrap_or("(none)"));
     let enabled = r["enabled"] == true;
     let stale_hours = r["stale_after_secs"].as_i64().unwrap_or(0) / 3600;
+    // Admin controls only for an admin-scope request (#384); the routes
+    // check the scope again, so hiding them is a courtesy, not the guard.
+    let admin_panel = if admin {
+        "<div class=\"panel\"><h3>Admin</h3>\
+<p style=\"font-size:0.85rem;color:var(--text-muted);margin-bottom:0.5rem\">This console holds an admin token. Each action asks first, and talks to the mailbox.</p>\
+<button class=\"theme-btn\" id=\"sync-now-btn\">sync now</button>\
+<div style=\"margin-top:0.8rem\"><label for=\"invite-for\">invite a device (its id, from <code>anamn sync status</code> there):</label> \
+<input id=\"invite-for\" maxlength=\"64\" style=\"font-family:var(--font-mono)\"> \
+<button class=\"theme-btn\" id=\"invite-btn\">write invite file</button></div>\
+<p style=\"font-size:0.8rem;color:var(--text-muted);margin-top:0.4rem\">The invite holds the mailbox key, so it goes to a <code>0600</code> file, never to this page. Revoke a device from the roster above.</p>\
+<div id=\"admin-out\" style=\"margin-top:0.6rem\"></div></div>"
+            .to_string()
+    } else {
+        "<p style=\"color:var(--text-muted);font-size:0.85rem\">Sync and pairing stay in the terminal: <code>anamn sync now</code>, <code>anamn sync invite</code> (or start the console with <code>anamn dash --admin</code>).</p>".to_string()
+    };
     let state = if !enabled {
         "<span class=\"warn\">off</span> — this store is local only".to_string()
     } else if r["stale"] == true {
@@ -870,7 +941,7 @@ fn sync_html(r: &serde_json::Value) -> String {
 <div class=\"panel\"><h3>Mailbox roster</h3>\
 <p style=\"font-size:0.85rem;color:var(--text-muted);margin-bottom:0.5rem\">The allowlist lives on the mailbox, so reading it is a network call; it runs only when you ask, and the console waits for it (up to 30s).</p>\
 <button class=\"theme-btn\" id=\"roster-btn\">check mailbox roster</button><div id=\"roster-out\" style=\"margin-top:0.6rem\"></div></div>\
-<p style=\"color:var(--text-muted);font-size:0.85rem\">Sync and pairing stay in the terminal: <code>anamn sync now</code>, <code>anamn sync invite</code>.</p>",
+{admin_panel}",
         if r["url"].is_string() {
             s(&r["url"])
         } else {
@@ -886,6 +957,168 @@ fn sync_html(r: &serde_json::Value) -> String {
             "none"
         },
     )
+}
+
+/// The `/api/sync/<action>` routes that need admin scope (#384).
+const ADMIN_ACTIONS: &[&str] = &["now", "invite", "revoke"];
+
+/// A device id as the mailbox issues them: a ULID or a short label. The
+/// charset keeps it safe in a file name and a query string.
+fn device_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Run one admin action. Each reuses the CLI's own sync code, so the two
+/// surfaces cannot drift; a mailbox refusal is reported, not raised.
+fn admin_action(
+    store: &mut Store,
+    action: &str,
+    body: &str,
+    stream: &mut TcpStream,
+    health: &Health<'_>,
+) -> Result<(), Error> {
+    let fields = parse_form(body);
+    let field = |k: &str| {
+        fields
+            .iter()
+            .find(|(name, _)| name == k)
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let bad = |stream: &mut TcpStream, msg: &str| {
+        write_res(
+            stream,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            msg.as_bytes(),
+        )
+        .map_err(Error::from)
+    };
+    let outcome = match action {
+        "now" => crate::commands::sync::sync_once(store, &mut |w| eprintln!("anamn: warning: {w}"))
+            .map(|round| round.to_json()),
+        "revoke" => {
+            let id = field("device_id");
+            if !device_id_ok(&id) {
+                return bad(stream, "invalid: device_id must be a device id");
+            }
+            // Never `reopen`: emptying the allowlist stays a deliberate CLI
+            // step (`sync revoke --reopen-bootstrap`).
+            crate::commands::sync::revoke_report(store, &id, false).map(|(report, _)| report)
+        }
+        "invite" => {
+            let target = field("for");
+            if !device_id_ok(&target) {
+                return bad(
+                    stream,
+                    "invalid: name the device the invite is for (its id, from `anamn sync status` there)",
+                );
+            }
+            crate::commands::sync::mint_invite_string(store, Some(&target)).and_then(
+                |(invite, url)| {
+                    let path = write_invite_file(health.db_path, &target, &invite).map_err(|e| {
+                        crate::Failure {
+                            code: "io-error".to_string(),
+                            message: format!("io error: writing the invite file: {e}"),
+                        }
+                    })?;
+                    let shown = path.display().to_string();
+                    Ok(serde_json::json!({
+                        "for": target,
+                        "url": url,
+                        "path": shown,
+                        "command": format!("anamn sync accept - < {shown}"),
+                        "note": "copy the file to that device (e.g. scp), run the command there, then delete both copies; it holds the mailbox key",
+                    }))
+                },
+            )
+        }
+        other => {
+            return bad(stream, &format!("unknown admin action {other:?}"));
+        }
+    };
+    match outcome {
+        Ok(report) => write_res(
+            stream,
+            "200 OK",
+            "application/json",
+            report.to_string().as_bytes(),
+        )
+        .map_err(Error::from),
+        Err(f) => {
+            let status = match f.code.as_str() {
+                "sync-not-on" | "sync-off" | "sync-bad-url" | "sync-credentials" | "invalid"
+                | "unsupported" => "400 Bad Request",
+                // The mailbox said no: the last device, an unenrolled caller.
+                "sync-forbidden" => "409 Conflict",
+                _ => "502 Bad Gateway",
+            };
+            let msg = format!("error: {}", f.message);
+            write_res(stream, status, "text/plain; charset=utf-8", msg.as_bytes())
+                .map_err(Error::from)
+        }
+    }
+}
+
+/// Write an invite into `invites/` beside the store: the directory `0700`,
+/// the file `0600` and new, so the string reaches no page, response or log.
+fn write_invite_file(
+    db_path: &std::path::Path,
+    target: &str,
+    invite: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."))
+        .join("invites");
+    std::fs::create_dir_all(&dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        options.mode(0o600);
+    }
+    let path = dir.join(format!(
+        "invite-{target}-{}.txt",
+        anamn_core::store::now_secs()
+    ));
+    let mut file = options.open(&path)?;
+    file.write_all(format!("{invite}\n").as_bytes())?;
+    file.sync_all()?;
+    Ok(path)
+}
+
+/// The roster joined with what this store has seen (#384): for each
+/// allowlisted device, its newest write here, so a silent one stands out.
+/// The mailbox keeps no last-seen, so this is the honest local answer.
+fn roster_rows(store: &Store, members: &serde_json::Value) -> Result<serde_json::Value, Error> {
+    let me = store.device_id()?;
+    let seen = serde_json::to_value(store.devices_seen()?).unwrap_or_default();
+    let rows: Vec<_> = members
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.as_str())
+        .map(|id| {
+            let local = seen
+                .as_array()
+                .and_then(|all| all.iter().find(|s| s["device_id"] == id));
+            serde_json::json!({
+                "device_id": id,
+                "this_device": id == me,
+                "memories": local.map(|s| s["memories"].clone()).unwrap_or(serde_json::json!(0)),
+                "last_write_at": local.map(|s| s["last_write_at"].clone()).unwrap_or(serde_json::Value::Null),
+            })
+        })
+        .collect();
+    Ok(serde_json::Value::Array(rows))
 }
 
 /// Sync is stale when it is on and a write has waited longer than
@@ -928,7 +1161,7 @@ struct View {
     page: usize,
 }
 
-fn page(store: &Store, view: &View, nonce: &str) -> Result<String, Error> {
+fn page(store: &Store, view: &View, nonce: &str, admin: bool) -> Result<String, Error> {
     let q = view.q.as_str();
     let live = store.list_live()?;
     let total = live.len();
@@ -1162,7 +1395,7 @@ fn page(store: &Store, view: &View, nonce: &str) -> Result<String, Error> {
         }
     }
 
-    let sync_html = sync_html(&sync);
+    let sync_html = sync_html(&sync, admin);
 
     let graph_data_json = script_json(&serde_json::json!({
         "nodes": initial_nodes,
@@ -1389,7 +1622,7 @@ document.addEventListener('keydown', e => {{
 
 // Every control is wired here: the CSP admits no inline handlers (#381).
 document.addEventListener('click', e => {{
-  const t = e.target.closest('[data-tab],[data-copy],[data-close],#theme-btn,#graph-all,#roster-btn,.hist-link,.graph-link');
+  const t = e.target.closest('[data-tab],[data-copy],[data-close],[data-revoke],#theme-btn,#graph-all,#roster-btn,#sync-now-btn,#invite-btn,.hist-link,.graph-link');
   if (!t) {{
     if (e.target.id === 'hist-modal') closeModal();
     return;
@@ -1407,6 +1640,14 @@ document.addEventListener('click', e => {{
     renderGraph(graphData);
   }}
   else if (t.id === 'roster-btn') loadRoster(t);
+  else if (t.id === 'sync-now-btn') adminPost(t, 'now', '', 'Push and pull with the mailbox now?');
+  else if (t.id === 'invite-btn') {{
+    const id = document.getElementById('invite-for').value.trim();
+    adminPost(t, 'invite', 'for=' + encodeURIComponent(id),
+      'Write an invite for ' + id + ' to a 0600 file? It holds the mailbox key.');
+  }}
+  else if (t.dataset.revoke) adminPost(t, 'revoke', 'device_id=' + encodeURIComponent(t.dataset.revoke),
+    'Revoke ' + t.dataset.revoke + ' from the mailbox? Its pushes and pulls stop.');
   else if (t.matches('.hist-link')) {{
     e.preventDefault();
     openHistoryModal(t.getAttribute('data-id'));
@@ -1603,11 +1844,73 @@ async function loadRoster(btn) {{
     const r = await (await fetch('/api/sync/devices')).json();
     if (!r.available) {{ out.replaceChildren(el('p', 'color:var(--warning)', 'Unavailable: ' + r.reason)); return; }}
     if (r.note) {{ out.replaceChildren(el('p', '', r.note)); return; }}
-    const ul = el('ul', 'list-style:none;font-family:var(--font-mono);font-size:0.85rem');
-    (r.devices || []).forEach(id => ul.append(el('li', '', id)));
-    out.replaceChildren(el('p', '', (r.devices || []).length + ' device(s) on the allowlist:'), ul);
+    // Last write is what this store has seen from each device (#384); the
+    // mailbox keeps no last-seen of its own.
+    const admin = !!document.getElementById('sync-now-btn');
+    const table = el('table', '');
+    table.className = 'grid';
+    const head = el('tr', '');
+    ['device', 'memories here', 'newest write here'].concat(admin ? [''] : [])
+      .forEach(h => head.append(el('th', '', h)));
+    table.append(head);
+    const now = Date.now() / 1000;
+    (r.rows || []).forEach(d => {{
+      const tr = el('tr', '');
+      const id = el('td', 'font-family:var(--font-mono);font-size:0.85rem', d.device_id + (d.this_device ? ' (this device)' : ''));
+      const seen = d.last_write_at == null ? 'none seen' : agoText(now - d.last_write_at) + ' ago';
+      tr.append(id, el('td', '', String(d.memories)), el('td', '', seen));
+      if (admin) {{
+        const cell = el('td', '');
+        const b = el('button', '', 'revoke');
+        b.className = 'theme-btn';
+        b.dataset.revoke = d.device_id;
+        cell.append(b);
+        tr.append(cell);
+      }}
+      table.append(tr);
+    }});
+    out.replaceChildren(el('p', '', (r.rows || []).length + ' device(s) on the allowlist:'), table);
   }} catch (err) {{
     out.replaceChildren(el('p', 'color:var(--danger)', 'Roster failed: ' + err));
+  }} finally {{
+    btn.disabled = false;
+  }}
+}}
+
+function agoText(secs) {{
+  if (secs < 3600) return Math.max(1, Math.round(secs / 60)) + 'm';
+  if (secs < 86400) return Math.round(secs / 3600) + 'h';
+  return Math.round(secs / 86400) + 'd';
+}}
+// One admin action (#384): confirm, POST, and show the answer as text. The
+// invite answer carries only the file's path and the command, never the
+// invite itself.
+async function adminPost(btn, action, body, question) {{
+  if (!confirm(question)) return;
+  const out = document.getElementById('admin-out') || document.getElementById('roster-out');
+  btn.disabled = true;
+  out.replaceChildren(el('p', 'color:var(--text-muted)', 'Asking the mailbox…'));
+  try {{
+    const res = await fetch('/api/sync/' + action, {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/x-www-form-urlencoded'}},
+      body
+    }});
+    const text = await res.text();
+    if (!res.ok) {{ out.replaceChildren(el('p', 'color:var(--danger)', text)); return; }}
+    const r = JSON.parse(text);
+    if (action === 'invite') {{
+      out.replaceChildren(
+        el('p', '', 'Invite for ' + r.for + ' written to ' + r.path),
+        el('pre', 'white-space:pre-wrap;font-family:var(--font-mono);font-size:0.8rem', r.command),
+        el('p', 'color:var(--text-muted);font-size:0.8rem', r.note));
+    }} else if (action === 'revoke') {{
+      out.replaceChildren(el('p', '', (r.revoked ? 'revoked ' : 'not enrolled: ') + r.device_id));
+    }} else {{
+      out.replaceChildren(el('p', '', 'sync now: pushed ' + r.pushed + ', pulled ' + r.pulled + ', applied ' + r.applied));
+    }}
+  }} catch (err) {{
+    out.replaceChildren(el('p', 'color:var(--danger)', action + ' failed: ' + err));
   }} finally {{
     btn.disabled = false;
   }}

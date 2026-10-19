@@ -1293,3 +1293,282 @@ fn dash_cookie_redirect_stays_on_host_and_keeps_the_view() {
         assert_eq!(header(&res, "location"), Some(want), "{target}");
     }
 }
+
+/// A console in the test's own HOME with `args`, and its listen envelope.
+fn spawn_home_console_with(
+    db: &std::path::Path,
+    args: &[&str],
+) -> (Console, String, serde_json::Value) {
+    let home = db.with_extension("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut all = vec!["dash", "--json", "--port", "0"];
+    all.extend_from_slice(args);
+    let mut child = Command::new(bin())
+        .args(&all)
+        .env("ANAMN_DB", db)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("ANAMN_TEST_KEY", "wp-dash-key")
+        .env_remove("ANAMN_KEY")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("dash spawn");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("listen json");
+    let env: serde_json::Value = serde_json::from_str(&line).expect("json");
+    let url = env["data"]["url"].as_str().expect("url").to_string();
+    (Console(child), url, env)
+}
+
+/// A same-origin POST carrying `token` as a Bearer header.
+fn admin_post(path: &str, addr: &str, token: &str, body: &str) -> (u16, String) {
+    http_post_with(
+        path,
+        addr,
+        body,
+        &format!("Authorization: Bearer {token}\r\nOrigin: http://{addr}\r\n"),
+    )
+}
+
+/// Stub P7 Worker for the admin actions (#384): an allowlist, signed
+/// invites that hand back a fixed nonce, revoke that refuses the last
+/// device without `reopen=bootstrap` as the real Worker does, and an empty
+/// push/pull.
+fn serve_admin_worker(
+    initial: Vec<String>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::sync::{Arc, Mutex};
+    let members = Arc::new(Mutex::new(initial));
+    let shared = Arc::clone(&members);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for incoming in listener.incoming().take(64) {
+            let Ok(mut s) = incoming else { continue };
+            let req = common::read_request(&mut s);
+            let line = req.lines().next().unwrap_or("").to_string();
+            let body_after = req.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            let mut members = members.lock().expect("lock");
+            let query = |key: &str| {
+                line.split(&format!("{key}="))
+                    .nth(1)
+                    .unwrap_or("")
+                    .split(&[' ', '&'][..])
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let (status, body) = if line.starts_with("GET /v1/devices") {
+                let list = members
+                    .iter()
+                    .map(|d| format!(r#"{{"device_id":"{d}","approved_at":1}}"#))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                (200, format!(r#"{{"ok":true,"devices":[{list}]}}"#))
+            } else if line.starts_with("POST /v1/devices") {
+                let id = body_after
+                    .split("\"device_id\"")
+                    .nth(1)
+                    .unwrap_or("")
+                    .split('"')
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_string();
+                let fresh = !members.contains(&id);
+                if fresh {
+                    members.push(id.clone());
+                }
+                (
+                    200,
+                    format!(r#"{{"ok":true,"enrolled":{fresh},"device_id":"{id}"}}"#),
+                )
+            } else if line.starts_with("DELETE /v1/devices") {
+                let id = query("device_id");
+                if members.len() == 1 && members[0] == id && !line.contains("reopen=bootstrap") {
+                    (
+                        409,
+                        r#"{"ok":false,"error":{"code":"last-device"}}"#.to_string(),
+                    )
+                } else {
+                    let before = members.len();
+                    members.retain(|d| d != &id);
+                    let removed = members.len() < before;
+                    (
+                        200,
+                        format!(r#"{{"ok":true,"revoked":{removed},"mailbox_mode":"allowlist"}}"#),
+                    )
+                }
+            } else if line.starts_with("POST /v1/invites") {
+                (
+                    200,
+                    r#"{"ok":true,"nonce":"n0nce-dash-384","expires_at":9999999999}"#.to_string(),
+                )
+            } else if line.starts_with("POST /v1/push") {
+                (
+                    200,
+                    r#"{"ok":true,"accepted":1,"duplicates":0}"#.to_string(),
+                )
+            } else if line.starts_with("GET /v1/pull") {
+                (200, r#"{"ok":true,"events":[]}"#.to_string())
+            } else {
+                (
+                    404,
+                    r#"{"ok":false,"error":{"code":"not-found"}}"#.to_string(),
+                )
+            };
+            drop(members);
+            let resp = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    (format!("http://{addr}"), shared)
+}
+
+/// #384: admin actions need a console started with `--admin`. A token-less
+/// console and a write-scope one refuse them; an admin one still refuses a
+/// cross-origin POST or a GET, and only it shows the controls.
+#[test]
+fn dash_admin_actions_need_an_admin_console() {
+    let db = tmp_db();
+    seed(&db, "admin gate fixture");
+
+    let (_c, url, _) = spawn_home_console_with(&db, &[]);
+    let addr = addr_of(&url);
+    let (st, res) = http_post_with(
+        "/api/sync/now",
+        &addr,
+        "",
+        &format!("Origin: http://{addr}\r\n"),
+    );
+    assert_eq!(st, 403, "{res}");
+    assert!(body_of(&res).contains("--admin"), "{res}");
+    drop(_c);
+
+    let (_c, url, env) = spawn_home_console_with(&db, &["--token"]);
+    assert_eq!(env["data"]["token_scope"], "write");
+    let addr = addr_of(&url);
+    let tok = token_of(&url).unwrap();
+    let (st, res) = admin_post("/api/sync/now", &addr, &tok, "");
+    assert_eq!(st, 403, "{res}");
+    assert!(body_of(&res).contains("admin scope"), "{res}");
+    let (_, page) = http_get_authed("/", &addr, &tok);
+    assert!(
+        !page.contains("id=\"sync-now-btn\""),
+        "no admin controls for write scope"
+    );
+    drop(_c);
+
+    let (_c, url, env) = spawn_home_console_with(&db, &["--admin"]);
+    assert_eq!(env["data"]["auth"], "token");
+    assert_eq!(env["data"]["token_scope"], "admin");
+    let addr = addr_of(&url);
+    let tok = token_of(&url).expect("--admin mints a token");
+    let (_, page) = http_get_authed("/", &addr, &tok);
+    assert!(page.contains("id=\"sync-now-btn\""), "admin controls shown");
+    assert!(!has_inline_handler(&page));
+    // Sync is off here: the action runs and reports that, not a 403.
+    let (st, res) = admin_post("/api/sync/now", &addr, &tok, "");
+    assert_eq!(st, 400, "{res}");
+    assert!(body_of(&res).contains("sync"), "{res}");
+    let (st, _) = http_post_with(
+        "/api/sync/now",
+        &addr,
+        "",
+        &format!("Authorization: Bearer {tok}\r\nOrigin: http://evil.example\r\n"),
+    );
+    assert_eq!(st, 403, "cross-origin admin POST refused");
+    let (st, _) = http_get_authed("/api/sync/now", &addr, &tok);
+    assert_eq!(st, 405, "admin actions are POST only");
+    drop(_c);
+    let _ = std::fs::remove_file(&db);
+}
+
+/// #384: an admin console syncs, writes an invite to a `0600` file and
+/// answers with only its path and the command (never the invite, which
+/// holds the mailbox key), revokes a device, and still refuses the last
+/// one. Roster rows carry the newest write this store has seen from each.
+#[cfg(unix)]
+#[test]
+fn dash_admin_syncs_invites_to_a_file_and_revokes_but_not_the_last() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let db = tmp_db();
+    let (worker, members) = serve_admin_worker(vec!["dev-other".to_string()]);
+    let join = format!("anamn-sync:1|{worker}|toktok|mailbox-key-384");
+    let out = anamn(&db, &["init", "--sync", &join, "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = anamn(&db, &["sync", "enroll", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let me: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let me = me["data"]["device_id"].as_str().unwrap().to_string();
+    seed(&db, "admin sync fixture");
+
+    let (_c, url, _) = spawn_home_console_with(&db, &["--admin"]);
+    let addr = addr_of(&url);
+    let tok = token_of(&url).unwrap();
+
+    let (st, res) = admin_post("/api/sync/now", &addr, &tok, "");
+    assert_eq!(st, 200, "{res}");
+    let r: serde_json::Value = serde_json::from_str(body_of(&res)).unwrap();
+    assert!(r["pushed"].as_u64().unwrap() >= 1, "{r}");
+
+    let (st, res) = http_get_authed("/api/sync/devices", &addr, &tok);
+    assert_eq!(st, 200, "{res}");
+    let r: serde_json::Value = serde_json::from_str(body_of(&res)).unwrap();
+    let rows = r["rows"].as_array().expect("rows");
+    let mine = rows
+        .iter()
+        .find(|d| d["device_id"] == me.as_str())
+        .expect("own row");
+    assert!(mine["last_write_at"].is_i64(), "{r}");
+    assert_eq!(mine["this_device"], true);
+    let other = rows
+        .iter()
+        .find(|d| d["device_id"] == "dev-other")
+        .expect("other row");
+    assert!(
+        other["last_write_at"].is_null(),
+        "no write seen from it: {r}"
+    );
+
+    let (st, res) = admin_post("/api/sync/invite", &addr, &tok, "for=");
+    assert_eq!(st, 400, "an invite names the device it is for: {res}");
+    let (st, res) = admin_post("/api/sync/invite", &addr, &tok, "for=dev-new");
+    assert_eq!(st, 200, "{res}");
+    assert!(
+        !res.contains("mailbox-key-384"),
+        "the mailbox key leaked: {res}"
+    );
+    assert!(!res.contains("n0nce-dash-384"), "the invite leaked: {res}");
+    let r: serde_json::Value = serde_json::from_str(body_of(&res)).unwrap();
+    let path = std::path::PathBuf::from(r["path"].as_str().expect("path"));
+    assert!(
+        r["command"].as_str().unwrap().contains("sync accept -"),
+        "{r}"
+    );
+    let meta = std::fs::metadata(&path).expect("invite file");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let invite = std::fs::read_to_string(&path).unwrap();
+    assert!(invite.contains("mailbox-key-384") && invite.contains("n0nce-dash-384"));
+    std::fs::remove_file(&path).unwrap();
+
+    let (st, res) = admin_post("/api/sync/revoke", &addr, &tok, "device_id=dev-other");
+    assert_eq!(st, 200, "{res}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body_of(&res)).unwrap()["revoked"],
+        true
+    );
+    let (st, res) = admin_post("/api/sync/revoke", &addr, &tok, &format!("device_id={me}"));
+    assert_eq!(st, 409, "the last device stays: {res}");
+    assert!(body_of(&res).contains("last device"), "{res}");
+    assert_eq!(*members.lock().unwrap(), vec![me.clone()]);
+    drop(_c);
+    let _ = std::fs::remove_file(&db);
+}

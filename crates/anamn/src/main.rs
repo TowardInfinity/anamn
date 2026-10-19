@@ -690,6 +690,11 @@ enum Cmd {
         /// TCP port. 0 = ephemeral (tests).
         #[arg(long, default_value_t = 7431)]
         port: u16,
+        /// Register the dash token with admin scope (minting one when none
+        /// is given), which unlocks Sync now, Revoke device and Invite a
+        /// device in the console (#384).
+        #[arg(long)]
+        admin: bool,
     },
     /// Summarize the bank: trust-tier mix, repeated entities, facet counts.
     Profile,
@@ -917,7 +922,8 @@ enum SyncAction {
     },
     /// Accept a pasteable HTTPS invite on this device.
     Accept {
-        /// Invite string from `anamn sync invite`.
+        /// Invite string from `anamn sync invite`, or `-` to read it from
+        /// stdin (keeps the mailbox key out of the process list).
         invite: String,
     },
     /// Write an age-encrypted snapshot of the live set to `--out`
@@ -1951,9 +1957,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 json,
             )?;
         }
-        Cmd::Dash { bind, port } => {
+        Cmd::Dash { bind, port, admin } => {
             // Token precedence: the flag (empty = mint one), then the env
             // var, then none (documented as trusting every local user).
+            // `--admin` always has one: admin actions need a credential.
             let token = match resolved_token {
                 Some(t) if t.is_empty() => Some(mint_dash_token().map_err(Failure::new)?),
                 Some(t) => Some(t),
@@ -1961,11 +1968,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
                     .ok()
                     .filter(|t| !t.is_empty()),
             };
+            let token = match token {
+                None if admin => Some(mint_dash_token().map_err(Failure::new)?),
+                t => t,
+            };
             let health = dash::Health {
                 db_path: &path,
                 key_source: key_source.name(),
             };
-            dash::serve(&mut store, &bind, port, json, token, health).map_err(Failure::new)?;
+            dash::serve(&mut store, &bind, port, json, token, admin, health)
+                .map_err(Failure::new)?;
         }
         Cmd::ConfigPath => {
             return Err(Failure {
