@@ -169,13 +169,14 @@ fn capture(db: &Path, payload: &str) -> Value {
     serde_json::from_str::<Value>(&out).expect("JSON envelope")["data"].clone()
 }
 
-fn body(db: &Path, id: &str) -> String {
+fn get(db: &Path, id: &str) -> Value {
     let (code, out, err) = run(db, &["get", "--json", id], "");
     assert_eq!(code, 0, "get: {err}{out}");
-    serde_json::from_str::<Value>(&out).expect("JSON")["data"]["body"]
-        .as_str()
-        .expect("body")
-        .to_string()
+    serde_json::from_str::<Value>(&out).expect("JSON")["data"].clone()
+}
+
+fn body(db: &Path, id: &str) -> String {
+    get(db, id)["body"].as_str().expect("body").to_string()
 }
 
 #[test]
@@ -273,7 +274,18 @@ fn agy_stop_captures_the_turn_from_the_full_transcript() {
     let r = capture(&db, &stop("g-c", &t, "NO_TOOL_CALL"));
     assert_eq!(r["stored"], json!(true), "{r}");
     assert_eq!(r["salience"], json!("correction"), "{r}");
-    let b = body(&db, r["id"].as_str().expect("id"));
+    let id = r["id"].as_str().expect("id");
+    let prov = get(&db, id)["provenance"]
+        .as_str()
+        .expect("provenance")
+        .to_string();
+    for token in ["harness:agy", "session:g-c"] {
+        assert!(
+            prov.split_whitespace().any(|t| t == token),
+            "{token} in {prov}"
+        );
+    }
+    let b = body(&db, id);
     // The last turn, whole (the cut `transcript.jsonl` would keep 8 chars),
     // without agy's metadata, with the start of the final reply.
     assert!(b.contains(prompt), "{b}");
