@@ -81,7 +81,7 @@ anamn sync revoke <device-id> [--json]
 anamn sync snapshot --out PATH [--json]
 anamn sync catch-up --from PATH [--mailbox URL] [--json]
 anamn update [--check] [--yes] [--version TAG] [--dir DIR] [--json]
-anamn setup [--dry-run] [--install <harness> [--mcp]|--uninstall <harness>|--refresh] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
+anamn setup [--dry-run] [--install <harness> [--mcp]|--uninstall <harness>|--adopt <harness>|--refresh] [--claude|--codex|--opencode|--omp|--pi|--agy|--hermes] [--json]
 anamn token create --name <n> --scope read|write|admin [--ttl 30d] [--window 09:00-19:00] [--harness H] [--json]
 anamn token list [--json]
 anamn token revoke <name> [--json]
@@ -954,6 +954,23 @@ anamn forget <id> [--hard] [--json]
   pruned; delete them when you no longer want them. When any harness
   is refused the envelope is the error envelope (`ok: false`, `error.code`
   `wiring-refused`) with the same report added as `data`.
+- `setup --adopt <harness>` (#402) takes a wired harness's config as it
+  stands now, after a hand edit, as the record's baseline. `doctor` then
+  reads it as `wired`, and `--uninstall`/`--refresh` work on it again. It
+  writes only the record (`wiring.json`), never a harness file. Every entry
+  anamn still needs must be in the config once, as install wrote it, and
+  every file anamn owns must be unchanged. The MCP server alone may be gone
+  (removed by hand): the record then forgets it and the harness counts as
+  installed without `--mcp`, so `--refresh` does not put it back. Anything
+  else is **refused**, naming the entry or file, with nothing written: a
+  missing hook entry, an entry twice, an edited anamn file, or a server named
+  `anamn` that is not the one install added. A harness that is not wired is
+  refused too. After adopt, `--uninstall` takes out only anamn's entries and
+  keeps the owner's edits. `--dry-run` writes nothing. It cannot combine
+  with `--install`, `--uninstall`, `--refresh`, `--mcp` or a snippet flag
+  (exit 2). `--json` data: `harness`, `adopted` (the record was rewritten),
+  `dry_run`, `current` (it already matched: nothing to adopt), `configs` (the
+  configs re-recorded) and `dropped` (the entries the record forgot).
 
   The harnesses are `hermes`, `pi`, `omp`, `opencode`, `claude` and
   `claude-desktop`, plus two

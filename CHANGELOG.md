@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `anamn setup --adopt <harness>` (#402) takes a hand-edited harness config as the new install baseline, writing only anamn's record. A harness whose MCP server was removed by hand, or whose config gained the owner's own entries, reads `wired` again, and `--uninstall` and `--refresh` work on it, keeping the owner's edits. A missing hook entry, a duplicated entry or an edited anamn file is refused, naming what to fix.
+
 ## [0.11.0] — 2026-10-19
 
 ### Added

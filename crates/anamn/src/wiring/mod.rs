@@ -3176,6 +3176,247 @@ fn refresh_one(name: &str, done: &Installed, dry_run: bool) -> Result<serde_json
     Ok(row(name, status, Some(why), mcp, extra))
 }
 
+// ------------------------------------------------------------------- adopt
+
+/// `anamn setup --adopt <harness>` (#402): take a wired harness's config as
+/// it stands now — edited by hand since install — as the record's baseline.
+/// Every entry anamn still needs must be there once, as it wrote it, and every
+/// file it owns unchanged; the MCP server alone may be gone, and then the
+/// record forgets it. Only the record is written: the harness's files never.
+pub fn adopt(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failure> {
+    let mut record = Record::load().map_err(Failure::new)?;
+    let Some(done) = record.harnesses.get(h.name) else {
+        return Err(refused(
+            h,
+            "not wired, so there is nothing to adopt; run --install",
+        ));
+    };
+    for file in done.files.iter().filter(|f| f.kind == FileKind::Companion) {
+        let path = Path::new(&file.path);
+        let same = std::fs::read(path).is_ok_and(|bytes| sha256_hex(&bytes) == file.sha);
+        if !same {
+            return Err(refused(
+                h,
+                &format!(
+                    "{} is not the file install wrote; anamn adopts edits to the harness's \
+                     config, not to its own files. Remove it and run --uninstall then \
+                     --install, or put it back",
+                    path.display()
+                ),
+            ));
+        }
+    }
+
+    // The config steps, each paired with the step that wrote it, as
+    // uninstall pairs them.
+    let records: Vec<usize> = (0..done.files.len())
+        .filter(|&i| done.files[i].kind == FileKind::Config)
+        .collect();
+    let entry_of = |i: usize| -> Option<&ConfigEntry> {
+        let f = &done.files[i];
+        let nth = records
+            .iter()
+            .take_while(|&&r| r < i)
+            .filter(|&&r| done.files[r].path == f.path)
+            .count();
+        h.entries_with(done.has_mcp())
+            .filter(|e| Path::new(&f.path).ends_with(e.config))
+            .nth(nth)
+    };
+    // What each kept step's record becomes: `(index, sha, before_sha)`.
+    let mut rebased: Vec<(usize, String, String)> = Vec::new();
+    let mut dropped: Vec<usize> = Vec::new();
+    let mut paths: Vec<&str> = Vec::new();
+    for &i in &records {
+        if !paths.contains(&done.files[i].path.as_str()) {
+            paths.push(&done.files[i].path);
+        }
+    }
+    for config in paths {
+        let path = Path::new(config);
+        let mut text = std::fs::read_to_string(path).map_err(|e| {
+            refused(
+                h,
+                &format!("{} cannot be read ({e}); run --uninstall", path.display()),
+            )
+        })?;
+        // Last step first, each from the text the one after it leaves, the
+        // way uninstall will take them back.
+        for &i in records
+            .iter()
+            .rev()
+            .filter(|&&i| done.files[i].path == config)
+        {
+            let file = &done.files[i];
+            let entry = entry_of(i);
+            let after = sha256_hex(text.as_bytes());
+            if file.created {
+                rebased.push((i, after, String::new()));
+                continue;
+            }
+            if !file.value.is_empty() {
+                // A config the harness rewrites is judged by its member's
+                // value (#378), whatever the bytes.
+                if !member_by_value(&text, file) {
+                    return Err(refused(
+                        h,
+                        &format!(
+                            "our server in {} is not the one install added; restore it, or \
+                             run --uninstall",
+                            path.display()
+                        ),
+                    ));
+                }
+                text = without_member(&text, file).map_err(|why| refused(h, &why))?;
+                rebased.push((i, after, sha256_hex(text.as_bytes())));
+                continue;
+            }
+            match occurrences(&text, &file.added) {
+                1 => {
+                    text = text.replacen(&file.added, "", 1);
+                    rebased.push((i, after, sha256_hex(text.as_bytes())));
+                }
+                0 if entry.is_some_and(|e| e.mcp) => {
+                    // The owner took the server out. One still named ours
+                    // there is an edit the harness loads: not ours to adopt.
+                    let held = match entry.map(|e| (e.format, e.wiring)) {
+                        Some((Format::Yaml, Wiring::Member([key]))) => {
+                            splice::yaml_member_named(&text, key, MARKER).unwrap_or(true)
+                        }
+                        Some((_, Wiring::Member(members))) => names_our_server(&text, members),
+                        _ => true,
+                    };
+                    if held {
+                        return Err(refused(
+                            h,
+                            &format!(
+                                "{} still holds a server named {MARKER:?} that is not the one \
+                                 install added; remove it or put ours back, then run --adopt \
+                                 again",
+                                path.display()
+                            ),
+                        ));
+                    }
+                    dropped.push(i);
+                }
+                0 => {
+                    return Err(refused(
+                        h,
+                        &format!(
+                            "{} no longer holds `{}`, which {} needs; put it back, or run \
+                             --uninstall then --install",
+                            path.display(),
+                            file.added.trim(),
+                            h.name
+                        ),
+                    ));
+                }
+                n => {
+                    return Err(refused(
+                        h,
+                        &format!(
+                            "our entry appears {n} times in {}; remove the extras by hand",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    // A server the harness's own CLI added, then removed by hand.
+    for (i, file) in done.files.iter().enumerate() {
+        if file.kind != FileKind::Cli {
+            continue;
+        }
+        match cli_member_is(file) {
+            Ok(Some(true)) => {}
+            Ok(None) => dropped.push(i),
+            Ok(Some(false)) => {
+                return Err(refused(
+                    h,
+                    &format!(
+                        "our server in {} changed since install; remove it or put it back, \
+                         then run --adopt again",
+                        file.path
+                    ),
+                ));
+            }
+            Err(why) => return Err(refused(h, &why)),
+        }
+    }
+
+    let changed = !dropped.is_empty()
+        || rebased.iter().any(|(i, sha, before)| {
+            done.files[*i].sha != *sha
+                || (!before.is_empty() && done.files[*i].before_sha != *before)
+        });
+    let shown: Vec<String> = dropped
+        .iter()
+        .map(|&i| {
+            let f = &done.files[i];
+            match f.kind {
+                FileKind::Cli => format!("the MCP server in {}", f.path),
+                _ => format!("`{}` in {}", f.added.trim(), f.path),
+            }
+        })
+        .collect();
+    let mut kept: Vec<&str> = rebased
+        .iter()
+        .map(|(i, ..)| done.files[*i].path.as_str())
+        .collect();
+    kept.dedup();
+    let report = serde_json::json!({
+        "harness": h.name,
+        "adopted": changed && !dry_run,
+        "dry_run": dry_run,
+        "current": !changed,
+        "configs": kept,
+        "dropped": shown,
+    });
+    if changed && !dry_run {
+        let done = record.harnesses.get_mut(h.name).expect("checked above");
+        for (i, sha, before) in &rebased {
+            done.files[*i].sha.clone_from(sha);
+            if !before.is_empty() {
+                done.files[*i].before_sha.clone_from(before);
+            }
+        }
+        if !dropped.is_empty() {
+            done.mcp = Some(false);
+            let mut i = 0;
+            done.files.retain(|_| {
+                i += 1;
+                !dropped.contains(&(i - 1))
+            });
+        }
+        record.save().map_err(Failure::new)?;
+    }
+    say(json, &report, |r| {
+        let name = r["harness"].as_str().unwrap_or("?");
+        let mut lines = Vec::new();
+        if r["current"] == true {
+            lines.push(format!(
+                "{name}: already matches the record, nothing to adopt"
+            ));
+        } else {
+            let verb = if r["dry_run"] == true {
+                "would adopt"
+            } else {
+                "adopted"
+            };
+            lines.push(format!("{name}: {verb} the config as it is now"));
+            for d in r["dropped"].as_array().into_iter().flatten() {
+                lines.push(format!("  forgets {}", d.as_str().unwrap_or("?")));
+            }
+            if r["dry_run"] == true {
+                lines.push("dry run, wrote nothing".to_string());
+            }
+        }
+        lines.join("\n")
+    });
+    Ok(())
+}
+
 /// `anamn setup --refresh`: re-install every recorded harness that is
 /// outdated or whose recipe renders other bytes than the record holds, with
 /// the flags it was installed with. Returns whether every harness is in

@@ -1023,6 +1023,147 @@ fn uninstall_reports_a_hand_edited_entry_and_does_not_revert_it() {
     assert!(companion.exists(), "the file the edited entry loads stays");
 }
 
+/// The Hermes MCP member install added (`--mcp`), as the config holds it.
+const HERMES_SERVER: &str =
+    "  anamn:\n    command: anamn\n    args:\n      - mcp\n    env:\n      ANAMN_HARNESS: hermes\n";
+
+/// A foreign server the owner adds beside scarf-projects.
+const OTHER_SERVER: &str = "    enabled: true\n  other:\n    command: other-mcp\n";
+
+fn hermes_entry(path: &Path) -> serde_json::Value {
+    let (code, out, err) = anamn(path, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    env["data"]["wiring"]["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["name"] == "hermes")
+        .expect("hermes is reported")
+        .clone()
+}
+
+/// #402: the owner took the MCP server out of a wired Hermes config by hand
+/// and added a server of their own. Every setup command refused it as
+/// `changed`; `--adopt` re-records what is there, writes nothing but the
+/// record, and leaves `--uninstall` taking out only what is still anamn's.
+#[test]
+fn adopt_rebaselines_a_hand_edited_wiring_and_uninstall_keeps_the_edit() {
+    let (_guard, path) = seeded("hermes", "before");
+    let config = path.join(".hermes/config.yaml");
+    let pristine = std::fs::read_to_string(&config).expect("config");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes", "--mcp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let wired = std::fs::read_to_string(&config).expect("config");
+    assert_eq!(wired.matches(HERMES_SERVER).count(), 1, "{wired}");
+    assert_eq!(wired.matches("    enabled: true\n").count(), 1, "{wired}");
+    let edited =
+        wired
+            .replacen(HERMES_SERVER, "", 1)
+            .replacen("    enabled: true\n", OTHER_SERVER, 1);
+    std::fs::write(&config, &edited).expect("edit");
+
+    assert_eq!(hermes_entry(&path)["config_state"], "changed");
+    let (code, _, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    assert_eq!(code, 1, "install refuses a changed wiring: {err}");
+    let (code, _, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
+    assert_eq!(code, 1, "and so does uninstall: {err}");
+
+    let before = tree(&path);
+    let (code, out, err) = anamn(
+        &path,
+        &["setup", "--adopt", "hermes", "--dry-run", "--json"],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["adopted"], false, "{out}");
+    assert_eq!(env["data"]["dry_run"], true, "{out}");
+    assert_eq!(
+        env["data"]["dropped"].as_array().map(Vec::len),
+        Some(1),
+        "{out}"
+    );
+    assert_eq!(tree(&path), before, "--dry-run writes nothing");
+
+    let (code, out, err) = anamn(&path, &["setup", "--adopt", "hermes", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["adopted"], true, "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        edited,
+        "adopt never rewrites the harness config"
+    );
+    let hermes = hermes_entry(&path);
+    assert_eq!(hermes["config_state"], "wired", "{hermes}");
+    assert_eq!(hermes["wired"], true, "{hermes}");
+    assert_eq!(hermes["surfaces"]["mcp"], false, "{hermes}");
+
+    // A second adopt has nothing to do, and refresh does not bring back the
+    // server the owner removed.
+    let (code, out, err) = anamn(&path, &["setup", "--adopt", "hermes", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(env["data"]["adopted"], false, "already current: {out}");
+    let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(std::fs::read_to_string(&config).expect("config"), edited);
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "hermes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        pristine.replacen("    enabled: true\n", OTHER_SERVER, 1),
+        "uninstall takes out exactly anamn's hooks and keeps the owner's server"
+    );
+    assert!(!path.join(".hermes/agent-hooks/anamn-recall.py").exists());
+}
+
+/// #402: adopt refuses, naming it, when an entry anamn needs is gone or a
+/// file it owns was edited — and then writes nothing, the record included.
+#[test]
+fn adopt_refuses_a_missing_hook_or_an_edited_companion() {
+    let (_guard, path) = seeded("hermes", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "hermes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".hermes/config.yaml");
+    let record = path.join(".config/anamn/wiring.json");
+    let wired = std::fs::read_to_string(&config).expect("config");
+    let hook = format!(
+        "  pre_llm_call:\n    - command: \"{}\"\n",
+        path.join(".hermes/agent-hooks/anamn-recall.py").display()
+    );
+    assert_eq!(wired.matches(&hook).count(), 1, "{wired}");
+    std::fs::write(&config, wired.replacen(&hook, "", 1)).expect("edit");
+    let kept = std::fs::read(&record).expect("record");
+    let (code, _, err) = anamn(&path, &["setup", "--adopt", "hermes"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("wiring-refused"), "{err}");
+    assert!(
+        err.contains("pre_llm_call"),
+        "the refusal names the entry: {err}"
+    );
+    assert_eq!(std::fs::read(&record).expect("record"), kept);
+
+    std::fs::write(&config, &wired).expect("restore");
+    let companion = path.join(".hermes/agent-hooks/anamn-settle.py");
+    let mut body = std::fs::read_to_string(&companion).expect("companion");
+    body.push_str("# mine\n");
+    std::fs::write(&companion, body).expect("edit companion");
+    let (code, _, err) = anamn(&path, &["setup", "--adopt", "hermes"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("anamn-settle.py"),
+        "the refusal names the file: {err}"
+    );
+    assert_eq!(std::fs::read(&record).expect("record"), kept);
+
+    let (_guard2, other) = seeded("hermes", "before");
+    let (code, _, err) = anamn(&other, &["setup", "--adopt", "hermes"]);
+    assert_eq!(code, 1, "nothing to adopt when it is not wired: {err}");
+    assert!(err.contains("not wired"), "{err}");
+}
+
 /// Unwiring something that is not wired is a no-op with a report, not an error
 /// and not a write.
 #[test]
