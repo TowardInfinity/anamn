@@ -681,7 +681,10 @@ anamn forget <id> [--hard] [--json]
   given) is
   `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":…}}`,
   `flat` is cursor's `{"additional_context":…}`; an abstention prints
-  nothing.
+  nothing. A value needs `=` (`--hook-output=flat`), so a bare
+  `--hook-output` never takes the question's first word, and it wins over
+  `--json`. Each body is bounded by `--budget`; cursor reads at most
+  10 000 characters of context.
   `hook install --hermes` prints the wrapper that calls it before each
   turn (and, commented, the session-end `capture-turn` retain).
 - `hook capture [--all]` is the turn-end encoder (#312), on unless
@@ -694,6 +697,9 @@ anamn forget <id> [--hard] [--json]
   prompt `hook recall` kept for the session (Claude Code's `Stop` carries
   only the reply), looked up under the payload's session and then under
   `ANAMN_SESSION`. A taken prompt is gone, so a turn is captured once.
+  cursor's `afterAgentResponse` carries no prompt at all, so its capture
+  pairs only with the stash `hook recall --payload` kept at
+  `beforeSubmitPrompt`.
   Whitespace in a session id becomes `_`, so it stays one provenance token.
   Only salient turns are stored: an explicit request to keep something
   ("remember", "always", "from now on", "I prefer", …) or a correction
@@ -767,7 +773,8 @@ anamn forget <id> [--hard] [--json]
   is grok's
   `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":…}}`,
   `flat` is cursor's `{"additional_context":…}`; nothing is printed when
-  nothing is served.
+  nothing is served. As in recall, a value needs `=` and the flag wins
+  over `--json`.
 - `hook settle [--every <minutes>]` is the session-end consolidation step
   (#316), meant to run detached after a session closes. It runs at most
   once per window per device (default 30 minutes, `--every 0` for no

@@ -978,7 +978,7 @@ fn cursor_conversation_turns_pair_and_recall_replies_as_hook_json() {
 
     // Nothing to recall yet: no reply at all, not an empty one.
     let out = recall(
-        &["--hook-output", "flat"],
+        &["--hook-output=flat"],
         submit(
             "c-1",
             "Remember that the staging database is called heronstage",
@@ -989,7 +989,7 @@ fn cursor_conversation_turns_pair_and_recall_replies_as_hook_json() {
     assert_eq!(r["stored"], json!(true), "{r}");
 
     let out = recall(
-        &["--hook-output", "flat"],
+        &["--hook-output=flat"],
         submit("c-2", "what is the staging database called?"),
     );
     let reply: Value = serde_json::from_str(&out).expect("one JSON reply");
@@ -999,7 +999,7 @@ fn cursor_conversation_turns_pair_and_recall_replies_as_hook_json() {
 
     // `nested` is Claude's shape, named for the prompt hook.
     let out = recall(
-        &["--hook-output", "nested"],
+        &["--hook-output=nested"],
         submit("c-3", "what is the staging database called?"),
     );
     let reply: Value = serde_json::from_str(&out).expect("one JSON reply");
@@ -1012,6 +1012,30 @@ fn cursor_conversation_turns_pair_and_recall_replies_as_hook_json() {
         .as_str()
         .expect("nested context");
     assert!(ctx.contains("heronstage"), "{reply}");
+
+    // A bare `--hook-output` is `nested` and never takes the question's
+    // first word; it wins over `--json`.
+    let (code, out, err) = run_env(
+        &db,
+        Some(KEY),
+        &cursor,
+        &[
+            "--json",
+            "hook",
+            "recall",
+            "--hook-output",
+            "what is the staging database called?",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "{err}{out}");
+    let reply: Value = serde_json::from_str(&out).expect("one JSON reply");
+    assert!(
+        reply["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|c| c.contains("heronstage")),
+        "{reply}"
+    );
 
     // A correction keeps the start of cursor's `text`, paired by
     // `conversation_id` with the prompt the recall stashed.

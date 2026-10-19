@@ -207,7 +207,7 @@ fn the_gate_cue_fires_once_per_session() {
     assert_eq!(hook_output("g3"), "", "served once, then silent");
 
     // cursor-agent (#401): snake_case `conversation_id`, and its flat
-    // `{"additional_context": …}` reply.
+    // `{"additional_context": …}` reply, which wins over `--json`.
     let cursor = |conversation: &str| {
         json!({
         "hook_event_name": "postToolUse",
@@ -223,10 +223,10 @@ fn the_gate_cue_fires_once_per_session() {
             &db,
             Some(KEY),
             &[],
-            &["hook", "cue", "--hook-output", "flat"],
+            &["--json", "hook", "cue", "--hook-output=flat"],
             &cursor(conversation).to_string(),
         );
-        assert_eq!(code, 0, "hook cue --hook-output flat: {err}{out}");
+        assert_eq!(code, 0, "hook cue --hook-output=flat: {err}{out}");
         out
     };
     let reply: Value = serde_json::from_str(&flat("c1")).expect("one JSON reply");

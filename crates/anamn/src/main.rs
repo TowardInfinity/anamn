@@ -990,9 +990,16 @@ enum HookAction {
         /// Print the bodies as a prompt hook's JSON reply instead of bare
         /// text: `nested` (the default) is Claude's
         /// `{"hookSpecificOutput":{"additionalContext":…}}`, `flat` is
-        /// cursor's `{"additional_context":…}` (#401). An abstention
+        /// cursor's `{"additional_context":…}` (#401). A value needs `=`
+        /// (`--hook-output=flat`); wins over `--json`. An abstention
         /// prints nothing.
-        #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "nested")]
+        #[arg(
+            long,
+            value_enum,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "nested"
+        )]
         hook_output: Option<HookOutput>,
         /// The turn prompt (or the latest user message). Read from stdin
         /// when omitted.
@@ -1001,7 +1008,8 @@ enum HookAction {
     /// Encode a finished turn from the harness's JSON payload on stdin
     /// (`user`/`prompt`, `assistant`/`last_assistant_message`, `session_id`,
     /// grok's camelCase `lastAssistantMessage`/`sessionId`, or cursor's
-    /// `text`/`conversation_id`).
+    /// `text`/`conversation_id`, whose prompt comes only from the stash
+    /// `hook recall --payload` keeps).
     /// Keeps only salient turns (an explicit "remember/always/from now on"
     /// or a correction), scrubbed and served from the next turn; a repeat
     /// reinforces the memory it duplicates. On unless `[hooks] capture =
@@ -1030,10 +1038,16 @@ enum HookAction {
     Cue {
         /// Print the bodies as a tool hook's JSON reply, which the host
         /// reads from stdout and hands to the model (#401): `nested` (the
-        /// default) is grok's and Claude's
-        /// `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":…}}`,
-        /// `flat` is cursor's `{"additional_context":…}`.
-        #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "nested")]
+        /// default) is grok's and Claude's `hookSpecificOutput` reply for
+        /// `PostToolUse`, `flat` is cursor's `{"additional_context":…}`. A
+        /// value needs `=` (`--hook-output=flat`); wins over `--json`.
+        #[arg(
+            long,
+            value_enum,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "nested"
+        )]
         hook_output: Option<HookOutput>,
     },
     /// Print a wrapper that runs `hook recall` before each turn.

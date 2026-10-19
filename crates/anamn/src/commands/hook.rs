@@ -219,7 +219,9 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                 return Ok(());
             };
             if let Some(report) = cue(&payload) {
-                if json {
+                // `--hook-output` wins over `--json`, as in recall: a host
+                // reads only its own reply shape.
+                if json && hook_output.is_none() {
                     emit(json, &report, |_| String::new());
                 } else {
                     let text: String = report["served"]
@@ -375,9 +377,6 @@ fn fired_harness(name: Option<&str>) -> String {
     }
 }
 
-/// Write a hook's text to stdout in one go, ignoring a failure: a host
-/// that closed the pipe (a timeout) must not see a panic on stderr or a
-/// non-zero exit.
 /// `--hook-output`: `text` as the JSON reply a host hands its model, or
 /// nothing at all when there is nothing to add (#401).
 fn hook_reply(shape: HookOutput, event: &str, text: &str) -> String {
@@ -393,6 +392,9 @@ fn hook_reply(shape: HookOutput, event: &str, text: &str) -> String {
     format!("{reply}\n")
 }
 
+/// Write a hook's text to stdout in one go, ignoring a failure: a host
+/// that closed the pipe (a timeout) must not see a panic on stderr or a
+/// non-zero exit.
 fn print_quietly(text: &str) {
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
