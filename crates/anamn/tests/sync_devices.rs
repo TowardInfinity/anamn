@@ -313,3 +313,44 @@ fn catch_up_pulls_http_tail_after_snapshot() {
     }
     let _ = std::fs::remove_file(&snap);
 }
+
+/// #384: `sync accept -` reads the invite from stdin, so the command the
+/// dash shows (`… sync accept - < FILE`) never puts the mailbox key in argv.
+#[test]
+fn accept_reads_the_invite_from_stdin() {
+    use std::io::Write as _;
+    let db = tmp_db("accept-stdin");
+    let url = serve_devices(vec!["dev-other".to_string()]);
+    let invite = format!("anamn-sync:1|{url}|toktok|keykeykey");
+    let (code, out) = run(&db, &["init", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let mut child = Command::new(bin())
+        .args(["sync", "accept", "-", "--json"])
+        .env("ANAMN_DB", &db)
+        .env("XDG_CONFIG_HOME", db.with_extension("cfg"))
+        .env("ANAMN_TEST_KEY", "wp-devices-key")
+        .env_remove("ANAMN_KEY")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn accept");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{invite}\n").as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(envelope(&stdout)["data"]["enrolled"], true);
+    let (code, out) = run(&db, &["sync", "status", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(envelope(&out)["data"]["url"], url.as_str());
+    let _ = std::fs::remove_file(&db);
+}
