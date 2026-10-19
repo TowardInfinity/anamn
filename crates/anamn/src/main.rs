@@ -735,10 +735,15 @@ enum Cmd {
         /// Unwire a harness: remove exactly what `--install` added.
         #[arg(long, value_name = "HARNESS")]
         uninstall: Option<String>,
+        /// Re-record a wired harness's config as it is now (edited by hand
+        /// since install) as the baseline, so doctor reads it as wired and
+        /// --uninstall/--refresh work on it again. Writes only the record.
+        #[arg(long, value_name = "HARNESS", conflicts_with_all = ["install", "uninstall", "mcp", "claude", "codex", "opencode", "omp", "pi", "agy", "hermes"])]
+        adopt: Option<String>,
         /// Re-install every wired harness whose wiring is outdated or whose
         /// recipe changed, with the flags it was installed with. Exits 1 if
         /// any harness was refused (a file edited since install).
-        #[arg(long, conflicts_with_all = ["install", "uninstall", "mcp", "claude", "codex", "opencode", "omp", "pi", "agy", "hermes"])]
+        #[arg(long, conflicts_with_all = ["install", "uninstall", "adopt", "mcp", "claude", "codex", "opencode", "omp", "pi", "agy", "hermes"])]
         refresh: bool,
         /// Claude Code settings snippet.
         #[arg(long)]
@@ -1397,6 +1402,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         install,
         mcp,
         uninstall,
+        adopt,
         refresh,
         claude,
         codex,
@@ -1412,6 +1418,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 std::process::exit(1);
             }
             return Ok(());
+        }
+        if let Some(name) = adopt.as_deref() {
+            return wiring::adopt(harness(name)?, *dry_run, cli.json);
         }
         // Wiring a harness is a config patch: no store, no key, no network.
         if install.is_some() || uninstall.is_some() {
