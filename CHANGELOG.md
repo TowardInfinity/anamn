@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `anamn setup --adopt <harness>` (#402) takes a hand-edited harness config as the new install baseline, writing only anamn's record. A harness whose MCP server was removed by hand, or whose config gained the owner's own entries, reads `wired` again, and `--uninstall` and `--refresh` work on it, keeping the owner's edits. A missing hook entry, a duplicated entry, an edited anamn file, or an edited config that anamn created (which uninstall would delete whole) is refused, naming what to fix.
+- `hook recall --payload`, `hook capture` and `hook cue` read grok's camelCase hook payloads (#401): `sessionId`, `lastAssistantMessage` and `toolInput`, beside the snake_case keys Claude Code sends. A grok subagent turn (`subagentType`) is skipped, and so is the extra `Stop` grok fires at session end (a `reason` other than `end_turn`), so the last turn is not captured twice.
 
 ## [0.11.0] — 2026-10-19
 

@@ -163,9 +163,23 @@ fn the_gate_cue_fires_once_per_session() {
     );
     // A new session is served afresh, and the report names the cue.
     let report = cue_report(&db, &claude_bash("s2", GATE));
-    assert_eq!(served_ids(&report), vec![id]);
+    assert_eq!(served_ids(&report), vec![id.clone()]);
     assert_eq!(report["served"][0]["cue"], "cue:cmd:scripts/validate.sh");
     assert_eq!(cue_text(&db, &claude_bash("s3", "ls -la")), "");
+
+    // grok (#401): camelCase `sessionId` and `toolInput`, deduped per
+    // session like Claude's.
+    let grok = |session: &str| {
+        json!({
+            "hookEventName": "post_tool_use",
+            "sessionId": session,
+            "toolName": "run_terminal_command",
+            "toolInput": {"command": GATE},
+        })
+    };
+    assert_eq!(served_ids(&cue_report(&db, &grok("g1"))), vec![id.clone()]);
+    assert!(served_ids(&cue_report(&db, &grok("g1"))).is_empty());
+    assert_eq!(served_ids(&cue_report(&db, &grok("g2"))), vec![id]);
 }
 
 #[test]

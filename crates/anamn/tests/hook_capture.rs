@@ -842,3 +842,88 @@ fn host_messages_are_neither_recalled_on_nor_captured() {
     );
     assert_eq!(r["stored"], json!(true), "{r}");
 }
+
+/// grok (#401) sends Claude's events with camelCase keys: `sessionId` on
+/// `UserPromptSubmit` (whose output grok discards, so recall only stashes),
+/// `lastAssistantMessage` on `Stop`. It also fires an extra `Stop` at
+/// session end, with a `reason` other than `end_turn`, and a turn inside a
+/// subagent names its `subagentType`: neither is captured.
+#[test]
+fn grok_camel_case_turns_pair_and_its_session_end_stop_is_skipped() {
+    let db = tmp_db("grok");
+    let grok = [("ANAMN_HARNESS", "grok")];
+    let prompt = json!({
+        "hookEventName": "user_prompt_submit",
+        "hook_event_name": "UserPromptSubmit",
+        "sessionId": "g-1",
+        "promptId": "p-1",
+        "prompt": "Always run the gate with env -u ANAMN_HARNESS",
+    });
+    let (code, out, err) = run_env(
+        &db,
+        Some(KEY),
+        &grok,
+        &["hook", "recall", "--payload"],
+        &prompt.to_string(),
+    );
+    assert_eq!(code, 0, "recall: {err}{out}");
+
+    // The session-end Stop leaves the stash for the real turn end.
+    let end = json!({
+        "hookEventName": "stop",
+        "hook_event_name": "Stop",
+        "sessionId": "g-1",
+        "reason": "session_end",
+        "lastAssistantMessage": "Noted.",
+    });
+    let r = capture(&db, &grok, end);
+    assert_eq!(r["stored"], json!(false), "{r}");
+    assert_eq!(r["reason"], json!("not a turn end"), "{r}");
+
+    let sub = json!({
+        "hookEventName": "stop",
+        "sessionId": "g-1",
+        "reason": "end_turn",
+        "subagentType": "explore",
+        "lastAssistantMessage": "Noted.",
+    });
+    let r = capture(&db, &grok, sub);
+    assert_eq!(r["reason"], json!("subagent"), "{r}");
+
+    let stop = json!({
+        "hookEventName": "stop",
+        "hook_event_name": "Stop",
+        "sessionId": "g-1",
+        "promptId": "p-1",
+        "reason": "end_turn",
+        "stopHookActive": false,
+        "lastAssistantMessage": "Noted.",
+    });
+    let r = capture(&db, &grok, stop);
+    assert_eq!(r["stored"], json!(true), "{r}");
+    let body = get(&db, r["id"].as_str().expect("id"))["body"]
+        .as_str()
+        .expect("body")
+        .to_string();
+    assert!(body.contains("env -u ANAMN_HARNESS"), "{body}");
+    assert_eq!(live_count(&db), 1);
+
+    // A correction keeps the start of grok's `lastAssistantMessage`.
+    let r = capture(
+        &db,
+        &grok,
+        json!({
+            "hookEventName": "stop",
+            "sessionId": "g-2",
+            "reason": "end_turn",
+            "prompt": "No, the key lives in db.key on a1, not in the shell",
+            "lastAssistantMessage": "Right — a1 reads it through the wrapper.",
+        }),
+    );
+    assert_eq!(r["salience"], json!("correction"), "{r}");
+    let body = get(&db, r["id"].as_str().expect("id"))["body"]
+        .as_str()
+        .expect("body")
+        .to_string();
+    assert!(body.contains("through the wrapper"), "{body}");
+}
