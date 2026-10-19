@@ -226,10 +226,7 @@ fn list_insert(
     if !text[n.value_start..].starts_with('[') {
         return Err(format!("`{label}` does not hold a JSON list"));
     }
-    if let Some(found) = items
-        .iter()
-        .find(|i| i.to_string().to_lowercase().contains(marker))
-    {
+    if let Some(found) = items.iter().find(|i| runs_marker(i, marker)) {
         return Err(format!(
             "`{label}` already holds an anamn entry anamn did not write ({found}); \
              remove it or keep it and skip wiring"
@@ -248,6 +245,21 @@ fn list_insert(
     Ok(Insert {
         at: last_item_end(text, lclose),
         text: format!(",{nl}{indent}{item}"),
+    })
+}
+
+/// Whether a hook item's `command` runs `marker` itself, or a script named
+/// after it (`anamn-recall.sh`): a word whose file name is the marker or
+/// starts with `marker-`. A path that merely passes through a directory of
+/// that name (a checkout called `anamn`) does not count.
+fn runs_marker(item: &serde_json::Value, marker: &str) -> bool {
+    let Some(command) = item.get("command").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    command.split_whitespace().any(|word| {
+        let word = word.trim_matches(['\'', '"']).to_lowercase();
+        let name = word.rsplit('/').next().unwrap_or_default();
+        name == marker || name.starts_with(&format!("{marker}-"))
     })
 }
 
@@ -1430,6 +1442,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("already holds an anamn entry"), "{err}");
+        // Our own script under another home is ours twice; a hook that only
+        // lives in a checkout named anamn is someone else's.
+        assert!(
+            json_list_insert(
+                "{\"hooks\": {\"stop\": [{\"command\": \"'/old/home/.cursor/hooks/anamn-capture.sh'\"}]}}",
+                "hooks",
+                "stop",
+                CURSOR_ITEM,
+                MARKER,
+            )
+            .is_err()
+        );
+        let mine = "{\"hooks\": {\"stop\": [{\"command\": \"sh ~/Codes/Projects/anamn/scripts/notify.sh\"}]}}";
+        assert!(json_list_insert(mine, "hooks", "stop", CURSOR_ITEM, MARKER).is_ok());
         for text in ["{\"hooks\": []}", "{\"hooks\": {\"stop\": {}}}"] {
             assert!(
                 json_list_insert(text, "hooks", "stop", CURSOR_ITEM, MARKER).is_err(),
