@@ -493,25 +493,37 @@ fn agy_turn(payload: &serde_json::Value) -> Option<AgyTurn> {
     if !matches!(name, "transcript.jsonl" | "transcript_full.jsonl") {
         return None;
     }
+    // A regular file only, never a link or a pipe: a FIFO would block the
+    // hook, and a link could name any file.
+    let regular = |p: &std::path::Path| {
+        std::fs::symlink_metadata(p)
+            .is_ok_and(|m| m.file_type().is_file() && m.len() <= AGY_TRANSCRIPT_MAX_BYTES)
+    };
     let full = path.with_file_name("transcript_full.jsonl");
-    let file = std::fs::File::open(&full)
-        .or_else(|_| std::fs::File::open(&path))
-        .ok()?;
-    if file.metadata().ok()?.len() > AGY_TRANSCRIPT_MAX_BYTES {
-        return None;
-    }
+    let source = [full, path].into_iter().find(|p| regular(p))?;
+    let file = std::fs::File::open(&source).ok()?;
     let mut turn = AgyTurn::default();
     for line in std::io::BufReader::new(file).lines() {
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line.ok()?) else {
+        // Tool output is most of the bytes: only the two record types the
+        // turn needs are parsed. A line that does not read is skipped.
+        let Ok(line) = line else { continue };
+        if !(line.contains("USER_INPUT") || line.contains("PLANNER_RESPONSE")) {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
         match record["type"].as_str() {
             Some("USER_INPUT") => {
+                // An input with no `<USER_REQUEST>` is not the user's turn
+                // (a step another hook injected): it starts no new turn.
                 let content = record["content"].as_str().unwrap_or_default();
-                turn = AgyTurn {
-                    prompt: user_request(content),
-                    ..AgyTurn::default()
-                };
+                if let Some(prompt) = user_request(content) {
+                    turn = AgyTurn {
+                        prompt: Some(prompt),
+                        ..AgyTurn::default()
+                    };
+                }
             }
             Some("PLANNER_RESPONSE") => {
                 turn.answered = true;

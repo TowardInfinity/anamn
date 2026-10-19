@@ -42,7 +42,7 @@ anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
 anamn hook recall [--budget N] [--hook-output[=nested|flat|steps]] [--payload|<question>...] (plain text; --json: ids and bodies)
 anamn hook capture [--all] [--json] (payload JSON on stdin)
-anamn hook cue [--json|--hook-output[=nested|flat|steps]] (tool payload JSON on stdin)
+anamn hook cue [--json|--hook-output[=nested|flat]] (tool payload JSON on stdin)
 anamn hook settle [--every <minutes>] [--json]
 anamn hook install --hermes [--json]
 anamn mcp [--read-only] [--json]

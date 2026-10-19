@@ -179,6 +179,7 @@ fn body(db: &Path, id: &str) -> String {
     get(db, id)["body"].as_str().expect("body").to_string()
 }
 
+#[cfg(unix)]
 #[test]
 fn agy_recalls_once_a_turn_from_the_transcripts_user_request() {
     let db = common::file("anamn-agy-recall");
@@ -221,6 +222,20 @@ fn agy_recalls_once_a_turn_from_the_transcripts_user_request() {
     let gone = home.join("nowhere/transcript.jsonl").display().to_string();
     assert_eq!(recall(&db, &pre_invocation("g-3", &gone, 1)), json!({}));
     assert_eq!(recall(&db, "not json"), json!({}));
+
+    // A link named like the transcript is not read: it could name any file.
+    let real = write_transcript(
+        &home,
+        &[user_input(4, "what is the staging database called?")],
+    );
+    let linked = home.join("linked");
+    std::fs::create_dir_all(&linked).expect("linked dir");
+    let link = linked.join("transcript.jsonl");
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+    assert_eq!(
+        recall(&db, &pre_invocation("g-4", &link.display().to_string(), 1)),
+        json!({})
+    );
 }
 
 #[test]
@@ -261,8 +276,16 @@ fn agy_stop_captures_the_turn_from_the_full_transcript() {
             planner(3, None),
             generic(4),
             planner(5, Some(reply)),
+            // A step another hook injected (no `<USER_REQUEST>`) is not a
+            // new turn, and a line that is not JSON is skipped.
+            json!({"type": "USER_INPUT", "step_index": 6,
+                   "content": "<ADDITIONAL_METADATA>heronmeta</ADDITIONAL_METADATA>"}),
         ],
     );
+    let logs = home.join(".system_generated/logs/transcript_full.jsonl");
+    let mut full = std::fs::read_to_string(&logs).expect("full");
+    full.push_str("not json USER_INPUT\n");
+    std::fs::write(&logs, full).expect("full");
 
     // A cancelled or failed execution is not a turn end.
     for reason in ["USER_CANCELED", "ERROR", "MAX_INVOCATIONS"] {
