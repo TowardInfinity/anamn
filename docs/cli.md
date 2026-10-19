@@ -1006,7 +1006,7 @@ anamn forget <id> [--hard] [--json]
   configs re-recorded) and `dropped` (the entries the record forgot).
 
   The harnesses are `hermes`, `pi`, `omp`, `opencode`, `claude`,
-  `claude-desktop` and `grok`, plus two
+  `claude-desktop`, `grok` and `cursor`, plus two
   daily settle timers, `launchd` and `systemd` (`claude-plugin`, below, is a
   deprecated alias of `claude`), and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
@@ -1022,6 +1022,7 @@ anamn forget <id> [--hard] [--json]
   | claude   | with `--mcp`, `$CLAUDE_CONFIG_DIR/.claude.json` (`~`), `mcpServers`, through `claude mcp` | `$XDG_DATA_HOME/anamn/claude-plugin-marketplace/` (`~/.local/share`): `.claude-plugin/marketplace.json` and `plugins/anamn/` (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `skills/anamn-memory/SKILL.md`), loaded through `claude plugin` |
   | claude-desktop | macOS only: `~/Library/Application Support/Claude/claude_desktop_config.json`, `mcpServers` (the read-only server, without `--mcp`) | none |
   | grok     | none (its MCP servers live in `config.toml`, so there is no `--mcp`) | `$GROK_HOME/hooks/anamn.json` (`~/.grok`): `UserPromptSubmit` stashes the prompt (grok drops that hook's output), `PostToolUse` runs `hook cue --hook-output`, `Stop` runs `hook capture`, `SessionEnd` runs `hook settle`; `$GROK_HOME/skills/anamn-memory/SKILL.md` |
+  | cursor   | `~/.cursor/hooks.json`, one `{"command": …}` item each in `hooks.beforeSubmitPrompt`, `hooks.postToolUse`, `hooks.afterAgentResponse` and `hooks.sessionEnd`. The file is shared with other tools, so the record keeps each item by value: a tool that re-serialises the file leaves anamn wired (`wired-rewritten`) and uninstall takes out only anamn's items, plus any list it made that is empty now | `~/.cursor/hooks/anamn-recall.sh` (`hook recall --payload --hook-output=flat`), `anamn-cue.sh` (`hook cue --hook-output=flat`), `anamn-capture.sh` (`hook capture`), `anamn-settle.sh` (`hook settle`, backgrounded) |
   | launchd  | none                                               | `$XDG_DATA_HOME/anamn/launchd/anamn-settle.plist` (`~/.local/share`) |
   | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
 

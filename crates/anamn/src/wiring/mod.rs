@@ -2500,8 +2500,8 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
                         rewritten = true;
                     }
                     Err(why) => by_hand.push(format!(
-                        "{} was rewritten since install and anamn cannot take its server \
-                         out ({why}). Remove the {MARKER:?} server by hand, then run \
+                        "{} was rewritten since install and anamn cannot take its entry \
+                         out ({why}). Remove anamn's entry by hand, then run \
                          --uninstall again",
                         path.display()
                     )),
