@@ -939,3 +939,122 @@ fn grok_camel_case_turns_pair_and_its_session_end_stop_is_skipped() {
         assert_eq!(r["stored"], json!(true), "{r}");
     }
 }
+
+#[test]
+fn cursor_conversation_turns_pair_and_recall_replies_as_hook_json() {
+    // cursor-agent (#401): snake_case `conversation_id` on every event; the
+    // prompt arrives on `beforeSubmitPrompt`, the reply as `text` on
+    // `afterAgentResponse`, and a hook's context goes back as a flat
+    // `{"additional_context": …}` on stdout.
+    let db = tmp_db("cursor");
+    let cursor = [("ANAMN_HARNESS", "cursor")];
+    let recall = |args: &[&str], payload: Value| {
+        let mut argv = vec!["hook", "recall", "--payload"];
+        argv.extend_from_slice(args);
+        let (code, out, err) = run_env(&db, Some(KEY), &cursor, &argv, &payload.to_string());
+        assert_eq!(code, 0, "recall: {err}{out}");
+        assert!(err.is_empty(), "{err:?}");
+        out
+    };
+    let submit = |conversation: &str, prompt: &str| {
+        json!({
+            "hook_event_name": "beforeSubmitPrompt",
+            "conversation_id": conversation,
+            "generation_id": "gen-1",
+            "model": "auto",
+            "prompt": prompt,
+            "attachments": [],
+        })
+    };
+    let respond = |conversation: &str, text: &str| {
+        json!({
+            "hook_event_name": "afterAgentResponse",
+            "conversation_id": conversation,
+            "generation_id": "gen-1",
+            "model": "auto",
+            "text": text,
+        })
+    };
+
+    // Nothing to recall yet: no reply at all, not an empty one.
+    let out = recall(
+        &["--hook-output=flat"],
+        submit(
+            "c-1",
+            "Remember that the staging database is called heronstage",
+        ),
+    );
+    assert_eq!(out, "", "an abstention prints nothing");
+    let r = capture(&db, &cursor, respond("c-1", "Noted."));
+    assert_eq!(r["stored"], json!(true), "{r}");
+
+    let out = recall(
+        &["--hook-output=flat"],
+        submit("c-2", "what is the staging database called?"),
+    );
+    let reply: Value = serde_json::from_str(&out).expect("one JSON reply");
+    let ctx = reply["additional_context"].as_str().expect("flat context");
+    assert!(ctx.contains("heronstage"), "{reply}");
+    assert_eq!(reply.as_object().map(|o| o.len()), Some(1), "{reply}");
+
+    // `nested` is Claude's shape, named for the prompt hook.
+    let out = recall(
+        &["--hook-output=nested"],
+        submit("c-3", "what is the staging database called?"),
+    );
+    let reply: Value = serde_json::from_str(&out).expect("one JSON reply");
+    assert_eq!(
+        reply["hookSpecificOutput"]["hookEventName"],
+        json!("UserPromptSubmit"),
+        "{reply}"
+    );
+    let ctx = reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("nested context");
+    assert!(ctx.contains("heronstage"), "{reply}");
+
+    // A bare `--hook-output` is `nested` and never takes the question's
+    // first word; it wins over `--json`.
+    let (code, out, err) = run_env(
+        &db,
+        Some(KEY),
+        &cursor,
+        &[
+            "--json",
+            "hook",
+            "recall",
+            "--hook-output",
+            "what is the staging database called?",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "{err}{out}");
+    let reply: Value = serde_json::from_str(&out).expect("one JSON reply");
+    assert!(
+        reply["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|c| c.contains("heronstage")),
+        "{reply}"
+    );
+
+    // A correction keeps the start of cursor's `text`, paired by
+    // `conversation_id` with the prompt the recall stashed.
+    recall(
+        &[],
+        submit(
+            "c-4",
+            "No, the staging database is heronprod, not heronstage",
+        ),
+    );
+    let r = capture(
+        &db,
+        &cursor,
+        respond("c-4", "Right — heronprod since the move."),
+    );
+    assert_eq!(r["salience"], json!("correction"), "{r}");
+    let body = get(&db, r["id"].as_str().expect("id"))["body"]
+        .as_str()
+        .expect("body")
+        .to_string();
+    assert!(body.contains("since the move"), "{body}");
+}

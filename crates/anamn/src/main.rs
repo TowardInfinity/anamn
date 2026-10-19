@@ -981,19 +981,35 @@ enum HookAction {
         /// Character budget for the injected pack.
         #[arg(long, default_value_t = 1200)]
         budget: usize,
-        /// Read stdin as the host's JSON payload (`prompt`, `session_id`
-        /// or grok's `sessionId`),
+        /// Read stdin as the host's JSON payload (`prompt`, `session_id`,
+        /// grok's `sessionId` or cursor's `conversation_id`),
         /// as Claude Code's `UserPromptSubmit` sends it, instead of as the
         /// prompt's bare text.
         #[arg(long, conflicts_with = "question")]
         payload: bool,
+        /// Print the bodies as a prompt hook's JSON reply instead of bare
+        /// text: `nested` (the default) is Claude's
+        /// `{"hookSpecificOutput":{"additionalContext":…}}`, `flat` is
+        /// cursor's `{"additional_context":…}` (#401). A value needs `=`
+        /// (`--hook-output=flat`); wins over `--json`. An abstention
+        /// prints nothing.
+        #[arg(
+            long,
+            value_enum,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "nested"
+        )]
+        hook_output: Option<HookOutput>,
         /// The turn prompt (or the latest user message). Read from stdin
         /// when omitted.
         question: Vec<String>,
     },
     /// Encode a finished turn from the harness's JSON payload on stdin
     /// (`user`/`prompt`, `assistant`/`last_assistant_message`, `session_id`,
-    /// or grok's camelCase `lastAssistantMessage`/`sessionId`).
+    /// grok's camelCase `lastAssistantMessage`/`sessionId`, or cursor's
+    /// `text`/`conversation_id`, whose prompt comes only from the stash
+    /// `hook recall --payload` keeps).
     /// Keeps only salient turns (an explicit "remember/always/from now on"
     /// or a correction), scrubbed and served from the next turn; a repeat
     /// reinforces the memory it duplicates. On unless `[hooks] capture =
@@ -1016,15 +1032,23 @@ enum HookAction {
     /// Surface cued memories for a finished tool call, from the host's
     /// JSON payload on stdin (`tool_name`, `command` or `tool_input.command`,
     /// `paths` or `tool_input.file_path`, `error` for a failed call,
-    /// `session_id`). Prints at most two bodies, each memory once per
+    /// `session_id` or `conversation_id`). Prints at most two bodies, each memory once per
     /// session, never a quarantined one. On unless `[hooks] cue = false` in
     /// config.toml. Silent with exit 0 on any failure.
     Cue {
-        /// Print the bodies as a `PostToolUse` hook reply,
-        /// `{"hookSpecificOutput":{"additionalContext":…}}`, which grok
-        /// reads from stdout and hands to the model (#401).
-        #[arg(long)]
-        hook_output: bool,
+        /// Print the bodies as a tool hook's JSON reply, which the host
+        /// reads from stdout and hands to the model (#401): `nested` (the
+        /// default) is grok's and Claude's `hookSpecificOutput` reply for
+        /// `PostToolUse`, `flat` is cursor's `{"additional_context":…}`. A
+        /// value needs `=` (`--hook-output=flat`); wins over `--json`.
+        #[arg(
+            long,
+            value_enum,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "nested"
+        )]
+        hook_output: Option<HookOutput>,
     },
     /// Print a wrapper that runs `hook recall` before each turn.
     Install {
@@ -2903,6 +2927,17 @@ fn parse_ago_arg(s: &str) -> Result<i64, String> {
         }
         other => other.to_string(),
     })
+}
+
+/// `hook recall|cue --hook-output`: the JSON a host reads a hook's
+/// context from (#401).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum HookOutput {
+    /// `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}`
+    /// (Claude Code, grok).
+    Nested,
+    /// `{"additional_context":…}` (cursor-agent).
+    Flat,
 }
 
 /// `search --sort`.
