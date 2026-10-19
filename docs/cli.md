@@ -40,9 +40,9 @@ anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] 
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
-anamn hook recall [--budget N] [--payload|<question>...] (plain text; --json: ids and bodies)
+anamn hook recall [--budget N] [--hook-output[=nested|flat]] [--payload|<question>...] (plain text; --json: ids and bodies)
 anamn hook capture [--all] [--json] (payload JSON on stdin)
-anamn hook cue [--json|--hook-output] (tool payload JSON on stdin)
+anamn hook cue [--json|--hook-output[=nested|flat]] (tool payload JSON on stdin)
 anamn hook settle [--every <minutes>] [--json]
 anamn hook install --hermes [--json]
 anamn mcp [--read-only] [--json]
@@ -674,17 +674,22 @@ anamn forget <id> [--hard] [--json]
   on (#320). With `--payload` (#333) stdin is a harness payload instead of
   the question: the question is its `prompt` and, when `ANAMN_SESSION` is
   unset, the session is its `session_id` (or grok's camelCase
-  `sessionId`, #401) — Claude Code's `UserPromptSubmit`. A payload that is
-  not JSON or has no string `prompt`
-  prints nothing.
+  `sessionId`, or cursor's `conversation_id`, #401) — Claude Code's
+  `UserPromptSubmit`. A payload that is not JSON or has no string `prompt`
+  prints nothing. `--hook-output` (#401) prints the bodies as one prompt
+  hook reply instead of plain text: `nested` (the default when no value is
+  given) is
+  `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":…}}`,
+  `flat` is cursor's `{"additional_context":…}`; an abstention prints
+  nothing.
   `hook install --hermes` prints the wrapper that calls it before each
   turn (and, commented, the session-end `capture-turn` retain).
 - `hook capture [--all]` is the turn-end encoder (#312), on unless
   `[hooks] capture = false` in `config.toml` (#320, #341). It reads the
   harness's payload as JSON on stdin — the user turn from `user`, `prompt`
   or `user_message`; the reply from `assistant`, `last_assistant_message`,
-  `lastAssistantMessage` or `assistant_response`; the session from
-  `session`, `session_id` or `sessionId`,
+  `lastAssistantMessage`, `assistant_response` or cursor's `text`; the
+  session from `session`, `session_id`, `sessionId` or `conversation_id`,
   else `ANAMN_SESSION` — and, when the payload has no user turn, takes the
   prompt `hook recall` kept for the session (Claude Code's `Stop` carries
   only the reply), looked up under the payload's session and then under
@@ -740,7 +745,8 @@ anamn forget <id> [--hard] [--json]
   `notebook_path` at the top level or under
   `tool_input`/`toolInput`/`input`, the error text from `error` (set it
   only for a failed call; Claude's `PostToolUseFailure` does), and the
-  session from `session`/`session_id`/`sessionId`, else `ANAMN_SESSION`. It
+  session from `session`/`session_id`/`sessionId`/`conversation_id`, else
+  `ANAMN_SESSION`. It
   prints the
   bodies of at most two live memories whose cue matches, newest first, each
   at most 400 characters (a longer one ends in `…`), as plain text. A
@@ -756,9 +762,12 @@ anamn forget <id> [--hard] [--json]
   false`; off, or on any failure, it prints nothing and exits 0. `--json`
   prints the report instead of the bodies: `served` (`id`, `cue`, `body`)
   and `matched`, or `reason` (`cue off`, `nothing to match`).
-  `--hook-output` (#401) prints the bodies as one `PostToolUse` hook reply,
+  `--hook-output` (#401) prints the bodies as one tool hook reply that the
+  host hands to the model: `nested` (the default when no value is given)
+  is grok's
   `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":…}}`,
-  which grok hands to the model; nothing is printed when nothing is served.
+  `flat` is cursor's `{"additional_context":…}`; nothing is printed when
+  nothing is served.
 - `hook settle [--every <minutes>]` is the session-end consolidation step
   (#316), meant to run detached after a session closes. It runs at most
   once per window per device (default 30 minutes, `--every 0` for no

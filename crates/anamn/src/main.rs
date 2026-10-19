@@ -981,8 +981,8 @@ enum HookAction {
         /// Character budget for the injected pack.
         #[arg(long, default_value_t = 1200)]
         budget: usize,
-        /// Read stdin as the host's JSON payload (`prompt`, `session_id`
-        /// or grok's `sessionId`),
+        /// Read stdin as the host's JSON payload (`prompt`, `session_id`,
+        /// grok's `sessionId` or cursor's `conversation_id`),
         /// as Claude Code's `UserPromptSubmit` sends it, instead of as the
         /// prompt's bare text.
         #[arg(long, conflicts_with = "question")]
@@ -1000,7 +1000,8 @@ enum HookAction {
     },
     /// Encode a finished turn from the harness's JSON payload on stdin
     /// (`user`/`prompt`, `assistant`/`last_assistant_message`, `session_id`,
-    /// or grok's camelCase `lastAssistantMessage`/`sessionId`).
+    /// grok's camelCase `lastAssistantMessage`/`sessionId`, or cursor's
+    /// `text`/`conversation_id`).
     /// Keeps only salient turns (an explicit "remember/always/from now on"
     /// or a correction), scrubbed and served from the next turn; a repeat
     /// reinforces the memory it duplicates. On unless `[hooks] capture =
@@ -1023,7 +1024,7 @@ enum HookAction {
     /// Surface cued memories for a finished tool call, from the host's
     /// JSON payload on stdin (`tool_name`, `command` or `tool_input.command`,
     /// `paths` or `tool_input.file_path`, `error` for a failed call,
-    /// `session_id`). Prints at most two bodies, each memory once per
+    /// `session_id` or `conversation_id`). Prints at most two bodies, each memory once per
     /// session, never a quarantined one. On unless `[hooks] cue = false` in
     /// config.toml. Silent with exit 0 on any failure.
     Cue {
