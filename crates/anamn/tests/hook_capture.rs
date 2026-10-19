@@ -926,4 +926,16 @@ fn grok_camel_case_turns_pair_and_its_session_end_stop_is_skipped() {
         .expect("body")
         .to_string();
     assert!(body.contains("through the wrapper"), "{body}");
+
+    // Fail open: a grok Stop with no `reason`, and a `reason` from a host
+    // that sends no `hookEventName`, are both turn ends.
+    for payload in [
+        json!({"hookEventName": "stop", "sessionId": "g-3",
+               "prompt": "Always squash merge", "lastAssistantMessage": "ok"}),
+        json!({"session_id": "c-3", "reason": "other",
+               "prompt": "Always rebase first", "last_assistant_message": "ok"}),
+    ] {
+        let r = capture(&db, &grok, payload);
+        assert_eq!(r["stored"], json!(true), "{r}");
+    }
 }

@@ -674,7 +674,8 @@ anamn forget <id> [--hard] [--json]
   on (#320). With `--payload` (#333) stdin is a harness payload instead of
   the question: the question is its `prompt` and, when `ANAMN_SESSION` is
   unset, the session is its `session_id` (or grok's camelCase
-  `sessionId`, #401) — Claude Code's `UserPromptSubmit`. A payload that is not JSON or has no string `prompt`
+  `sessionId`, #401) — Claude Code's `UserPromptSubmit`. A payload that is
+  not JSON or has no string `prompt`
   prints nothing.
   `hook install --hermes` prints the wrapper that calls it before each
   turn (and, commented, the session-end `capture-turn` retain).
@@ -736,9 +737,11 @@ anamn forget <id> [--hard] [--json]
   the host's tool-event JSON on stdin (at most 1 MiB): the command from
   `command` or `tool_input.command`/`toolInput.command`/`input.command`,
   paths from `paths` (string or array), `path`, `file_path` or
-  `notebook_path` at the top level or under `tool_input`/`toolInput`/`input`, the error text from `error` (set it
+  `notebook_path` at the top level or under
+  `tool_input`/`toolInput`/`input`, the error text from `error` (set it
   only for a failed call; Claude's `PostToolUseFailure` does), and the
-  session from `session`/`session_id`/`sessionId`, else `ANAMN_SESSION`. It prints the
+  session from `session`/`session_id`/`sessionId`, else `ANAMN_SESSION`. It
+  prints the
   bodies of at most two live memories whose cue matches, newest first, each
   at most 400 characters (a longer one ends in `…`), as plain text. A
   memory outside its validity window or in the quarantined (imported) tier
