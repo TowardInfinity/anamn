@@ -3251,6 +3251,18 @@ pub fn adopt(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failu
             let entry = entry_of(i);
             let after = sha256_hex(text.as_bytes());
             if file.created {
+                // Uninstall deletes a config anamn created whole once it is
+                // exactly what the record holds, so re-recording an edited one
+                // would let it delete the owner's edits with it.
+                if after != file.sha {
+                    return Err(refused(
+                        h,
+                        &format!(
+                            "anamn created {} and it has changed since; adopting it would                              let --uninstall delete your edits with the file. Move your                              entries out, or delete the file and run --install again",
+                            path.display()
+                        ),
+                    ));
+                }
                 rebased.push((i, after, String::new()));
                 continue;
             }
@@ -3267,7 +3279,14 @@ pub fn adopt(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failu
                         ),
                     ));
                 }
-                text = without_member(&text, file).map_err(|why| refused(h, &why))?;
+                // Once the record holds this text's hash, uninstall takes the
+                // inserted text out when it is still there once, else the
+                // member by value: mirror whichever it will do.
+                text = if occurrences(&text, &file.added) == 1 {
+                    text.replacen(&file.added, "", 1)
+                } else {
+                    without_member(&text, file).map_err(|why| refused(h, &why))?
+                };
                 rebased.push((i, after, sha256_hex(text.as_bytes())));
                 continue;
             }
@@ -3276,7 +3295,13 @@ pub fn adopt(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failu
                     text = text.replacen(&file.added, "", 1);
                     rebased.push((i, after, sha256_hex(text.as_bytes())));
                 }
-                0 if entry.is_some_and(|e| e.mcp) => {
+                // A server: this recipe's opt-in one, or an older recipe's
+                // that no step names now, whose record says it added one.
+                0 if entry.map_or_else(
+                    || file.added.contains(&format!("{}:", json_string(MARKER))),
+                    |e| e.mcp,
+                ) =>
+                {
                     // The owner took the server out. One still named ours
                     // there is an edit the harness loads: not ours to adopt.
                     let held = match entry.map(|e| (e.format, e.wiring)) {
@@ -3284,7 +3309,8 @@ pub fn adopt(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failu
                             splice::yaml_member_named(&text, key, MARKER).unwrap_or(true)
                         }
                         Some((_, Wiring::Member(members))) => names_our_server(&text, members),
-                        _ => true,
+                        Some(_) => true,
+                        None => holds_our_member(&text),
                     };
                     if held {
                         return Err(refused(
@@ -3298,6 +3324,17 @@ pub fn adopt(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failu
                         ));
                     }
                     dropped.push(i);
+                }
+                0 if entry.is_none() => {
+                    return Err(refused(
+                        h,
+                        &format!(
+                            "{} no longer holds `{}`, an entry of an older recipe; run \
+                             --uninstall then --install",
+                            path.display(),
+                            file.added.trim()
+                        ),
+                    ));
                 }
                 0 => {
                     return Err(refused(
@@ -3321,6 +3358,33 @@ pub fn adopt(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failu
                     ));
                 }
             }
+        }
+        // Each step was found by its text alone, which an owner's own line
+        // can hold too: what uninstall would leave must still parse, or that
+        // cut lands in the owner's text.
+        let format = records
+            .iter()
+            .find(|&&i| done.files[i].path == config)
+            .and_then(|&i| entry_of(i))
+            .map(|e| e.format);
+        let parses = match format {
+            Some(Format::Json | Format::Jsonc) => {
+                text.trim().is_empty()
+                    || serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(&text))
+                        .is_ok()
+            }
+            Some(Format::Yaml) => splice::yaml_member_named(&text, "mcp_servers", MARKER).is_ok(),
+            None => true,
+        };
+        if !parses {
+            return Err(refused(
+                h,
+                &format!(
+                    "{} would not parse once anamn's entries came out, so one of them is \
+                     not where install put it; fix the file by hand or run --uninstall",
+                    path.display()
+                ),
+            ));
         }
     }
     // A server the harness's own CLI added, then removed by hand.

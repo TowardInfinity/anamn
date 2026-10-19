@@ -1164,6 +1164,38 @@ fn adopt_refuses_a_missing_hook_or_an_edited_companion() {
     assert!(err.contains("not wired"), "{err}");
 }
 
+/// #402 review: a config anamn created goes whole on uninstall once it matches
+/// the record, so adopt must not re-record one the owner has added to — that
+/// would let uninstall delete their server with the file.
+#[test]
+fn adopt_refuses_a_config_anamn_created_and_the_owner_edited() {
+    let (_guard, path) = seeded("pi", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "pi", "--mcp"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".pi/agent/mcp.json");
+    let wired = std::fs::read_to_string(&config).expect("config");
+    let mine = wired.replacen(
+        "\"mcpServers\": {\n",
+        "\"mcpServers\": {\n    \"mine\": {\"command\": \"mine\"},\n",
+        1,
+    );
+    assert_ne!(mine, wired);
+    std::fs::write(&config, &mine).expect("edit");
+    let record = path.join(".config/anamn/wiring.json");
+    let kept = std::fs::read(&record).expect("record");
+
+    let (code, _, err) = anamn(&path, &["setup", "--adopt", "pi"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("anamn created"), "the refusal says why: {err}");
+    assert_eq!(std::fs::read(&record).expect("record"), kept);
+    let (code, _, err) = anamn(&path, &["setup", "--uninstall", "pi"]);
+    assert_eq!(code, 1, "uninstall still refuses: {err}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("the owner's server survives"),
+        mine
+    );
+}
+
 /// Unwiring something that is not wired is a no-op with a report, not an error
 /// and not a write.
 #[test]

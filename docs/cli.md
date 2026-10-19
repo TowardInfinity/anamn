@@ -962,10 +962,17 @@ anamn forget <id> [--hard] [--json]
   every file anamn owns must be unchanged. The MCP server alone may be gone
   (removed by hand): the record then forgets it and the harness counts as
   installed without `--mcp`, so `--refresh` does not put it back. Anything
-  else is **refused**, naming the entry or file, with nothing written: a
-  missing hook entry, an entry twice, an edited anamn file, or a server named
-  `anamn` that is not the one install added. A harness that is not wired is
-  refused too. After adopt, `--uninstall` takes out only anamn's entries and
+  else is **refused**, naming the entry or file, with nothing written:
+  - a missing hook entry;
+  - an entry twice;
+  - an edited anamn file;
+  - a server named `anamn` that is not the one install added;
+  - a config that would not parse once anamn's entries came out;
+  - a config anamn **created** that has changed since, because uninstall
+    deletes such a file whole and would take the owner's edits with it;
+  - claude-desktop without its server, which is its only entry (run
+    `--uninstall`);
+  - a harness that is not wired. After adopt, `--uninstall` takes out only anamn's entries and
   keeps the owner's edits. `--dry-run` writes nothing. It cannot combine
   with `--install`, `--uninstall`, `--refresh`, `--mcp` or a snippet flag
   (exit 2). `--json` data: `harness`, `adopted` (the record was rewritten),
