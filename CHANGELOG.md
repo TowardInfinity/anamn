@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-10-19
+
 ### Added
 
 - `anamn dash --admin` (#384) registers the console's token with admin scope and adds three actions to the sync tab, each confirmed first:
