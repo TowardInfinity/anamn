@@ -230,8 +230,9 @@ fn agy_recalls_once_a_turn_from_the_transcripts_user_request() {
     );
     let linked = home.join("linked");
     std::fs::create_dir_all(&linked).expect("linked dir");
+    let full = std::path::Path::new(&real).with_file_name("transcript_full.jsonl");
+    std::os::unix::fs::symlink(&full, linked.join("transcript_full.jsonl")).expect("link");
     let link = linked.join("transcript.jsonl");
-    std::os::unix::fs::symlink(&real, &link).expect("link");
     assert_eq!(
         recall(&db, &pre_invocation("g-4", &link.display().to_string(), 1)),
         json!({})
