@@ -2284,6 +2284,35 @@ fn grok_hooks_stash_cue_and_capture_through_local_bin() {
         json!(2),
         "the turn is captured"
     );
+
+    // SessionEnd backgrounds settle and returns at once, printing nothing: a
+    // stub anamn in ~/.local/bin records how it was started.
+    let stub = bin_dir.join("anamn");
+    std::fs::remove_file(&stub).expect("unlink anamn");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nprintf '%s %s\\n' \"$ANAMN_HARNESS\" \"$*\" > \"$HOME/settle-argv\"\n",
+    )
+    .expect("stub");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let out = run(
+        "SessionEnd",
+        json!({"hookEventName": "session_end", "sessionId": "g1"}),
+    );
+    assert_eq!(out, "");
+    let marker = path.join("settle-argv");
+    let mut seen = String::new();
+    for _ in 0..50 {
+        if let Ok(s) = std::fs::read_to_string(&marker)
+            && !s.is_empty()
+        {
+            seen = s;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(seen, "grok hook settle\n");
 }
 
 /// The `node` on `PATH`, if any (the plugin tests skip cleanly without one).

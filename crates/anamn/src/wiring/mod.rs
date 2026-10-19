@@ -4195,9 +4195,13 @@ mod tests {
                     h.name,
                     f.path
                 );
+                // A harness that loads its own files is an agent, so it
+                // carries the usage skill; a timer's file is the owner's.
                 assert!(
-                    wired_by_config || f.loaded != Loaded::Named,
-                    "{}: {} is named by an entry the harness lacks",
+                    wired_by_config
+                        || f.loaded != Loaded::Dir
+                        || h.files().any(|g| matches!(g.loaded, Loaded::Skill { .. })),
+                    "{}: {} is loaded from its directory by a harness with no skill",
                     h.name,
                     f.path
                 );
