@@ -3,7 +3,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "bash '@@HOME@@/.gemini/config/hooks/herdr-agent-state.sh' session"
+        "command": "bash '~/.gemini/config/hooks/herdr-agent-state.sh' session"
       }
     ]
   }

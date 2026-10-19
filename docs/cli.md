@@ -40,9 +40,9 @@ anamn import-md <path>... [--vault DIR] [--facet f]... [--tag t]... [--dry-run] 
 anamn import-hermes [--l1 PATH] [--omh DIR] [--dry-run] [--include-volatile] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn import-git [--repo DIR] [--limit N] [--after REV] [--facet f]... [--tag t]... [--dry-run] [--scrub[=MODE]] [--scrub-noise[=MODE]] [--json]
 anamn capture-turn --user TEXT [--assistant TEXT] [--session ID] [--agent-context CONTEXT] [--scrub[=MODE]] [--dedup] [--json]
-anamn hook recall [--budget N] [--hook-output[=nested|flat]] [--payload|<question>...] (plain text; --json: ids and bodies)
+anamn hook recall [--budget N] [--hook-output[=nested|flat|steps]] [--payload|<question>...] (plain text; --json: ids and bodies)
 anamn hook capture [--all] [--json] (payload JSON on stdin)
-anamn hook cue [--json|--hook-output[=nested|flat]] (tool payload JSON on stdin)
+anamn hook cue [--json|--hook-output[=nested|flat|steps]] (tool payload JSON on stdin)
 anamn hook settle [--every <minutes>] [--json]
 anamn hook install --hermes [--json]
 anamn mcp [--read-only] [--json]
@@ -675,13 +675,21 @@ anamn forget <id> [--hard] [--json]
   the question: the question is its `prompt` and, when `ANAMN_SESSION` is
   unset, the session is its `session_id` (or grok's camelCase
   `sessionId`, or cursor's `conversation_id`, #401) — Claude Code's
-  `UserPromptSubmit`. A payload that is not JSON or has no string `prompt`
-  prints nothing. `--hook-output` (#401) prints the bodies as one prompt
+  `UserPromptSubmit`. agy's `PreInvocation` payload names no prompt, only
+  its `conversationId` (the session) and a `transcriptPath`: the question is
+  then the `<USER_REQUEST>` block of the last user input in the
+  `transcript_full.jsonl` beside that path (agy cuts long fields in
+  `transcript.jsonl`), and only while no model response follows it, so the
+  hook agy runs before every model call recalls once a turn. A path that
+  names neither transcript file is ignored. A payload that is not JSON or
+  has no string `prompt` prints nothing. `--hook-output` (#401) prints the bodies as one prompt
   hook reply instead of plain text: `nested` (the default when no value is
   given) is
   `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":…}}`,
-  `flat` is cursor's `{"additional_context":…}`; an abstention prints
-  nothing. A value needs `=` (`--hook-output=flat`), so a bare
+  `flat` is cursor's `{"additional_context":…}`, `steps` is agy's
+  `{"injectSteps":[{"ephemeralMessage":…}]}`; an abstention prints
+  nothing, or `{}` for `steps`, since agy reads a JSON object from every
+  hook. A value needs `=` (`--hook-output=flat`), so a bare
   `--hook-output` never takes the question's first word, and it wins over
   `--json`. Each body is bounded by `--budget`; cursor reads at most
   10 000 characters of context.
@@ -699,7 +707,12 @@ anamn forget <id> [--hard] [--json]
   `ANAMN_SESSION`. A taken prompt is gone, so a turn is captured once.
   cursor's `afterAgentResponse` carries no prompt at all, so its capture
   pairs only with the stash `hook recall --payload` kept at
-  `beforeSubmitPrompt`.
+  `beforeSubmitPrompt`. agy's `Stop` carries neither: the session is its
+  `conversationId`, the turn is the last user input's `<USER_REQUEST>` in
+  the transcript its `transcriptPath` names (read as for `hook recall`)
+  and the reply the last model response after it; a `terminationReason`
+  other than `NO_TOOL_CALL` (a cancelled, failed or capped execution) is
+  not a turn end.
   Whitespace in a session id becomes `_`, so it stays one provenance token.
   Only salient turns are stored: an explicit request to keep something
   ("remember", "always", "from now on", "I prefer", …) or a correction
@@ -1006,7 +1019,7 @@ anamn forget <id> [--hard] [--json]
   configs re-recorded) and `dropped` (the entries the record forgot).
 
   The harnesses are `hermes`, `pi`, `omp`, `opencode`, `claude`,
-  `claude-desktop`, `grok` and `cursor`, plus two
+  `claude-desktop`, `grok`, `cursor` and `agy`, plus two
   daily settle timers, `launchd` and `systemd` (`claude-plugin`, below, is a
   deprecated alias of `claude`), and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
@@ -1023,6 +1036,7 @@ anamn forget <id> [--hard] [--json]
   | claude-desktop | macOS only: `~/Library/Application Support/Claude/claude_desktop_config.json`, `mcpServers` (the read-only server, without `--mcp`) | none |
   | grok     | none (its MCP servers live in `config.toml`, so there is no `--mcp`) | `$GROK_HOME/hooks/anamn.json` (`~/.grok`): `UserPromptSubmit` stashes the prompt (grok drops that hook's output), `PostToolUse` runs `hook cue --hook-output`, `Stop` runs `hook capture`, `SessionEnd` runs `hook settle`; `$GROK_HOME/skills/anamn-memory/SKILL.md` |
   | cursor   | `~/.cursor/hooks.json`, one `{"command": …}` item each in `hooks.beforeSubmitPrompt`, `hooks.postToolUse`, `hooks.afterAgentResponse` and `hooks.sessionEnd`. The file is shared with other tools, so the record keeps each item by value: a tool that re-serialises the file leaves anamn wired (`wired-rewritten`) and uninstall takes out only anamn's items, plus any list it made that is empty now | `~/.cursor/hooks/anamn-recall.sh` (`hook recall --payload --hook-output=flat`), `anamn-cue.sh` (`hook cue --hook-output=flat`), `anamn-capture.sh` (`hook capture`), `anamn-settle.sh` (`hook settle`, backgrounded) |
+  | agy      | none (anamn owns a whole plugin directory, which agy discovers and enables itself; `agy plugin disable anamn` turns it off) | `~/.gemini/config/plugins/anamn/`: `plugin.json`, `hooks.json` (`PreInvocation` runs `hook recall --payload --hook-output=steps`; `Stop` runs `hook capture` and backgrounds `hook settle`, then prints `{"decision":""}`) and `skills/anamn-memory/SKILL.md`. agy's `PostToolUse` takes no reply, so there are no cues |
   | launchd  | none                                               | `$XDG_DATA_HOME/anamn/launchd/anamn-settle.plist` (`~/.local/share`) |
   | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
 

@@ -3977,7 +3977,7 @@ mod tests {
             sorted(jobs.iter().map(|j| (*j, true)).collect())
         };
         let none = recipes::Skip::default();
-        let expected: [(&str, Vec<(&str, bool)>); 6] = [
+        let expected: [(&str, Vec<(&str, bool)>); 7] = [
             ("hermes", all(&["recall", "capture", "settle"])),
             ("pi", all(&["recall", "capture", "settle", "cue"])),
             ("omp", all(&["recall", "capture", "settle", "cue"])),
@@ -3990,6 +3990,8 @@ mod tests {
                     ("compact", false),
                 ]),
             ),
+            // agy's `PostToolUse` takes no reply, so no cue (#401).
+            ("agy", all(&["recall", "capture", "settle"])),
             ("launchd", all(&["settle"])),
             ("systemd", all(&["settle"])),
         ];

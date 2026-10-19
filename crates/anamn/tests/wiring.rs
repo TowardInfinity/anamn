@@ -2963,7 +2963,10 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
             "{harness}: no mcp run"
         );
     }
-    assert_eq!(with_skill, 6, "hermes, pi, omp, opencode, claude and grok");
+    assert_eq!(
+        with_skill, 7,
+        "hermes, pi, omp, opencode, claude, grok and agy"
+    );
 
     // Without `claude` on PATH at all, the plugin is written but not loaded.
     let (_guard, path) = seeded("claude", "before");
