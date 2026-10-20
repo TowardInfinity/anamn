@@ -756,7 +756,14 @@ anamn forget <id> [--hard] [--json]
   `ANAMN_EXTRACT_BASE_URL`, never the default provider — the call waits at
   most 3 s, and with no LLM, a failed call, a reply that is not one line
   (`NONE`, a fence, several lines, too long) or `[hooks] distil = false`
-  the turn is stored verbatim. The duplicate check runs on the text that is
+  the turn is stored verbatim. An explicit turn stored in the user's words
+  (a short one, or a long one not condensed) keeps only the sentences that
+  carry its phrase, plus the next one after a sentence that only points
+  ahead ("remember this.", "keep in mind:") (#415): the rest was an order
+  for that turn ("just reply OK"), and recalled whole it steered a later
+  one. A sentence ends at a newline or at `.`, `!` or `?` before
+  whitespace, never inside `db.key` or after `e.g.`. A correction and an
+  `--all` turn are kept whole. The duplicate check runs on the text that is
   stored, so a correction said twice reinforces the fact it became. A turn
   that near-duplicates a live memory is not stored: it is
   recorded in the serve log as reuse of that memory. Like `hook recall` it
