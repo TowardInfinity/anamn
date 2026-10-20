@@ -156,7 +156,7 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                                 let items: Vec<serde_json::Value> = pack
                                     .items
                                     .iter()
-                                    .map(|i| serde_json::json!({"id": i.memory.id, "body": i.memory.body}))
+                                    .map(|i| serde_json::json!({"id": i.memory.id, "body": inert(&i.memory.body)}))
                                     .collect();
                                 format!(
                                     "{}\n",
@@ -412,7 +412,32 @@ fn framed(bodies: &str) -> String {
     if bodies.is_empty() {
         return String::new();
     }
+    let bodies = inert(bodies);
     format!("<anamn-context>\n{RECALL_PREAMBLE}\n{bodies}</anamn-context>\n")
+}
+
+/// `text` with every `anamn-context` tag in it broken by a zero-width
+/// space before its `>`, in any case: a stored `</anamn-context>` would
+/// otherwise close the frame early and what follows would read as the
+/// turn's own text (#415).
+fn inert(text: &str) -> String {
+    const TAG: &str = "anamn-context";
+    // ASCII lowercasing keeps every byte offset, so a find in `lower`
+    // indexes `text`.
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(TAG) {
+        let end = from + i + TAG.len();
+        let opens = lower[..from + i].ends_with('<') || lower[..from + i].ends_with("</");
+        out.push_str(&text[from..end]);
+        if opens && lower[end..].starts_with('>') {
+            out.push('\u{200b}');
+        }
+        from = end;
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// `--hook-output`: `text` as the JSON reply a host hands its model, or
