@@ -2666,6 +2666,65 @@ fn cursor_keeps_its_hooks_through_another_tools_rewrite() {
     }
 }
 
+/// agy rewrites its own `settings.json` whenever a setting changes (#401).
+/// After it reflows the file and adds a rule and a setting of its own,
+/// `command(anamn)` still reads as wired, a second install writes nothing, and
+/// uninstall takes out only that rule — even from a file anamn made — leaving
+/// agy's changes.
+#[test]
+fn agy_keeps_its_allow_rule_through_agys_rewrite() {
+    use serde_json::json;
+    for case in ["before", ""] {
+        let (_guard, path) = seeded("agy", case);
+        let config = path.join(".gemini/antigravity-cli/settings.json");
+        let (code, out, err) = anamn(&path, &["setup", "--install", "agy"]);
+        assert_eq!(code, 0, "{case}: {out}{err}");
+
+        // agy adds a rule and a setting, then writes the file back pretty.
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).expect("config")).expect("JSON");
+        value["permissions"]["allow"]
+            .as_array_mut()
+            .expect("allow")
+            .insert(0, json!("command(jq)"));
+        value["colorScheme"] = json!("light");
+        let rewritten = serde_json::to_string_pretty(&value).expect("pretty");
+        std::fs::write(&config, &rewritten).expect("agy rewrites it");
+
+        let (code, out, err) = anamn(&path, &["doctor", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let env: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        let row = env["data"]["wiring"]["harnesses"]
+            .as_array()
+            .expect("harnesses")
+            .iter()
+            .find(|h| h["name"] == "agy")
+            .expect("reported")
+            .clone();
+        assert_eq!(row["wired"], true, "{case}: {row}");
+
+        let (code, out, err) = anamn(&path, &["setup", "--install", "agy"]);
+        assert_eq!(code, 0, "{case}: still wired: {out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("config"),
+            rewritten,
+            "{case}: a second install writes nothing"
+        );
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", "agy"]);
+        assert_eq!(code, 0, "{case}: {out}{err}");
+        let left: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).expect("agy's settings stay"))
+                .expect("JSON");
+        let allow = left["permissions"]["allow"].as_array().expect("allow");
+        assert!(
+            allow.contains(&json!("command(jq)")) && !allow.contains(&json!("command(anamn)")),
+            "{case}: only our rule goes: {left}"
+        );
+        assert_eq!(left["colorScheme"], "light", "{case}: {left}");
+    }
+}
+
 /// The `node` on `PATH`, if any (the plugin tests skip cleanly without one).
 #[cfg(unix)]
 fn node_on_path() -> Option<PathBuf> {

@@ -1126,7 +1126,10 @@ PATH="$HOME/.local/bin:$PATH" ANAMN_HARNESS=cursor nohup anamn hook settle </dev
 /// the `hooks.json` other tools share. Its payloads carry neither the
 /// prompt nor the reply, only `transcriptPath`, which the hooks read; a
 /// `PreInvocation` reply's `injectSteps` reaches the model, while
-/// `PostToolUse` takes no reply, so there are no cues.
+/// `PostToolUse` takes no reply, so there are no cues. The one config it
+/// splices is `antigravity-cli/settings.json`, agy's own, which agy rewrites
+/// when a setting changes: its `permissions.allow` list gets
+/// `command(anamn)`, kept by value.
 pub static AGY: Harness = Harness {
     name: "agy",
     root_env: None,
@@ -1158,12 +1161,29 @@ pub static AGY: Harness = Harness {
                 ],
             },
         }),
+        // The skill's commands run without a prompt (the owner's call, #401):
+        // headless agy (`agy -p`) cannot ask, so it denies them and the turn
+        // ends with no reply and no capture. agy documents rules as
+        // `command(<binary_and_subcommand>)` prefixes; `command(anamn)` was
+        // seen to pass `anamn --json remember --text "..."` headless (agy
+        // 1.4.0). How agy treats a chained command is not documented.
+        Step::Entry(ConfigEntry {
+            config: "antigravity-cli/settings.json",
+            format: Format::Json,
+            wiring: Wiring::Listed(&["permissions", "allow"]),
+            value: Value::Json(r#""command(anamn)""#),
+            fresh: "{\n  \"permissions\": {\n    \"allow\": [\n      {ITEM}\n    ]\n  }\n}\n",
+            beside: &[],
+            mcp: false,
+            host_rewrites: true,
+        }),
     ],
     note: "Start a new agy session to load the anamn plugin (`agy plugin list` \
            shows it). Recall runs before the first model call of each turn, capture \
            when a turn ends, and settle at most once per 30 minutes after one. \
-           Capture is on; opt out with `[hooks] capture = false` in anamn's \
-           config.toml (`anamn config-path`), or `agy plugin disable anamn`.",
+           `command(anamn)` in agy's permissions.allow lets the skill's commands run \
+           without a prompt. Capture is on; opt out with `[hooks] capture = false` in \
+           anamn's config.toml (`anamn config-path`), or `agy plugin disable anamn`.",
 };
 
 /// dsh, the DeepSeek Harness (#401) — **evidence:** dsh 0.2.0-rc.2's own

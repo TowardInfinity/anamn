@@ -1,0 +1,15 @@
+{
+  "agentMode": "accept-edits",
+  "colorScheme": "dark",
+  "permissions": {
+    "allow": [
+      "command(git)",
+      "command(go)",
+      "read_url(github.com)"
+    ],
+    "deny": [
+      "command(rm -rf)",
+      "command(sudo)"
+    ]
+  }
+}
