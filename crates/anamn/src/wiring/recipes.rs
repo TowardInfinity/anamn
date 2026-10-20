@@ -1166,6 +1166,152 @@ pub static AGY: Harness = Harness {
            config.toml (`anamn config-path`), or `agy plugin disable anamn`.",
 };
 
+/// dsh, the DeepSeek Harness (#401) — **evidence:** dsh 0.2.0-rc.2's own
+/// packages. A profile (`$DSH_HOME/profiles/<name>`, `~/.dsh` by default) is
+/// a pnpm project whose `package.json` lists bundles under
+/// `dsh.profile.bundles`; each bundle's `dsh.bundle.patch` YAML inserts its
+/// loader rows, and a row's plugin exports `name`, `inject` and
+/// `apply(ctx)`. A probe in a throwaway `DSH_HOME` (no prompt, no model call)
+/// showed a bundle copied into the profile's `node_modules` composing in
+/// `dsh --profile web --dump-config` and loading at boot, with
+/// `@deepseek-ai/dsh-llm` resolved by dsh's loader — no pnpm step, which in
+/// any case fails offline on another plugin's registry dependency.
+///
+/// So anamn writes the bundle twice: the copy dsh loads, under the profile's
+/// `node_modules/anamn`, and its source under `local-plugins/anamn`, which a
+/// `file:` dependency names so that a later `dsh plugin … add` (a pnpm
+/// install, which rewrites `package.json`) copies it back instead of pruning
+/// it. Both entries are kept by value for that reason.
+///
+/// The plugin works on dsh's own events, not its Claude Code hooks bridge,
+/// whose `Stop` payload carries no reply (an empty `transcript_path`, no
+/// `last_assistant_message`): `agent/pre-step` for recall, `session/event`
+/// (`user/message`, `assistant/message`, `turn/end`) for capture. dsh's
+/// filesystem skill provider reads `$DSH_HOME/skills` and `~/.agents/skills`.
+/// The profile is the `web` one dsh's template makes; dsh must have made it.
+pub static DSH: Harness = Harness {
+    name: "dsh",
+    root_env: Some("DSH_HOME"),
+    root: ".dsh",
+    steps: &[
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "local-plugins/anamn/package.json",
+            body: DSH_PACKAGE_JSON,
+            executable: false,
+            loaded: Loaded::Listed,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "local-plugins/anamn/cordis.patch.yml",
+            body: DSH_PATCH_YML,
+            executable: false,
+            loaded: Loaded::Listed,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "local-plugins/anamn/index.js",
+            body: DSH_PLUGIN_JS,
+            executable: false,
+            loaded: Loaded::Listed,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "profiles/web/node_modules/anamn/package.json",
+            body: DSH_PACKAGE_JSON,
+            executable: false,
+            loaded: Loaded::Listed,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "profiles/web/node_modules/anamn/cordis.patch.yml",
+            body: DSH_PATCH_YML,
+            executable: false,
+            loaded: Loaded::Listed,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "profiles/web/node_modules/anamn/index.js",
+            body: DSH_PLUGIN_JS,
+            executable: false,
+            loaded: Loaded::Listed,
+        }),
+        Step::File(OwnedFile {
+            env_path: None,
+            path: "skills/anamn-memory/SKILL.md",
+            body: SKILL_MD,
+            executable: false,
+            loaded: Loaded::Skill {
+                beside: &[".agents/skills/anamn-memory/SKILL.md"],
+            },
+        }),
+        Step::Entry(ConfigEntry {
+            config: "profiles/web/package.json",
+            format: Format::Json,
+            wiring: Wiring::Member(&["dependencies"]),
+            value: Value::Json(r#""file:../../local-plugins/anamn""#),
+            fresh: "",
+            beside: &[],
+            mcp: false,
+            host_rewrites: true,
+        }),
+        Step::Entry(ConfigEntry {
+            config: "profiles/web/package.json",
+            format: Format::Json,
+            wiring: Wiring::Listed(&["dsh", "profile", "bundles"]),
+            value: Value::Json(r#""anamn""#),
+            fresh: "",
+            beside: &[],
+            mcp: false,
+            host_rewrites: true,
+        }),
+    ],
+    note: "Restart dsh (`dsh web`) to load the anamn bundle and the anamn-memory skill. \
+           Capture is on; opt out with `[hooks] capture = false` in anamn's config.toml \
+           (`anamn config-path`).",
+};
+
+/// The dsh bundle's manifest: a module whose own patch inserts its row.
+const DSH_PACKAGE_JSON: &str = r#"{
+  "name": "anamn",
+  "version": "1.0.0",
+  "description": "anamn memory for dsh: recall, capture and settle. Written by `anamn setup --install dsh`.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": {
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "*"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
+"#;
+
+/// The dsh bundle's patch layer: the plugin's loader row.
+const DSH_PATCH_YML: &str = "\
+# Written by `anamn setup --install {HARNESS}`; `anamn setup --uninstall {HARNESS}`
+# removes it. The anamn bundle's patch layer: it inserts the plugin's row.
+- insert:
+    - id: anamn
+      name: 'anamn'
+";
+
+/// The dsh plugin: recall into a step, capture a completed turn, settle. Its
+/// own header says what each does.
+const DSH_PLUGIN_JS: &str = include_str!("dsh-plugin.js");
+
 const AGY_PLUGIN: &str = "{\"name\": \"anamn\"}\n";
 
 /// agy's hooks for the anamn plugin. agy runs each command through `sh -c`

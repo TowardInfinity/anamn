@@ -128,6 +128,10 @@ pub enum Loaded {
     /// directory, named `anamn`, carries the mark — and another anamn
     /// directory there would load beside it, which install refuses.
     Bundle,
+    /// A file of a package a config entry of ours lists by its directory's
+    /// name, `anamn` (dsh's `dsh.profile.bundles`, #401): only listed
+    /// packages load, so nothing beside it collides.
+    Listed,
 }
 
 /// One entry in one config. Entries that share a config are spliced, and
@@ -266,6 +270,9 @@ pub enum Wiring {
     /// in `mcpServers`, or in `mcp.servers`. In YAML the path is one
     /// top-level key (Hermes' `mcp_servers`).
     Member(&'static [&'static str]),
+    /// A JSON list of plain values at a key path, holding the entry's value
+    /// itself: dsh's `dsh.profile.bundles` names the `anamn` bundle (#401).
+    Listed(&'static [&'static str]),
 }
 
 impl Wiring {
@@ -274,7 +281,7 @@ impl Wiring {
         match self {
             Wiring::Nested { key, nested, .. } => Some(Entry::NestedList { key, nested }),
             Wiring::Member([key]) => Some(Entry::Member { key }),
-            Wiring::Member(_) => None,
+            Wiring::Member(_) | Wiring::Listed(_) => None,
         }
     }
 }
@@ -301,6 +308,7 @@ pub static HARNESSES: &[&Harness] = &[
     &recipes::GROK,
     &recipes::CURSOR,
     &recipes::AGY,
+    &recipes::DSH,
     &recipes::LAUNCHD,
     &recipes::SYSTEMD,
 ];
@@ -582,6 +590,9 @@ fn item_text(e: &ConfigEntry, value: &str) -> Option<String> {
         ),
         (Format::Json | Format::Jsonc, Wiring::Member(_), Value::Json(_)) => {
             Some(format!("{}: {value}", json_string(MARKER)))
+        }
+        (Format::Json | Format::Jsonc, Wiring::Listed(_), Value::Json(_)) => {
+            Some(value.to_string())
         }
         (Format::Yaml, Wiring::Member([_]), Value::Block(_)) => {
             let body: Vec<String> = value.split('\n').map(|l| format!("  {l}")).collect();
@@ -1343,6 +1354,19 @@ fn plan_configs(h: &Harness, mcp: bool) -> Result<Vec<Patch>, Failure> {
             }
         };
         let patch = match existing_config {
+            // A config only the harness makes (dsh's profile): anamn wires
+            // one that is there and never invents it.
+            None if e.fresh.is_empty() => {
+                return Err(refused(
+                    h,
+                    &format!(
+                        "{} does not exist, and only {} makes it; run {} once, then install again",
+                        config.display(),
+                        h.name,
+                        h.name
+                    ),
+                ));
+            }
             None => Patch::Create {
                 path: config.clone(),
                 bytes: fresh_config(e, &value),
@@ -1549,6 +1573,9 @@ fn splice(e: &ConfigEntry, text: &str, item: &str) -> Result<Insert, splice::Ref
         }
         (Format::Json | Format::Jsonc, Wiring::Nested { key, nested, .. }) => {
             splice::json_list_insert(text, key, nested, item, MARKER)
+        }
+        (Format::Json | Format::Jsonc, Wiring::Listed(path)) => {
+            splice::json_value_list_insert(text, path, item)
         }
         (Format::Yaml, wiring) => match wiring.entry() {
             Some(entry) => splice::yaml_insert(text, entry, item, MARKER),
@@ -2015,6 +2042,14 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
                     .ok_or_else(|| unrun(Error::Invalid("a list item's shape".to_string())))?;
                 (vec![key.to_string(), nested.to_string()], item)
             }
+            ConfigEntry {
+                host_rewrites: true,
+                wiring: Wiring::Listed(keys),
+                ..
+            } => (
+                keys.iter().map(|k| k.to_string()).collect(),
+                entry_value(h, e).map_err(unrun)?,
+            ),
             _ => (Vec::new(), String::new()),
         };
         files.push(match patch {
@@ -3977,7 +4012,7 @@ mod tests {
             sorted(jobs.iter().map(|j| (*j, true)).collect())
         };
         let none = recipes::Skip::default();
-        let expected: [(&str, Vec<(&str, bool)>); 7] = [
+        let expected: [(&str, Vec<(&str, bool)>); 8] = [
             ("hermes", all(&["recall", "capture", "settle"])),
             ("pi", all(&["recall", "capture", "settle", "cue"])),
             ("omp", all(&["recall", "capture", "settle", "cue"])),
@@ -3992,6 +4027,7 @@ mod tests {
             ),
             // agy's `PostToolUse` takes no reply, so no cue (#401).
             ("agy", all(&["recall", "capture", "settle"])),
+            ("dsh", all(&["recall", "capture", "settle"])),
             ("launchd", all(&["settle"])),
             ("systemd", all(&["settle"])),
         ];
@@ -4288,7 +4324,7 @@ mod tests {
                     }
                     // A bundle the owner loads (the Claude plugin, #333)
                     // carries it in its own directory.
-                    Loaded::Owner | Loaded::Plugin | Loaded::Bundle => f
+                    Loaded::Owner | Loaded::Plugin | Loaded::Bundle | Loaded::Listed => f
                         .path
                         .split('/')
                         .any(|part| part == "anamn" || part.contains(COMPANION_STEM)),
@@ -4319,7 +4355,7 @@ mod tests {
                     }
                 }
                 assert!(
-                    e.fresh.contains("{ITEM}"),
+                    e.fresh.is_empty() || e.fresh.contains("{ITEM}"),
                     "{}: a fresh {} must place the item",
                     h.name,
                     e.config
@@ -4362,7 +4398,7 @@ mod tests {
         assert_eq!(
             known(),
             format!(
-                "hermes, pi, omp, opencode, claude, claude-plugin, {desktop}grok, cursor, agy, launchd, systemd"
+                "hermes, pi, omp, opencode, claude, claude-plugin, {desktop}grok, cursor, agy, dsh, launchd, systemd"
             )
         );
     }

@@ -311,8 +311,10 @@ fn copy_into(from: &Path, to: &Path) {
     }
 }
 
-/// A home seeded from `case` (`""` for an empty one). Returns the guard (which
-/// removes the tree on drop) and the path.
+/// A home seeded from `case` (`""` for the barest one the harness installs
+/// into: empty, or its `template` fixture for a harness whose config only the
+/// harness itself makes, like dsh's profile). Returns the guard (which removes
+/// the tree on drop) and the path.
 fn seeded(harness: &str, case: &str) -> (common::TempPath, PathBuf) {
     let guard = home(&format!(
         "{harness}-{}",
@@ -320,8 +322,11 @@ fn seeded(harness: &str, case: &str) -> (common::TempPath, PathBuf) {
     ));
     let path = guard.to_path_buf();
     std::fs::create_dir_all(&path).expect("mkdir home");
+    let template = fixtures().join(harness).join("template");
     if !case.is_empty() {
         copy_into(&fixtures().join(harness).join(case), &path);
+    } else if template.exists() {
+        copy_into(&template, &path);
     }
     (guard, path)
 }
@@ -352,6 +357,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("grok", "before", "after", &[]),
     ("cursor", "before", "after", &[]),
     ("agy", "before", "after", &[]),
+    ("dsh", "before", "after", &[]),
     ("hermes", "", "fresh", &[]),
     ("pi", "", "fresh", &[]),
     ("omp", "", "fresh", &[]),
@@ -363,6 +369,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("grok", "", "fresh", &[]),
     ("cursor", "", "fresh", &[]),
     ("agy", "", "fresh", &[]),
+    ("dsh", "", "fresh", &[]),
     ("hermes", "", "mcp-fresh", &["--mcp"]),
     ("pi", "", "mcp-fresh", &["--mcp"]),
     ("omp", "", "mcp-fresh", &["--mcp"]),
@@ -1539,10 +1546,11 @@ fn a_yaml_config_without_a_final_newline_round_trips() {
 fn uninstall_removes_every_directory_install_created() {
     let (_guard, path) = seeded("pi", "");
     // `.claude.json` is Claude Code's own: `claude` makes it, and leaves it
-    // (with its backups) after `mcp remove`.
+    // (with its backups) after `mcp remove`. dsh's profile is dsh's own too:
+    // install refuses a home without one.
     let names: Vec<String> = harness_names()
         .into_iter()
-        .filter(|h| h != "claude")
+        .filter(|h| h != "claude" && h != "dsh")
         .collect();
     for harness in &names {
         let (code, out, err) = anamn(&path, &install_all(harness));
@@ -2668,6 +2676,29 @@ fn node_on_path() -> Option<PathBuf> {
     })
 }
 
+/// A fake `anamn` in `~/.local/bin` that writes one file per call into
+/// `~/calls`: its argv, `ANAMN_HARNESS`, `ANAMN_SESSION` and, for a capture,
+/// its stdin. Recall answers with one memory.
+#[cfg(unix)]
+fn recording_anamn(path: &Path) {
+    let bin_dir = path.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).expect("local bin");
+    let stub = bin_dir.join("anamn");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\n\
+         f=$(mktemp \"$HOME/calls/c.XXXXXX\")\n\
+         printf '%s\\n%s\\n%s\\n' \"$*\" \"$ANAMN_HARNESS\" \"$ANAMN_SESSION\" > \"$f\"\n\
+         case \"$*\" in\n\
+         *'hook recall'*) printf '{\"data\":{\"items\":[{\"id\":\"m1\",\"body\":\"Deploys go through make ship.\"}]}}\\n' ;;\n\
+         *'hook capture'*) cat >> \"$f\" ;;\n\
+         esac\n",
+    )
+    .expect("stub");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
 /// Install opencode into a throwaway HOME, put a fake `anamn` in its
 /// `~/.local/bin` (unless `stub` is false) that writes one file per call —
 /// argv, harness, session, then stdin — into `$HOME/calls`, and run the
@@ -2685,22 +2716,7 @@ fn opencode_plugin_run(
     assert_eq!(code, 0, "{out}{err}");
     std::fs::create_dir_all(path.join("calls")).expect("calls");
     if stub {
-        let bin_dir = path.join(".local/bin");
-        std::fs::create_dir_all(&bin_dir).expect("local bin");
-        let stub = bin_dir.join("anamn");
-        std::fs::write(
-            &stub,
-            "#!/bin/sh\n\
-             f=$(mktemp \"$HOME/calls/c.XXXXXX\")\n\
-             printf '%s\\n%s\\n%s\\n' \"$*\" \"$ANAMN_HARNESS\" \"$ANAMN_SESSION\" > \"$f\"\n\
-             case \"$*\" in\n\
-             *'hook recall'*) printf '{\"data\":{\"items\":[{\"id\":\"m1\",\"body\":\"Deploys go through make ship.\"}]}}\\n' ;;\n\
-             *'hook capture'*) cat >> \"$f\" ;;\n\
-             esac\n",
-        )
-        .expect("stub");
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        recording_anamn(&path);
     }
     let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode-host.mjs");
     let run = Command::new(node)
@@ -2964,8 +2980,8 @@ fn the_skill_is_the_default_and_the_server_is_opt_in() {
         );
     }
     assert_eq!(
-        with_skill, 7,
-        "hermes, pi, omp, opencode, claude, grok and agy"
+        with_skill, 8,
+        "hermes, pi, omp, opencode, claude, grok, agy and dsh"
     );
 
     // Without `claude` on PATH at all, the plugin is written but not loaded.
@@ -4627,4 +4643,158 @@ fn hermes_consent_leaves_an_unreadable_allowlist_alone() {
     let (code, out, err) = anamn(&path, &["doctor"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("hooks unreadable"), "{out}");
+}
+
+/// Install dsh into a throwaway HOME (its `web` profile as dsh's template
+/// writes it), with the recording `anamn` unless `stub` is false, and run the
+/// plugin copy dsh loads through the fake host in `mode`. Returns the host's
+/// JSON and the calls, sorted.
+#[cfg(unix)]
+fn dsh_plugin_run(node: &Path, mode: &str, stub: bool) -> (serde_json::Value, Vec<Vec<String>>) {
+    let path = home(&format!("dsh-plugin-{mode}"));
+    let profile = path.join(".dsh/profiles/web");
+    std::fs::create_dir_all(&profile).expect("profile");
+    std::fs::write(
+        profile.join("package.json"),
+        "{\n  \"name\": \"dsh-profile-web\",\n  \"private\": true,\n  \"dsh\": {\n    \"profile\": {\n      \"bundles\": [\n        \"@deepseek-ai/dsh-base\",\n        \"@deepseek-ai/dsh-web-app\"\n      ]\n    }\n  }\n}\n",
+    )
+    .expect("package.json");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "dsh"]);
+    assert_eq!(code, 0, "{out}{err}");
+    std::fs::create_dir_all(path.join("calls")).expect("calls");
+    if stub {
+        recording_anamn(&path);
+    }
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dsh-host.mjs");
+    let run = Command::new(node)
+        .arg(&driver)
+        .arg(profile.join("node_modules/anamn/index.js"))
+        .arg(path.join("calls"))
+        .arg(mode)
+        .env_clear()
+        .env("HOME", &*path)
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("run node");
+    assert!(run.status.success(), "{run:?}");
+    let seen = serde_json::from_slice(&run.stdout).expect("the driver prints JSON");
+    let mut calls: Vec<Vec<String>> = std::fs::read_dir(path.join("calls"))
+        .expect("calls")
+        .map(|e| {
+            let text = std::fs::read_to_string(e.expect("entry").path()).expect("call");
+            text.lines().map(str::to_string).collect()
+        })
+        .collect();
+    calls.sort();
+    (seen, calls)
+}
+
+/// #401: the dsh plugin, run by node against a fake host (event shapes from
+/// dsh 0.2.0-rc.2's types) with a fake `anamn` in `~/.local/bin`. A human
+/// prompt's step gets the memory as a message of its own source; a later step,
+/// injected context and a rejected step get none; a completed turn is captured
+/// with its first prompt and last uninterrupted reply; an aborted turn and a
+/// subagent's session are not; dispose settles once — every call carrying
+/// harness `dsh` and the session id.
+#[cfg(unix)]
+#[test]
+fn the_dsh_plugin_recalls_captures_and_settles_through_the_host() {
+    let Some(node) = node_on_path() else {
+        eprintln!("skipped: no node on PATH");
+        return;
+    };
+    let (seen, calls) = dsh_plugin_run(&node, "full", true);
+
+    assert_eq!(seen["name"], "anamn", "{seen}");
+    assert_eq!(seen["inject"], serde_json::json!([]), "{seen}");
+    assert_eq!(
+        seen["listens"],
+        serde_json::json!(["agent/pre-step", "session/event"]),
+        "{seen}"
+    );
+    let memory = serde_json::json!([{
+        "source": "anamn",
+        "text": "<anamn-context>\nDeploys go through make ship.\n</anamn-context>"
+    }]);
+    assert_eq!(seen["firstStep"], memory, "{seen}");
+    assert_eq!(seen["toolStep"], serde_json::json!([]), "{seen}");
+    assert_eq!(seen["injectedStep"], serde_json::json!([]), "{seen}");
+    assert_eq!(seen["secondStep"], memory, "{seen}");
+    assert_eq!(seen["rejectedStep"], "reject", "{seen}");
+    assert_eq!(seen["childStep"], serde_json::json!([]), "{seen}");
+
+    let recall = |prompt: &str| {
+        vec![
+            format!("--json hook recall --budget 1200 -- {prompt}"),
+            "dsh".to_string(),
+            "s-root".to_string(),
+        ]
+    };
+    let capture = |user: &str, assistant: &str| {
+        vec![
+            "hook capture".to_string(),
+            "dsh".to_string(),
+            "s-root".to_string(),
+            format!(r#"{{"user":"{user}","assistant":"{assistant}"}}"#),
+        ]
+    };
+    let mut want = vec![
+        capture("how do I deploy", "first reply"),
+        capture("run two", "reply two"),
+        vec!["hook settle".to_string(), "dsh".to_string(), String::new()],
+        recall("how do I deploy"),
+        recall("run two"),
+        recall("dropped prompt"),
+    ];
+    want.sort();
+    assert_eq!(calls, want);
+}
+
+/// With no `anamn` anywhere on `PATH` the dsh plugin adds nothing and breaks
+/// nothing: the step enters as it came, and dispose is quiet.
+#[cfg(unix)]
+#[test]
+fn the_dsh_plugin_without_anamn_on_path_adds_nothing_and_does_not_crash() {
+    let Some(node) = node_on_path() else {
+        eprintln!("skipped: no node on PATH");
+        return;
+    };
+    let (seen, calls) = dsh_plugin_run(&node, "nopath", false);
+    assert_eq!(seen["firstStep"], serde_json::json!([]), "{seen}");
+    assert_eq!(seen["calls"], 0, "{seen}");
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
+/// #401: dsh's profile is dsh's to make (its template writes the package.json
+/// and the pnpm project around it), so a home without one is refused with the
+/// fix and nothing is written.
+#[test]
+fn dsh_without_a_profile_is_refused_and_writes_nothing() {
+    let guard = home("dsh-no-profile");
+    let path = guard.to_path_buf();
+    std::fs::create_dir_all(&path).expect("mkdir home");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "dsh"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        err.contains("profiles/web/package.json does not exist")
+            && err.contains("only dsh makes it"),
+        "{err}"
+    );
+    assert!(tree(&path).is_empty(), "nothing written");
+}
+
+/// The dsh plugin settles once dsh has been idle, and an unload after that
+/// settles no more: a settle runs only when a turn ran since the last one.
+#[cfg(unix)]
+#[test]
+fn the_dsh_plugin_settles_when_idle_and_not_again_on_dispose() {
+    let Some(node) = node_on_path() else {
+        eprintln!("skipped: no node on PATH");
+        return;
+    };
+    let (seen, calls) = dsh_plugin_run(&node, "idle", true);
+    assert_eq!(seen["beforeDispose"], 3, "{seen}");
+    assert_eq!(seen["calls"], 3, "{seen}");
+    let settles = calls.iter().filter(|c| c[0] == "hook settle").count();
+    assert_eq!(settles, 1, "{calls:?}");
 }

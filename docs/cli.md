@@ -1019,7 +1019,7 @@ anamn forget <id> [--hard] [--json]
   configs re-recorded) and `dropped` (the entries the record forgot).
 
   The harnesses are `hermes`, `pi`, `omp`, `opencode`, `claude`,
-  `claude-desktop`, `grok`, `cursor` and `agy`, plus two
+  `claude-desktop`, `grok`, `cursor`, `agy` and `dsh`, plus two
   daily settle timers, `launchd` and `systemd` (`claude-plugin`, below, is a
   deprecated alias of `claude`), and each is a
   *descriptor* (its config path, the entry that wires anamn, the file anamn
@@ -1037,6 +1037,7 @@ anamn forget <id> [--hard] [--json]
   | grok     | none (its MCP servers live in `config.toml`, so there is no `--mcp`) | `$GROK_HOME/hooks/anamn.json` (`~/.grok`): `UserPromptSubmit` stashes the prompt (grok drops that hook's output), `PostToolUse` runs `hook cue --hook-output`, `Stop` runs `hook capture`, `SessionEnd` runs `hook settle`; `$GROK_HOME/skills/anamn-memory/SKILL.md` |
   | cursor   | `~/.cursor/hooks.json`, one `{"command": …}` item each in `hooks.beforeSubmitPrompt`, `hooks.postToolUse`, `hooks.afterAgentResponse` and `hooks.sessionEnd`. The file is shared with other tools, so the record keeps each item by value: a tool that re-serialises the file leaves anamn wired (`wired-rewritten`) and uninstall takes out only anamn's items, plus any list it made that is empty now | `~/.cursor/hooks/anamn-recall.sh` (`hook recall --payload --hook-output=flat`), `anamn-cue.sh` (`hook cue --hook-output=flat`), `anamn-capture.sh` (`hook capture`), `anamn-settle.sh` (`hook settle`, backgrounded) |
   | agy      | none (anamn owns a whole plugin directory, which agy discovers and enables itself; `agy plugin disable anamn` turns it off) | `~/.gemini/config/plugins/anamn/`: `plugin.json`, `hooks.json` (`PreInvocation` runs `hook recall --payload --hook-output=steps`; `Stop` runs `hook capture` and backgrounds `hook settle`, then prints `{"decision":""}`) and `skills/anamn-memory/SKILL.md`. agy's `PostToolUse` takes no reply, so there are no cues |
+  | dsh      | `$DSH_HOME/profiles/web/package.json` (`~/.dsh`; dsh makes it, and install refuses a home without it): `"anamn"` in `dependencies` (`file:../../local-plugins/anamn`) and appended to `dsh.profile.bundles`. dsh's `plugin install` rewrites the file, so the record keeps both by value | `$DSH_HOME/local-plugins/anamn/` and its copy in `profiles/web/node_modules/anamn/` (dsh loads bundles from the profile's `node_modules`; no pnpm run is needed): `package.json`, `cordis.patch.yml` (the bundle's loader row) and `index.js`, a native plugin that recalls when a step opens with the user's own prompt (an `<anamn-context>` message beside it), captures each completed turn's first prompt and last reply, and settles after five idle minutes or when dsh unloads it; `$DSH_HOME/skills/anamn-memory/SKILL.md` |
   | launchd  | none                                               | `$XDG_DATA_HOME/anamn/launchd/anamn-settle.plist` (`~/.local/share`) |
   | systemd  | none                                               | `$XDG_CONFIG_HOME/systemd/user/anamn-settle.service`, `anamn-settle.timer` (`~/.config`) |
 
@@ -1055,7 +1056,8 @@ anamn forget <id> [--hard] [--json]
   starts with a bare one. Quit and reopen the app to load it.
   A skill directory named `anamn-memory` that anamn did not write
   — a copy or a link from dotfiles — is refused, at the native path and at
-  each path the harness also reads skills from (`~/.agents/skills` for pi;
+  each path the harness also reads skills from (`~/.agents/skills` for pi
+  and dsh;
   `~/.claude/skills` and `~/.agents/skills` for omp, opencode and grok), where
   two skills of one name would collide; an identical copy there is the same
   skill and is left alone. Remove or rename yours, then run `--install`
