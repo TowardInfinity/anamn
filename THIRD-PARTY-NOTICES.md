@@ -265,7 +265,7 @@ component in the section below.
 | `rustix` | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 23f18e03dc 268872b981 377c2e7c53 a60eea8175 | https://crates.io/crates/rustix/1.1.5 |
 | `rustls` | 0.23.46 | Apache-2.0 OR ISC OR MIT | 709e3175b4 7cfafc877e a60eea8175 | https://crates.io/crates/rustls/0.23.46 |
 | `rustls-pki-types` | 1.15.1 | MIT OR Apache-2.0 | 45fd05c486 9117d922e6 | https://crates.io/crates/rustls-pki-types/1.15.1 |
-| `rustls-webpki` | 0.103.15 | ISC | 5b698ca138 | https://crates.io/crates/rustls-webpki/0.103.15 |
+| `rustls-webpki` | 0.103.16 | ISC | 5b698ca138 | https://crates.io/crates/rustls-webpki/0.103.16 |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/rustversion/1.0.23 |
 | `salsa20` | 0.10.2 | MIT OR Apache-2.0 | 5f48cbaa21 a9040321c3 | https://crates.io/crates/salsa20/0.10.2 |
 | `same-file` | 1.0.6 | Unlicense/MIT | 01c266bced 7e12e5df4b cb3c929a05 | https://crates.io/crates/same-file/1.0.6 |
@@ -343,7 +343,7 @@ component in the section below.
 | `wasm-bindgen-macro-support` | 0.2.129 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen-macro-support/0.2.129 |
 | `wasm-bindgen-shared` | 0.2.129 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen-shared/0.2.129 |
 | `web-time` | 1.1.0 | MIT OR Apache-2.0 | 54a744942e f428305bbf | https://crates.io/crates/web-time/1.1.0 |
-| `webpki-roots` | 1.0.9 | CDLA-Permissive-2.0 | e271993808 | https://crates.io/crates/webpki-roots/1.0.9 |
+| `webpki-roots` | 1.0.10 | CDLA-Permissive-2.0 | e271993808 | https://crates.io/crates/webpki-roots/1.0.10 |
 | `winapi-util` | 0.1.11 | Unlicense OR MIT | 01c266bced 7e12e5df4b cb3c929a05 | https://crates.io/crates/winapi-util/0.1.11 |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 | c16f8dcf1a c2cfccb812 | https://crates.io/crates/windows-link/0.2.1 |
 | `windows-native-keyring-store` | 1.1.0 | MIT OR Apache-2.0 | 1b9916aeb1 c50e49cbc9 | https://crates.io/crates/windows-native-keyring-store/1.1.0 |
@@ -11923,7 +11923,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 5b698ca138 — `LICENSE` (916 bytes)
 
-Used by 1 component: `rustls-webpki` 0.103.15
+Used by 1 component: `rustls-webpki` 0.103.16
 
 ```
 Except as otherwise noted, this project is licensed under the following
@@ -14882,7 +14882,7 @@ SOFTWARE.
 
 ### e271993808 — `LICENSE` (2371 bytes)
 
-Used by 1 component: `webpki-roots` 1.0.9
+Used by 1 component: `webpki-roots` 1.0.10
 
 ```
 # Community Data License Agreement - Permissive - Version 2.0
