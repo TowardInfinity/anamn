@@ -1163,8 +1163,10 @@ pub static AGY: Harness = Harness {
         }),
         // The skill's commands run without a prompt (the owner's call, #401):
         // headless agy (`agy -p`) cannot ask, so it denies them and the turn
-        // ends with no reply and no capture. agy matches a rule by command
-        // prefix, so `command(anamn)` covers every subcommand and flag order.
+        // ends with no reply and no capture. agy documents rules as
+        // `command(<binary_and_subcommand>)` prefixes; `command(anamn)` was
+        // seen to pass `anamn --json remember --text "..."` headless (agy
+        // 1.4.0). How agy treats a chained command is not documented.
         Step::Entry(ConfigEntry {
             config: "antigravity-cli/settings.json",
             format: Format::Json,
