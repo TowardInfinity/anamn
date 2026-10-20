@@ -4535,6 +4535,20 @@ mod tests {
         );
     }
 
+    /// The plugins frame `hook recall --json` themselves, so each carries
+    /// the line `hook recall` frames its own output with (#415).
+    #[test]
+    fn every_plugin_frames_recall_with_the_same_preamble() {
+        let preamble = format!("\"{}\"", crate::commands::hook::RECALL_PREAMBLE);
+        for name in ["pi", "omp", "opencode", "dsh"] {
+            let carried = find(name)
+                .unwrap()
+                .files()
+                .any(|f| f.body.contains(&preamble) && f.body.contains("${memories}"));
+            assert!(carried, "{name}: no file frames recall with {preamble}");
+        }
+    }
+
     /// Recall rides in as a hidden custom message, never a rewritten system
     /// prompt (#328): the block changes every turn, and a system prompt that
     /// changes every turn misses the host's prompt cache on every request.
