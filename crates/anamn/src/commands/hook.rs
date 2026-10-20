@@ -36,6 +36,19 @@ fn host_message(text: &str) -> bool {
 /// Run a hook action. Injection failures are swallowed by design; the only
 /// errors are JSON-emission ones the caller reports.
 pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
+    if foreign_under_grok() {
+        // agy's steps reply is the one shape that cannot be left empty.
+        if let HookAction::Recall {
+            hook_output: Some(HookOutput::Steps),
+            ..
+        } = action
+        {
+            print_quietly(&hook_reply(HookOutput::Steps, "PreInvocation", ""));
+        }
+        if !matches!(action, HookAction::Install { .. }) {
+            return Ok(());
+        }
+    }
     match action {
         HookAction::Recall {
             budget,
@@ -280,6 +293,15 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// Another harness's anamn hook that grok runs (#420). grok imports the
+/// hooks of Claude Code and cursor beside its own and sets `GROK_HOOK_EVENT`
+/// on every hook it runs, so without this a grok turn is recalled and
+/// captured once per wiring. A hook that names no harness still acts.
+fn foreign_under_grok() -> bool {
+    std::env::var_os("GROK_HOOK_EVENT").is_some_and(|e| !e.is_empty())
+        && caller_harness(None).is_some_and(|h| !h.trim().eq_ignore_ascii_case("grok"))
 }
 
 /// The longest reply excerpt a correction (or an `--all` turn) keeps: enough

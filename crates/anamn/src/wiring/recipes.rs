@@ -972,9 +972,8 @@ pub static GROK: Harness = Harness {
         }),
     ],
     note: "Start a new grok session to load the hooks and the anamn-memory skill. \
-           grok also runs the hooks in ~/.claude/settings.json: if anamn hooks are \
-           there, set `[compat.claude] hooks = false` in ~/.grok/config.toml, or turns \
-           are captured twice. Capture and cues are on; opt out with \
+           anamn's Claude Code and cursor hooks, which grok also runs, stand down \
+           under grok. Capture and cues are on; opt out with \
            `[hooks] capture = false` (or `cue = false`) in anamn's config.toml \
            (`anamn config-path`).",
 };

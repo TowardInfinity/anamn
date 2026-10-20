@@ -69,6 +69,7 @@ impl Box {
             .env_remove("HERMES_HOME")
             .env_remove("ANAMN_HARNESS")
             .env_remove("ANAMN_SESSION")
+            .env_remove("GROK_HOOK_EVENT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -197,6 +198,52 @@ fn an_uninstalled_harness_is_not_listed_and_uninstall_takes_it_off() {
         wired_jobs(harness(&d, "pi")),
         ["recall", "capture", "settle", "cue"]
     );
+}
+
+#[test]
+fn anamns_claude_hooks_grok_runs_note_nothing() {
+    // #420: grok runs anamn's Claude plugin hooks beside its own, and doctor
+    // listed `recall claude` and `capture claude` for a grok turn.
+    let b = Box::new("grok-imported");
+    b.install(&["claude", "grok"]);
+    let ask = json!({"sessionId": "g1", "prompt": "which package manager do we use?"});
+    let stop = json!({"sessionId": "g1", "reason": "end_turn",
+        "prompt": "Always use pnpm for node packages", "lastAssistantMessage": "ok"});
+    for h in ["claude", "grok"] {
+        for (event, args, stdin) in [
+            (
+                "user_prompt_submit",
+                &["hook", "recall", "--payload"][..],
+                &ask,
+            ),
+            ("stop", &["hook", "capture"][..], &stop),
+            ("session_end", &["hook", "settle"][..], &json!({})),
+        ] {
+            let (code, out, err) = b.run(
+                Some(h),
+                &[("GROK_HOOK_EVENT", event)],
+                args,
+                &stdin.to_string(),
+            );
+            assert_eq!(code, 0, "{h} {args:?}: {err}{out}");
+        }
+    }
+    let d = b.doctor(&[]);
+    let claude = harness(&d, "claude");
+    for job in ["recall", "capture", "settle"] {
+        assert_eq!(
+            claude["jobs"][job]["last_at"],
+            Value::Null,
+            "{job}: {claude}"
+        );
+    }
+    let grok = harness(&d, "grok");
+    for job in ["recall", "capture", "settle"] {
+        assert!(
+            grok["jobs"][job]["last_at"].as_i64().unwrap_or(0) > 0,
+            "{job}: {grok}"
+        );
+    }
 }
 
 #[test]
