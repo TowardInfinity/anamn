@@ -16,6 +16,10 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "unmaintained only; no keyring/secret-service release on zbus 6 yet (#362)" },
     { id = "RUSTSEC-2026-0371", reason = "unmaintained only; no keyring/secret-service release on zbus 6 yet (#362)" },
     { id = "RUSTSEC-2026-0372", reason = "unmaintained only; no keyring/secret-service release on zbus 6 yet (#362)" },
+    # basic-toml is unmaintained; reached only at build time, through age's
+    # i18n proc-macros (age -> i18n-embed-fl -> i18n-config), with no age
+    # release off it yet (#413).
+    { id = "RUSTSEC-2026-0374", reason = "unmaintained only; build-time via age's i18n macros, no age release off it yet (#413)" },
 ]
 
 [bans]
