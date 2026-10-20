@@ -24,7 +24,7 @@ anamn --token=<token> <command> # authenticate CLI call with scoped token (or AN
 
 ## Commands (WP1)
 
-anamn remember --text ... [--facet f]... [--tag t]... [--cue KIND:PATTERN]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--scrub[=MODE]] [--dedup] [--json]
+anamn remember (--text ...|TEXT) [--facet f]... [--tag t]... [--cue KIND:PATTERN]... [--id ID] [--harness H] [--session S] [--valid-from T] [--valid-until T] [--scrub[=MODE]] [--dedup] [--json]
 anamn link <from> <to> [--as follows|relates|duplicates|extends|derives] [--json]
 anamn unlink <from> <to> [--as REL] [--json]
 anamn get <id> [--linked] [--json]

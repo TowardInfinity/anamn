@@ -344,6 +344,38 @@ fn remember_help_works() {
     assert!(text.contains("--facet"));
 }
 
+/// The body may come without `--text`, the form an agent guesses before it
+/// reads the skill (#401); both at once, or neither, is refused.
+#[test]
+fn remember_takes_the_text_positionally() {
+    let db = tmp_db();
+    let (code, out, err) = run(
+        &db,
+        &[
+            "remember",
+            "--json",
+            "Release notes use British English",
+            "--facet",
+            "preference",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let id = envelope(&out)["data"]["id"].as_str().unwrap().to_string();
+    let (code, out, _) = run(&db, &["get", "--json", &id]);
+    assert_eq!(code, 0);
+    let got = envelope(&out);
+    assert_eq!(
+        got["data"]["body"], "Release notes use British English",
+        "{got}"
+    );
+
+    let (code, _, err) = run(&db, &["remember", "one", "--text", "two"]);
+    assert_eq!(code, 2, "both forms at once: {err}");
+    let (code, _, err) = run(&db, &["remember", "--facet", "preference"]);
+    assert_eq!(code, 2, "no text: {err}");
+    let _ = std::fs::remove_file(&db);
+}
+
 #[test]
 fn key_rekey_then_old_key_fails() {
     let db = tmp_db();
