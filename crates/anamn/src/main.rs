@@ -49,8 +49,12 @@ enum Cmd {
     /// Store a new memory.
     Remember {
         /// Body text to remember.
-        #[arg(long)]
-        text: String,
+        #[arg(long, required_unless_present = "body")]
+        text: Option<String>,
+        /// The body text, given without `--text` (`anamn remember "..."`):
+        /// the form an agent guesses when it has not read the skill.
+        #[arg(value_name = "TEXT", conflicts_with = "text")]
+        body: Option<String>,
         /// Facet (repeatable; many can be true).
         #[arg(long = "facet")]
         facets: Vec<String>,
@@ -1679,6 +1683,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
     match cli.cmd {
         Cmd::Remember {
             text,
+            body,
             facets,
             tags,
             cues,
@@ -1693,7 +1698,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             commands::remember::run(
                 &mut store,
                 commands::remember::Options {
-                    text,
+                    // clap requires exactly one of the two.
+                    text: text.or(body).unwrap_or_default(),
                     facets,
                     tags,
                     cues,

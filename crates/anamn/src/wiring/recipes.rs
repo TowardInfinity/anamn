@@ -22,7 +22,7 @@ use super::{
 /// test, so it cannot name a command or flag that does not exist.
 pub(super) const SKILL_MD: &str = r#"---
 name: anamn-memory
-description: Long-term memory across sessions and agents, through the anamn CLI. Use it at the start of a task to recall what is known (`anamn --json context`), to look something up (`search`, `get`, `history`), and to keep a durable fact the user will want later — a preference, a convention, a quirk, a lesson learned (`remember`).
+description: Long-term memory across sessions and agents, through the anamn CLI. Use it at the start of a task to recall what is known (`anamn --json context`), to look something up (`search`, `get`, `history`), and to keep a durable fact the user will want later — a preference, a convention, a quirk, a lesson learned (`anamn remember --text "..." --facet preference`).
 ---
 
 **Commands** (add `--json` for one envelope per call):
