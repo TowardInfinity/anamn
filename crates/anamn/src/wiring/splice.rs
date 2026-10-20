@@ -248,6 +248,77 @@ fn list_insert(
     })
 }
 
+/// Append `item` (a JSON value, already serialised) to the list at `path` —
+/// dsh's `dsh.profile.bundles` (#401) — creating whichever objects and the
+/// list are absent. An item already equal to it is refused, never merged:
+/// the harness would load it twice.
+pub fn json_value_list_insert(text: &str, path: &[&str], item: &str) -> Result<Insert, Refuse> {
+    still_json(text, value_list_insert(text, path, item)?)
+}
+
+fn value_list_insert(text: &str, path: &[&str], item: &str) -> Result<Insert, Refuse> {
+    let ours: serde_json::Value =
+        serde_json::from_str(item).map_err(|e| format!("the item is not JSON ({e})"))?;
+    let (first, _) = path
+        .split_first()
+        .ok_or_else(|| "an empty list path".to_string())?;
+    let root = json_root(text, first)?;
+    let mut span = root.span;
+    let mut held = serde_json::Value::Object(root.map);
+    for (depth, key) in path.iter().enumerate() {
+        let here = path[..=depth].join(".");
+        let Some(m) = member_named(text, span, key, &here)? else {
+            return Ok(new_member(text, span, &path[depth..], ('[', ']'), item));
+        };
+        held = held.get(*key).cloned().unwrap_or_default();
+        if depth + 1 < path.len() {
+            let Some(inner) = held.as_object() else {
+                return Err(format!(
+                    "`{here}` is not a JSON object (anamn only adds a list to one)"
+                ));
+            };
+            if !text[m.value_start..].starts_with('{') {
+                return Err(format!("`{here}` does not hold a JSON object"));
+            }
+            let close = matching(text, m.value_start, b'{', b'}')
+                .ok_or_else(|| format!("the `{here}` object is not closed"))?;
+            span = Span {
+                open: m.value_start,
+                close,
+                empty: inner.is_empty(),
+            };
+            continue;
+        }
+        let Some(items) = held.as_array() else {
+            return Err(format!("`{here}` is not a JSON list anamn can add to"));
+        };
+        if !text[m.value_start..].starts_with('[') {
+            return Err(format!("`{here}` does not hold a JSON list"));
+        }
+        if items.contains(&ours) {
+            return Err(format!(
+                "`{here}` already holds {item}, which anamn did not write; \
+                 remove it or keep it and skip wiring"
+            ));
+        }
+        let lclose = matching(text, m.value_start, b'[', b']')
+            .ok_or_else(|| format!("the `{here}` list is not closed"))?;
+        let nl = newline_of(text);
+        let indent = format!("{}  ", line_prefix(text, lclose));
+        if items.is_empty() {
+            return Ok(Insert {
+                at: m.value_start + 1,
+                text: format!("{nl}{indent}{item}{nl}{}", line_prefix(text, m.value_start)),
+            });
+        }
+        return Ok(Insert {
+            at: last_item_end(text, lclose),
+            text: format!(",{nl}{indent}{item}"),
+        });
+    }
+    Err("an empty list path".to_string())
+}
+
 /// Whether a hook item's `command` runs `marker` itself, or a script named
 /// after it (`anamn-recall.sh`): a word whose file name is the marker or
 /// starts with `marker-`. A path that merely passes through a directory of
@@ -1459,6 +1530,75 @@ mod tests {
         for text in ["{\"hooks\": []}", "{\"hooks\": {\"stop\": {}}}"] {
             assert!(
                 json_list_insert(text, "hooks", "stop", CURSOR_ITEM, MARKER).is_err(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_value_list_insert_appends_to_dsh_bundles_in_every_shape() {
+        const BUNDLES: &[&str] = &["dsh", "profile", "bundles"];
+        let ins = |text: &str| {
+            let out = json_value_list_insert(text, BUNDLES, "\"anamn\"")
+                .unwrap()
+                .apply(text);
+            let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
+            (out, v)
+        };
+        // No `dsh`, no `profile`, no `bundles`, an empty list, a full one.
+        let (out, v) = ins("{\n  \"name\": \"p\"\n}\n");
+        assert_eq!(
+            v["dsh"]["profile"]["bundles"],
+            serde_json::json!(["anamn"]),
+            "{out}"
+        );
+        let (out, v) = ins("{\"dsh\": {\"other\": 1}}");
+        assert_eq!(
+            v["dsh"]["profile"]["bundles"],
+            serde_json::json!(["anamn"]),
+            "{out}"
+        );
+        assert_eq!(v["dsh"]["other"], 1);
+        let (out, v) = ins("{\"dsh\": {\"profile\": {}}}");
+        assert_eq!(
+            v["dsh"]["profile"]["bundles"],
+            serde_json::json!(["anamn"]),
+            "{out}"
+        );
+        let (out, v) = ins("{\"dsh\": {\"profile\": {\"bundles\": []}}}");
+        assert_eq!(
+            v["dsh"]["profile"]["bundles"],
+            serde_json::json!(["anamn"]),
+            "{out}"
+        );
+        let (out, v) = ins(
+            "{\n  \"dsh\": {\n    \"profile\": {\n      \"bundles\": [\n        \"@deepseek-ai/dsh-base\",\n        \"dsh-web-search-searxng\"\n      ]\n    }\n  }\n}\n",
+        );
+        assert_eq!(
+            v["dsh"]["profile"]["bundles"],
+            serde_json::json!(["@deepseek-ai/dsh-base", "dsh-web-search-searxng", "anamn"])
+        );
+        assert!(
+            out.contains("\"dsh-web-search-searxng\",\n        \"anamn\"\n      ]"),
+            "{out}"
+        );
+
+        // The value already there, or a shape that is not the path, is refused.
+        let err = json_value_list_insert(
+            "{\"dsh\": {\"profile\": {\"bundles\": [\"anamn\"]}}}",
+            BUNDLES,
+            "\"anamn\"",
+        )
+        .unwrap_err();
+        assert!(err.contains("already holds \"anamn\""), "{err}");
+        for text in [
+            "{\"dsh\": []}",
+            "{\"dsh\": {\"profile\": \"web\"}}",
+            "{\"dsh\": {\"profile\": {\"bundles\": {}}}}",
+            "[]",
+        ] {
+            assert!(
+                json_value_list_insert(text, BUNDLES, "\"anamn\"").is_err(),
                 "{text}"
             );
         }

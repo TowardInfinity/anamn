@@ -1,0 +1,25 @@
+{
+  "name": "anamn",
+  "version": "1.0.0",
+  "description": "anamn memory for dsh: recall, capture and settle. Written by `anamn setup --install dsh`.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": {
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "*"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

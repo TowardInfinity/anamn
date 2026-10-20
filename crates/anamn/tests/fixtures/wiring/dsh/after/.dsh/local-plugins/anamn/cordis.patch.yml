@@ -1,0 +1,5 @@
+# Written by `anamn setup --install dsh`; `anamn setup --uninstall dsh`
+# removes it. The anamn bundle's patch layer: it inserts the plugin's row.
+- insert:
+    - id: anamn
+      name: 'anamn'
