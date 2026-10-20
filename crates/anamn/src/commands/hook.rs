@@ -300,8 +300,8 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
 /// on every hook it runs, so without this a grok turn is recalled and
 /// captured once per wiring. A hook that names no harness still acts.
 fn foreign_under_grok() -> bool {
-    std::env::var_os("GROK_HOOK_EVENT").is_some()
-        && caller_harness(None).is_some_and(|h| h != "grok")
+    std::env::var_os("GROK_HOOK_EVENT").is_some_and(|e| !e.is_empty())
+        && caller_harness(None).is_some_and(|h| !h.trim().eq_ignore_ascii_case("grok"))
 }
 
 /// The longest reply excerpt a correction (or an `--all` turn) keeps: enough

@@ -1000,6 +1000,10 @@ fn under_grok_only_anamns_grok_hooks_act() {
         recall("grok").contains("wrangler"),
         "grok's own recall serves"
     );
+    assert!(
+        recall(" Grok ").contains("wrangler"),
+        "the name is matched loosely"
+    );
 
     // Outside grok the Claude hook acts as ever.
     let (_, out, _) = run_env(
