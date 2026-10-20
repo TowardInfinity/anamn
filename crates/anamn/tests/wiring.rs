@@ -4784,7 +4784,8 @@ fn dsh_without_a_profile_is_refused_and_writes_nothing() {
 }
 
 /// The dsh plugin settles once dsh has been idle, and an unload after that
-/// settles no more: a settle runs only when a turn ran since the last one.
+/// settles no more: a settle runs only when a turn ran since the last one. A
+/// step the user aborts enters without its memory.
 #[cfg(unix)]
 #[test]
 fn the_dsh_plugin_settles_when_idle_and_not_again_on_dispose() {
@@ -4793,8 +4794,9 @@ fn the_dsh_plugin_settles_when_idle_and_not_again_on_dispose() {
         return;
     };
     let (seen, calls) = dsh_plugin_run(&node, "idle", true);
-    assert_eq!(seen["beforeDispose"], 3, "{seen}");
-    assert_eq!(seen["calls"], 3, "{seen}");
+    assert_eq!(seen["abortedStep"], serde_json::json!([]), "{seen}");
+    assert_eq!(seen["beforeDispose"], 4, "{seen}");
+    assert_eq!(seen["calls"], 4, "{seen}");
     let settles = calls.iter().filter(|c| c[0] == "hook settle").count();
     assert_eq!(settles, 1, "{calls:?}");
 }

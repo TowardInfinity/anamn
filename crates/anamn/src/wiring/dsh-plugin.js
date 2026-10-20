@@ -163,6 +163,15 @@ function promptOf(messages) {
   return own.join("\n");
 }
 
+// Resolves "" once `signal` aborts (never, without one).
+function aborted(signal) {
+  return new Promise((resolve) => {
+    if (!signal) return;
+    if (signal.aborted) resolve("");
+    else signal.addEventListener("abort", () => resolve(""), { once: true });
+  });
+}
+
 const isChild = (session) => session?.header?.origin === "subagent";
 
 export function apply(ctx) {
@@ -171,14 +180,15 @@ export function apply(ctx) {
   let ranTurn = false;
   let idle;
 
+  // Settle waits for the captures still queued, so it sees every turn.
   const settle = () => {
     clearTimeout(idle);
     if (!ranTurn) return;
     ranTurn = false;
-    detach(["hook", "settle"], "");
+    captureQueue = captureQueue.then(() => detach(["hook", "settle"], "")).catch(() => {});
   };
 
-  ctx.on("agent/pre-step", async ({ agent, messages }, next) => {
+  ctx.on("agent/pre-step", async ({ agent, messages, signal }, next) => {
     let pending;
     try {
       const prompt = isChild(agent?.session) ? "" : promptOf(messages);
@@ -187,7 +197,8 @@ export function apply(ctx) {
     const downstream = await next();
     if (!pending) return downstream;
     try {
-      const memories = await pending;
+      // A step the user aborts does not wait on a slow recall.
+      const memories = await Promise.race([pending, aborted(signal)]);
       if (!memories || downstream?.kind !== "enter") return downstream;
       const message = createUserMessage({
         content: [{ type: "text", text: `<anamn-context>\n${memories}\n</anamn-context>` }],

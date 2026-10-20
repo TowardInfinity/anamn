@@ -10,7 +10,8 @@
 //   full   - recalls, captures, an injected message, an interrupted reply,
 //            an aborted turn, a subagent's session, a rejected step, dispose
 //   nopath - one turn with no anamn anywhere on PATH
-//   idle   - one turn, the idle settle, then dispose (which settles no more)
+//   idle   - one turn, an aborted step, the idle settle, then dispose
+//            (which settles no more)
 import fs from "node:fs";
 import path from "node:path";
 
@@ -66,11 +67,13 @@ const event = async (session, type, data) => {
 };
 // One step's waterfall: the plugin's listener wraps a `next` that enters the
 // step with `messages` (or rejects it), and the driver reports what entered.
-const step = async (session, turn, messages, downstream = "enter") => {
+const step = async (session, turn, messages, downstream = "enter", abort = false) => {
   const fns = handlers["agent/pre-step"] ?? [];
+  const control = new AbortController();
+  if (abort) control.abort();
   const next = async () => (downstream === "enter" ? { kind: "enter", messages: [...messages] } : { kind: "reject" });
   const run = fns.reduceRight(
-    (inner, fn) => () => fn({ agent: agentOf(session), messages, turn, signal: new AbortController().signal }, inner),
+    (inner, fn) => () => fn({ agent: agentOf(session), messages, turn, signal: control.signal }, inner),
     next,
   );
   const result = await run();
@@ -140,8 +143,10 @@ if (mode === "full") {
   out.firstStep = await step(root, 1, [human("how do I deploy")]);
   await event(root, "assistant/message", reply(1, "final answer"));
   await event(root, "turn/end", { turn: 1, reason: { kind: "completed" } });
-  // recall, capture, then the idle settle
-  await calls(3);
+  // The user aborts the next step: it enters without waiting on its recall.
+  out.abortedStep = await step(root, 2, [human("never mind")], "enter", true);
+  // two recalls, a capture, then the idle settle
+  await calls(4);
   await sleep(300);
   out.beforeDispose = count();
   for (const dispose of effects) await dispose?.();
