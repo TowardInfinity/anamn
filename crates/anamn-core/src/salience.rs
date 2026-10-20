@@ -112,15 +112,18 @@ const POINTERS: &[&str] = &[
 
 /// The sentences of an explicit turn that carry one of its phrases, joined
 /// by a space (#415): the rest of the turn ("just reply OK") was an order
-/// for that turn, and stored whole it steered a later one. A kept sentence
-/// that only points ahead ("remember this.", "keep in mind:") keeps the
-/// sentence after it too. A turn with no phrase in any sentence is
-/// returned whole.
+/// for that turn, and stored whole it steered a later one. The cut is made
+/// only when every kept sentence stands alone; a turn where one points
+/// elsewhere for its fact ("we deploy with fly. remember that.", "remember
+/// these:" before a list), a turn with a code fence, and a turn with no
+/// phrase in any sentence are returned whole. Recall frames what it
+/// injects, so a turn kept whole is still not read as an instruction.
 pub fn salient_text(text: &str) -> String {
-    let sentences = sentences(text);
+    if text.contains("```") {
+        return text.to_string();
+    }
     let mut kept: Vec<&str> = Vec::new();
-    let mut take_next = false;
-    for sentence in &sentences {
+    for sentence in sentences(text) {
         let lower = normalised(sentence);
         let carried: Vec<&str> = EXPLICIT
             .iter()
@@ -128,11 +131,13 @@ pub fn salient_text(text: &str) -> String {
             .copied()
             .filter(|p| has_phrase(&lower, p))
             .collect();
-        if carried.is_empty() && !take_next {
+        if carried.is_empty() {
             continue;
         }
+        if sentence.ends_with(':') || points_elsewhere(&lower, &carried) {
+            return text.to_string();
+        }
         kept.push(sentence);
-        take_next = !carried.is_empty() && points_ahead(&lower, &carried);
     }
     if kept.is_empty() {
         return text.to_string();
@@ -140,8 +145,9 @@ pub fn salient_text(text: &str) -> String {
     kept.join(" ")
 }
 
-/// `lower` says nothing once its phrases and [`POINTERS`] are taken out.
-fn points_ahead(lower: &str, phrases: &[&str]) -> bool {
+/// `lower` says nothing once its phrases and [`POINTERS`] are taken out:
+/// its fact is in another sentence.
+fn points_elsewhere(lower: &str, phrases: &[&str]) -> bool {
     let mut rest = lower.to_string();
     for p in phrases {
         rest = rest.replace(p, " ");
@@ -151,19 +157,22 @@ fn points_ahead(lower: &str, phrases: &[&str]) -> bool {
         .all(|w| POINTERS.contains(&w))
 }
 
-/// `text` cut into trimmed sentences: at a newline, or after `.`, `!` or
-/// `?` followed by whitespace. A `.` inside a token (`db.key`, `v1.2`) or
-/// ending an abbreviation (`e.g.`, a single letter) does not end one.
+/// `text` cut into trimmed sentences: at a newline or `。`, or after `.`,
+/// `!`, `?` or `…` followed by whitespace. A `.` inside a token (`db.key`,
+/// `v1.2`) or ending an abbreviation (`e.g.`, `Dr.`, an initial) does not
+/// end one.
 fn sentences(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         let next_blank = chars.peek().is_none_or(|(_, n)| n.is_whitespace());
+        let after = i + c.len_utf8();
         let end = match c {
             '\n' => Some(i),
-            '!' | '?' if next_blank => Some(i + 1),
-            '.' if next_blank && !abbreviation(&text[start..i]) => Some(i + 1),
+            '。' => Some(after),
+            '!' | '?' | '…' if next_blank => Some(after),
+            '.' if next_blank && !abbreviation(&text[start..i]) => Some(after),
             _ => None,
         };
         if let Some(end) = end {
@@ -176,14 +185,24 @@ fn sentences(text: &str) -> Vec<&str> {
     out
 }
 
-/// The word `before` ends with is an abbreviation when it holds a `.`
-/// (`e.g`, `i.e`) or is one letter.
+/// Words a `.` follows without ending the sentence.
+const ABBREVIATIONS: &[&str] = &[
+    "dr", "mr", "mrs", "ms", "prof", "st", "jr", "sr", "vs", "etc", "inc", "ltd", "approx",
+];
+
+/// The word `before` ends with is an abbreviation: a title or the like
+/// ([`ABBREVIATIONS`]), one letter (an initial), or dotted short parts
+/// (`e.g`, `i.e`, `U.S`) — not a file name such as `a.toml`.
 fn abbreviation(before: &str) -> bool {
     let word = before
         .rsplit(char::is_whitespace)
         .next()
-        .unwrap_or_default();
-    word.contains('.') || word.chars().count() == 1
+        .unwrap_or_default()
+        .trim_start_matches(|c: char| !c.is_alphanumeric());
+    let lower = word.to_lowercase();
+    ABBREVIATIONS.contains(&lower.as_str())
+        || (word.chars().count() == 1 && word.chars().all(char::is_alphabetic))
+        || (word.contains('.') && word.split('.').all(|part| part.chars().count() <= 2))
 }
 
 fn starts_with_no(lower: &str) -> bool {
@@ -270,18 +289,40 @@ mod tests {
     }
 
     #[test]
-    fn a_sentence_that_only_points_ahead_keeps_the_next_one() {
+    fn titles_initials_and_file_names_end_sentences_where_they_should() {
         for (turn, kept) in [
             (
-                "Please remember this. The gate needs env -u ANAMN_HARNESS. Now run it.",
-                "Please remember this. The gate needs env -u ANAMN_HARNESS.",
+                "Remember: the user is called Dr. Smith and prefers tea. Reply OK.",
+                "Remember: the user is called Dr. Smith and prefers tea.",
             ),
             (
-                "Keep in mind:\nstaging is called heronstage\nand deploy after lunch",
-                "Keep in mind: staging is called heronstage",
+                "I use Python 3. Always run uv first. Reply OK",
+                "Always run uv first.",
+            ),
+            (
+                "Remember: config lives at ~/.cfg/a.toml. Reply OK",
+                "Remember: config lives at ~/.cfg/a.toml.",
+            ),
+            (
+                "Ask J. Doe first. Always cc the lead… then reply OK",
+                "Always cc the lead…",
             ),
         ] {
             assert_eq!(salient_text(turn), kept, "{turn}");
+        }
+    }
+
+    #[test]
+    fn a_turn_whose_fact_sits_outside_the_phrase_is_kept_whole() {
+        for turn in [
+            "We deploy with fly. Remember that.",
+            "Staging is heronstage. Please remember it. Just reply OK.",
+            "Please remember this. The gate needs env -u ANAMN_HARNESS. Now run it.",
+            "Remember these:\n- use pnpm\n- use uv\nReply OK",
+            "Remember: the build uses these steps:\n1. cargo build\n2. cargo test",
+            "Remember this one\n```\ncargo test -- --test-threads=1\n```",
+        ] {
+            assert_eq!(salient_text(turn), turn, "{turn}");
         }
     }
 
