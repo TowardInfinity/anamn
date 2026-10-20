@@ -65,6 +65,7 @@ fn run_env(
         .env_remove("ANAMN_EXTRACT_BASE_URL")
         .env_remove("ANAMN_HARNESS")
         .env_remove("ANAMN_SESSION")
+        .env_remove("GROK_HOOK_EVENT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -943,6 +944,72 @@ fn grok_camel_case_turns_pair_and_its_session_end_stop_is_skipped() {
         let r = capture(&db, &grok, payload);
         assert_eq!(r["stored"], json!(true), "{r}");
     }
+}
+
+#[test]
+fn under_grok_only_anamns_grok_hooks_act() {
+    // grok runs the hooks it imports from Claude Code and cursor beside its
+    // own, setting `GROK_HOOK_EVENT` on each (#420): anamn's Claude and
+    // cursor hooks stand down there, so a turn is recalled and captured once.
+    let db = tmp_db("grok-imported");
+    let turn = json!({
+        "hookEventName": "stop",
+        "sessionId": "g-9",
+        "reason": "end_turn",
+        "prompt": "Always deploy the sync worker with wrangler from main",
+        "lastAssistantMessage": "Noted.",
+    });
+    for harness in ["claude", "cursor"] {
+        let env = [("ANAMN_HARNESS", harness), ("GROK_HOOK_EVENT", "stop")];
+        let (code, out, err) = run_env(
+            &db,
+            Some(KEY),
+            &env,
+            &["hook", "capture", "--json"],
+            &turn.to_string(),
+        );
+        assert_eq!(code, 0, "{harness}: {err}{out}");
+        assert_eq!(out, "", "{harness} capture stands down under grok");
+        assert_eq!(live_count(&db), 0, "{harness}");
+    }
+    let r = capture(
+        &db,
+        &[("ANAMN_HARNESS", "grok"), ("GROK_HOOK_EVENT", "stop")],
+        turn,
+    );
+    assert_eq!(r["stored"], json!(true), "{r}");
+
+    let ask = json!({"sessionId": "g-10", "prompt": "how do we deploy the sync worker?"});
+    let recall = |harness: &str| {
+        let env = [
+            ("ANAMN_HARNESS", harness),
+            ("GROK_HOOK_EVENT", "user_prompt_submit"),
+        ];
+        let (code, out, err) = run_env(
+            &db,
+            Some(KEY),
+            &env,
+            &["hook", "recall", "--payload"],
+            &ask.to_string(),
+        );
+        assert_eq!(code, 0, "{harness}: {err}{out}");
+        out
+    };
+    assert_eq!(recall("claude"), "", "claude recall stands down under grok");
+    assert!(
+        recall("grok").contains("wrangler"),
+        "grok's own recall serves"
+    );
+
+    // Outside grok the Claude hook acts as ever.
+    let (_, out, _) = run_env(
+        &db,
+        Some(KEY),
+        &[("ANAMN_HARNESS", "claude")],
+        &["hook", "recall", "--payload"],
+        &ask.to_string(),
+    );
+    assert!(out.contains("wrangler"), "{out}");
 }
 
 #[test]
