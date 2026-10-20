@@ -130,9 +130,34 @@ fn wait_exit_or_kill(
     }
 }
 
-/// Start `dash` on an ephemeral port and read its listen line. Callers kill
-/// the child (the server does not exit until asked to).
-fn spawn_dash(db: &Path, extra: &[&str]) -> (std::process::Child, String) {
+/// A console that is killed and reaped when the test ends, however it ends:
+/// a panicking assertion would otherwise skip the explicit kill and leave a
+/// listener running after the run (#409).
+struct Console(std::process::Child);
+
+impl std::ops::Deref for Console {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Console {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Start `dash` on an ephemeral port and read its listen line. The console
+/// stops when the returned guard drops, if nothing stopped it sooner.
+fn spawn_dash(db: &Path, extra: &[&str]) -> (Console, String) {
     let mut args = vec!["dash", "--json", "--port", "0"];
     args.extend_from_slice(extra);
     let mut child = env_cmd(db)
@@ -149,7 +174,7 @@ fn spawn_dash(db: &Path, extra: &[&str]) -> (std::process::Child, String) {
     let env: Value = serde_json::from_str(&line)
         .unwrap_or_else(|e| panic!("dash did not print a listen line: {line:?} ({e})"));
     let url = env["data"]["url"].as_str().expect("listen url").to_string();
-    (child, url)
+    (Console(child), url)
 }
 
 /// `host:port` from a listen URL.
