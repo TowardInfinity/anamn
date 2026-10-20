@@ -746,6 +746,13 @@ fn capture(payload: &serde_json::Value, all: bool) -> Option<serde_json::Value> 
     } else {
         serde_json::Value::Null
     };
+    // An explicit turn kept in the user's words keeps only the sentences
+    // that ask for it (#415): the rest was an order for that turn ("just
+    // reply OK"), and a later turn it is recalled into must not obey it.
+    // Cut after the scrub, like the reply excerpt.
+    if salience == Some(Salience::Explicit) && extract_token.is_none() {
+        body = salience::salient_text(&body);
+    }
 
     // Reinforce rather than duplicate: saying it again is retrieval
     // practice, recorded in the serve log the lifecycle rules read (#310).
