@@ -5192,3 +5192,232 @@ fn the_fresh_configs_are_the_ones_the_hosts_accept() {
     // hooks.json stays at ~/.cursor whatever moves cli-config.json.
     assert!(path.join(".cursor/hooks.json").is_file());
 }
+
+// ---------------------------------------------------------------- #425 review
+
+fn count_of(config: &Path, rule: &str) -> usize {
+    allow_of(config).iter().filter(|r| *r == rule).count()
+}
+
+/// The owner (or cursor's "allow always") adds the same rule after install:
+/// doctor still reads wired, and uninstall takes back one copy, ours, and
+/// leaves the owner's.
+#[test]
+fn a_second_copy_of_the_rule_added_after_install_leaves_one_for_the_owner() {
+    for (harness, rule) in ALLOW {
+        let (_guard, path) = seeded(harness, "before");
+        let config = allow_config(harness, &path, &[]);
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        assert_eq!(count_of(&config, rule), 1, "{harness}");
+        let quoted = format!("\"{rule}\"");
+        let text = std::fs::read_to_string(&config).expect("config");
+        std::fs::write(
+            &config,
+            text.replace(&quoted, &format!("{quoted},\n      {quoted}")),
+        )
+        .expect("owner's copy");
+        assert_eq!(count_of(&config, rule), 2, "{harness}");
+
+        let row = doctor_row(&path, harness, &[]);
+        assert_eq!(row["wired"], true, "{harness}: {row}");
+        assert_ne!(row["config_state"], "changed", "{harness}: {row}");
+        assert_ne!(row["config_state"], "duplicated", "{harness}: {row}");
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        assert_eq!(
+            count_of(&config, rule),
+            1,
+            "{harness}: one copy is the owner's"
+        );
+        assert!(allow_of(&config).len() > 1, "{harness}: the rest stays");
+    }
+}
+
+/// The owner already has the rule twice: install counts it satisfied, doctor
+/// reads wired (not changed), and uninstall leaves both.
+#[test]
+fn a_rule_the_owner_holds_twice_is_satisfied_and_stays_wired() {
+    for (harness, rule) in ALLOW {
+        let (_guard, path) = seeded(harness, "present");
+        let config = allow_config(harness, &path, &[]);
+        let quoted = format!("\"{rule}\"");
+        let text = std::fs::read_to_string(&config).expect("config");
+        std::fs::write(
+            &config,
+            text.replace(&quoted, &format!("{quoted},\n      {quoted}")),
+        )
+        .expect("twice");
+        let twice = std::fs::read(&config).expect("config");
+        assert_eq!(count_of(&config, rule), 2, "{harness}");
+
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        assert_eq!(std::fs::read(&config).expect("config"), twice, "{harness}");
+        let row = doctor_row(&path, harness, &[]);
+        assert_eq!(row["wired"], true, "{harness}: {row}");
+        assert_eq!(row["config_state"], "wired", "{harness}: {row}");
+
+        let (code, out, err) = anamn(&path, &["setup", "--uninstall", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        assert_eq!(std::fs::read(&config).expect("config"), twice, "{harness}");
+    }
+}
+
+/// An empty or blank config is made as a fresh one; one that does not parse
+/// is still refused, naming the file and the rule that needs it.
+#[test]
+fn an_empty_config_is_made_fresh_and_a_broken_one_is_refused_by_name() {
+    for (harness, rule) in ALLOW {
+        for blank in ["", "  \n\n"] {
+            let (_guard, path) = seeded(harness, "");
+            let config = allow_config(harness, &path, &[]);
+            std::fs::create_dir_all(config.parent().expect("dir")).expect("mkdir");
+            std::fs::write(&config, blank).expect("blank");
+            let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+            assert_eq!(code, 0, "{harness}/{blank:?}: {out}{err}");
+            assert_eq!(allow_of(&config), [rule.to_string()], "{harness}/{blank:?}");
+            let row = doctor_row(&path, harness, &[]);
+            assert_eq!(row["wired"], true, "{harness}: {row}");
+        }
+        let (_guard, path) = seeded(harness, "");
+        let config = allow_config(harness, &path, &[]);
+        std::fs::create_dir_all(config.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&config, "{ \"permissions\": ").expect("broken");
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 1, "{harness}: {out}{err}");
+        assert!(
+            err.contains(&config.display().to_string()) && err.contains("allow rule"),
+            "{harness}: names the file and the rule: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("config"),
+            "{ \"permissions\": ",
+            "{harness}: untouched"
+        );
+    }
+}
+
+/// A `claude` recorded before the allow rule existed has no record for
+/// settings.json. Doctor reads it wired with the refresh named, not
+/// not-wired, and not foreign when the owner's file mentions anamn elsewhere;
+/// `--refresh` then adds the rule.
+#[test]
+fn a_claude_recorded_before_the_rule_is_wired_with_a_refresh_hint() {
+    let (_guard, path) = seeded("claude", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    // The record as an older anamn left it: no row for settings.json.
+    let at = path.join(".config/anamn/wiring.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&at).expect("record")).expect("JSON");
+    let files = record["harnesses"]["claude"]["files"]
+        .as_array_mut()
+        .expect("files");
+    files.retain(|f| !f["path"].as_str().unwrap_or("").ends_with("settings.json"));
+    std::fs::write(&at, serde_json::to_vec_pretty(&record).expect("JSON")).expect("record");
+    let settings = path.join(".claude/settings.json");
+
+    for text in [
+        None,
+        Some("{\"permissions\": {\"allow\": [\"mcp__anamn__search\"]}}\n"),
+    ] {
+        match text {
+            Some(text) => std::fs::write(&settings, text).expect("settings"),
+            None => std::fs::remove_file(&settings).expect("settings gone"),
+        }
+        let row = doctor_row(&path, "claude", &[]);
+        assert_eq!(row["wired"], true, "{text:?}: {row}");
+        assert_eq!(row["config_state"], "wired-no-rule", "{text:?}: {row}");
+        assert!(
+            row["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("--refresh")),
+            "{text:?}: {row}"
+        );
+        let (_code, out, _err) = anamn(&path, &["doctor"]);
+        assert!(out.contains("--refresh"), "{text:?}: {out}");
+    }
+
+    let (code, out, err) = anamn(&path, &["setup", "--refresh"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        allow_of(&settings).contains(&"Bash(anamn *)".to_string()),
+        "the refresh adds the rule"
+    );
+    let row = doctor_row(&path, "claude", &[]);
+    assert_eq!(row["wired"], true, "{row}");
+    assert_eq!(row["config_state"], "wired", "{row}");
+    assert!(row["hint"].is_null(), "{row}");
+}
+
+/// An unwired claude whose settings.json names anamn in some other rule is
+/// not-wired, not foreign: only an item equal to our rule counts.
+#[test]
+fn another_rule_naming_anamn_is_not_our_rule() {
+    let (_guard, path) = seeded("claude", "");
+    let settings = path.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().expect("dir")).expect("mkdir");
+    std::fs::write(
+        &settings,
+        "{\"permissions\": {\"allow\": [\"mcp__anamn__search\"]}}\n",
+    )
+    .expect("settings");
+    let row = doctor_row(&path, "claude", &[]);
+    assert_eq!(row["config_state"], "not-wired", "{row}");
+}
+
+/// `claude plugin install` re-serialises settings.json and adds
+/// `enabledPlugins`: doctor still reads wired, and uninstall takes back only
+/// our rule.
+#[test]
+fn the_rule_survives_claude_rewriting_settings_with_enabled_plugins() {
+    let (_guard, path) = seeded("claude", "before");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let settings = path.join(".claude/settings.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).expect("settings")).expect("JSON");
+    value["enabledPlugins"] = serde_json::json!({"anamn@anamn-local": true});
+    std::fs::write(
+        &settings,
+        format!("{}\n", serde_json::to_string_pretty(&value).expect("JSON")),
+    )
+    .expect("rewritten");
+    let row = doctor_row(&path, "claude", &[]);
+    assert_eq!(row["wired"], true, "{row}");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let left: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).expect("settings")).expect("JSON");
+    assert_eq!(left["enabledPlugins"]["anamn@anamn-local"], true, "{left}");
+    assert!(
+        !allow_of(&settings).contains(&"Bash(anamn *)".to_string()),
+        "{left}"
+    );
+}
+
+/// The owner takes out a rule that was theirs at install: a refresh or a
+/// second install says how to go on.
+#[test]
+fn removing_the_owners_rule_later_says_how_to_go_on() {
+    for (harness, rule) in ALLOW {
+        let (_guard, path) = seeded(harness, "present");
+        let config = allow_config(harness, &path, &[]);
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 0, "{harness}: {out}{err}");
+        let text = std::fs::read_to_string(&config).expect("config");
+        let quoted = format!("\"{rule}\"");
+        let without = text
+            .replace(&format!(",\n      {quoted}"), "")
+            .replace(&quoted, "");
+        std::fs::write(&config, without).expect("rule removed");
+        let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
+        assert_eq!(code, 1, "{harness}: {out}{err}");
+        assert!(
+            err.contains("add it back") && err.contains("--uninstall"),
+            "{harness}: {err}"
+        );
+    }
+}

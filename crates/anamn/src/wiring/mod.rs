@@ -907,24 +907,30 @@ fn record_path() -> Result<PathBuf, Error> {
 
 // ------------------------------------------------------------------- plans
 
+/// A list entry in a config the owner and the host share: the key path of the
+/// list and the item (JSON text).
+type Listed = (&'static [&'static str], String);
+
 /// What an install would do.
 enum Patch {
     Create {
         path: PathBuf,
         bytes: String,
+        /// The list and item this writes when it is a rule in a shared
+        /// config (#425): a rollback takes back that item by value if
+        /// anyone else has written to the file since.
+        listed: Option<Listed>,
     },
     Insert {
         path: PathBuf,
         before: String,
         insert: Insert,
+        listed: Option<Listed>,
     },
     /// The config already holds the owner's own copy of the entry (#425):
     /// nothing is written, and the record keeps the entry by value without
     /// claiming it.
-    Present {
-        path: PathBuf,
-        text: String,
-    },
+    Present { path: PathBuf, text: String },
 }
 
 /// Decision: either the harness is already wired, or here is the patch.
@@ -1439,6 +1445,14 @@ fn plan_configs(h: &Harness, mcp: bool) -> Result<Vec<Patch>, Failure> {
             None => Patch::Create {
                 path: config.clone(),
                 bytes: fresh_config(e, &value),
+                listed: listed_of(e, &item),
+            },
+            // A file with nothing in it (a 0-byte settings.json, or blank
+            // lines) holds no config to respect: it is made as a fresh one.
+            Some(text) if text.trim().is_empty() && !e.fresh.is_empty() => Patch::Create {
+                path: config.clone(),
+                bytes: fresh_config(e, &value),
+                listed: listed_of(e, &item),
             },
             // The owner's own copy of a rule (cursor writes one when the user
             // picks "allow always", #425) already does what ours would: it is
@@ -1453,11 +1467,25 @@ fn plan_configs(h: &Harness, mcp: bool) -> Result<Vec<Patch>, Failure> {
                 }
             }
             Some(text) => {
-                let insert = splice(e, &text, &item).map_err(|why| refused(h, &why))?;
+                let insert = splice(e, &text, &item).map_err(|why| {
+                    if is_rule(e) {
+                        refused(
+                            h,
+                            &format!(
+                                "{}: {why}; anamn needs to add its allow rule ({item}) to this \
+                                 file, so fix it or move it aside, then install again",
+                                config.display()
+                            ),
+                        )
+                    } else {
+                        refused(h, &why)
+                    }
+                })?;
                 Patch::Insert {
                     path: config.clone(),
                     before: text,
                     insert,
+                    listed: listed_of(e, &item),
                 }
             }
         };
@@ -1592,9 +1620,15 @@ fn older_file(h: &Harness, done: &Installed) -> Result<Option<String>, Error> {
 /// `post_llm_call` nor `on_session_finalize`. Steps are counted per file,
 /// for the install's own `--mcp` choice.
 fn outdated(h: &Harness, done: &Installed) -> Result<bool, Error> {
+    lacks_entries(h, done, false)
+}
+
+/// [`outdated`], optionally leaving out the allow rule: an install from before
+/// #425 works without it, so doctor calls it wired and suggests a refresh.
+fn lacks_entries(h: &Harness, done: &Installed, skip_rules: bool) -> Result<bool, Error> {
     let mcp = done.has_mcp();
     let mut want: Vec<(FileKind, String)> = Vec::new();
-    for e in h.entries_with(mcp) {
+    for e in h.entries_with(mcp).filter(|e| !(skip_rules && is_rule(e))) {
         want.push((FileKind::Config, config_path(h, e)?.display().to_string()));
     }
     for c in h.clis_with(mcp) {
@@ -1638,6 +1672,20 @@ fn other_anamn_file(ours: &Path) -> Result<Option<PathBuf>, Error> {
     }
     found.sort();
     Ok(found.into_iter().next())
+}
+
+/// Whether this entry is the allow rule that lets a harness run anamn's
+/// commands (#425).
+fn is_rule(e: &ConfigEntry) -> bool {
+    matches!(e.wiring, Wiring::Listed(path) if path.last() == Some(&"allow"))
+}
+
+/// The list and item a patch writes, for an entry kept as a list item.
+fn listed_of(e: &ConfigEntry, item: &str) -> Option<Listed> {
+    match e.wiring {
+        Wiring::Listed(path) => Some((path, item.to_string())),
+        _ => None,
+    }
 }
 
 /// The splice for this entry's format.
@@ -1704,8 +1752,26 @@ fn recorded_state(text: &str, file: &InstalledFile) -> Recorded {
     };
     match state {
         Recorded::Edited | Recorded::Changed if member_by_value(text, file) => Recorded::Rewritten,
+        // The owner added the same rule again beside ours (#425): one copy is
+        // ours to take back, so this is not a duplicate entry.
+        Recorded::Duplicated if holds_in_list(text, file) => Recorded::Rewritten,
         state => state,
     }
+}
+
+/// Whether the member `file` records is a list holding our value.
+fn holds_in_list(text: &str, file: &InstalledFile) -> bool {
+    let (Ok(config), Ok(ours)) = (
+        serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(text)),
+        serde_json::from_str::<serde_json::Value>(&file.value),
+    ) else {
+        return false;
+    };
+    file.member
+        .iter()
+        .try_fold(&config, |v, key| v.get(key))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|items| items.contains(&ours))
 }
 
 /// Whether a config the harness rewrites still holds our member with the
@@ -1721,8 +1787,10 @@ fn member_by_value(text: &str, file: &InstalledFile) -> bool {
         return false;
     };
     match file.member.iter().try_fold(&config, |v, key| v.get(key)) {
-        // A list item (#401): ours once, by value.
-        Some(serde_json::Value::Array(items)) => items.iter().filter(|i| **i == ours).count() == 1,
+        // A list item (#401): ours once or more, by value. The owner may add
+        // the same rule again (cursor does on "allow always", #425), and
+        // either copy does the work.
+        Some(serde_json::Value::Array(items)) => items.contains(&ours),
         Some(holder) => holder.get(MARKER) == Some(&ours),
         None => false,
     }
@@ -1759,6 +1827,8 @@ fn without_member(text: &str, file: &InstalledFile) -> Result<String, splice::Re
 fn without_item(text: &str, file: &InstalledFile, keys: &[&str]) -> Result<String, splice::Refuse> {
     let ours = serde_json::from_str::<serde_json::Value>(&file.value)
         .map_err(|e| format!("the record's entry is not JSON ({e})"))?;
+    // Exactly one copy goes: for a record that spliced the rule, the owner's
+    // later copy of it stays theirs (#425).
     let out = splice::json_list_remove(text, keys, &ours)?;
     let Some((holder, parents)) = keys.split_last() else {
         return Ok(out);
@@ -1838,8 +1908,17 @@ fn drift(done: &Installed) -> Result<Option<String>, Failure> {
                     steps_state(&text, &steps),
                     Some(Recorded::Ours | Recorded::Edited | Recorded::Rewritten)
                 ) {
+                    if let Some(rule) = steps.iter().find(|f| f.present) {
+                        return Ok(Some(format!(
+                            "{} no longer holds {}, which was already there at install; \
+                             add it back, or run --uninstall and then --install",
+                            path.display(),
+                            rule.value
+                        )));
+                    }
                     return Ok(Some(format!(
-                        "our entry in {} changed since install; unwire or restore it first",
+                        "our entry in {} changed since install; unwire or restore it first \
+                         (put the entry back, or run --uninstall and then --install)",
                         path.display()
                     )));
                 }
@@ -2155,7 +2234,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
             _ => (member, value),
         };
         files.push(match patch {
-            Patch::Create { path, bytes } => InstalledFile {
+            Patch::Create { path, bytes, .. } => InstalledFile {
                 path: path.display().to_string(),
                 kind: FileKind::Config,
                 created: true,
@@ -2183,6 +2262,7 @@ pub fn install(h: &'static Harness, mcp: bool, dry_run: bool, json: bool) -> Res
                 path,
                 before,
                 insert,
+                ..
             } => InstalledFile {
                 path: path.display().to_string(),
                 kind: FileKind::Config,
@@ -2501,7 +2581,7 @@ fn apply(plan: &Plan) -> Result<(), Error> {
         let wrote = match patch {
             // The owner's rule is already there: nothing to write.
             Patch::Present { .. } => continue,
-            Patch::Create { path, bytes } => path
+            Patch::Create { path, bytes, .. } => path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| std::fs::write(path, bytes))
@@ -2510,6 +2590,7 @@ fn apply(plan: &Plan) -> Result<(), Error> {
                 path,
                 before,
                 insert,
+                ..
             } => std::fs::write(path, insert.apply(before)).map_err(|_| {
                 Error::Invalid(format!(
                     "wiring: could not write {}; nothing was changed",
@@ -2558,13 +2639,49 @@ fn apply(plan: &Plan) -> Result<(), Error> {
 fn take_back(written: &[&Path], patched: &[&Patch]) {
     for patch in patched.iter().rev() {
         let _ = match patch {
-            Patch::Create { path, .. } => std::fs::remove_file(path),
-            Patch::Insert { path, before, .. } => std::fs::write(path, before),
+            Patch::Create {
+                path,
+                bytes,
+                listed,
+            } => match std::fs::read_to_string(path) {
+                // Exactly what install wrote: nobody else has used the file.
+                Ok(now) if now == *bytes => std::fs::remove_file(path),
+                // Someone has written to it since (`claude plugin install`
+                // keeps its state in the same file, #425): only our item goes.
+                Ok(now) => take_back_item(path, &now, listed),
+                Err(_) => Ok(()),
+            },
+            Patch::Insert {
+                path,
+                before,
+                insert,
+                listed,
+            } => match std::fs::read_to_string(path) {
+                Ok(now) if now != insert.apply(before) && listed.is_some() => {
+                    take_back_item(path, &now, listed)
+                }
+                _ => std::fs::write(path, before),
+            },
             Patch::Present { .. } => Ok(()),
         };
     }
     for path in written {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Take our one item out of the list in `now` by value and leave the rest of
+/// what is in the file. A file that no longer holds it is left as it is.
+fn take_back_item(path: &Path, now: &str, listed: &Option<Listed>) -> std::io::Result<()> {
+    let Some((keys, item)) = listed else {
+        return Ok(());
+    };
+    let Ok(ours) = serde_json::from_str::<serde_json::Value>(item) else {
+        return Ok(());
+    };
+    match splice::json_list_remove(now, keys, &ours) {
+        Ok(out) => std::fs::write(path, out),
+        Err(_) => Ok(()),
     }
 }
 
@@ -2647,7 +2764,7 @@ pub fn uninstall(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), F
             let nth = records[..i].iter().filter(|r| r.path == f.path).count();
             let entry = h
                 .entries_with(done.has_mcp())
-                .filter(|e| Path::new(&f.path).ends_with(e.config))
+                .filter(|e| config_path(h, e).is_ok_and(|p| p.display().to_string() == f.path))
                 .nth(nth);
             (entry, *f)
         })
@@ -3467,7 +3584,7 @@ pub fn adopt(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failu
             .filter(|&&r| done.files[r].path == f.path)
             .count();
         h.entries_with(done.has_mcp())
-            .filter(|e| Path::new(&f.path).ends_with(e.config))
+            .filter(|e| config_path(h, e).is_ok_and(|p| p.display().to_string() == f.path))
             .nth(nth)
     };
     // What each kept step's record becomes: `(index, sha, before_sha)`.
@@ -3916,7 +4033,29 @@ pub fn report() -> serde_json::Value {
             };
             let configs: Vec<(Option<String>, String)> = h
                 .entries_with(mcp)
-                .map(|e| state_at(config_path(h, e).ok(), &|path| config_state(done, path)))
+                .map(|e| {
+                    // The allow rule is judged by its parsed value (#425).
+                    let rule = if is_rule(e) { rule_of(h, e) } else { None };
+                    let (path, state) = state_at(config_path(h, e).ok(), &|path| {
+                        config_state(done, path, rule.as_ref())
+                    });
+                    // A harness installed before the rule existed works
+                    // without it: wired, with a refresh to add the rule.
+                    let unrecorded = done.is_some_and(|d| {
+                        !d.files
+                            .iter()
+                            .any(|f| f.kind == FileKind::Config && Some(&f.path) == path.as_ref())
+                    });
+                    let state = if rule.is_some()
+                        && unrecorded
+                        && matches!(state.as_str(), "absent" | "not-wired" | "foreign")
+                    {
+                        "wired-no-rule".to_string()
+                    } else {
+                        state
+                    };
+                    (path, state)
+                })
                 .chain(
                     h.clis_with(mcp)
                         .map(|c| state_of(c.config, &|path| cli_state(done, path, c.path))),
@@ -3924,7 +4063,7 @@ pub fn report() -> serde_json::Value {
                 .collect();
             // An install missing an entry its recipe now wires is not wired
             // as this anamn would wire it, whatever its bytes say (#336).
-            let configs = if done.is_some_and(|d| outdated(h, d).unwrap_or(false)) {
+            let configs = if done.is_some_and(|d| lacks_entries(h, d, true).unwrap_or(false)) {
                 configs
                     .into_iter()
                     .map(|(path, state)| {
@@ -3959,7 +4098,7 @@ pub fn report() -> serde_json::Value {
             let beside: Vec<(Option<String>, String)> = h
                 .entries_with(mcp)
                 .flat_map(|e| e.beside)
-                .map(|rel| state_of(rel, &|path| config_state(done, path)))
+                .map(|rel| state_of(rel, &|path| config_state(done, path, None)))
                 .collect();
             let files: Vec<serde_json::Value> = configs
                 .iter()
@@ -4037,7 +4176,9 @@ pub fn report() -> serde_json::Value {
                 "wired": done.is_some()
                     && configs
                         .iter()
-                        .all(|(_, state)| state == "wired" || state == "wired-rewritten")
+                        .all(|(_, state)| {
+                            matches!(state.as_str(), "wired" | "wired-rewritten" | "wired-no-rule")
+                        })
                     && plugin.is_none_or(|state| state == "registered")
                     && (!configs.is_empty() || companions.iter().all(|(_, s)| s == "ours")),
                 "plugin": plugin,
@@ -4046,6 +4187,10 @@ pub fn report() -> serde_json::Value {
                 "recorded": done.is_some(),
                 "config": config,
                 "config_state": config_state,
+                "hint": configs
+                    .iter()
+                    .any(|(_, state)| state == "wired-no-rule")
+                    .then_some("run `anamn setup --refresh` to add the allow rule for anamn's commands"),
                 "companion": companion,
                 "companion_state": companion_state,
                 // Which tool surface the model has (#306): the usage skill
@@ -4065,7 +4210,7 @@ pub fn report() -> serde_json::Value {
     })
 }
 
-fn config_state(done: Option<&Installed>, path: &Path) -> String {
+fn config_state(done: Option<&Installed>, path: &Path, rule: Option<&Listed>) -> String {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return "absent".to_string(),
@@ -4089,10 +4234,22 @@ fn config_state(done: Option<&Installed>, path: &Path) -> String {
             Recorded::Rewritten => "wired-rewritten".to_string(),
         };
     }
-    if text.to_lowercase().contains(MARKER) {
+    // An allow rule is foreign only when the list holds an item equal to it:
+    // the owner's `mcp__anamn…` rule or a hook path names anamn and is not it.
+    let names_us = match rule {
+        Some((keys, item)) => splice::json_list_holds(&text, keys, item),
+        None => text.to_lowercase().contains(MARKER),
+    };
+    if names_us {
         return "foreign".to_string();
     }
     "not-wired".to_string()
+}
+
+/// The list and item of an allow-rule entry.
+fn rule_of(h: &Harness, e: &ConfigEntry) -> Option<Listed> {
+    let value = entry_value(h, e).ok()?;
+    listed_of(e, &item_text(e, &value)?)
 }
 
 /// A CLI step's config, judged by its parsed member: the file also names
@@ -4975,5 +5132,62 @@ mod tests {
             path_in(h, "cli-config.json").expect("root"),
             "Root is the harness root"
         );
+    }
+
+    /// #425: a rollback after a failed plugin command must not throw away what
+    /// `claude plugin …` wrote into the same settings.json meanwhile.
+    #[test]
+    fn a_rollback_takes_back_our_rule_and_not_what_the_host_wrote() {
+        const KEYS: &[&str] = &["permissions", "allow"];
+        let dir = std::env::temp_dir().join(format!("anamn-take-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let item = "\"Bash(anamn *)\"".to_string();
+        let listed = Some((KEYS, item.clone()));
+        let host_adds = |text: &str| text.replacen("{", "{\"enabledPlugins\": {\"a\": true},", 1);
+
+        // A file install created, still exactly as written: it goes.
+        let made = dir.join("made.json");
+        let bytes = "{\"permissions\": {\"allow\": [\"Bash(anamn *)\"]}}".to_string();
+        std::fs::write(&made, &bytes).expect("write");
+        let create = Patch::Create {
+            path: made.clone(),
+            bytes: bytes.clone(),
+            listed: listed.clone(),
+        };
+        take_back(&[], &[&create]);
+        assert!(!made.exists());
+
+        // The host wrote to it since: the file stays, minus our rule.
+        std::fs::write(&made, host_adds(&bytes)).expect("write");
+        take_back(&[], &[&create]);
+        let left = std::fs::read_to_string(&made).expect("kept");
+        assert!(
+            left.contains("enabledPlugins") && !left.contains("anamn"),
+            "{left}"
+        );
+
+        // A file install added to: untouched since, it is put back exactly.
+        let before = "{\"permissions\": {\"allow\": [\"a\"]}}".to_string();
+        let insert = splice::json_value_list_insert(&before, KEYS, &item).expect("insert");
+        let edited = dir.join("edited.json");
+        let insert_patch = Patch::Insert {
+            path: edited.clone(),
+            before: before.clone(),
+            insert: insert.clone(),
+            listed: listed.clone(),
+        };
+        std::fs::write(&edited, insert.apply(&before)).expect("write");
+        take_back(&[], &[&insert_patch]);
+        assert_eq!(std::fs::read_to_string(&edited).expect("file"), before);
+
+        // Written to since: the host's key survives and only our rule goes.
+        std::fs::write(&edited, host_adds(&insert.apply(&before))).expect("write");
+        take_back(&[], &[&insert_patch]);
+        let left = std::fs::read_to_string(&edited).expect("kept");
+        assert!(
+            left.contains("enabledPlugins") && left.contains("\"a\"") && !left.contains("anamn"),
+            "{left}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
