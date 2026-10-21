@@ -1234,6 +1234,40 @@ fn uninstall_of_a_harness_that_is_not_wired_writes_nothing() {
     assert_eq!(tree(&path), before);
 }
 
+/// A config written while an env var moved it, and rewritten by its host since,
+/// still loses only our rule when uninstall runs with that var unset: the
+/// record pairs with its entry by file name.
+#[test]
+fn a_rewritten_config_under_a_moved_root_uninstalls_without_the_env() {
+    let guard = home("moved-root");
+    let path = guard.as_path().to_path_buf();
+    let alt = path.join("alt-claude");
+    let moved = alt.display().to_string();
+    let (code, out, err) = anamn_with(
+        &path,
+        &["setup", "--install", "claude"],
+        &[("CLAUDE_CONFIG_DIR", &moved)],
+        &[],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let config = alt.join("settings.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).expect("config")).expect("JSON");
+    value["permissions"]["allow"]
+        .as_array_mut()
+        .expect("allow")
+        .insert(0, serde_json::json!("Added(by-the-host)"));
+    std::fs::write(&config, serde_json::to_vec(&value).unwrap()).expect("the host rewrites it");
+
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "claude"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        allow_of(&config),
+        vec!["Added(by-the-host)".to_string()],
+        "{out}{err}"
+    );
+}
+
 /// An unknown harness is refused by name, and the error lists the known ones.
 #[test]
 fn an_unknown_harness_is_refused_with_the_known_names() {
