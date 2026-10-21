@@ -256,9 +256,25 @@ pub fn json_value_list_insert(text: &str, path: &[&str], item: &str) -> Result<I
     still_json(text, value_list_insert(text, path, item)?)
 }
 
+/// Whether the list at `path` already holds an item equal to `item` (a JSON
+/// value, serialised): the owner's own copy of a rule (#425), which install
+/// counts as satisfied rather than adding a second. A config that does not
+/// parse, or a path that is not a list, holds nothing; the insert reports
+/// those.
+pub fn json_list_holds(text: &str, path: &[&str], item: &str) -> bool {
+    let Ok(ours) = serde_json::from_str::<serde_json::Value>(item) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&strip_jsonc(text))
+        .ok()
+        .and_then(|v| path.iter().try_fold(v, |v, key| v.get(*key).cloned()))
+        .is_some_and(|v| v.as_array().is_some_and(|items| items.contains(&ours)))
+}
+
 fn value_list_insert(text: &str, path: &[&str], item: &str) -> Result<Insert, Refuse> {
-    let ours: serde_json::Value =
-        serde_json::from_str(item).map_err(|e| format!("the item is not JSON ({e})"))?;
+    // Callers check `json_list_holds` first: the owner's copy is satisfied.
+    serde_json::from_str::<serde_json::Value>(item)
+        .map_err(|e| format!("the item is not JSON ({e})"))?;
     let (first, _) = path
         .split_first()
         .ok_or_else(|| "an empty list path".to_string())?;
@@ -295,12 +311,6 @@ fn value_list_insert(text: &str, path: &[&str], item: &str) -> Result<Insert, Re
         if !text[m.value_start..].starts_with('[') {
             return Err(format!("`{here}` does not hold a JSON list"));
         }
-        if items.contains(&ours) {
-            return Err(format!(
-                "`{here}` already holds {item}, which anamn did not write; \
-                 remove it or keep it and skip wiring"
-            ));
-        }
         let lclose = matching(text, m.value_start, b'[', b']')
             .ok_or_else(|| format!("the `{here}` list is not closed"))?;
         let nl = newline_of(text);
@@ -334,7 +344,8 @@ fn runs_marker(item: &serde_json::Value, marker: &str) -> bool {
     })
 }
 
-/// Take the one item equal to `value` out of the list at `path` with the
+/// Take one item equal to `value` out of the list at `path` (the first, when
+/// the owner added the same rule again, #425) with the
 /// comma that joined it to a neighbour, and nothing else; a list it was
 /// alone in is left as `[]`. Used where another tool rewrote a shared config
 /// (cursor's `hooks.json`, #401), so there is no exact text to take back.
@@ -379,14 +390,8 @@ pub fn json_list_remove(
         })
         .collect();
     let at = match ours[..] {
-        [at] => at,
+        [at, ..] => at,
         [] => return Err(format!("our entry is not in `{label}`")),
-        _ => {
-            return Err(format!(
-                "our entry appears {} times in `{label}`",
-                ours.len()
-            ));
-        }
     };
     let (from, to) = if at > 0 {
         (items[at - 1].1, items[at].1)
@@ -1583,14 +1588,7 @@ mod tests {
             "{out}"
         );
 
-        // The value already there, or a shape that is not the path, is refused.
-        let err = json_value_list_insert(
-            "{\"dsh\": {\"profile\": {\"bundles\": [\"anamn\"]}}}",
-            BUNDLES,
-            "\"anamn\"",
-        )
-        .unwrap_err();
-        assert!(err.contains("already holds \"anamn\""), "{err}");
+        // A shape that is not the path is refused.
         for text in [
             "{\"dsh\": []}",
             "{\"dsh\": {\"profile\": \"web\"}}",
@@ -1601,6 +1599,26 @@ mod tests {
                 json_value_list_insert(text, BUNDLES, "\"anamn\"").is_err(),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn json_list_holds_finds_the_owners_own_copy_of_a_rule() {
+        let path = ["permissions", "allow"];
+        let item = r#""Bash(anamn *)""#;
+        let held = "{\"permissions\": {\"allow\": [\"a\", \"Bash(anamn *)\"]}}";
+        assert!(json_list_holds(held, &path, item));
+        // Comments are the owner's to write.
+        let jsonc = "{\n// mine\n\"permissions\": {\"allow\": [\"Bash(anamn *)\"]}}";
+        assert!(json_list_holds(jsonc, &path, item));
+        for text in [
+            "{}",
+            "{\"permissions\": {\"allow\": [\"Bash(anamn)\"]}}",
+            "{\"permissions\": {\"allow\": \"Bash(anamn *)\"}}",
+            "{\"permissions\": {\"deny\": [\"Bash(anamn *)\"]}}",
+            "not json",
+        ] {
+            assert!(!json_list_holds(text, &path, item), "{text}");
         }
     }
 
@@ -1624,14 +1642,14 @@ mod tests {
             rm("{\"hooks\": {\"stop\": [ {\"command\":\"/h/.cursor/hooks/anamn-recall.sh\"} ]}}")
                 .unwrap();
         assert_eq!(out, "{\"hooks\": {\"stop\": []}}");
-        // Not there, twice, or an edited value: refused.
+        // Twice: one copy goes and the other stays.
+        let out = rm(&format!(
+            "{{\"hooks\": {{\"stop\": [{CURSOR_ITEM}, {CURSOR_ITEM}]}}}}"
+        ))
+        .unwrap();
+        assert_eq!(out, format!("{{\"hooks\": {{\"stop\": [{CURSOR_ITEM}]}}}}"));
+        // Not there, or an edited value: refused.
         assert!(rm("{\"hooks\": {\"stop\": [{\"command\": \"orca\"}]}}").is_err());
-        assert!(
-            rm(&format!(
-                "{{\"hooks\": {{\"stop\": [{CURSOR_ITEM}, {CURSOR_ITEM}]}}}}"
-            ))
-            .is_err()
-        );
         assert!(rm("{\"hooks\": {\"stop\": [{\"command\": \"/h/.cursor/hooks/anamn-recall.sh\", \"timeout\": 9}]}}").is_err());
     }
 

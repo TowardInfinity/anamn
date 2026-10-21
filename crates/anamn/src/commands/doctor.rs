@@ -142,6 +142,10 @@ fn wiring_line(wiring: &serde_json::Value) -> String {
         {
             part.push_str(&format!(", skill {s}"));
         }
+        // An install from before the allow rule (#425) works without it.
+        if let Some(hint) = h["hint"].as_str() {
+            part.push_str(&format!(", {hint}"));
+        }
         // A host that skips hooks it holds no consent for (#374).
         if state == "wired"
             && let Some(c) = h["consent"].as_str()

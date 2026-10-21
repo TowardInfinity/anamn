@@ -1,0 +1,12 @@
+{
+  "model": "opus",
+  "permissions": {
+    "allow": [
+      "Bash(git status)",
+      "Read(~/notes/**)"
+    ],
+    "deny": [
+      "Bash(rm -rf *)"
+    ]
+  }
+}
