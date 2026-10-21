@@ -12,7 +12,8 @@
 //! record, or the doctor report changes.
 
 use super::{
-    CliEntry, ConfigEntry, Format, Harness, Loaded, OwnedFile, PluginCmd, Step, Value, Wiring,
+    Allow, CliEntry, ConfigEntry, Dir, Format, Harness, Loaded, OwnedFile, PluginCmd, Step, Value,
+    Wiring,
 };
 
 /// The usage skill (#306): how the model calls anamn through its own shell
@@ -105,6 +106,10 @@ strong enough to pack — carry on without it).
 /// the YAML shape.
 pub static HERMES: Harness = Harness {
     name: "hermes",
+    allow: Allow::Exempt(
+        "hermes asks only before commands its approval check calls dangerous, and \
+         anamn's are not (`tools/approval_detection.py`)",
+    ),
     root_env: Some("HERMES_HOME"),
     root: ".hermes",
     steps: &[
@@ -127,6 +132,7 @@ pub static HERMES: Harness = Harness {
             fresh: "hooks:\n  pre_llm_call:\n    - command: \"{ITEM}\"\n",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
             host_rewrites: false,
         }),
         // Capture (A3): `post_llm_call` fires once per successful,
@@ -153,6 +159,7 @@ pub static HERMES: Harness = Harness {
             fresh: "hooks:\n  post_llm_call:\n    - command: \"{ITEM}\"\n",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
             host_rewrites: false,
         }),
         // Settle (A4): `on_session_finalize` fires once when a session
@@ -179,6 +186,7 @@ pub static HERMES: Harness = Harness {
             fresh: "hooks:\n  on_session_finalize:\n    - command: \"{ITEM}\"\n",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
             host_rewrites: false,
         }),
         Step::File(OwnedFile {
@@ -201,6 +209,7 @@ pub static HERMES: Harness = Harness {
             fresh: "{ITEM}",
             beside: &[],
             mcp: true,
+            dir: Dir::Root,
             host_rewrites: false,
         }),
     ],
@@ -230,6 +239,7 @@ pub static HERMES: Harness = Harness {
 /// file install now refuses.
 pub static PI: Harness = Harness {
     name: "pi",
+    allow: Allow::Exempt("pi does not ask before tool calls"),
     root_env: Some("PI_CODING_AGENT_DIR"),
     root: ".pi/agent",
     steps: &[
@@ -268,6 +278,10 @@ pub static PI: Harness = Harness {
 /// serves both pi and omp.
 pub static OMP: Harness = Harness {
     name: "omp",
+    allow: Allow::Exempt(
+        "omp's default approval mode is `yolo`; its approvals name a tool, not a \
+         command, so a rule would allow every shell command",
+    ),
     root_env: Some("PI_CODING_AGENT_DIR"),
     root: ".omp/agent",
     steps: &[
@@ -316,6 +330,7 @@ const MCP_SERVER: ConfigEntry = ConfigEntry {
     fresh: "{\n  \"mcpServers\": {\n    \"anamn\": {ITEM}\n  }\n}\n",
     beside: &[],
     mcp: true,
+    dir: Dir::Root,
     host_rewrites: false,
 };
 
@@ -367,6 +382,7 @@ const PI_MCP_SERVER: ConfigEntry = ConfigEntry {
 /// binary, so none is used. See the plugin's own header for the jobs.
 pub static OPENCODE: Harness = Harness {
     name: "opencode",
+    allow: Allow::Exempt("opencode allows shell commands unless the owner sets `ask`"),
     root_env: Some("XDG_CONFIG_HOME"),
     root: ".config",
     steps: &[
@@ -399,6 +415,7 @@ pub static OPENCODE: Harness = Harness {
             fresh: "{\n  \"mcp\": {\n    \"servers\": {\n      \"anamn\": {ITEM}\n    }\n  }\n}\n",
             beside: &["opencode/opencode.json"],
             mcp: true,
+            dir: Dir::Root,
             host_rewrites: false,
         }),
     ],
@@ -429,6 +446,7 @@ const OPENCODE_PLUGIN_JS: &str = include_str!("opencode-plugin.js");
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub static CLAUDE_DESKTOP: Harness = Harness {
     name: "claude-desktop",
+    allow: Allow::Exempt("no shell: the read-only MCP server is its whole surface"),
     root_env: None,
     root: "Library/Application Support/Claude",
     steps: &[Step::Entry(ConfigEntry {
@@ -441,6 +459,7 @@ pub static CLAUDE_DESKTOP: Harness = Harness {
         fresh: "{\n  \"mcpServers\": {\n    \"anamn\": {ITEM}\n  }\n}",
         beside: &[],
         mcp: true,
+        dir: Dir::Root,
         host_rewrites: true,
     })],
     note: "Quit Claude (Cmd-Q, not just the window) and open it again to load the \
@@ -948,6 +967,7 @@ export default function anamnRecall(pi: ExtensionAPI) {
 /// `--mcp` (the skill and the CLI are the default surface anyway).
 pub static GROK: Harness = Harness {
     name: "grok",
+    allow: Allow::Pending("#426"),
     root_env: Some("GROK_HOME"),
     root: ".grok",
     steps: &[
@@ -992,6 +1012,7 @@ pub static GROK: Harness = Harness {
 /// plugins directory is never read by the CLI, so there is no plugin.
 pub static CURSOR: Harness = Harness {
     name: "cursor",
+    allow: Allow::Rule("Shell(anamn)"),
     root_env: None,
     root: ".cursor",
     steps: &[
@@ -1014,6 +1035,7 @@ pub static CURSOR: Harness = Harness {
             fresh: "{\n  \"version\": 1,\n  \"hooks\": {\n    \"beforeSubmitPrompt\": [\n      {\"command\": \"{ITEM}\"}\n    ]\n  }\n}\n",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
             host_rewrites: true,
         }),
         Step::File(OwnedFile {
@@ -1035,6 +1057,7 @@ pub static CURSOR: Harness = Harness {
             fresh: "{\n  \"version\": 1,\n  \"hooks\": {\n    \"postToolUse\": [\n      {\"command\": \"{ITEM}\"}\n    ]\n  }\n}\n",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
             host_rewrites: true,
         }),
         Step::File(OwnedFile {
@@ -1056,6 +1079,7 @@ pub static CURSOR: Harness = Harness {
             fresh: "{\n  \"version\": 1,\n  \"hooks\": {\n    \"afterAgentResponse\": [\n      {\"command\": \"{ITEM}\"}\n    ]\n  }\n}\n",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
             host_rewrites: true,
         }),
         Step::File(OwnedFile {
@@ -1077,12 +1101,39 @@ pub static CURSOR: Harness = Harness {
             fresh: "{\n  \"version\": 1,\n  \"hooks\": {\n    \"sessionEnd\": [\n      {\"command\": \"{ITEM}\"}\n    ]\n  }\n}\n",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
+            host_rewrites: true,
+        }),
+        // The skill's commands run without a prompt (#425). **Evidence:**
+        // cursor-agent 2026.10.19's bundle. `../cursor-config/dist/paths.js`
+        // puts `cli-config.json` in `$CURSOR_CONFIG_DIR`, else
+        // `$XDG_CONFIG_HOME/cursor`, else `~/.cursor` (hooks.json stays in
+        // `~/.cursor`). Its default config is `{version: 1, …, permissions:
+        // {allow: ["Shell(ls)"], deny: []}, approvalMode: "allowlist", …}`,
+        // and a file that fails the schema (a partial one) is merged over
+        // those defaults and written back, so `{version, permissions}` alone
+        // is accepted. `allow`/`deny` are string lists; `Shell(x)` matches the
+        // command's first token, and cursor itself writes `Shell(<first
+        // token>)` when the user picks "allow always".
+        Step::Entry(ConfigEntry {
+            config: "cli-config.json",
+            dir: Dir::Env {
+                vars: &[("CURSOR_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "cursor")],
+                home: ".cursor",
+            },
+            format: Format::Json,
+            wiring: Wiring::Listed(&["permissions", "allow"]),
+            value: Value::Json(r#""Shell(anamn)""#),
+            fresh: "{\n  \"version\": 1,\n  \"permissions\": {\n    \"allow\": [\n      {ITEM}\n    ],\n    \"deny\": []\n  }\n}\n",
+            beside: &[],
+            mcp: false,
             host_rewrites: true,
         }),
     ],
     note: "Start a new cursor-agent session to load the hooks. Recall and cues come \
            back as hook context, capture runs after each response, settle at session \
-           end. Capture and cues are on; opt out with `[hooks] capture = false` (or \
+           end. `Shell(anamn)` in cli-config.json's permissions.allow lets the \
+           skill's commands run without a prompt. Capture and cues are on; opt out with `[hooks] capture = false` (or \
            `cue = false`) in anamn's config.toml (`anamn config-path`).",
 };
 
@@ -1134,6 +1185,7 @@ PATH="$HOME/.local/bin:$PATH" ANAMN_HARNESS=cursor nohup anamn hook settle </dev
 /// `command(anamn)`, kept by value.
 pub static AGY: Harness = Harness {
     name: "agy",
+    allow: Allow::Rule("command(anamn)"),
     root_env: None,
     root: ".gemini",
     steps: &[
@@ -1177,6 +1229,7 @@ pub static AGY: Harness = Harness {
             fresh: "{\n  \"permissions\": {\n    \"allow\": [\n      {ITEM}\n    ]\n  }\n}\n",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
             host_rewrites: true,
         }),
     ],
@@ -1213,6 +1266,7 @@ pub static AGY: Harness = Harness {
 /// The profile is the `web` one dsh's template makes; dsh must have made it.
 pub static DSH: Harness = Harness {
     name: "dsh",
+    allow: Allow::Pending("#427"),
     root_env: Some("DSH_HOME"),
     root: ".dsh",
     steps: &[
@@ -1275,6 +1329,7 @@ pub static DSH: Harness = Harness {
             fresh: "",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
             host_rewrites: true,
         }),
         Step::Entry(ConfigEntry {
@@ -1285,6 +1340,7 @@ pub static DSH: Harness = Harness {
             fresh: "",
             beside: &[],
             mcp: false,
+            dir: Dir::Root,
             host_rewrites: true,
         }),
     ],
@@ -1427,6 +1483,7 @@ const GROK_HOOKS: &str = r#"{
 /// `--`, which XML forbids there.
 pub static LAUNCHD: Harness = Harness {
     name: "launchd",
+    allow: Allow::Exempt("a timer, not an agent"),
     root_env: Some("XDG_DATA_HOME"),
     root: ".local/share",
     steps: &[Step::File(OwnedFile {
@@ -1493,6 +1550,7 @@ until you copy it into ~/Library/LaunchAgents and bootstrap it. -->
 /// never runs `systemctl`.
 pub static SYSTEMD: Harness = Harness {
     name: "systemd",
+    allow: Allow::Exempt("a timer, not an agent"),
     root_env: Some("XDG_CONFIG_HOME"),
     root: ".config",
     steps: &[
@@ -1570,6 +1628,7 @@ WantedBy=timers.target
 /// target of #333.
 pub static CLAUDE: Harness = Harness {
     name: "claude",
+    allow: Allow::Rule("Bash(anamn *)"),
     root_env: Some("CLAUDE_CONFIG_DIR"),
     root: "",
     steps: &[
@@ -1604,6 +1663,26 @@ pub static CLAUDE: Harness = Harness {
             executable: false,
             loaded: Loaded::Plugin,
         }),
+        // The skill's commands run without a prompt (#425). A plugin cannot
+        // ship permissions, so the rule goes in `settings.json`. Claude Code's
+        // docs: `Bash(ls *)` needs the space, so `lsof` does not match, and a
+        // chained `anamn x && rm y` is matched per subcommand. The file is
+        // `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`,
+        // and Claude Code rewrites it, so the rule is kept by value.
+        Step::Entry(ConfigEntry {
+            config: "settings.json",
+            dir: Dir::Env {
+                vars: &[("CLAUDE_CONFIG_DIR", "")],
+                home: ".claude",
+            },
+            format: Format::Json,
+            wiring: Wiring::Listed(&["permissions", "allow"]),
+            value: Value::Json(r#""Bash(anamn *)""#),
+            fresh: "{\n  \"permissions\": {\n    \"allow\": [\n      {ITEM}\n    ]\n  }\n}\n",
+            beside: &[],
+            mcp: false,
+            host_rewrites: true,
+        }),
         Step::Plugin(PluginCmd {
             program: "claude",
             add: &["plugin", "marketplace", "add", "{DIR}"],
@@ -1626,7 +1705,8 @@ pub static CLAUDE: Harness = Harness {
     ],
     note: "Restart Claude Code to load the anamn plugin (recall before each prompt and after \
            /compact, capture, settle, and the anamn-memory skill) and, with --mcp, the anamn \
-           MCP server. Capture is on; opt out with `[hooks] capture = false` in anamn's \
+           MCP server. `Bash(anamn *)` in settings.json's permissions.allow lets the skill's \
+           commands run without a prompt. Capture is on; opt out with `[hooks] capture = false` in anamn's \
            config.toml (`anamn config-path`).",
 };
 
@@ -1725,6 +1805,7 @@ const PLUGIN_HOOKS_FILE: &str = "";
 /// carries the skill `claude` writes, so the two are never wired at once.
 pub static CLAUDE_PLUGIN: Harness = Harness {
     name: "claude-plugin",
+    allow: Allow::Exempt("legacy, uninstall only; `claude` carries the rule"),
     root_env: Some("XDG_DATA_HOME"),
     root: ".local/share",
     steps: &[
