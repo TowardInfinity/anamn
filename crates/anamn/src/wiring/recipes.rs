@@ -963,11 +963,22 @@ export default function anamnRecall(pi: ExtensionAPI) {
 /// `PostToolUse` reply's `additionalContext` reaches the model, so cues do.
 /// Its input is camelCase (`sessionId`, `lastAssistantMessage`), which the
 /// hooks read, and its default 5 s timeout is set per hook. Its MCP servers
-/// live in `config.toml`, a format wiring does not splice, so there is no
-/// `--mcp` (the skill and the CLI are the default surface anyway).
+/// live in `config.toml` as tables, which wiring does not splice (it splices
+/// one TOML shape, the allow list below), so there is no `--mcp` (the skill
+/// and the CLI are the default surface anyway).
+///
+/// Shell commands are gated by default and `grok -p` refuses unapproved
+/// ones (#426). **Evidence:** the same guide's
+/// `22-permissions-and-safety.md`: `${GROK_HOME:-~/.grok}/config.toml`'s
+/// `[permission]` takes the compact `allow = ["Bash(git *)"]` string array,
+/// a rule is a prefix or glob with no word boundary (so `Bash(anamn)` would
+/// also match `anamnesis`, and the rule needs its space), and allow rules
+/// are conjunctive across a chain, so `anamn x && rm y` still asks. grok
+/// rewrites the file itself when the user picks "Always allow", so the
+/// entry is found by value.
 pub static GROK: Harness = Harness {
     name: "grok",
-    allow: Allow::Pending("#426"),
+    allow: Allow::Rule("Bash(anamn *)"),
     root_env: Some("GROK_HOME"),
     root: ".grok",
     steps: &[
@@ -990,8 +1001,21 @@ pub static GROK: Harness = Harness {
                 ],
             },
         }),
+        Step::Entry(ConfigEntry {
+            config: "config.toml",
+            dir: Dir::Root,
+            format: Format::Toml,
+            wiring: Wiring::Listed(&["permission", "allow"]),
+            value: Value::Json(r#""Bash(anamn *)""#),
+            fresh: "[permission]\nallow = [{ITEM}]\n",
+            beside: &[],
+            mcp: false,
+            host_rewrites: true,
+        }),
     ],
     note: "Start a new grok session to load the hooks and the anamn-memory skill. \
+           `Bash(anamn *)` in config.toml's [permission] allow lets the skill's \
+           commands run without a prompt. \
            anamn's Claude Code and cursor hooks, which grok also runs, stand down \
            under grok. Capture and cues are on; opt out with \
            `[hooks] capture = false` (or `cue = false`) in anamn's config.toml \

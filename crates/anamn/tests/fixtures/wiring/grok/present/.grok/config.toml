@@ -1,0 +1,19 @@
+# grok settings
+model = "grok-build"
+
+[ui]
+theme = "dark" # keep
+
+[permission]
+deny = [
+  "Read(/Users/you/private/**)",
+  "Bash(rm -rf *)",
+]
+allow = [
+  "Bash(git *)",
+  "Bash(gh *)", # github
+  "Bash(anamn *)"
+]
+
+[mcp_servers.docs]
+url = "https://example.test/mcp"

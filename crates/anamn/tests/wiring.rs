@@ -4922,19 +4922,46 @@ fn the_dsh_plugin_settles_when_idle_and_not_again_on_dispose() {
 //
 // Every install which gates shell commands allows anamn's own: `claude` adds
 // `Bash(anamn *)` to settings.json's `permissions.allow`, cursor `Shell(anamn)`
-// to cli-config.json's. Both files move with the environment, and both are
-// rewritten by their host.
+// to cli-config.json's, grok `Bash(anamn *)` to config.toml's `[permission]`
+// `allow` (#426). The files move with the environment, and each is rewritten
+// by its host.
 
-/// `(harness, rule)` for the two harnesses whose rule lives in a config that
+/// `(harness, rule)` for the harnesses whose rule lives in a config that
 /// moves with the environment.
-const ALLOW: &[(&str, &str)] = &[("claude", "Bash(anamn *)"), ("cursor", "Shell(anamn)")];
+const ALLOW: &[(&str, &str)] = &[
+    ("claude", "Bash(anamn *)"),
+    ("cursor", "Shell(anamn)"),
+    ("grok", "Bash(anamn *)"),
+];
+
+fn is_toml(config: &Path) -> bool {
+    config.extension().is_some_and(|e| e == "toml")
+}
+
+/// A config as JSON, whichever of the two formats it is in.
+fn config_json(config: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(config).unwrap_or_else(|e| panic!("{config:?}: {e}"));
+    if is_toml(config) {
+        toml::from_str(&text).expect("config is TOML")
+    } else {
+        serde_json::from_str(&text).expect("config is JSON")
+    }
+}
+
+/// The table the config keeps its allow list in.
+fn allow_table(config: &Path) -> &'static str {
+    if is_toml(config) {
+        "permission"
+    } else {
+        "permissions"
+    }
+}
 
 fn allow_of(config: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(config).unwrap_or_else(|e| panic!("{config:?}: {e}"));
-    let value: serde_json::Value = serde_json::from_str(&text).expect("config is JSON");
-    value["permissions"]["allow"]
+    let value = config_json(config);
+    value[allow_table(config)]["allow"]
         .as_array()
-        .expect("permissions.allow")
+        .expect("the allow list")
         .iter()
         .map(|v| v.as_str().expect("a rule").to_string())
         .collect()
@@ -4968,6 +4995,9 @@ fn allow_config(harness: &str, home: &Path, env: &[(&str, String)]) -> PathBuf {
             .or_else(|| var("XDG_CONFIG_HOME").map(|d| d.join("cursor")))
             .unwrap_or_else(|| home.join(".cursor"))
             .join("cli-config.json"),
+        "grok" => var("GROK_HOME")
+            .unwrap_or_else(|| home.join(".grok"))
+            .join("config.toml"),
         other => panic!("{other} has no allow config"),
     }
 }
@@ -4987,6 +5017,7 @@ fn allow_envs(harness: &str, home: &Path) -> Vec<Vec<(&'static str, String)>> {
                 ("XDG_CONFIG_HOME", d("xdg")),
             ],
         ],
+        "grok" => vec![vec![], vec![("GROK_HOME", d("moved"))]],
         other => panic!("{other}"),
     }
 }
@@ -5147,7 +5178,6 @@ fn a_refresh_after_the_owners_own_rule_keeps_one_copy() {
 /// our rule, from a file anamn made as well as from one it spliced.
 #[test]
 fn the_allow_rule_survives_the_hosts_rewrite() {
-    use serde_json::json;
     for (harness, rule) in ALLOW {
         for case in ["before", ""] {
             let (_guard, path) = seeded(harness, case);
@@ -5155,21 +5185,7 @@ fn the_allow_rule_survives_the_hosts_rewrite() {
             let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
             assert_eq!(code, 0, "{harness}/{case}: {out}{err}");
 
-            let mut value: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&config).expect("config")).expect("JSON");
-            value["permissions"]["allow"]
-                .as_array_mut()
-                .expect("allow")
-                .insert(0, json!("Added(by-the-host)"));
-            value["theme"] = json!("light");
-            // Four spaces, not the two the install laid out.
-            let mut rewritten = Vec::new();
-            let fmt = serde_json::ser::PrettyFormatter::with_indent(b"    ");
-            serde::Serialize::serialize(
-                &value,
-                &mut serde_json::Serializer::with_formatter(&mut rewritten, fmt),
-            )
-            .expect("serialise");
+            let rewritten = host_rewrite(&config);
             std::fs::write(&config, &rewritten).expect("the host rewrites it");
 
             let row = doctor_row(&path, harness, &[]);
@@ -5190,11 +5206,43 @@ fn the_allow_rule_survives_the_hosts_rewrite() {
                     && !allow.contains(&rule.to_string()),
                 "{harness}/{case}: only our rule goes: {allow:?}"
             );
-            let left: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&config).expect("config")).expect("JSON");
-            assert_eq!(left["theme"], "light", "{harness}/{case}");
+            assert_eq!(config_json(&config)["theme"], "light", "{harness}/{case}");
         }
     }
+}
+
+/// The config as its host writes it back: another rule first, a setting
+/// added, the whole file reflowed (JSON at four spaces, TOML by the `toml`
+/// crate, which drops comments and lays arrays out its own way).
+fn host_rewrite(config: &Path) -> Vec<u8> {
+    use serde_json::json;
+    if is_toml(config) {
+        let text = std::fs::read_to_string(config).expect("config");
+        let mut table: toml::Table = text.parse().expect("TOML");
+        table["permission"]["allow"]
+            .as_array_mut()
+            .expect("allow")
+            .insert(0, "Added(by-the-host)".into());
+        table.insert("theme".to_string(), "light".into());
+        return toml::to_string_pretty(&table)
+            .expect("serialise")
+            .into_bytes();
+    }
+    let mut value = config_json(config);
+    value["permissions"]["allow"]
+        .as_array_mut()
+        .expect("allow")
+        .insert(0, json!("Added(by-the-host)"));
+    value["theme"] = json!("light");
+    // Four spaces, not the two the install laid out.
+    let mut rewritten = Vec::new();
+    let fmt = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+    serde::Serialize::serialize(
+        &value,
+        &mut serde_json::Serializer::with_formatter(&mut rewritten, fmt),
+    )
+    .expect("serialise");
+    rewritten
 }
 
 /// Claude Code's `Bash(ls *)` needs the space so `lsof` does not match, and a
@@ -5225,6 +5273,14 @@ fn the_fresh_configs_are_the_ones_the_hosts_accept() {
     );
     // hooks.json stays at ~/.cursor whatever moves cli-config.json.
     assert!(path.join(".cursor/hooks.json").is_file());
+    // grok's config.toml: the compact `allow` array of its permission docs.
+    let (_guard, path) = seeded("grok", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "grok"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(path.join(".grok/config.toml")).expect("config.toml"),
+        "[permission]\nallow = [\"Bash(anamn *)\"]\n"
+    );
 }
 
 // ---------------------------------------------------------------- #425 review
@@ -5318,7 +5374,12 @@ fn an_empty_config_is_made_fresh_and_a_broken_one_is_refused_by_name() {
         let (_guard, path) = seeded(harness, "");
         let config = allow_config(harness, &path, &[]);
         std::fs::create_dir_all(config.parent().expect("dir")).expect("mkdir");
-        std::fs::write(&config, "{ \"permissions\": ").expect("broken");
+        let broken = if is_toml(&config) {
+            "[permission\nallow = "
+        } else {
+            "{ \"permissions\": "
+        };
+        std::fs::write(&config, broken).expect("broken");
         let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
         assert_eq!(code, 1, "{harness}: {out}{err}");
         assert!(
@@ -5327,7 +5388,7 @@ fn an_empty_config_is_made_fresh_and_a_broken_one_is_refused_by_name() {
         );
         assert_eq!(
             std::fs::read_to_string(&config).expect("config"),
-            "{ \"permissions\": ",
+            broken,
             "{harness}: untouched"
         );
     }
@@ -5443,9 +5504,14 @@ fn removing_the_owners_rule_later_says_how_to_go_on() {
         assert_eq!(code, 0, "{harness}: {out}{err}");
         let text = std::fs::read_to_string(&config).expect("config");
         let quoted = format!("\"{rule}\"");
-        let without = text
-            .replace(&format!(",\n      {quoted}"), "")
-            .replace(&quoted, "");
+        let without = if is_toml(&config) {
+            // The fixture keeps the rule on a line of its own.
+            text.replace(&format!("  {quoted}\n"), "")
+        } else {
+            text.replace(&format!(",\n      {quoted}"), "")
+                .replace(&quoted, "")
+        };
+        assert_ne!(without, text, "{harness}: the rule is out");
         std::fs::write(&config, without).expect("rule removed");
         let (code, out, err) = anamn(&path, &["setup", "--install", harness]);
         assert_eq!(code, 1, "{harness}: {out}{err}");
@@ -5454,4 +5520,56 @@ fn removing_the_owners_rule_later_says_how_to_go_on() {
             "{harness}: {err}"
         );
     }
+}
+
+// ------------------------------------------------------------------ #426
+
+/// A config.toml grok's permissions are written in a way anamn cannot splice
+/// into is refused by name, and nothing is written.
+#[test]
+fn a_grok_config_anamn_cannot_splice_into_is_refused_by_name() {
+    for text in [
+        "permission.allow = [\"Bash(git *)\"]\n",
+        "permission = { allow = [\"Bash(git *)\"] }\n",
+        "[permission]\nallow = \"Bash(git *)\"\n",
+        "[permission]\nallow = [1]\n",
+    ] {
+        let (_guard, path) = seeded("grok", "");
+        let config = path.join(".grok/config.toml");
+        std::fs::create_dir_all(config.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&config, text).expect("seed");
+        let before = tree(&path);
+        let (code, out, err) = anamn(&path, &["setup", "--install", "grok"]);
+        assert_eq!(code, 1, "{text:?}: {out}{err}");
+        assert!(
+            err.contains(&config.display().to_string()) && err.contains("allow rule"),
+            "{text:?}: names the file and the rule: {err}"
+        );
+        assert_eq!(tree(&path), before, "{text:?}: nothing is written");
+    }
+}
+
+/// grok saves "Always allow" into the file anamn created, and the owner
+/// later empties the list: uninstall takes our rule and the `allow` key we
+/// made, and leaves the table and the rest of what grok wrote.
+#[test]
+fn a_grok_list_anamn_made_goes_with_its_key_once_empty() {
+    let (_guard, path) = seeded("grok", "");
+    let (code, out, err) = anamn(&path, &["setup", "--install", "grok"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = path.join(".grok/config.toml");
+    // Reflowed by grok, with a setting of its own.
+    std::fs::write(
+        &config,
+        "model = \"grok-build\"\n\n[permission]\nallow = [\n    'Bash(anamn *)',\n]\n",
+    )
+    .expect("the host rewrites it");
+    let row = doctor_row(&path, "grok", &[]);
+    assert_eq!(row["wired"], true, "{row}");
+    let (code, out, err) = anamn(&path, &["setup", "--uninstall", "grok"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        "model = \"grok-build\"\n\n[permission]\n"
+    );
 }
