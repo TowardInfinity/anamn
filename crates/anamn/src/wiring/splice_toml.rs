@@ -484,6 +484,14 @@ fn list_insert(text: &str, list: &List, item: &str, nl: &str) -> Insert {
     };
     let comma = skip_inline(text, end);
     if text.as_bytes().get(comma) != Some(&b',') {
+        // A comment after the owner's last item stays on its line: ours goes
+        // on the next, led by the comma TOML allows there.
+        if text.as_bytes().get(comma) == Some(&b'#') {
+            return Insert {
+                at: eol(text, comma).0,
+                text: format!("{nl}{indent}, {item}"),
+            };
+        }
         return Insert {
             at: end,
             text: format!(",{nl}{indent}{item}"),
@@ -550,8 +558,10 @@ pub fn toml_list_remove(
     } else {
         after
     };
+    // A line of its own, or one led by the comma an insert after a comment
+    // put there.
     let alone = multi
-        && text[line..start].trim().is_empty()
+        && matches!(text[line..start].trim(), "" | ",")
         && matches!(
             text.as_bytes().get(after),
             None | Some(b'#' | b'\n' | b'\r')
@@ -643,6 +653,25 @@ mod tests {
 
     fn refused(text: &str) -> String {
         toml_value_list_insert(text, P, ITEM).expect_err(text)
+    }
+
+    /// The owner's comment on their last rule stays on that rule's line: ours
+    /// goes on its own line after it, led by the comma, and taking ours back
+    /// by value restores the file to the byte.
+    #[test]
+    fn a_comment_on_a_last_rule_without_a_comma_stays_with_that_rule() {
+        let text = "[permission]\nallow = [\n  \"Bash(git *)\" # mine\n]\n";
+        let out = add(text);
+        assert_eq!(
+            out,
+            "[permission]\nallow = [\n  \"Bash(git *)\" # mine\n  , \"Bash(anamn *)\"\n]\n"
+        );
+        let back = toml_list_remove(&out, P, &serde_json::json!("Bash(anamn *)")).expect("remove");
+        assert_eq!(back, text);
+        let crlf = text.replace('\n', "\r\n");
+        let back =
+            toml_list_remove(&add(&crlf), P, &serde_json::json!("Bash(anamn *)")).expect("remove");
+        assert_eq!(back, crlf);
     }
 
     #[test]
