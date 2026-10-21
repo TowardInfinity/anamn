@@ -35,6 +35,7 @@
 
 mod consent;
 mod splice;
+mod splice_toml;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -323,6 +324,9 @@ pub enum Format {
     Json,
     Jsonc,
     Yaml,
+    /// TOML, spliced in one shape only: a string in an array of strings under
+    /// a table (`Wiring::Listed`, grok's allow rule, #426).
+    Toml,
 }
 
 /// Every harness anamn can wire, in the owner's order.
@@ -648,7 +652,9 @@ fn item_text(e: &ConfigEntry, value: &str) -> Option<String> {
         (Format::Json | Format::Jsonc, Wiring::Member(_), Value::Json(_)) => {
             Some(format!("{}: {value}", json_string(MARKER)))
         }
-        (Format::Json | Format::Jsonc, Wiring::Listed(_), Value::Json(_)) => {
+        // A JSON string is also a TOML basic string, for the ASCII rules
+        // the descriptors carry.
+        (Format::Json | Format::Jsonc | Format::Toml, Wiring::Listed(_), Value::Json(_)) => {
             Some(value.to_string())
         }
         (Format::Yaml, Wiring::Member([_]), Value::Block(_)) => {
@@ -767,7 +773,8 @@ fn fresh_config(e: &ConfigEntry, value: &str) -> String {
             .map(|insert| insert.text)
             .expect("a YAML member's block always splices into an empty file"),
         (Value::Json(_), _) => value.to_string(),
-        (_, Format::Json | Format::Jsonc) => json_escape(value),
+        // TOML basic strings escape as JSON strings do.
+        (_, Format::Json | Format::Jsonc | Format::Toml) => json_escape(value),
         (_, Format::Yaml) => yaml_escape(value),
     };
     e.fresh.replace("{ITEM}", &item)
@@ -1459,7 +1466,7 @@ fn plan_configs(h: &Harness, mcp: bool) -> Result<Vec<Patch>, Failure> {
             // counted satisfied, left untouched and not claimed.
             Some(text)
                 if matches!(e.wiring, Wiring::Listed(path)
-                    if splice::json_list_holds(&text, path, &item)) =>
+                    if list_holds(e.format == Format::Toml, &text, path, &item)) =>
             {
                 Patch::Present {
                     path: config.clone(),
@@ -1704,6 +1711,30 @@ fn splice(e: &ConfigEntry, text: &str, item: &str) -> Result<Insert, splice::Ref
             Some(entry) => splice::yaml_insert(text, entry, item, MARKER),
             None => Err("anamn cannot add a member to a YAML config yet".to_string()),
         },
+        (Format::Toml, Wiring::Listed(path)) => {
+            splice_toml::toml_value_list_insert(text, path, item)
+        }
+        // No recipe pairs these; the descriptor test pins that.
+        (Format::Toml, _) => Err("anamn adds only an allow list to a TOML config".to_string()),
+    }
+}
+
+/// Whether the list at `path` already holds `item`, in a TOML or JSON config.
+fn list_holds(toml: bool, text: &str, path: &[&str], item: &str) -> bool {
+    if toml {
+        splice_toml::toml_list_holds(text, path, item)
+    } else {
+        splice::json_list_holds(text, path, item)
+    }
+}
+
+/// The config at `path` as JSON: TOML for a `.toml` file, else JSON or JSONC.
+/// The record keeps no format, and a file's name says it.
+fn config_value(path: &str, text: &str) -> Option<serde_json::Value> {
+    if path.ends_with(".toml") {
+        toml::from_str(text).ok()
+    } else {
+        serde_json::from_str(&splice::strip_jsonc(text)).ok()
     }
 }
 
@@ -1761,8 +1792,8 @@ fn recorded_state(text: &str, file: &InstalledFile) -> Recorded {
 
 /// Whether the member `file` records is a list holding our value.
 fn holds_in_list(text: &str, file: &InstalledFile) -> bool {
-    let (Ok(config), Ok(ours)) = (
-        serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(text)),
+    let (Some(config), Ok(ours)) = (
+        config_value(&file.path, text),
         serde_json::from_str::<serde_json::Value>(&file.value),
     ) else {
         return false;
@@ -1780,8 +1811,8 @@ fn member_by_value(text: &str, file: &InstalledFile) -> bool {
     if file.value.is_empty() {
         return false;
     }
-    let (Ok(config), Ok(ours)) = (
-        serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(text)),
+    let (Some(config), Ok(ours)) = (
+        config_value(&file.path, text),
         serde_json::from_str::<serde_json::Value>(&file.value),
     ) else {
         return false;
@@ -1800,12 +1831,14 @@ fn member_by_value(text: &str, file: &InstalledFile) -> bool {
 /// that held it when install made that object and nothing else is in it now.
 fn without_member(text: &str, file: &InstalledFile) -> Result<String, splice::Refuse> {
     let keys: Vec<&str> = file.member.iter().map(String::as_str).collect();
-    let list = serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(text))
-        .ok()
+    let list = config_value(&file.path, text)
         .and_then(|v| keys.iter().try_fold(v, |v, key| v.get(*key).cloned()))
         .is_some_and(|v| v.is_array());
     if list {
         return without_item(text, file, &keys);
+    }
+    if file.path.ends_with(".toml") {
+        return Err("anamn takes only a list item out of a TOML config".to_string());
     }
     let out = splice::json_member_remove(text, &keys, MARKER)?;
     let Some((holder, parents)) = keys.split_last() else {
@@ -1829,17 +1862,32 @@ fn without_item(text: &str, file: &InstalledFile, keys: &[&str]) -> Result<Strin
         .map_err(|e| format!("the record's entry is not JSON ({e})"))?;
     // Exactly one copy goes: for a record that spliced the rule, the owner's
     // later copy of it stays theirs (#425).
-    let out = splice::json_list_remove(text, keys, &ours)?;
+    let toml = file.path.ends_with(".toml");
+    let out = if toml {
+        splice_toml::toml_list_remove(text, keys, &ours)?
+    } else {
+        splice::json_list_remove(text, keys, &ours)?
+    };
     let Some((holder, parents)) = keys.split_last() else {
         return Ok(out);
     };
-    let made = file.created || file.added.contains(&format!("{}:", json_string(holder)));
-    let empty = serde_json::from_str::<serde_json::Value>(&splice::strip_jsonc(&out))
-        .ok()
+    // A list install made, now empty, goes with its key, as in JSON; the
+    // table around it stays.
+    let made = file.created
+        || file.added.contains(&if toml {
+            format!("{holder} = ")
+        } else {
+            format!("{}:", json_string(holder))
+        });
+    let empty = config_value(&file.path, &out)
         .and_then(|v| keys.iter().try_fold(v, |v, key| v.get(*key).cloned()))
         .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty));
     if made && empty {
-        return splice::json_member_remove(&out, parents, holder);
+        return if toml {
+            splice_toml::toml_key_remove(&out, keys)
+        } else {
+            splice::json_member_remove(&out, parents, holder)
+        };
     }
     Ok(out)
 }
@@ -2679,7 +2727,12 @@ fn take_back_item(path: &Path, now: &str, listed: &Option<Listed>) -> std::io::R
     let Ok(ours) = serde_json::from_str::<serde_json::Value>(item) else {
         return Ok(());
     };
-    match splice::json_list_remove(now, keys, &ours) {
+    let out = if path.extension().is_some_and(|e| e == "toml") {
+        splice_toml::toml_list_remove(now, keys, &ours)
+    } else {
+        splice::json_list_remove(now, keys, &ours)
+    };
+    match out {
         Ok(out) => std::fs::write(path, out),
         Err(_) => Ok(()),
     }
@@ -3755,6 +3808,7 @@ pub fn adopt(h: &'static Harness, dry_run: bool, json: bool) -> Result<(), Failu
                         .is_ok()
             }
             Some(Format::Yaml) => splice::yaml_member_named(&text, "mcp_servers", MARKER).is_ok(),
+            Some(Format::Toml) => text.trim().is_empty() || text.parse::<toml::Table>().is_ok(),
             None => true,
         };
         if !parses {
@@ -4237,7 +4291,12 @@ fn config_state(done: Option<&Installed>, path: &Path, rule: Option<&Listed>) ->
     // An allow rule is foreign only when the list holds an item equal to it:
     // the owner's `mcp__anamn…` rule or a hook path names anamn and is not it.
     let names_us = match rule {
-        Some((keys, item)) => splice::json_list_holds(&text, keys, item),
+        Some((keys, item)) => list_holds(
+            path.extension().is_some_and(|e| e == "toml"),
+            &text,
+            keys,
+            item,
+        ),
         None => text.to_lowercase().contains(MARKER),
     };
     if names_us {
@@ -5037,11 +5096,19 @@ mod tests {
     /// its reason; a pending one names its issue; neither has the entry.
     #[test]
     fn every_harness_allows_anamns_commands_or_says_why_not() {
-        for h in HARNESSES {
-            let allowing: Vec<&ConfigEntry> = h
+        // grok (#426) keeps its rule in config.toml, a TOML list.
+        assert!(
+            matches!(recipes::GROK.allow, Allow::Rule("Bash(anamn *)")),
+            "grok allows `Bash(anamn *)`"
+        );
+        assert!(
+            recipes::GROK
                 .entries()
-                .filter(|e| matches!(e.wiring, Wiring::Listed(&["permissions", "allow"])))
-                .collect();
+                .any(|e| is_rule(e) && e.format == Format::Toml),
+            "grok's rule is a TOML entry"
+        );
+        for h in HARNESSES {
+            let allowing: Vec<&ConfigEntry> = h.entries().filter(|e| is_rule(e)).collect();
             match h.allow {
                 Allow::Rule(rule) => {
                     let [e] = allowing[..] else {
@@ -5054,8 +5121,8 @@ mod tests {
                         h.name
                     );
                     assert!(
-                        matches!(e.format, Format::Json | Format::Jsonc),
-                        "{}: a list entry is JSON",
+                        matches!(e.format, Format::Json | Format::Jsonc | Format::Toml),
+                        "{}: a list entry is JSON or TOML",
                         h.name
                     );
                     let want = serde_json::Value::String(rule.to_string()).to_string();
