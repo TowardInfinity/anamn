@@ -97,7 +97,7 @@ component in the section below.
 | `crypto-common` | 0.2.2 | MIT OR Apache-2.0 | a9040321c3 d2e7ec5355 | https://crates.io/crates/crypto-common/0.2.2 |
 | `ctr` | 0.9.2 | MIT OR Apache-2.0 | 63af4bea22 a9040321c3 | https://crates.io/crates/ctr/0.9.2 |
 | `ctrlc` | 3.5.2 | MIT/Apache-2.0 | 23f18e03dc 3481c338b8 | https://crates.io/crates/ctrlc/3.5.2 |
-| `ctutils` | 0.4.3 | Apache-2.0 OR MIT | 91585c36e4 cfc7749b96 | https://crates.io/crates/ctutils/0.4.3 |
+| `ctutils` | 0.4.5 | Apache-2.0 OR MIT | 91585c36e4 cfc7749b96 | https://crates.io/crates/ctutils/0.4.5 |
 | `curve25519-dalek` | 4.1.3 | BSD-3-Clause | cca0bd3c4f | https://crates.io/crates/curve25519-dalek/4.1.3 |
 | `curve25519-dalek` | 5.0.0 | BSD-3-Clause | 403c530697 | https://crates.io/crates/curve25519-dalek/5.0.0 |
 | `curve25519-dalek-derive` | 0.1.1 | MIT/Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/curve25519-dalek-derive/0.1.1 |
@@ -3256,7 +3256,7 @@ Used by 11 components: `clap` 4.6.7, `clap_builder` 4.6.7, `clap_complete` 4.6.1
 
 ### cfc7749b96 — `LICENSE-APACHE`, `LICENSE-APACHE.txt` (11358 bytes)
 
-Used by 7 components: `cmov` 0.5.4, `ctutils` 0.4.3, `secrecy` 0.10.3, `ureq-proto` 0.6.4, `utf8_iter` 1.0.4, `zeroize` 1.9.1, `zeroize_derive` 1.5.0
+Used by 7 components: `cmov` 0.5.4, `ctutils` 0.4.5, `secrecy` 0.10.3, `ureq-proto` 0.6.4, `utf8_iter` 1.0.4, `zeroize` 1.9.1, `zeroize_derive` 1.5.0
 
 ```
 
@@ -4489,7 +4489,7 @@ limitations under the License.
 
 ### 91585c36e4 — `LICENSE-MIT` (1082 bytes)
 
-Used by 1 component: `ctutils` 0.4.3
+Used by 1 component: `ctutils` 0.4.5
 
 ```
 Copyright (c) 2025-2026 The RustCrypto Project Developers
