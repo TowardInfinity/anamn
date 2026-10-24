@@ -157,3 +157,23 @@ fn agy_is_never_deduplicated_because_its_injection_is_ephemeral() {
         assert!(out.contains("heronstage"), "{out}");
     }
 }
+
+#[test]
+fn harnesses_whose_session_never_holds_the_block_are_never_deduplicated() {
+    // opencode's plugin rebuilds the system prompt each run; grok drops the
+    // hook's output. Marking a memory served there would lose it.
+    let db = common::file("anamn-gate-unheld");
+    remember(&db, FACT);
+    for harness in ["opencode", "grok"] {
+        for _ in 0..2 {
+            let (code, out, err) = run(
+                &db,
+                &[("ANAMN_HARNESS", harness), ("ANAMN_SESSION", "u1")],
+                &["hook", "recall", "--", PROMPT],
+                "",
+            );
+            assert_eq!(code, 0, "{err}");
+            assert!(out.contains("heronstage"), "{harness}: {out}");
+        }
+    }
+}

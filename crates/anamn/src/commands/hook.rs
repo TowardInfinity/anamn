@@ -135,13 +135,17 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                     // writer's lock delays recall rather than emptying it.
                     let mut served: Vec<(String, String)> = Vec::new();
                     // #431: a session is not served the same memory twice.
-                    // agy's injection is ephemeral (dropped after the turn),
-                    // so there the session never holds it and nothing is
-                    // skipped; a compaction drops what was injected, so it
-                    // clears the session's marks and recalls afresh.
+                    // Where the session never holds the block nothing is
+                    // skipped: agy drops it after the turn, opencode's
+                    // plugin puts it in a system prompt each run rebuilds,
+                    // and grok discards the hook's output. A compaction
+                    // drops what was injected, so it clears the session's
+                    // marks and recalls afresh.
+                    let held = *hook_output != Some(HookOutput::Steps)
+                        && !matches!(caller_harness(None).as_deref(), Some("opencode" | "grok"));
                     let dedupe = env_session()
                         .or_else(|| payload_session.clone())
-                        .filter(|_| *hook_output != Some(HookOutput::Steps));
+                        .filter(|_| held);
                     let skip = match &dedupe {
                         Some(session) if compaction => {
                             let _ = store.clear_recall_served(session);

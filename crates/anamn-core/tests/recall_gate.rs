@@ -13,9 +13,9 @@ mod common;
 
 use std::collections::HashSet;
 
-use anamn_core::recall::{DF_MIN_ROWS, prompt_terms, recall};
+use anamn_core::recall::{DF_MIN_ROWS, MAX_LOOKUPS, prompt_terms, recall};
 use anamn_core::recommend::{CtxError, Pack, context};
-use anamn_core::store::{LinkRelation, NewMemory, Store, WriteResult};
+use anamn_core::store::{LinkRelation, NewMemory, RECALL_SERVED_TTL_SECS, Store, WriteResult};
 
 const TOPICAL: &[(&str, &str)] = &[
     (
@@ -300,4 +300,43 @@ fn prompt_terms_are_what_the_gate_sees() {
             "machines"
         ]
     );
+}
+
+#[test]
+fn a_pasted_log_is_looked_up_on_its_first_terms_only() {
+    let log: String = (0..10_000).map(|i| format!("token{i} ")).collect();
+    let terms = prompt_terms(&log);
+    assert_eq!(terms.len(), MAX_LOOKUPS);
+    assert_eq!(terms.first().map(String::as_str), Some("token0"));
+}
+
+#[test]
+fn served_marks_expire_after_the_ttl() {
+    let (_path, mut store) = build();
+    let ids = vec!["t_sync".to_string()];
+    let t0 = 1_000_000;
+    store.mark_recall_served("s", &ids, t0).expect("mark");
+    assert!(
+        store
+            .recall_served("s", t0)
+            .expect("read")
+            .contains("t_sync")
+    );
+    assert!(store.recall_served("other", t0).expect("read").is_empty());
+    let later = t0 + RECALL_SERVED_TTL_SECS;
+    assert!(
+        store.recall_served("s", later).expect("read").is_empty(),
+        "a day later the session may see it again"
+    );
+    // The next mark prunes the stale one rather than keeping it.
+    store
+        .mark_recall_served("s", &["t_qwen".to_string()], later)
+        .expect("mark");
+    assert_eq!(
+        store.recall_served("s", later - 1).expect("read"),
+        HashSet::new(),
+        "the stale mark is gone, and the new one is not yet served at an earlier clock"
+    );
+    store.clear_recall_served("s").expect("clear");
+    assert!(store.recall_served("s", later).expect("read").is_empty());
 }

@@ -43,8 +43,9 @@ use crate::store::Store;
 /// The most prompt terms a recall is judged on: the rarest ones in the
 /// store, so a pasted log's vocabulary stays bounded.
 pub const MAX_TERMS: usize = 16;
-/// The most prompt terms looked up at all, in prompt order.
-const MAX_LOOKUPS: usize = 64;
+/// The most prompt terms looked up at all, in prompt order: a word past
+/// the first 64 informative ones is not seen.
+pub const MAX_LOOKUPS: usize = 64;
 /// Distinct kept terms a row must match. One shared word is a coincidence.
 pub const MIN_MATCHED: usize = 2;
 /// Share of the kept terms' IDF mass a row must cover...
@@ -80,7 +81,8 @@ const FILLER: &[&str] = &[
 ];
 
 /// The prompt's searchable terms after cleaning (step 1), lowercased,
-/// deduplicated, in first-seen order.
+/// deduplicated, in first-seen order: at most [`MAX_LOOKUPS`] of them, so a
+/// pasted log costs one pass over its text and a bounded number of lookups.
 pub fn prompt_terms(prompt: &str) -> Vec<String> {
     let mut text = String::with_capacity(prompt.len());
     // Fenced code is the turn's material, not its topic.
@@ -107,6 +109,9 @@ pub fn prompt_terms(prompt: &str) -> Vec<String> {
                 continue;
             }
             terms.push(raw.to_string());
+            if terms.len() == MAX_LOOKUPS {
+                return terms;
+            }
         }
     }
     terms
@@ -128,8 +133,7 @@ pub fn recall(
     prefer_harness: Option<&str>,
     skip: &HashSet<String>,
 ) -> Result<Pack, CtxError> {
-    let mut terms = prompt_terms(prompt);
-    terms.truncate(MAX_LOOKUPS);
+    let terms = prompt_terms(prompt);
     if terms.len() < MIN_MATCHED {
         return Err(CtxError::Abstain("too few informative terms".to_string()));
     }
