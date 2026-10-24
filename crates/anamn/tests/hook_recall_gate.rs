@@ -199,18 +199,23 @@ fn the_pi_extensions_compaction_call_clears_the_sessions_marks() {
         !recall().contains("heronstage"),
         "a resumed session is not served it again"
     );
-    let compact = json!({"session_id": "p1", "hook_event_name": "SessionStart",
-        "source": "compact", "cwd": "/work/heron"});
-    let (code, out, err) = run(
-        &db,
-        &[("ANAMN_HARNESS", "pi"), ("ANAMN_SESSION", "p1")],
-        &["hook", "recall", "--budget", "0", "--payload"],
-        &compact.to_string(),
-    );
-    assert_eq!(code, 0, "{err}");
-    assert_eq!(out, "", "budget 0 packs nothing");
-    assert!(
-        recall().contains("heronstage"),
-        "the compaction cleared the mark"
-    );
+    // A run from `/` has no directory name to ask about, and its
+    // compaction still clears the marks.
+    for cwd in ["/work/heron", "/"] {
+        assert!(!recall().contains("heronstage"), "{cwd}: still marked");
+        let compact = json!({"session_id": "p1", "hook_event_name": "SessionStart",
+            "source": "compact", "cwd": cwd});
+        let (code, out, err) = run(
+            &db,
+            &[("ANAMN_HARNESS", "pi"), ("ANAMN_SESSION", "p1")],
+            &["hook", "recall", "--budget", "0", "--payload"],
+            &compact.to_string(),
+        );
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out, "", "budget 0 packs nothing");
+        assert!(
+            recall().contains("heronstage"),
+            "{cwd}: the compaction cleared the mark"
+        );
+    }
 }

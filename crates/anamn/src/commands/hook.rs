@@ -123,8 +123,10 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
             // Whether a reply went out: agy reads `{}` when none did.
             let mut replied = false;
             // A host message (#391) is not a turn: nothing is recalled for
-            // it and nothing stashed for capture to pair with.
-            if !prompt.is_empty() && !host_message(&prompt) {
+            // it and nothing stashed for capture to pair with. A compaction
+            // from `/` has no directory name to ask about and still clears
+            // the session's marks (#436).
+            if (!prompt.is_empty() && !host_message(&prompt)) || compaction {
                 // Any failure — no key, unreadable store, abstention —
                 // injects nothing. Success prints the bare bodies the
                 // caller can paste into the prompt.
@@ -156,7 +158,7 @@ pub fn run(action: &HookAction, json: bool) -> Result<(), Failure> {
                         }
                         None => Default::default(),
                     };
-                    if *budget > 0 {
+                    if *budget > 0 && !prompt.is_empty() {
                         let prefer = caller_harness(None);
                         // Automatic recall is gated on the prompt's coverage,
                         // not `context`'s BM25 sum (#431). A time-scoped ask
