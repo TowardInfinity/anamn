@@ -8,7 +8,7 @@
 #   ./install.sh --dir DIR   install to DIR instead of ~/.local/bin
 #
 # Remote one-liner (tagged installer, public mirror, no auth needed):
-#   curl -fsSL https://github.com/TowardInfinity/release/releases/download/anamn-v0.11.0-1/install.sh | sh
+#   curl -fsSL https://github.com/TowardInfinity/release/releases/download/anamn-v0.12.0-1/install.sh | sh
 #
 set -eu
 
@@ -25,7 +25,7 @@ BUILD=false
 # Pinned so an install is reproducible. `release.sh installer` rewrites this
 # (and the README's one-liners + Binaries line) at release time; the value here
 # names the first release published to the current mirror.
-VERSION="anamn-v0.11.0-1"
+VERSION="anamn-v0.12.0-1"
 
 show_help() {
   cat <<EOF
@@ -37,7 +37,7 @@ Usage:
 Options:
   --build         Force build from source via cargo
   --dir DIR       Install directory (default: ~/.local/bin)
-  --version TAG   Download specific release tag (default: anamn-v0.11.0-1)
+  --version TAG   Download specific release tag (default: anamn-v0.12.0-1)
   --help          Show this help
 EOF
   exit 0
@@ -62,7 +62,7 @@ while [ $# -gt 0 ]; do
   --version)
     case "${2:-}" in
     "" | --*)
-      echo "--version needs a tag argument (e.g. anamn-v0.11.0-1)" >&2
+      echo "--version needs a tag argument (e.g. anamn-v0.12.0-1)" >&2
       exit 1
       ;;
     esac
