@@ -15,8 +15,8 @@ name = "anamn"
 path = "src/main.rs"
 
 [dependencies]
-anamn-core = { version = "0.12.0", path = "../anamn-core" }
-anamn-sync = { version = "0.12.0", path = "../anamn-sync" }
+anamn-core = { version = "0.12.1", path = "../anamn-core" }
+anamn-sync = { version = "0.12.1", path = "../anamn-sync" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
