@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-10-25
+
 ### Added
 
 - Every harness whose shell commands are gated now allows anamn's by default (#425, P1). `anamn setup --install claude` adds `Bash(anamn *)` to `permissions.allow` in `$CLAUDE_CONFIG_DIR/settings.json` (`~/.claude`), and `--install cursor` adds `Shell(anamn)` to `permissions.allow` in cursor-agent's `cli-config.json` (`$CURSOR_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cursor`, else `~/.cursor`), both kept by value and taken back alone by `--uninstall`. A rule already in the list counts as satisfied for every harness that takes one (`claude`, `cursor`, `agy`): install says so and writes nothing, `--refresh` adds no copy, `doctor` shows it wired, and uninstall leaves it. An existing `claude` or `cursor` install picks the rule up with `anamn setup --refresh`; `doctor` reads it wired and names the refresh. A copy the owner adds beside ours is theirs: uninstall takes back one, and an empty config file is made fresh. `--install grok` adds `Bash(anamn *)` to `[permission]` `allow` in `$GROK_HOME/config.toml` (`~/.grok`), spliced by hand so the owner's comments and layout stay (#426); an existing `grok` install picks it up with `--refresh`. `dsh` (#427) is pending.
