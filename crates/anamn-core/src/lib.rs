@@ -7,6 +7,7 @@ pub mod fs;
 pub mod keystore;
 pub mod maintain;
 pub mod portable;
+pub mod recall;
 pub mod recommend;
 pub mod salience;
 pub mod scrub;

@@ -36,6 +36,8 @@ pub mod lifecycle;
 mod proposals;
 pub use proposals::{NewPendingProposal, PENDING_PROPOSALS_MAX, PendingKind, PendingProposal};
 mod query;
+mod recall;
+pub use recall::RECALL_SERVED_TTL_SECS;
 mod sync;
 pub mod token;
 mod trust;
@@ -1898,6 +1900,16 @@ CREATE TABLE IF NOT EXISTS hook_fired(
 -- `hook cue` served to which session, so a cue fires once per session.
 -- Additive like turn_prompts; pruned after a day. Never synced.
 CREATE TABLE IF NOT EXISTS cue_served(
+    session TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    served_at INTEGER NOT NULL,
+    PRIMARY KEY (session, memory_id)
+);
+-- Local-only recall serve marks (#431): which memory a recall hook
+-- injected into which session, so a later turn of that session does not
+-- inject it again. Additive like cue_served; pruned after a day; cleared
+-- for a session when it compacts. Never synced.
+CREATE TABLE IF NOT EXISTS recall_served(
     session TEXT NOT NULL,
     memory_id TEXT NOT NULL,
     served_at INTEGER NOT NULL,

@@ -294,6 +294,11 @@ const STOPWORDS: &[&str] = &[
     "and", "or", "me", "my", "you", "your", "it", "tell", "about", "show", "find", "get", "with",
 ];
 
+/// Whether `term` (lowercased) is one of the ranking stopwords.
+pub(crate) fn is_stopword(term: &str) -> bool {
+    STOPWORDS.contains(&term)
+}
+
 /// One packed memory with its final score.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Item {
@@ -1066,6 +1071,56 @@ pub fn context_with_filter_fused_detail(
     fusion: Option<&FusionChoice>,
     detail: PackDetail,
 ) -> Result<ExplainedContext, CtxError> {
+    pack_core(
+        store,
+        question,
+        budget,
+        as_of,
+        prefer_harness,
+        require_facets,
+        require_tags,
+        explain,
+        fusion,
+        detail,
+        CoreOpts::default(),
+    )
+}
+
+/// What the shared packing core does beyond ranking (#431). The default is
+/// every caller before automatic recall's gate: abstain on a tied field,
+/// and fill leftover budget with one-hop neighbours. The recall gate turns
+/// both off — it judges each row by its own coverage of the prompt, so a
+/// tie between two strong rows is not weakness, and a neighbour the prompt
+/// never matched is exactly what it exists to keep out.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CoreOpts {
+    pub(crate) gap_check: bool,
+    pub(crate) neighbors: bool,
+}
+
+impl Default for CoreOpts {
+    fn default() -> Self {
+        CoreOpts {
+            gap_check: true,
+            neighbors: true,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pack_core(
+    store: &Store,
+    question: &str,
+    budget: usize,
+    as_of: Option<i64>,
+    prefer_harness: Option<&str>,
+    require_facets: &[String],
+    require_tags: &[String],
+    explain: bool,
+    fusion: Option<&FusionChoice>,
+    detail: PackDetail,
+    opts: CoreOpts,
+) -> Result<ExplainedContext, CtxError> {
     let Some(match_query) = match_query(question) else {
         return Err(CtxError::Abstain("no searchable terms".to_string()));
     };
@@ -1246,7 +1301,7 @@ pub fn context_with_filter_fused_detail(
     // applies when something matched lexically: an entity-named query whose
     // candidates came from an alias is curated by that alias, not by BM25,
     // and must not abstain just because every relevance is zero.
-    if scored.len() >= 2 && scored.iter().any(|row| row.relevance > 0.0) {
+    if opts.gap_check && scored.len() >= 2 && scored.iter().any(|row| row.relevance > 0.0) {
         let mut rels: Vec<f64> = scored.iter().map(|row| row.relevance).collect();
         rels.sort_by(|a, b| b.total_cmp(a));
         if rels[0] <= 0.0 || (rels[0] - rels[1]) / rels[0].max(f64::EPSILON) < MIN_REL_GAP {
@@ -1282,7 +1337,7 @@ pub fn context_with_filter_fused_detail(
     // One-hop expansion: neighbors of packed winners fill leftover
     // budget in neighbor-creation order (never re-ranked, never
     // exceeding budget). Chains surface without graph traversal.
-    if used_chars < budget {
+    if opts.neighbors && used_chars < budget {
         for item in items.clone() {
             let neighbors = store.neighbors(&item.memory.id)?;
             for n in neighbors {
