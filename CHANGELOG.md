@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- pi and omp now get the once-per-session recall that #431 promised (#436). Their extension called `hook recall` without a session, because neither host sets a session variable in its environment, so a repeated topic re-injected the same note every turn. The extension now passes the session manager's id as `ANAMN_SESSION`, and on compaction, a tree move or a session switch it clears that session's marks through a compaction payload, so a note can be served again once the conversation no longer holds it. An existing pi or omp install picks this up with `anamn setup --refresh`.
+
 ## [0.12.0] — 2026-10-25
 
 ### Added
