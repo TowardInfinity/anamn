@@ -22,13 +22,19 @@ const CUE_ERROR_CHARS = 4000;
 // One capture waits at most this long before the next starts.
 const CAPTURE_TIMEOUT_MS = 20000;
 
-function anamnEnv(): Record<string, string> {
+function anamnEnv(session = ""): Record<string, string> {
   const env = { ...process.env } as Record<string, string>;
   env.PATH = `${process.env.HOME}/.local/bin:${process.env.PATH ?? ""}`;
   env.ANAMN_HARNESS = HARNESS;
-  const session = process.env.PI_SESSION_ID ?? process.env.OMP_SESSION_ID ?? "";
-  if (session) env.ANAMN_SESSION = session;
+  const id = session || process.env.PI_SESSION_ID || process.env.OMP_SESSION_ID || "";
+  if (id) env.ANAMN_SESSION = id;
   return env;
+}
+
+// The host process has no session env; the session manager knows it.
+function sessionOf(ctx: unknown): string {
+  const id = (ctx as { sessionManager?: { getSessionId?: () => unknown } })?.sessionManager?.getSessionId?.();
+  return typeof id === "string" ? id : "";
 }
 
 function lastReply(messages: unknown): { role?: unknown; content?: unknown; stopReason?: unknown } | undefined {
@@ -132,12 +138,31 @@ export default function anamnRecall(pi: ExtensionAPI) {
   // `hook cue` answered `cue off`: no more cue calls this session.
   let cueOff = false;
   // Recall rides in the transcript and is re-sent every turn, so a memory
-  // already added this session is not added again. Whatever drops earlier
+  // already added this session is not added again: `hook recall` skips what
+  // it served the session (#431), across restarts and resumes too (#436),
+  // and this set covers an anamn older than that. Whatever drops earlier
   // messages from the context (compaction, moving in the session tree, a
-  // switch) forgets them too.
+  // switch) forgets them too, here and, through the compaction payload
+  // `hook recall` takes from Claude Code, in the store.
   let injected = new Set<string>();
-  const forgetInjected = async () => {
+  const forgetInjected = async (_event: unknown, ctx: unknown) => {
     injected = new Set<string>();
+    const session = sessionOf(ctx);
+    if (!session) return;
+    try {
+      spawnSync("anamn", ["hook", "recall", "--budget", "0", "--payload"], {
+        encoding: "utf-8",
+        env: anamnEnv(session),
+        input: JSON.stringify({
+          session_id: session,
+          hook_event_name: "SessionStart",
+          source: "compact",
+          cwd: process.cwd(),
+        }),
+        maxBuffer: 1024 * 1024,
+        timeout: 10_000,
+      });
+    } catch {}
   };
   pi.on("session_compact", forgetInjected);
   pi.on("session_tree", forgetInjected);
@@ -220,9 +245,8 @@ export default function anamnRecall(pi: ExtensionAPI) {
       if (event.isError) payload.error = textOf(event).slice(0, CUE_ERROR_CHARS);
       const named = ["command", "path", "file_path", "paths"].some((k) => input[k] !== undefined);
       if (!named && payload.error === undefined) return;
-      // The host process has no session env; the session manager knows it.
-      const session = (ctx as { sessionManager?: { getSessionId?: () => unknown } })?.sessionManager?.getSessionId?.();
-      if (typeof session === "string" && session) payload.session = session;
+      const session = sessionOf(ctx);
+      if (session) payload.session = session;
       const done = spawnSync("anamn", ["hook", "cue", "--json"], {
         encoding: "utf-8",
         env: anamnEnv(),
@@ -250,14 +274,14 @@ export default function anamnRecall(pi: ExtensionAPI) {
     }
   });
 
-  pi.on("before_agent_start", async (event) => {
+  pi.on("before_agent_start", async (event, ctx) => {
     const prompt = typeof event.prompt === "string" ? event.prompt.trim() : "";
     lastPrompt = prompt;
     if (!prompt) return;
     const done = spawnSync(
       "anamn",
       ["--json", "hook", "recall", "--budget", BUDGET, "--", prompt],
-      { encoding: "utf-8", env: anamnEnv(), maxBuffer: 4 * 1024 * 1024, timeout: 10_000 },
+      { encoding: "utf-8", env: anamnEnv(sessionOf(ctx)), maxBuffer: 4 * 1024 * 1024, timeout: 10_000 },
     );
     const out = (done.stdout ?? "").trim();
     if (done.status !== 0 || !out) return;

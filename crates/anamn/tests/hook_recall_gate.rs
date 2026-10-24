@@ -177,3 +177,40 @@ fn harnesses_whose_session_never_holds_the_block_are_never_deduplicated() {
         }
     }
 }
+
+#[test]
+fn the_pi_extensions_compaction_call_clears_the_sessions_marks() {
+    // #436: the pi/omp extension passes the session through the env and,
+    // on compaction, sends the compaction payload with `--budget 0`.
+    let db = common::file("anamn-gate-pi");
+    remember(&db, FACT);
+    let recall = || {
+        let (code, out, err) = run(
+            &db,
+            &[("ANAMN_HARNESS", "pi"), ("ANAMN_SESSION", "p1")],
+            &["--json", "hook", "recall", "--budget", "1200", "--", PROMPT],
+            "",
+        );
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    assert!(recall().contains("heronstage"));
+    assert!(
+        !recall().contains("heronstage"),
+        "a resumed session is not served it again"
+    );
+    let compact = json!({"session_id": "p1", "hook_event_name": "SessionStart",
+        "source": "compact", "cwd": "/work/heron"});
+    let (code, out, err) = run(
+        &db,
+        &[("ANAMN_HARNESS", "pi"), ("ANAMN_SESSION", "p1")],
+        &["hook", "recall", "--budget", "0", "--payload"],
+        &compact.to_string(),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "", "budget 0 packs nothing");
+    assert!(
+        recall().contains("heronstage"),
+        "the compaction cleared the mark"
+    );
+}
