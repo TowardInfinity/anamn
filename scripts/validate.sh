@@ -75,9 +75,9 @@ gate "e2e harnesses" sh scripts/e2e-harnesses.sh "${CARGO_TARGET_DIR:-$ROOT/targ
 # of the sync security story (#87/#107). CI installs the deps first; a
 # checkout without them skips with a note instead of blocking the gate.
 if [ -d sync-worker/node_modules ]; then
-  gate "worker tests" sh -c 'cd sync-worker && npm test'
+  gate "worker tests" sh -c 'cd sync-worker && pnpm test'
 else
-  say "skip: worker tests (run \`npm ci\` in sync-worker to enable)"
+  say "skip: worker tests (run \`pnpm install\` in sync-worker to enable)"
 fi
 # Advisories are gated, with deny.toml's `ignore` list holding the ones we
 # have consciously accepted. A host that cannot reach the advisory database

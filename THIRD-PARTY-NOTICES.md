@@ -13,8 +13,8 @@ travel with both the source tree and the release assets.
   the locked graph disagree. `scripts/validate.sh` runs that as a gate, so a
   dependency change cannot land with a stale file, and `scripts/release.sh`
   checks it before signing a manifest, so no release carries one either.
-- **Scope: 357 third-party crates.** Every package in `Cargo.lock` (360 in total) except this workspace's own 3 — `anamn`, `anamn-core`, `anamn-sync` (MIT, covered by `LICENSE`). That is the set `cargo deny check licenses` gates over, minus those own crates, and it is deliberately wider than what the shipped binaries link: build-time-only crates and crates used only on another platform are listed too. The generator fails if the set it emits and the lock's third-party set ever disagree, so this count is checked rather than asserted.
-- **The texts are reproduced, not linked to.** 230 distinct licence or notice files cover 345 of the 357 components; the table names, for each component, the texts it ships. A file shared by many crates is reproduced once, and the components it covers are listed with it. That is what these licences ask of a binary distribution: MIT's copyright and permission notice, BSD-3-Clause's notice, conditions and disclaimer, ISC's and Unicode-3.0's notices, Apache-2.0 §4(a)'s copy of the licence, and §4(d)'s attribution notices (`NOTICE`/`NOTICES` files are reproduced like any other). Nothing here summarises a licence, and no text is replaced by a link to it.
+- **Scope: 358 third-party crates.** Every package in `Cargo.lock` (361 in total) except this workspace's own 3 — `anamn`, `anamn-core`, `anamn-sync` (MIT, covered by `LICENSE`). That is the set `cargo deny check licenses` gates over, minus those own crates, and it is deliberately wider than what the shipped binaries link: build-time-only crates and crates used only on another platform are listed too. The generator fails if the set it emits and the lock's third-party set ever disagree, so this count is checked rather than asserted.
+- **The texts are reproduced, not linked to.** 231 distinct licence or notice files cover 346 of the 358 components; the table names, for each component, the texts it ships. A file shared by many crates is reproduced once, and the components it covers are listed with it. That is what these licences ask of a binary distribution: MIT's copyright and permission notice, BSD-3-Clause's notice, conditions and disclaimer, ISC's and Unicode-3.0's notices, Apache-2.0 §4(a)'s copy of the licence, and §4(d)'s attribution notices (`NOTICE`/`NOTICES` files are reproduced like any other). Nothing here summarises a licence, and no text is replaced by a link to it.
 - **What is not in here.** 12 components declare their licence in the manifest but ship no licence or notice file inside the published crate, so there is no text to reproduce; they are listed at the end with their declared licence, and nothing about them is claimed as reproduced. Only a crate's own files are collected (its root, plus any `license-file` its manifest declares) — the licence files of code *vendored inside* a crate, such as the OpenSSL sources `openssl-src` carries, are not this file's subject.
 
 ## Components
@@ -26,7 +26,7 @@ component in the section below.
 | --- | --- | --- | --- | --- |
 | `aead` | 0.5.2 | MIT OR Apache-2.0 | 949ab7b3e7 b1cf9a3333 | https://crates.io/crates/aead/0.5.2 |
 | `aes` | 0.8.4 | MIT OR Apache-2.0 | a9040321c3 f7e8ab639a | https://crates.io/crates/aes/0.8.4 |
-| `aes` | 0.9.3 | MIT OR Apache-2.0 | 25f77efa39 a9040321c3 | https://crates.io/crates/aes/0.9.3 |
+| `aes` | 0.9.4 | MIT OR Apache-2.0 | 25f77efa39 a9040321c3 | https://crates.io/crates/aes/0.9.4 |
 | `aes-gcm` | 0.10.3 | Apache-2.0 OR MIT | 3c0dfa33fd a9040321c3 | https://crates.io/crates/aes-gcm/0.10.3 |
 | `age` | 0.12.1 | MIT OR Apache-2.0 |  | https://crates.io/crates/age/0.12.1 |
 | `age-core` | 0.12.0 | MIT OR Apache-2.0 |  | https://crates.io/crates/age-core/0.12.0 |
@@ -37,7 +37,7 @@ component in the section below.
 | `anstyle-query` | 1.1.5 | MIT OR Apache-2.0 | 6efb0476a1 c6596eb7be | https://crates.io/crates/anstyle-query/1.1.5 |
 | `anstyle-wincon` | 3.0.11 | MIT OR Apache-2.0 | 6efb0476a1 c6596eb7be | https://crates.io/crates/anstyle-wincon/3.0.11 |
 | `apple-native-keyring-store` | 1.0.2 | MIT OR Apache-2.0 | 157cc60771 78ebc2ea2a | https://crates.io/crates/apple-native-keyring-store/1.0.2 |
-| `arc-swap` | 1.9.2 | MIT OR Apache-2.0 | a60eea8175 ff3f1cd12a | https://crates.io/crates/arc-swap/1.9.2 |
+| `arc-swap` | 1.9.3 | MIT OR Apache-2.0 | a60eea8175 ff3f1cd12a | https://crates.io/crates/arc-swap/1.9.3 |
 | `async-broadcast` | 0.7.2 | MIT OR Apache-2.0 | 24e5860bf5 e4705ddab8 | https://crates.io/crates/async-broadcast/0.7.2 |
 | `async-channel` | 2.5.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-channel/2.5.0 |
 | `async-executor` | 1.14.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-executor/1.14.0 |
@@ -65,7 +65,7 @@ component in the section below.
 | `byteorder` | 1.5.0 | Unlicense OR MIT | 01c266bced 0f96a83840 7e12e5df4b | https://crates.io/crates/byteorder/1.5.0 |
 | `bytes` | 1.12.1 | MIT | 45f522cace | https://crates.io/crates/bytes/1.12.1 |
 | `cbc` | 0.2.1 | MIT OR Apache-2.0 | 63af4bea22 a9040321c3 | https://crates.io/crates/cbc/0.2.1 |
-| `cc` | 1.8.0 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/cc/1.8.0 |
+| `cc` | 1.11.0 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/cc/1.11.0 |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/cfg-if/1.0.5 |
 | `cfg_aliases` | 0.2.2 | MIT | 1e2b7ade3f 31b9486025 | https://crates.io/crates/cfg_aliases/0.2.2 |
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 | a9040321c3 b8c6939380 | https://crates.io/crates/chacha20/0.10.2 |
@@ -97,12 +97,12 @@ component in the section below.
 | `crypto-common` | 0.2.2 | MIT OR Apache-2.0 | a9040321c3 d2e7ec5355 | https://crates.io/crates/crypto-common/0.2.2 |
 | `ctr` | 0.9.2 | MIT OR Apache-2.0 | 63af4bea22 a9040321c3 | https://crates.io/crates/ctr/0.9.2 |
 | `ctrlc` | 3.5.2 | MIT/Apache-2.0 | 23f18e03dc 3481c338b8 | https://crates.io/crates/ctrlc/3.5.2 |
-| `ctutils` | 0.4.5 | Apache-2.0 OR MIT | 91585c36e4 cfc7749b96 | https://crates.io/crates/ctutils/0.4.5 |
+| `ctutils` | 0.4.7 | Apache-2.0 OR MIT | 91585c36e4 cfc7749b96 | https://crates.io/crates/ctutils/0.4.7 |
 | `curve25519-dalek` | 4.1.3 | BSD-3-Clause | cca0bd3c4f | https://crates.io/crates/curve25519-dalek/4.1.3 |
 | `curve25519-dalek` | 5.0.0 | BSD-3-Clause | 403c530697 | https://crates.io/crates/curve25519-dalek/5.0.0 |
 | `curve25519-dalek-derive` | 0.1.1 | MIT/Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/curve25519-dalek-derive/0.1.1 |
 | `der` | 0.7.10 | Apache-2.0 OR MIT | a9040321c3 ad64fcb958 | https://crates.io/crates/der/0.7.10 |
-| `deranged` | 0.5.8 | MIT OR Apache-2.0 | 231c837c45 edd65bdd88 | https://crates.io/crates/deranged/0.5.8 |
+| `deranged` | 0.5.9 | MIT OR Apache-2.0 | 231c837c45 edd65bdd88 | https://crates.io/crates/deranged/0.5.9 |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 | 9e0dfd2dd4 a9040321c3 | https://crates.io/crates/digest/0.10.7 |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 | a9040321c3 af59cea35d | https://crates.io/crates/digest/0.11.3 |
 | `dispatch2` | 0.3.1 | Zlib OR Apache-2.0 OR MIT |  | https://crates.io/crates/dispatch2/0.3.1 |
@@ -114,7 +114,7 @@ component in the section below.
 | `endi` | 1.1.1 | MIT | 23f18e03dc | https://crates.io/crates/endi/1.1.1 |
 | `enumflags2` | 0.7.12 | MIT OR Apache-2.0 | 2e3edd2716 41ba8a366e | https://crates.io/crates/enumflags2/0.7.12 |
 | `enumflags2_derive` | 0.7.12 | MIT OR Apache-2.0 | 68d7c3ae5b d13669f0ea | https://crates.io/crates/enumflags2_derive/0.7.12 |
-| `equivalent` | 1.0.2 | Apache-2.0 OR MIT | 7365cc8878 a60eea8175 | https://crates.io/crates/equivalent/1.0.2 |
+| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | 7365cc8878 a60eea8175 | https://crates.io/crates/equivalent/1.0.3 |
 | `errno` | 0.3.14 | MIT OR Apache-2.0 | 8764a59767 a60eea8175 | https://crates.io/crates/errno/0.3.14 |
 | `event-listener` | 5.4.2 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/event-listener/5.4.2 |
 | `event-listener-strategy` | 0.5.4 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/event-listener-strategy/0.5.4 |
@@ -125,7 +125,7 @@ component in the section below.
 | `fiat-crypto` | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause | 0034712d5e 0c1240e29b 6c935d087a 9eacbcb81b | https://crates.io/crates/fiat-crypto/0.2.9 |
 | `fiat-crypto` | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause | 0034712d5e 0c1240e29b 6c935d087a 9eacbcb81b | https://crates.io/crates/fiat-crypto/0.3.0 |
 | `find-crate` | 0.6.3 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/find-crate/0.6.3 |
-| `find-msvc-tools` | 0.1.14 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/find-msvc-tools/0.1.14 |
+| `find-msvc-tools` | 0.1.15 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/find-msvc-tools/0.1.15 |
 | `fluent` | 0.17.0 | Apache-2.0 OR MIT | 49c0b000c0 5db2b18245 | https://crates.io/crates/fluent/0.17.0 |
 | `fluent-bundle` | 0.16.0 | Apache-2.0 OR MIT | 49c0b000c0 5db2b18245 | https://crates.io/crates/fluent-bundle/0.16.0 |
 | `fluent-langneg` | 0.13.1 | Apache-2.0 OR MIT |  | https://crates.io/crates/fluent-langneg/0.13.1 |
@@ -166,36 +166,36 @@ component in the section below.
 | `i18n-embed` | 0.16.0 | MIT | a1d2bd0963 | https://crates.io/crates/i18n-embed/0.16.0 |
 | `i18n-embed-fl` | 0.10.1 | MIT | a1d2bd0963 | https://crates.io/crates/i18n-embed-fl/0.10.1 |
 | `i18n-embed-impl` | 0.8.4 | MIT | a1d2bd0963 | https://crates.io/crates/i18n-embed-impl/0.8.4 |
-| `icu_collections` | 2.3.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_collections/2.3.0 |
-| `icu_locale_core` | 2.3.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_locale_core/2.3.0 |
-| `icu_normalizer` | 2.3.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_normalizer/2.3.0 |
-| `icu_normalizer_data` | 2.3.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_normalizer_data/2.3.0 |
-| `icu_properties` | 2.3.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_properties/2.3.0 |
-| `icu_properties_data` | 2.3.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_properties_data/2.3.0 |
-| `icu_provider` | 2.3.1 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_provider/2.3.1 |
+| `icu_collections` | 2.4.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_collections/2.4.0 |
+| `icu_locale_core` | 2.4.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_locale_core/2.4.0 |
+| `icu_normalizer` | 2.4.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_normalizer/2.4.0 |
+| `icu_normalizer_data` | 2.4.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_normalizer_data/2.4.0 |
+| `icu_properties` | 2.4.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_properties/2.4.0 |
+| `icu_properties_data` | 2.4.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_properties_data/2.4.0 |
+| `icu_provider` | 2.4.0 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/icu_provider/2.4.0 |
 | `idna` | 1.1.0 | MIT OR Apache-2.0 | a60eea8175 b38f11f609 | https://crates.io/crates/idna/1.1.0 |
 | `idna_adapter` | 1.2.2 | Apache-2.0 OR MIT | 8b43ce8acc a60eea8175 | https://crates.io/crates/idna_adapter/1.2.2 |
 | `indexmap` | 2.14.2 | Apache-2.0 OR MIT | a60eea8175 ecc269ef87 | https://crates.io/crates/indexmap/2.14.2 |
 | `inout` | 0.1.4 | MIT OR Apache-2.0 | 304b898aca a9040321c3 | https://crates.io/crates/inout/0.1.4 |
-| `inout` | 0.2.2 | MIT OR Apache-2.0 | a07fcacc3c a9040321c3 | https://crates.io/crates/inout/0.2.2 |
+| `inout` | 0.2.5 | MIT OR Apache-2.0 | a07fcacc3c a9040321c3 | https://crates.io/crates/inout/0.2.5 |
 | `intl-memoizer` | 0.5.3 | Apache-2.0 OR MIT | 49c0b000c0 5db2b18245 | https://crates.io/crates/intl-memoizer/0.5.3 |
 | `intl_pluralrules` | 7.0.2 | Apache-2.0/MIT |  | https://crates.io/crates/intl_pluralrules/7.0.2 |
 | `io_tee` | 0.1.1 | MIT OR Apache-2.0 |  | https://crates.io/crates/io_tee/0.1.1 |
 | `is_terminal_polyfill` | 1.70.2 | MIT OR Apache-2.0 | 6efb0476a1 c6596eb7be | https://crates.io/crates/is_terminal_polyfill/1.70.2 |
 | `itoa` | 1.0.18 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/itoa/1.0.18 |
-| `js-sys` | 0.3.106 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/js-sys/0.3.106 |
+| `js-sys` | 0.3.107 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/js-sys/0.3.107 |
 | `keccak` | 0.1.6 | Apache-2.0 OR MIT | a9040321c3 bdebaf9156 | https://crates.io/crates/keccak/0.1.6 |
 | `kem` | 0.3.0-pre.0 | Apache-2.0 OR MIT | 17f0e4abca f25e815326 | https://crates.io/crates/kem/0.3.0-pre.0 |
 | `keyring` | 4.2.0 | MIT OR Apache-2.0 | 157cc60771 78ebc2ea2a | https://crates.io/crates/keyring/4.2.0 |
-| `keyring-core` | 1.0.0 | MIT OR Apache-2.0 | 157cc60771 78ebc2ea2a | https://crates.io/crates/keyring-core/1.0.0 |
+| `keyring-core` | 1.0.1 | MIT OR Apache-2.0 | 157cc60771 78ebc2ea2a | https://crates.io/crates/keyring-core/1.0.1 |
 | `lazy_static` | 1.5.1 | MIT OR Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/lazy_static/1.5.1 |
-| `libc` | 0.2.190 | MIT OR Apache-2.0 | 123a331b5d 62c7a1e35f | https://crates.io/crates/libc/0.2.190 |
+| `libc` | 0.2.191 | MIT OR Apache-2.0 | 123a331b5d 62c7a1e35f | https://crates.io/crates/libc/0.2.191 |
 | `libsqlite3-sys` | 0.38.2 | MIT | c10c1f2733 | https://crates.io/crates/libsqlite3-sys/0.38.2 |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 23f18e03dc 268872b981 3290ae0fbc a60eea8175 | https://crates.io/crates/linux-raw-sys/0.12.1 |
 | `litemap` | 0.8.3 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/litemap/0.8.3 |
 | `litrs` | 1.0.1 | MIT OR Apache-2.0 | 62c7a1e35f 7dc1552e88 | https://crates.io/crates/litrs/1.0.1 |
 | `lock_api` | 0.4.14 | MIT OR Apache-2.0 | a60eea8175 c9a75f18b9 | https://crates.io/crates/lock_api/0.4.14 |
-| `log` | 0.4.34 | MIT OR Apache-2.0 | 6485b8ed31 a60eea8175 | https://crates.io/crates/log/0.4.34 |
+| `log` | 0.4.35 | MIT OR Apache-2.0 | 6485b8ed31 a60eea8175 | https://crates.io/crates/log/0.4.35 |
 | `memchr` | 2.8.3 | Unlicense OR MIT | 01c266bced 0f96a83840 7e12e5df4b | https://crates.io/crates/memchr/2.8.3 |
 | `memoffset` | 0.9.1 | MIT | 3234ac5581 | https://crates.io/crates/memoffset/0.9.1 |
 | `mime` | 0.3.17 | MIT OR Apache-2.0 | a60eea8175 df9cfd06d8 | https://crates.io/crates/mime/0.3.17 |
@@ -217,7 +217,7 @@ component in the section below.
 | `once_cell_polyfill` | 1.70.2 | MIT OR Apache-2.0 | 6efb0476a1 c6596eb7be | https://crates.io/crates/once_cell_polyfill/1.70.2 |
 | `opaque-debug` | 0.3.1 | MIT OR Apache-2.0 | a9040321c3 f59f5a7819 | https://crates.io/crates/opaque-debug/0.3.1 |
 | `openssl-src` | 300.6.1+3.6.3 | MIT/Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/openssl-src/300.6.1+3.6.3 |
-| `openssl-sys` | 0.9.117 | MIT | 378f5840b2 | https://crates.io/crates/openssl-sys/0.9.117 |
+| `openssl-sys` | 0.9.118 | MIT | 378f5840b2 | https://crates.io/crates/openssl-sys/0.9.118 |
 | `ordered-stream` | 0.2.0 | MIT OR Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/ordered-stream/0.2.0 |
 | `p256` | 0.13.2 | Apache-2.0 OR MIT | 233b95ccbf a9040321c3 | https://crates.io/crates/p256/0.13.2 |
 | `parking` | 2.2.1 | Apache-2.0 OR MIT | 23f18e03dc 9a6d7a3c1b a60eea8175 | https://crates.io/crates/parking/2.2.1 |
@@ -262,7 +262,7 @@ component in the section below.
 | `rust-embed-utils` | 8.13.0 | MIT | d517148a36 | https://crates.io/crates/rust-embed-utils/8.13.0 |
 | `rustc-hash` | 2.1.3 | Apache-2.0 OR MIT | 30fefc3a7d 95bd3988be | https://crates.io/crates/rustc-hash/2.1.3 |
 | `rustc_version` | 0.4.1 | MIT OR Apache-2.0 | a60eea8175 c9a75f18b9 | https://crates.io/crates/rustc_version/0.4.1 |
-| `rustix` | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 23f18e03dc 268872b981 377c2e7c53 a60eea8175 | https://crates.io/crates/rustix/1.1.5 |
+| `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 23f18e03dc 268872b981 377c2e7c53 a60eea8175 | https://crates.io/crates/rustix/1.1.6 |
 | `rustls` | 0.23.46 | Apache-2.0 OR ISC OR MIT | 709e3175b4 7cfafc877e a60eea8175 | https://crates.io/crates/rustls/0.23.46 |
 | `rustls-pki-types` | 1.15.1 | MIT OR Apache-2.0 | 45fd05c486 9117d922e6 | https://crates.io/crates/rustls-pki-types/1.15.1 |
 | `rustls-webpki` | 0.103.16 | ISC | 5b698ca138 | https://crates.io/crates/rustls-webpki/0.103.16 |
@@ -285,13 +285,13 @@ component in the section below.
 | `serde_repr` | 0.1.21 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_repr/0.1.21 |
 | `serde_spanned` | 1.1.2 | MIT OR Apache-2.0 | 249fdb6694 6efb0476a1 | https://crates.io/crates/serde_spanned/1.1.2 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | a9040321c3 b4eb00df6e | https://crates.io/crates/sha2/0.10.9 |
-| `sha2` | 0.11.0 | MIT OR Apache-2.0 | 831e0f43ad a9040321c3 | https://crates.io/crates/sha2/0.11.0 |
+| `sha2` | 0.11.1 | MIT OR Apache-2.0 | 831e0f43ad a9040321c3 | https://crates.io/crates/sha2/0.11.1 |
 | `sha3` | 0.10.9 | MIT OR Apache-2.0 | a9040321c3 f18f622954 | https://crates.io/crates/sha3/0.10.9 |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 | 4455bf75a9 553fffcd9b | https://crates.io/crates/shlex/2.0.1 |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 | 503558bfef a60eea8175 | https://crates.io/crates/signal-hook-registry/1.4.8 |
 | `signature` | 3.0.0 | Apache-2.0 OR MIT | 9aa4f92bfc a9040321c3 | https://crates.io/crates/signature/3.0.0 |
 | `slab` | 0.4.12 | MIT | 8ce0830173 | https://crates.io/crates/slab/0.4.12 |
-| `smallvec` | 1.16.3 | MIT OR Apache-2.0 | 0b28172679 a60eea8175 | https://crates.io/crates/smallvec/1.16.3 |
+| `smallvec` | 1.16.4 | MIT OR Apache-2.0 | 0b28172679 a60eea8175 | https://crates.io/crates/smallvec/1.16.4 |
 | `sqlite-wasm-rs` | 0.5.5 | MIT | e1c1975c34 | https://crates.io/crates/sqlite-wasm-rs/0.5.5 |
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | 5e05b024f6 a60eea8175 | https://crates.io/crates/stable_deref_trait/1.2.1 |
 | `strsim` | 0.11.1 | MIT | 1e697ce8d2 | https://crates.io/crates/strsim/0.11.1 |
@@ -307,7 +307,7 @@ component in the section below.
 | `time` | 0.3.55 | MIT OR Apache-2.0 | 0d542e0c88 2537228d9a | https://crates.io/crates/time/0.3.55 |
 | `time-core` | 0.1.9 | MIT OR Apache-2.0 | 0d542e0c88 2537228d9a | https://crates.io/crates/time-core/0.1.9 |
 | `time-macros` | 0.2.32 | MIT OR Apache-2.0 | 0d542e0c88 2537228d9a | https://crates.io/crates/time-macros/0.2.32 |
-| `tinystr` | 0.8.4 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/tinystr/0.8.4 |
+| `tinystr` | 0.8.5 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/tinystr/0.8.5 |
 | `toml` | 0.5.11 | MIT/Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/toml/0.5.11 |
 | `toml` | 1.1.8+spec-1.1.0 | MIT OR Apache-2.0 | 249fdb6694 6efb0476a1 | https://crates.io/crates/toml/1.1.8+spec-1.1.0 |
 | `toml_datetime` | 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 | 249fdb6694 6efb0476a1 | https://crates.io/crates/toml_datetime/1.1.2+spec-1.1.0 |
@@ -327,23 +327,24 @@ component in the section below.
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | 23f18e03dc 62c7a1e35f f7db810517 | https://crates.io/crates/unicode-ident/1.0.27 |
 | `universal-hash` | 0.5.1 | MIT OR Apache-2.0 | 6b50510a04 a9040321c3 | https://crates.io/crates/universal-hash/0.5.1 |
 | `untrusted` | 0.9.0 | ISC | 7abd9b6960 | https://crates.io/crates/untrusted/0.9.0 |
-| `ureq` | 3.4.2 | MIT OR Apache-2.0 | 7e5886959f c71d239df9 | https://crates.io/crates/ureq/3.4.2 |
-| `ureq-proto` | 0.6.4 | MIT OR Apache-2.0 | 5b460f37be cfc7749b96 | https://crates.io/crates/ureq-proto/0.6.4 |
+| `ureq` | 3.5.0 | MIT OR Apache-2.0 | 7e5886959f c71d239df9 | https://crates.io/crates/ureq/3.5.0 |
+| `ureq-proto` | 0.6.5 | MIT OR Apache-2.0 | 5b460f37be cfc7749b96 | https://crates.io/crates/ureq-proto/0.6.5 |
 | `url` | 2.5.8 | MIT OR Apache-2.0 | a60eea8175 b38f11f609 | https://crates.io/crates/url/2.5.8 |
 | `utf8-zero` | 0.8.1 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/utf8-zero/0.8.1 |
-| `utf8_iter` | 1.0.4 | Apache-2.0 OR MIT | 3fa4ca83dc c30152c94a cfc7749b96 | https://crates.io/crates/utf8_iter/1.0.4 |
+| `utf8_iter` | 1.1.0 | Apache-2.0 OR MIT | 3fa4ca83dc c30152c94a cfc7749b96 | https://crates.io/crates/utf8_iter/1.1.0 |
 | `utf8parse` | 0.2.2 | Apache-2.0 OR MIT | 62c7a1e35f e4c9b06fa8 | https://crates.io/crates/utf8parse/0.2.2 |
-| `uuid` | 1.28.0 | Apache-2.0 OR MIT | 436bc5a105 a60eea8175 | https://crates.io/crates/uuid/1.28.0 |
+| `utf_types` | 1.0.0 | Apache-2.0 OR MIT | 3210be7332 3fa4ca83dc cfc7749b96 | https://crates.io/crates/utf_types/1.0.0 |
+| `uuid` | 1.29.0 | Apache-2.0 OR MIT | 436bc5a105 a60eea8175 | https://crates.io/crates/uuid/1.29.0 |
 | `vcpkg` | 0.2.15 | MIT/Apache-2.0 | 016d20f335 60c93a31f4 | https://crates.io/crates/vcpkg/0.2.15 |
 | `version_check` | 0.9.5 | MIT/Apache-2.0 | a60eea8175 b7e650f3fc | https://crates.io/crates/version_check/0.9.5 |
 | `walkdir` | 2.5.0 | Unlicense/MIT | 01c266bced 0f96a83840 7e12e5df4b | https://crates.io/crates/walkdir/2.5.0 |
 | `wasi` | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 23f18e03dc 268872b981 a60eea8175 | https://crates.io/crates/wasi/0.11.1+wasi-snapshot-preview1 |
-| `wasm-bindgen` | 0.2.129 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen/0.2.129 |
-| `wasm-bindgen-macro` | 0.2.129 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen-macro/0.2.129 |
-| `wasm-bindgen-macro-support` | 0.2.129 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen-macro-support/0.2.129 |
-| `wasm-bindgen-shared` | 0.2.129 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen-shared/0.2.129 |
+| `wasm-bindgen` | 0.2.130 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen/0.2.130 |
+| `wasm-bindgen-macro` | 0.2.130 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen-macro/0.2.130 |
+| `wasm-bindgen-macro-support` | 0.2.130 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen-macro-support/0.2.130 |
+| `wasm-bindgen-shared` | 0.2.130 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/wasm-bindgen-shared/0.2.130 |
 | `web-time` | 1.1.0 | MIT OR Apache-2.0 | 54a744942e f428305bbf | https://crates.io/crates/web-time/1.1.0 |
-| `webpki-roots` | 1.0.10 | CDLA-Permissive-2.0 | e271993808 | https://crates.io/crates/webpki-roots/1.0.10 |
+| `webpki-roots` | 1.0.11 | CDLA-Permissive-2.0 | e271993808 | https://crates.io/crates/webpki-roots/1.0.11 |
 | `winapi-util` | 0.1.11 | Unlicense OR MIT | 01c266bced 7e12e5df4b cb3c929a05 | https://crates.io/crates/winapi-util/0.1.11 |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 | c16f8dcf1a c2cfccb812 | https://crates.io/crates/windows-link/0.2.1 |
 | `windows-native-keyring-store` | 1.1.0 | MIT OR Apache-2.0 | 1b9916aeb1 c50e49cbc9 | https://crates.io/crates/windows-native-keyring-store/1.1.0 |
@@ -361,25 +362,25 @@ component in the section below.
 | `winnow` | 1.0.4 | MIT | cb5aedb296 | https://crates.io/crates/winnow/1.0.4 |
 | `writeable` | 0.6.4 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/writeable/0.6.4 |
 | `x25519-dalek` | 2.0.1 | BSD-3-Clause | bebc725b8c | https://crates.io/crates/x25519-dalek/2.0.1 |
-| `yoke` | 0.8.3 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/yoke/0.8.3 |
+| `yoke` | 0.8.4 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/yoke/0.8.4 |
 | `yoke-derive` | 0.8.4 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/yoke-derive/0.8.4 |
 | `zbus` | 5.19.0 | MIT | 260e4ff3fc | https://crates.io/crates/zbus/5.19.0 |
 | `zbus-secret-service-keyring-store` | 1.0.1 | MIT OR Apache-2.0 | 157cc60771 78ebc2ea2a | https://crates.io/crates/zbus-secret-service-keyring-store/1.0.1 |
 | `zbus_macros` | 5.19.0 | MIT | 260e4ff3fc | https://crates.io/crates/zbus_macros/5.19.0 |
-| `zbus_names` | 4.3.4 | MIT | 260e4ff3fc | https://crates.io/crates/zbus_names/4.3.4 |
-| `zcheapstr` | 1.1.0 | MIT | 59871bb161 | https://crates.io/crates/zcheapstr/1.1.0 |
-| `zerocopy` | 0.8.62 | BSD-2-Clause OR Apache-2.0 OR MIT | 1a2f5c12dd 83c1763356 9d185ac670 | https://crates.io/crates/zerocopy/0.8.62 |
-| `zerocopy-derive` | 0.8.62 | BSD-2-Clause OR Apache-2.0 OR MIT | 1a2f5c12dd 83c1763356 9d185ac670 | https://crates.io/crates/zerocopy-derive/0.8.62 |
+| `zbus_names` | 4.3.5 | MIT | 260e4ff3fc | https://crates.io/crates/zbus_names/4.3.5 |
+| `zcheapstr` | 1.2.0 | MIT | 59871bb161 | https://crates.io/crates/zcheapstr/1.2.0 |
+| `zerocopy` | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | 1a2f5c12dd 83c1763356 9d185ac670 | https://crates.io/crates/zerocopy/0.8.63 |
+| `zerocopy-derive` | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | 1a2f5c12dd 83c1763356 9d185ac670 | https://crates.io/crates/zerocopy-derive/0.8.63 |
 | `zerofrom` | 0.1.8 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/zerofrom/0.1.8 |
 | `zerofrom-derive` | 0.1.8 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/zerofrom-derive/0.1.8 |
 | `zeroize` | 1.9.1 | Apache-2.0 OR MIT | 8c7516d4b2 cfc7749b96 | https://crates.io/crates/zeroize/1.9.1 |
 | `zeroize_derive` | 1.5.0 | Apache-2.0 OR MIT | b8c6939380 cfc7749b96 | https://crates.io/crates/zeroize_derive/1.5.0 |
 | `zerotrie` | 0.2.5 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/zerotrie/0.2.5 |
-| `zerovec` | 0.11.8 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/zerovec/0.11.8 |
-| `zerovec-derive` | 0.11.6 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/zerovec-derive/0.11.6 |
+| `zerovec` | 0.11.9 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/zerovec/0.11.9 |
+| `zerovec-derive` | 0.11.7 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/zerovec-derive/0.11.7 |
 | `zmij` | 1.0.23 | MIT | 23f18e03dc | https://crates.io/crates/zmij/1.0.23 |
-| `zvariant` | 5.15.0 | MIT | 260e4ff3fc | https://crates.io/crates/zvariant/5.15.0 |
-| `zvariant_derive` | 5.15.0 | MIT | 260e4ff3fc | https://crates.io/crates/zvariant_derive/5.15.0 |
+| `zvariant` | 5.15.1 | MIT | 260e4ff3fc | https://crates.io/crates/zvariant/5.15.1 |
+| `zvariant_derive` | 5.15.1 | MIT | 260e4ff3fc | https://crates.io/crates/zvariant_derive/5.15.1 |
 | `zvariant_utils` | 4.2.0 | MIT | 23f18e03dc | https://crates.io/crates/zvariant_utils/4.2.0 |
 
 ## Licence and notice files
@@ -638,7 +639,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### a9040321c3 — `LICENSE-APACHE` (10849 bytes)
 
-Used by 49 components: `aes` 0.8.4, `aes` 0.9.3, `aes-gcm` 0.10.3, `base16ct` 0.2.0, `block-buffer` 0.10.4, `block-buffer` 0.12.1, `block-padding` 0.4.2, `cbc` 0.2.1, `chacha20` 0.10.2, `chacha20` 0.9.1, `chacha20poly1305` 0.10.1, `cipher` 0.4.4, `cipher` 0.5.2, `const-oid` 0.10.2, `const-oid` 0.9.6, `cpubits` 0.1.1, `cpufeatures` 0.2.17, `cpufeatures` 0.3.1, `crypto-bigint` 0.5.5, `crypto-common` 0.1.7, `crypto-common` 0.2.2, `ctr` 0.9.2, `der` 0.7.10, `digest` 0.10.7, `digest` 0.11.3, `elliptic-curve` 0.13.8, `ghash` 0.5.1, `hmac` 0.12.1, `hmac` 0.13.0, `hybrid-array` 0.2.3, `hybrid-array` 0.4.15, `inout` 0.1.4, `inout` 0.2.2, `keccak` 0.1.6, `ml-kem` 0.2.3, `opaque-debug` 0.3.1, `p256` 0.13.2, `pbkdf2` 0.12.2, `poly1305` 0.8.0, `polyval` 0.6.2, `primeorder` 0.13.6, `salsa20` 0.10.2, `scrypt` 0.11.0, `sec1` 0.7.3, `sha2` 0.10.9, `sha2` 0.11.0, `sha3` 0.10.9, `signature` 3.0.0, `universal-hash` 0.5.1
+Used by 49 components: `aes` 0.8.4, `aes` 0.9.4, `aes-gcm` 0.10.3, `base16ct` 0.2.0, `block-buffer` 0.10.4, `block-buffer` 0.12.1, `block-padding` 0.4.2, `cbc` 0.2.1, `chacha20` 0.10.2, `chacha20` 0.9.1, `chacha20poly1305` 0.10.1, `cipher` 0.4.4, `cipher` 0.5.2, `const-oid` 0.10.2, `const-oid` 0.9.6, `cpubits` 0.1.1, `cpufeatures` 0.2.17, `cpufeatures` 0.3.1, `crypto-bigint` 0.5.5, `crypto-common` 0.1.7, `crypto-common` 0.2.2, `ctr` 0.9.2, `der` 0.7.10, `digest` 0.10.7, `digest` 0.11.3, `elliptic-curve` 0.13.8, `ghash` 0.5.1, `hmac` 0.12.1, `hmac` 0.13.0, `hybrid-array` 0.2.3, `hybrid-array` 0.4.15, `inout` 0.1.4, `inout` 0.2.5, `keccak` 0.1.6, `ml-kem` 0.2.3, `opaque-debug` 0.3.1, `p256` 0.13.2, `pbkdf2` 0.12.2, `poly1305` 0.8.0, `polyval` 0.6.2, `primeorder` 0.13.6, `salsa20` 0.10.2, `scrypt` 0.11.0, `sec1` 0.7.3, `sha2` 0.10.9, `sha2` 0.11.1, `sha3` 0.10.9, `signature` 3.0.0, `universal-hash` 0.5.1
 
 ```
                               Apache License
@@ -880,7 +881,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 25f77efa39 — `LICENSE-MIT` (1115 bytes)
 
-Used by 1 component: `aes` 0.9.3
+Used by 1 component: `aes` 0.9.4
 
 ```
 Copyright (c) 2018-2024 The RustCrypto Project Developers
@@ -1256,7 +1257,7 @@ SOFTWARE.
 
 ### 78ebc2ea2a — `LICENSE-APACHE` (10842 bytes)
 
-Used by 4 components: `apple-native-keyring-store` 1.0.2, `keyring` 4.2.0, `keyring-core` 1.0.0, `zbus-secret-service-keyring-store` 1.0.1
+Used by 4 components: `apple-native-keyring-store` 1.0.2, `keyring` 4.2.0, `keyring-core` 1.0.1, `zbus-secret-service-keyring-store` 1.0.1
 
 ```
                               Apache License
@@ -1465,7 +1466,7 @@ limitations under the License.
 
 ### 157cc60771 — `LICENSE-MIT` (1062 bytes)
 
-Used by 4 components: `apple-native-keyring-store` 1.0.2, `keyring` 4.2.0, `keyring-core` 1.0.0, `zbus-secret-service-keyring-store` 1.0.1
+Used by 4 components: `apple-native-keyring-store` 1.0.2, `keyring` 4.2.0, `keyring-core` 1.0.1, `zbus-secret-service-keyring-store` 1.0.1
 
 ```
 Copyright (c) 2016 keyring Developers
@@ -1498,7 +1499,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### a60eea8175 — `LICENSE-APACHE` (10847 bytes)
 
-Used by 89 components: `arc-swap` 1.9.2, `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `atomic-waker` 1.1.2, `autocfg` 1.5.1, `base64` 0.22.1, `base64` 0.23.1, `bitflags` 2.13.2, `blocking` 1.7.0, `bumpalo` 3.20.3, `cc` 1.8.0, `cfg-if` 1.0.5, `concurrent-queue` 2.5.0, `core-foundation` 0.10.1, `core-foundation-sys` 0.8.7, `crossbeam-utils` 0.8.23, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `equivalent` 1.0.2, `errno` 0.3.14, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-msvc-tools` 0.1.14, `form_urlencoded` 1.2.2, `futures-lite` 2.6.1, `group` 0.13.0, `hashbrown` 0.16.1, `hashbrown` 0.17.1, `heck` 0.5.0, `hermit-abi` 0.5.3, `httparse` 1.10.1, `idna` 1.1.0, `idna_adapter` 1.2.2, `indexmap` 2.14.2, `js-sys` 0.3.106, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `lock_api` 0.4.14, `log` 0.4.34, `mime` 0.3.17, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `once_cell` 1.21.4, `openssl-src` 300.6.1+3.6.3, `ordered-stream` 0.2.0, `parking` 2.2.1, `parking_lot` 0.12.5, `parking_lot_core` 0.9.12, `percent-encoding` 2.3.2, `piper` 0.2.5, `pkg-config` 0.3.34, `polling` 3.11.0, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11, `rustc_version` 0.4.1, `rustix` 1.1.5, `rustls` 0.23.46, `scopeguard` 1.2.0, `secret-service` 5.2.0, `security-framework` 3.7.0, `security-framework-sys` 2.17.0, `signal-hook-registry` 1.4.8, `smallvec` 1.16.3, `stable_deref_trait` 1.2.1, `tempfile` 3.27.0, `toml` 0.5.11, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicase` 2.10.0, `url` 2.5.8, `uuid` 1.28.0, `version_check` 0.9.5, `wasi` 0.11.1+wasi-snapshot-preview1, `wasm-bindgen` 0.2.129, `wasm-bindgen-macro` 0.2.129, `wasm-bindgen-macro-support` 0.2.129, `wasm-bindgen-shared` 0.2.129
+Used by 89 components: `arc-swap` 1.9.3, `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `atomic-waker` 1.1.2, `autocfg` 1.5.1, `base64` 0.22.1, `base64` 0.23.1, `bitflags` 2.13.2, `blocking` 1.7.0, `bumpalo` 3.20.3, `cc` 1.11.0, `cfg-if` 1.0.5, `concurrent-queue` 2.5.0, `core-foundation` 0.10.1, `core-foundation-sys` 0.8.7, `crossbeam-utils` 0.8.23, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `equivalent` 1.0.3, `errno` 0.3.14, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-msvc-tools` 0.1.15, `form_urlencoded` 1.2.2, `futures-lite` 2.6.1, `group` 0.13.0, `hashbrown` 0.16.1, `hashbrown` 0.17.1, `heck` 0.5.0, `hermit-abi` 0.5.3, `httparse` 1.10.1, `idna` 1.1.0, `idna_adapter` 1.2.2, `indexmap` 2.14.2, `js-sys` 0.3.107, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `lock_api` 0.4.14, `log` 0.4.35, `mime` 0.3.17, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `once_cell` 1.21.4, `openssl-src` 300.6.1+3.6.3, `ordered-stream` 0.2.0, `parking` 2.2.1, `parking_lot` 0.12.5, `parking_lot_core` 0.9.12, `percent-encoding` 2.3.2, `piper` 0.2.5, `pkg-config` 0.3.34, `polling` 3.11.0, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11, `rustc_version` 0.4.1, `rustix` 1.1.6, `rustls` 0.23.46, `scopeguard` 1.2.0, `secret-service` 5.2.0, `security-framework` 3.7.0, `security-framework-sys` 2.17.0, `signal-hook-registry` 1.4.8, `smallvec` 1.16.4, `stable_deref_trait` 1.2.1, `tempfile` 3.27.0, `toml` 0.5.11, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicase` 2.10.0, `url` 2.5.8, `uuid` 1.29.0, `version_check` 0.9.5, `wasi` 0.11.1+wasi-snapshot-preview1, `wasm-bindgen` 0.2.130, `wasm-bindgen-macro` 0.2.130, `wasm-bindgen-macro-support` 0.2.130, `wasm-bindgen-shared` 0.2.130
 
 ```
                               Apache License
@@ -1707,7 +1708,7 @@ limitations under the License.
 
 ### ff3f1cd12a — `LICENSE-MIT` (1063 bytes)
 
-Used by 1 component: `arc-swap` 1.9.2
+Used by 1 component: `arc-swap` 1.9.3
 
 ```
 Copyright (c) 2017 arc-swap developers
@@ -1967,7 +1968,7 @@ SOFTWARE.
 
 ### 23f18e03dc — `LICENSE`, `LICENSE-MIT` (1023 bytes)
 
-Used by 58 components: `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `basic-toml` 0.1.10, `blocking` 1.7.0, `concurrent-queue` 2.5.0, `ctrlc` 3.5.2, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `endi` 1.1.1, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-crate` 0.6.3, `futures-lite` 2.6.1, `group` 0.13.0, `hermit-abi` 0.5.3, `itoa` 1.0.18, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `once_cell` 1.21.4, `ordered-stream` 0.2.0, `parking` 2.2.1, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `piper` 0.2.5, `polling` 3.11.0, `proc-macro-crate` 3.5.0, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustix` 1.1.5, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.229, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.154, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `wasi` 0.11.1+wasi-snapshot-preview1, `zmij` 1.0.23, `zvariant_utils` 4.2.0
+Used by 58 components: `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `basic-toml` 0.1.10, `blocking` 1.7.0, `concurrent-queue` 2.5.0, `ctrlc` 3.5.2, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `endi` 1.1.1, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-crate` 0.6.3, `futures-lite` 2.6.1, `group` 0.13.0, `hermit-abi` 0.5.3, `itoa` 1.0.18, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `once_cell` 1.21.4, `ordered-stream` 0.2.0, `parking` 2.2.1, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `piper` 0.2.5, `polling` 3.11.0, `proc-macro-crate` 3.5.0, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustix` 1.1.6, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.229, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.154, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `wasi` 0.11.1+wasi-snapshot-preview1, `zmij` 1.0.23, `zvariant_utils` 4.2.0
 
 ```
 Permission is hereby granted, free of charge, to any
@@ -2236,7 +2237,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 62c7a1e35f — `LICENSE-APACHE` (9723 bytes)
 
-Used by 23 components: `async-trait` 0.1.92, `basic-toml` 0.1.10, `itoa` 1.0.18, `libc` 0.2.190, `litrs` 1.0.1, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.229, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.154, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `utf8parse` 0.2.2
+Used by 23 components: `async-trait` 0.1.92, `basic-toml` 0.1.10, `itoa` 1.0.18, `libc` 0.2.191, `litrs` 1.0.1, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.229, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.154, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `utf8parse` 0.2.2
 
 ```
                               Apache License
@@ -2631,7 +2632,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 6485b8ed31 — `LICENSE-MIT` (1071 bytes)
 
-Used by 12 components: `bitflags` 2.13.2, `log` 0.4.34, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11
+Used by 12 components: `bitflags` 2.13.2, `log` 0.4.35, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11
 
 ```
 Copyright (c) 2014 The Rust Project Developers
@@ -2830,7 +2831,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 378f5840b2 — `LICENSE-MIT` (1057 bytes)
 
-Used by 12 components: `cc` 1.8.0, `cfg-if` 1.0.5, `find-msvc-tools` 0.1.14, `js-sys` 0.3.106, `openssl-src` 300.6.1+3.6.3, `openssl-sys` 0.9.117, `pkg-config` 0.3.34, `toml` 0.5.11, `wasm-bindgen` 0.2.129, `wasm-bindgen-macro` 0.2.129, `wasm-bindgen-macro-support` 0.2.129, `wasm-bindgen-shared` 0.2.129
+Used by 12 components: `cc` 1.11.0, `cfg-if` 1.0.5, `find-msvc-tools` 0.1.15, `js-sys` 0.3.107, `openssl-src` 300.6.1+3.6.3, `openssl-sys` 0.9.118, `pkg-config` 0.3.34, `toml` 0.5.11, `wasm-bindgen` 0.2.130, `wasm-bindgen-macro` 0.2.130, `wasm-bindgen-macro-support` 0.2.130, `wasm-bindgen-shared` 0.2.130
 
 ```
 Copyright (c) 2014 Alex Crichton
@@ -3256,7 +3257,7 @@ Used by 11 components: `clap` 4.6.7, `clap_builder` 4.6.7, `clap_complete` 4.6.1
 
 ### cfc7749b96 — `LICENSE-APACHE`, `LICENSE-APACHE.txt` (11358 bytes)
 
-Used by 7 components: `cmov` 0.5.4, `ctutils` 0.4.5, `secrecy` 0.10.3, `ureq-proto` 0.6.4, `utf8_iter` 1.0.4, `zeroize` 1.9.1, `zeroize_derive` 1.5.0
+Used by 8 components: `cmov` 0.5.4, `ctutils` 0.4.7, `secrecy` 0.10.3, `ureq-proto` 0.6.5, `utf8_iter` 1.1.0, `utf_types` 1.0.0, `zeroize` 1.9.1, `zeroize_derive` 1.5.0
 
 ```
 
@@ -4489,7 +4490,7 @@ limitations under the License.
 
 ### 91585c36e4 — `LICENSE-MIT` (1082 bytes)
 
-Used by 1 component: `ctutils` 0.4.5
+Used by 1 component: `ctutils` 0.4.7
 
 ```
 Copyright (c) 2025-2026 The RustCrypto Project Developers
@@ -4665,7 +4666,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### edd65bdd88 — `LICENSE-Apache` (11349 bytes)
 
-Used by 1 component: `deranged` 0.5.8
+Used by 1 component: `deranged` 0.5.9
 
 ```
 
@@ -4875,7 +4876,7 @@ Used by 1 component: `deranged` 0.5.8
 
 ### 231c837c45 — `LICENSE-MIT` (1062 bytes)
 
-Used by 1 component: `deranged` 0.5.8
+Used by 1 component: `deranged` 0.5.9
 
 ```
 Copyright (c) 2024 Jacob Pratt et al.
@@ -5606,7 +5607,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 7365cc8878 — `LICENSE-MIT` (1049 bytes)
 
-Used by 1 component: `equivalent` 1.0.2
+Used by 1 component: `equivalent` 1.0.3
 
 ```
 Copyright (c) 2016--2023
@@ -8087,7 +8088,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### f367c1b8e1 — `LICENSE` (2195 bytes)
 
-Used by 18 components: `icu_collections` 2.3.0, `icu_locale_core` 2.3.0, `icu_normalizer` 2.3.0, `icu_normalizer_data` 2.3.0, `icu_properties` 2.3.0, `icu_properties_data` 2.3.0, `icu_provider` 2.3.1, `litemap` 0.8.3, `potential_utf` 0.1.6, `tinystr` 0.8.4, `writeable` 0.6.4, `yoke` 0.8.3, `yoke-derive` 0.8.4, `zerofrom` 0.1.8, `zerofrom-derive` 0.1.8, `zerotrie` 0.2.5, `zerovec` 0.11.8, `zerovec-derive` 0.11.6
+Used by 18 components: `icu_collections` 2.4.0, `icu_locale_core` 2.4.0, `icu_normalizer` 2.4.0, `icu_normalizer_data` 2.4.0, `icu_properties` 2.4.0, `icu_properties_data` 2.4.0, `icu_provider` 2.4.0, `litemap` 0.8.3, `potential_utf` 0.1.6, `tinystr` 0.8.5, `writeable` 0.6.4, `yoke` 0.8.4, `yoke-derive` 0.8.4, `zerofrom` 0.1.8, `zerofrom-derive` 0.1.8, `zerotrie` 0.2.5, `zerovec` 0.11.9, `zerovec-derive` 0.11.7
 
 ```
 UNICODE LICENSE V3
@@ -8274,7 +8275,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### a07fcacc3c — `LICENSE-MIT` (1115 bytes)
 
-Used by 1 component: `inout` 0.2.2
+Used by 1 component: `inout` 0.2.5
 
 ```
 Copyright (c) 2022-2025 The RustCrypto Project Developers
@@ -8395,7 +8396,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 123a331b5d — `LICENSE-MIT` (1066 bytes)
 
-Used by 1 component: `libc` 0.2.190
+Used by 1 component: `libc` 0.2.191
 
 ```
 Copyright (c) The Rust Project Developers
@@ -8492,7 +8493,7 @@ at your option.
 
 ### 268872b981 — `LICENSE-Apache-2.0_WITH_LLVM-exception` (12243 bytes)
 
-Used by 3 components: `linux-raw-sys` 0.12.1, `rustix` 1.1.5, `wasi` 0.11.1+wasi-snapshot-preview1
+Used by 3 components: `linux-raw-sys` 0.12.1, `rustix` 1.1.6, `wasi` 0.11.1+wasi-snapshot-preview1
 
 ```
 
@@ -11588,7 +11589,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 377c2e7c53 — `COPYRIGHT` (853 bytes)
 
-Used by 1 component: `rustix` 1.1.5
+Used by 1 component: `rustix` 1.1.6
 
 ```
 Short version for non-lawyers:
@@ -12201,7 +12202,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### c71d239df9 — `LICENSE-APACHE` (11357 bytes)
 
-Used by 2 components: `self_cell` 1.3.0, `ureq` 3.4.2
+Used by 2 components: `self_cell` 1.3.0, `ureq` 3.5.0
 
 ```
                                  Apache License
@@ -12791,7 +12792,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 831e0f43ad — `LICENSE-MIT` (1196 bytes)
 
-Used by 1 component: `sha2` 0.11.0
+Used by 1 component: `sha2` 0.11.1
 
 ```
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -12979,7 +12980,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 0b28172679 — `LICENSE-MIT` (1072 bytes)
 
-Used by 1 component: `smallvec` 1.16.3
+Used by 1 component: `smallvec` 1.16.4
 
 ```
 Copyright (c) 2018 The Servo Project Developers
@@ -14179,7 +14180,7 @@ Used by 1 component: `untrusted` 0.9.0
 
 ### 7e5886959f — `LICENSE-MIT` (1072 bytes)
 
-Used by 1 component: `ureq` 3.4.2
+Used by 1 component: `ureq` 3.5.0
 
 ```
 MIT License
@@ -14208,7 +14209,7 @@ SOFTWARE.
 
 ### 5b460f37be — `LICENSE-MIT.txt` (1055 bytes)
 
-Used by 1 component: `ureq-proto` 0.6.4
+Used by 1 component: `ureq-proto` 0.6.5
 
 ```
 Copyright 2022 Martin Algesten
@@ -14223,7 +14224,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### c30152c94a — `COPYRIGHT` (1742 bytes)
 
-Used by 1 component: `utf8_iter` 1.0.4
+Used by 1 component: `utf8_iter` 1.1.0
 
 ```
 Copyright Mozilla Foundation
@@ -14273,7 +14274,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 
 ### 3fa4ca83dc — `LICENSE-MIT` (1053 bytes)
 
-Used by 1 component: `utf8_iter` 1.0.4
+Used by 2 components: `utf8_iter` 1.1.0, `utf_types` 1.0.0
 
 ```
 Copyright Mozilla Foundation
@@ -14337,9 +14338,37 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
+### 3210be7332 — `COPYRIGHT` (770 bytes)
+
+Used by 1 component: `utf_types` 1.0.0
+
+```
+Copyright Mozilla Foundation
+
+Licensed under the Apache License (Version 2.0), or the MIT license,
+(the "Licenses") at your option. You may not use this file except in
+compliance with one of the Licenses. You may obtain copies of the
+Licenses at:
+
+   https://www.apache.org/licenses/LICENSE-2.0
+   https://opensource.org/licenses/MIT
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Licenses is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the Licenses for the specific language governing permissions and
+limitations under the Licenses.
+
+--
+
+Test code is dedicated to the Public Domain when so designated (see
+the individual files for PD/CC0-dedicated sections).
+
+```
+
 ### 436bc5a105 — `LICENSE-MIT` (1157 bytes)
 
-Used by 1 component: `uuid` 1.28.0
+Used by 1 component: `uuid` 1.29.0
 
 ```
 Copyright (c) 2014 The Rust Project Developers
@@ -14882,7 +14911,7 @@ SOFTWARE.
 
 ### e271993808 — `LICENSE` (2371 bytes)
 
-Used by 1 component: `webpki-roots` 1.0.10
+Used by 1 component: `webpki-roots` 1.0.11
 
 ```
 # Community Data License Agreement - Permissive - Version 2.0
@@ -15494,7 +15523,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### 260e4ff3fc — `LICENSE` (1080 bytes)
 
-Used by 5 components: `zbus` 5.19.0, `zbus_macros` 5.19.0, `zbus_names` 4.3.4, `zvariant` 5.15.0, `zvariant_derive` 5.15.0
+Used by 5 components: `zbus` 5.19.0, `zbus_macros` 5.19.0, `zbus_names` 4.3.5, `zvariant` 5.15.1, `zvariant_derive` 5.15.1
 
 ```
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -15527,7 +15556,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 59871bb161 — `LICENSE` (1085 bytes)
 
-Used by 1 component: `zcheapstr` 1.1.0
+Used by 1 component: `zcheapstr` 1.2.0
 
 ```
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
@@ -15560,7 +15589,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 9d185ac670 — `LICENSE-APACHE` (11350 bytes)
 
-Used by 2 components: `zerocopy` 0.8.62, `zerocopy-derive` 0.8.62
+Used by 2 components: `zerocopy` 0.8.63, `zerocopy-derive` 0.8.63
 
 ```
                                  Apache License
@@ -15770,7 +15799,7 @@ Used by 2 components: `zerocopy` 0.8.62, `zerocopy-derive` 0.8.62
 
 ### 83c1763356 — `LICENSE-BSD` (1275 bytes)
 
-Used by 2 components: `zerocopy` 0.8.62, `zerocopy-derive` 0.8.62
+Used by 2 components: `zerocopy` 0.8.63, `zerocopy-derive` 0.8.63
 
 ```
 Copyright 2019 The Fuchsia Authors.
@@ -15802,7 +15831,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### 1a2f5c12dd — `LICENSE-MIT` (1060 bytes)
 
-Used by 2 components: `zerocopy` 0.8.62, `zerocopy-derive` 0.8.62
+Used by 2 components: `zerocopy` 0.8.63, `zerocopy-derive` 0.8.63
 
 ```
 Copyright 2023 The Fuchsia Authors
@@ -15892,7 +15921,7 @@ listed anyway, because they are what the crate declares.
 
 ## Components that ship no licence file
 
-12 of the 357 components declare a licence but carry no licence or notice file in the published crate, so there is nothing to reproduce. Their terms are those of the declared licence; its canonical text is linked in the table above, and the crate's own package is the source of record for anything else it says.
+12 of the 358 components declare a licence but carry no licence or notice file in the published crate, so there is nothing to reproduce. Their terms are those of the declared licence; its canonical text is linked in the table above, and the crate's own package is the source of record for anything else it says.
 
 | Component | Version | Licence (as declared) | Package |
 | --- | --- | --- | --- |
