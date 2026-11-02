@@ -55,9 +55,13 @@ jobs:
       # keeps ~/.npm on disk anyway.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
+      - name: install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12.16.1'
       - name: install sync-worker deps (validate.sh runs its tests)
-        run: npm ci --prefix sync-worker
+        run: pnpm --dir sync-worker install --frozen-lockfile
       - name: toolchain / PATH probe (self-hosted env differs from hosted images)
         run: |
           echo "PATH=$PATH"
@@ -126,9 +130,13 @@ jobs:
       # No `cache: npm`, as in `test`: the runner keeps ~/.npm on disk.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
+      - name: install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12.16.1'
       - name: install sync-worker deps (validate.sh runs its tests)
-        run: npm ci --prefix sync-worker
+        run: pnpm --dir sync-worker install --frozen-lockfile
       - name: toolchain / PATH probe
         run: |
           echo "PATH=$PATH"

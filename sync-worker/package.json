@@ -4,10 +4,14 @@
   "private": true,
   "description": "anamn sync mailbox Worker (WP6, D1 only, local tests)",
   "type": "module",
+  "packageManager": "pnpm@12.16.1",
+  "engines": {
+    "node": ">=26.13.0"
+  },
   "scripts": {
     "test": "vitest run"
   },
   "devDependencies": {
-    "vitest": "5.0.4"
+    "vitest": "5.0.5"
   }
 }
