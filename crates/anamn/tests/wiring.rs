@@ -2246,6 +2246,18 @@ fn hermes_settle_hook_starts_settle_from_local_bin_and_prints_nothing() {
     assert_eq!(seen, "hermes hook settle\n");
 }
 
+/// A hook that only backgrounds its work (`nohup anamn hook settle … &`)
+/// exits without reading stdin, so the payload write races that exit and can
+/// fail with EPIPE (seen on hosted Linux runners). That is not a hook failure:
+/// the exit status and output are still asserted.
+fn hook_may_skip_stdin(e: std::io::Error) -> std::io::Result<()> {
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        Ok(())
+    } else {
+        Err(e)
+    }
+}
+
 /// grok's hooks (#401), run the way grok runs them — `sh -c` with grok's
 /// camelCase payload on stdin and `~/.local/bin` the only anamn in reach: the
 /// prompt is stashed with nothing printed (grok drops it anyway), a cued
@@ -2293,6 +2305,7 @@ fn grok_hooks_stash_cue_and_capture_through_local_bin() {
             .take()
             .expect("stdin")
             .write_all(payload.to_string().as_bytes())
+            .or_else(hook_may_skip_stdin)
             .expect("payload");
         let out = child.wait_with_output().expect("wait");
         assert_eq!(out.status.code(), Some(0), "{event}: {out:?}");
@@ -2423,6 +2436,7 @@ fn agy_plugin_hooks_recall_and_capture_through_local_bin() {
             .take()
             .expect("stdin")
             .write_all(payload.to_string().as_bytes())
+            .or_else(hook_may_skip_stdin)
             .expect("payload");
         let out = child.wait_with_output().expect("wait");
         assert_eq!(out.status.code(), Some(0), "{event}: {out:?}");
@@ -2557,6 +2571,7 @@ fn cursor_hooks_recall_cue_and_capture_through_local_bin() {
             .take()
             .expect("stdin")
             .write_all(payload.to_string().as_bytes())
+            .or_else(hook_may_skip_stdin)
             .expect("payload");
         let out = child.wait_with_output().expect("wait");
         assert_eq!(out.status.code(), Some(0), "{event}: {out:?}");

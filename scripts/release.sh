@@ -25,7 +25,13 @@
 #   bump VER [--push]      bump Cargo.toml manifests, Cargo.lock, CHANGELOG.md,
 #                          validate, commit, and tag (optionally push)
 #   cut TAG [NOTES]        all-in-one single-pass release: build --all, draft,
-#                          upload, sums, sign, publish, and bump installer + formula
+#                          upload, sums, sign, publish, bump installer + formula,
+#                          then copy
+#   copy TAG               copy published mirror release TAG (anamn-vX.Y.Z-N)
+#                          to this repo's own Releases as vX.Y.Z, tagged on its
+#                          release commit; a no-op when vX.Y.Z exists. The
+#                          mirror stays the source install.sh and `anamn update`
+#                          read; the copy is for people browsing the repo
 #
 # Canonical flow (machines in parentheses):
 #   1. each OS: release.sh build -> upload asset to draft (os boxes)
@@ -44,6 +50,8 @@
 set -eu
 
 REPO="TowardInfinity/release"
+# This repository. Releases are copied here (`copy`); nothing installs from it.
+SOURCE_REPO="TowardInfinity/anamn"
 CANON="anamn-linux-aarch64.tar.gz anamn-linux-x86_64.tar.gz anamn-windows-x86_64.zip anamn-darwin-aarch64.tar.gz anamn-darwin-x86_64.tar.gz"
 # Generated from the locked graph and, like install.sh, a release document: it
 # joins the signed manifest and `publish` checks the shipped copy against the
@@ -495,10 +503,53 @@ cut | ship)
     echo "release.sh cut: WARNING: clone it and run: $0 formula --tap <DIR> --tag $TAG" >&2
   fi
 
+  echo "===> Copying $TAG to $SOURCE_REPO releases..."
+  "$0" copy "$TAG" || echo "release.sh cut: WARNING: copy failed; once the release commit is on main, run: $0 copy $TAG" >&2
+
   echo ""
   echo "============================================================"
   echo "SUCCESS: $TAG published and verified live!"
   echo "============================================================"
+  ;;
+
+copy)
+  need gh
+  need git
+  TAG="${1:?copy needs TAG}"
+  case "$TAG" in
+  anamn-v*-*) ;;
+  *) die "copy: TAG must look like anamn-vX.Y.Z-N, got $TAG" ;;
+  esac
+  VER="${TAG#anamn-}"
+  VER="${VER%-*}"
+  if gh release view "$VER" --repo "$SOURCE_REPO" >/dev/null 2>&1; then
+    echo "copy: $VER is already a release on $SOURCE_REPO"
+    exit 0
+  fi
+  [ "$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft)" = "false" ] \
+    || die "copy: $TAG is not a published release on $REPO"
+  ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+  git -C "$ROOT" fetch -q origin main --tags
+  # Older releases carry a vX.Y.Z tag; later ones are the squash commit whose
+  # subject names the mirror tag, "chore: release X.Y.Z (anamn-vX.Y.Z-N)".
+  SHA="$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$VER^{commit}" || true)"
+  [ -n "$SHA" ] || SHA="$(git -C "$ROOT" log -1 --format=%H --fixed-strings --grep="($TAG)" origin/main)"
+  [ -n "$SHA" ] || die "copy: no $VER tag and no release commit naming ($TAG) on origin/main"
+  git -C "$ROOT" merge-base --is-ancestor "$SHA" origin/main \
+    || die "copy: release commit $SHA for $TAG is not on origin/main yet"
+  NEWEST="$(gh release list --repo "$REPO" --limit 100 --exclude-drafts --json tagName \
+    --jq '[.[].tagName | select(startswith("anamn-v"))][0]')"
+  LATEST=false
+  [ "$NEWEST" = "$TAG" ] && LATEST=true
+  STAGE="$(mktemp -d)"
+  trap 'rm -rf "$STAGE"' EXIT
+  gh release download "$TAG" --repo "$REPO" --dir "$STAGE"
+  BODY="$(gh release view "$TAG" --repo "$REPO" --json body --jq '.body')"
+  gh release create "$VER" "$STAGE"/* --repo "$SOURCE_REPO" --target "$SHA" \
+    --title "anamn $VER" --latest="$LATEST" --notes "$BODY
+
+Copied from the release mirror, https://github.com/$REPO/releases/tag/$TAG: the same signed assets. install.sh and \`anamn update\` download from the mirror."
+  echo "copy: $TAG -> $SOURCE_REPO $VER at ${SHA%"${SHA#????????????}"}"
   ;;
 
 -h | --help | help)
@@ -508,5 +559,5 @@ cut | ship)
   awk 'NR == 1 { next } /^set -eu$/ { exit } { print }' "$0"
   exit 0
   ;;
-*) die "unknown step: $step (try: build|draft|upload|sums|publish|formula|installer)" ;;
+*) die "unknown step: $step (try: build|draft|upload|sums|publish|formula|installer|copy)" ;;
 esac
