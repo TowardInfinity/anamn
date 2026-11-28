@@ -545,7 +545,10 @@ copy)
   trap 'rm -rf "$STAGE"' EXIT
   gh release download "$TAG" --repo "$REPO" --dir "$STAGE"
   BODY="$(gh release view "$TAG" --repo "$REPO" --json body --jq '.body')"
-  gh release create "$VER" "$STAGE"/* --repo "$SOURCE_REPO" --target "$SHA" \
+  # Push the tag over git: creating it through the API (--target) needs the
+  # token's workflow scope whenever the tagged tree has workflow files.
+  git -C "$ROOT" push -q origin "$SHA:refs/tags/$VER"
+  gh release create "$VER" "$STAGE"/* --repo "$SOURCE_REPO" --verify-tag \
     --title "anamn $VER" --latest="$LATEST" --notes "$BODY
 
 Copied from the release mirror, https://github.com/$REPO/releases/tag/$TAG: the same signed assets. install.sh and \`anamn update\` download from the mirror."
