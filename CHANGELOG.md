@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The repository is public. CI runs only on GitHub-hosted runners (macOS arm64 gate, Linux arm64 after merge), so a fork's pull request never reaches a self-hosted machine (#441).
+- `scripts/release.sh copy TAG` copies a published mirror release to this repository's Releases as `vX.Y.Z`, tagged on its release commit; `cut` runs it last. `TowardInfinity/release` stays the source that `install.sh` and `anamn update` download from.
+
+### Fixed
+
+- The grok and agy wiring tests no longer fail with EPIPE when a hook that only backgrounds `anamn hook settle` exits before reading its payload (seen on hosted Linux).
+
+### Security
+
+- RUSTSEC-2026-0459 (bundled SQLite < 3.54.0) is ignored in `deny.toml` until a bundled-SQLCipher build ships SQLite 3.54; anamn opens only its own store (#442).
+
 ## [0.12.1] — 2026-10-25
 
 ### Fixed

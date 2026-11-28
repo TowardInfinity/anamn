@@ -20,6 +20,11 @@ ignore = [
     # i18n proc-macros (age -> i18n-embed-fl -> i18n-config), with no age
     # release off it yet (#413).
     { id = "RUSTSEC-2026-0374", reason = "unmaintained only; build-time via age's i18n macros, no age release off it yet (#413)" },
+    # Bundled SQLite < 3.54.0 can read uninitialized page-cache memory when a
+    # crafted database and -wal pair is opened. bundled-sqlcipher has no fixed
+    # release yet (sqlcipher-src =419.0.6 still ships SQLite 3.53.4), and
+    # anamn opens only its own store on the user's device (#442).
+    { id = "RUSTSEC-2026-0459", reason = "no SQLCipher build on SQLite >= 3.54 yet; anamn opens only its own store (#442)" },
     # crypto-bigint 0.5 is not constant time in places; fixed only in 0.7,
     # which elliptic-curve 0.13 (age -> p256) cannot take, and age 0.12.1 is
     # the latest. anamn uses only age's scrypt recipients, never the P-256
