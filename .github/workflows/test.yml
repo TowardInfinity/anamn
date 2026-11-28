@@ -73,9 +73,11 @@ jobs:
       - name: env-only build (no OS keystore)
         run: cargo check -p anamn-core --no-default-features
       # Compiles the #[cfg(windows)] paths (config.rs, update.rs, sync refusal)
-      # that no other job builds. Check does not link, so no Windows machine.
+      # that no other job builds. Check does not link, so no Windows machine,
+      # but ring's build script compiles C, so it needs the mingw-w64 gcc.
       - name: cross-target compile check (windows-gnu)
         run: |
+          command -v x86_64-w64-mingw32-gcc >/dev/null || brew install mingw-w64
           rustup target add x86_64-pc-windows-gnu
           cargo check --workspace --target x86_64-pc-windows-gnu
 
