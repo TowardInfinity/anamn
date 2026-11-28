@@ -1,7 +1,7 @@
 # Weekly dependency-freshness report (#211). Deliberately NOT part of the
 # PR gate: `cargo update --dry-run` needs a cold sparse-index fetch, which
-# added minutes to every run of the test job. One job on the self-hosted
-# mac-1 runner (hosted minutes are not used), no artifacts, no matrix. Fails when a compatible update is available so it
+# added minutes to every run of the test job. One job on a GitHub-hosted
+# macOS runner, no artifacts, no matrix. Fails when a compatible update is available so it
 # is visible; a network failure skips instead of alarming.
 name: drift
 
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   drift:
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: macos-latest
     timeout-minutes: 10
     env:
       CARGO_TERM_COLOR: never

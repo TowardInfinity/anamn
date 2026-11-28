@@ -5,10 +5,9 @@
 [![Edition 2024](https://img.shields.io/badge/edition-2024-blue.svg)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%20(Git%20Bash)-blue.svg)](#install)
 
-<sub>No CI badge on purpose: this repository is private, and both shields.io and
-GitHub's own badge endpoints read a repository's workflow status over an API a
-private repo does not expose, so the badge would render broken rather than
-useful. The gate it would report is `sh scripts/validate.sh`.</sub>
+[![test](https://github.com/TowardInfinity/anamn/actions/workflows/test.yml/badge.svg)](https://github.com/TowardInfinity/anamn/actions/workflows/test.yml)
+
+<sub>The gate CI runs is `sh scripts/validate.sh`.</sub>
 
 Local-first AI-memory CLI. One binary, fully useful **without LLM or
 embedding keys**. Memory lives in an encrypted local store (SQLCipher);
@@ -283,13 +282,13 @@ make linux       # dist tarball
 make windows     # mingw zip (optional)
 ```
 
-GitHub Actions (private Free): every job runs on self-hosted runners (no
-hosted minutes): the gate on macOS/arm64 with a Windows compile check, and a
-non-gating Linux/aarch64 job after merge; no artifacts.
+GitHub Actions runs on GitHub-hosted runners only: the gate on macOS/arm64
+with a Windows compile check, and a non-gating Linux/arm64 job after merge; no
+artifacts.
 
 ## Contributing
 
-The repository is private. Issues are the channel: file work packets and bugs
+Issues are the channel: file work packets and bugs
 from the templates, and read [CONTRIBUTING.md](CONTRIBUTING.md) for the packet
 loop, the gate, and what counts as an owner decision. Discussions is not
 enabled.
