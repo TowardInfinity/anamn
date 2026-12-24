@@ -83,7 +83,7 @@ component in the section below.
 | `concurrent-queue` | 2.5.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/concurrent-queue/2.5.0 |
 | `const-oid` | 0.10.2 | Apache-2.0 OR MIT | 73b9dc2e79 a9040321c3 | https://crates.io/crates/const-oid/0.10.2 |
 | `const-oid` | 0.9.6 | Apache-2.0 OR MIT | a9040321c3 bada9e7ed8 | https://crates.io/crates/const-oid/0.9.6 |
-| `cookie` | 0.18.2 | MIT OR Apache-2.0 | 2773e20df8 f28420c190 | https://crates.io/crates/cookie/0.18.2 |
+| `cookie` | 0.18.3 | MIT OR Apache-2.0 | 2773e20df8 f28420c190 | https://crates.io/crates/cookie/0.18.3 |
 | `cookie-factory` | 0.3.3 | MIT |  | https://crates.io/crates/cookie-factory/0.3.3 |
 | `cookie_store` | 0.22.1 | MIT OR Apache-2.0 | afb11426e0 b40930bbcf | https://crates.io/crates/cookie_store/0.22.1 |
 | `core-foundation` | 0.10.1 | MIT OR Apache-2.0 | 62065228e4 a60eea8175 | https://crates.io/crates/core-foundation/0.10.1 |
@@ -3566,7 +3566,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 2773e20df8 — `LICENSE-APACHE` (10863 bytes)
 
-Used by 1 component: `cookie` 0.18.2
+Used by 1 component: `cookie` 0.18.3
 
 ```
                               Apache License
@@ -3776,7 +3776,7 @@ limitations under the License.
 
 ### f28420c190 — `LICENSE-MIT` (1091 bytes)
 
-Used by 1 component: `cookie` 0.18.2
+Used by 1 component: `cookie` 0.18.3
 
 ```
 Copyright (c) 2017 Sergio Benitez
