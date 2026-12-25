@@ -40,7 +40,7 @@ component in the section below.
 | `arc-swap` | 1.9.3 | MIT OR Apache-2.0 | a60eea8175 ff3f1cd12a | https://crates.io/crates/arc-swap/1.9.3 |
 | `async-broadcast` | 0.7.2 | MIT OR Apache-2.0 | 24e5860bf5 e4705ddab8 | https://crates.io/crates/async-broadcast/0.7.2 |
 | `async-channel` | 2.5.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-channel/2.5.0 |
-| `async-executor` | 1.14.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-executor/1.14.0 |
+| `async-executor` | 1.14.1 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-executor/1.14.1 |
 | `async-io` | 2.6.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-io/2.6.0 |
 | `async-lock` | 3.4.2 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-lock/3.4.2 |
 | `async-process` | 2.5.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-process/2.5.0 |
@@ -99,7 +99,7 @@ component in the section below.
 | `ctrlc` | 3.5.2 | MIT/Apache-2.0 | 23f18e03dc 3481c338b8 | https://crates.io/crates/ctrlc/3.5.2 |
 | `ctutils` | 0.4.7 | Apache-2.0 OR MIT | 91585c36e4 cfc7749b96 | https://crates.io/crates/ctutils/0.4.7 |
 | `curve25519-dalek` | 4.1.3 | BSD-3-Clause | cca0bd3c4f | https://crates.io/crates/curve25519-dalek/4.1.3 |
-| `curve25519-dalek` | 5.0.0 | BSD-3-Clause | 403c530697 | https://crates.io/crates/curve25519-dalek/5.0.0 |
+| `curve25519-dalek` | 5.1.0 | BSD-3-Clause | 9a4eec2812 | https://crates.io/crates/curve25519-dalek/5.1.0 |
 | `curve25519-dalek-derive` | 0.1.1 | MIT/Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/curve25519-dalek-derive/0.1.1 |
 | `der` | 0.7.10 | Apache-2.0 OR MIT | a9040321c3 ad64fcb958 | https://crates.io/crates/der/0.7.10 |
 | `deranged` | 0.5.9 | MIT OR Apache-2.0 | 231c837c45 edd65bdd88 | https://crates.io/crates/deranged/0.5.9 |
@@ -227,7 +227,7 @@ component in the section below.
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 | a60eea8175 b38f11f609 | https://crates.io/crates/percent-encoding/2.3.2 |
 | `pin-project` | 1.1.13 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/pin-project/1.1.13 |
 | `pin-project-internal` | 1.1.13 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/pin-project-internal/1.1.13 |
-| `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/pin-project-lite/0.2.17 |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/pin-project-lite/0.2.19 |
 | `piper` | 0.2.5 | MIT OR Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/piper/0.2.5 |
 | `pkg-config` | 0.3.34 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/pkg-config/0.3.34 |
 | `polling` | 3.11.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/polling/3.11.0 |
@@ -278,10 +278,10 @@ component in the section below.
 | `security-framework-sys` | 2.17.0 | MIT OR Apache-2.0 | 91e934255b a60eea8175 | https://crates.io/crates/security-framework-sys/2.17.0 |
 | `self_cell` | 1.3.0 | Apache-2.0 OR GPL-2.0-only | c71d239df9 f9c375a1be | https://crates.io/crates/self_cell/1.3.0 |
 | `semver` | 1.0.28 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/semver/1.0.28 |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde/1.0.229 |
-| `serde_core` | 1.0.229 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_core/1.0.229 |
-| `serde_derive` | 1.0.229 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_derive/1.0.229 |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_json/1.0.154 |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde/1.0.230 |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_core/1.0.230 |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_derive/1.0.230 |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_json/1.0.157 |
 | `serde_repr` | 0.1.21 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_repr/0.1.21 |
 | `serde_spanned` | 1.1.2 | MIT OR Apache-2.0 | 249fdb6694 6efb0476a1 | https://crates.io/crates/serde_spanned/1.1.2 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | a9040321c3 b4eb00df6e | https://crates.io/crates/sha2/0.10.9 |
@@ -1499,7 +1499,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### a60eea8175 — `LICENSE-APACHE` (10847 bytes)
 
-Used by 89 components: `arc-swap` 1.9.3, `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `atomic-waker` 1.1.2, `autocfg` 1.5.1, `base64` 0.22.1, `base64` 0.23.1, `bitflags` 2.13.2, `blocking` 1.7.0, `bumpalo` 3.20.3, `cc` 1.11.0, `cfg-if` 1.0.5, `concurrent-queue` 2.5.0, `core-foundation` 0.10.1, `core-foundation-sys` 0.8.7, `crossbeam-utils` 0.8.23, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `equivalent` 1.0.3, `errno` 0.3.14, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-msvc-tools` 0.1.15, `form_urlencoded` 1.2.2, `futures-lite` 2.6.1, `group` 0.13.0, `hashbrown` 0.16.1, `hashbrown` 0.17.1, `heck` 0.5.0, `hermit-abi` 0.5.3, `httparse` 1.10.1, `idna` 1.1.0, `idna_adapter` 1.2.2, `indexmap` 2.14.2, `js-sys` 0.3.107, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `lock_api` 0.4.14, `log` 0.4.35, `mime` 0.3.17, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `once_cell` 1.21.4, `openssl-src` 300.6.1+3.6.3, `ordered-stream` 0.2.0, `parking` 2.2.1, `parking_lot` 0.12.5, `parking_lot_core` 0.9.12, `percent-encoding` 2.3.2, `piper` 0.2.5, `pkg-config` 0.3.34, `polling` 3.11.0, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11, `rustc_version` 0.4.1, `rustix` 1.1.6, `rustls` 0.23.46, `scopeguard` 1.2.0, `secret-service` 5.2.0, `security-framework` 3.7.0, `security-framework-sys` 2.17.0, `signal-hook-registry` 1.4.8, `smallvec` 1.16.4, `stable_deref_trait` 1.2.1, `tempfile` 3.27.0, `toml` 0.5.11, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicase` 2.10.0, `url` 2.5.8, `uuid` 1.29.0, `version_check` 0.9.5, `wasi` 0.11.1+wasi-snapshot-preview1, `wasm-bindgen` 0.2.130, `wasm-bindgen-macro` 0.2.130, `wasm-bindgen-macro-support` 0.2.130, `wasm-bindgen-shared` 0.2.130
+Used by 89 components: `arc-swap` 1.9.3, `async-channel` 2.5.0, `async-executor` 1.14.1, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `atomic-waker` 1.1.2, `autocfg` 1.5.1, `base64` 0.22.1, `base64` 0.23.1, `bitflags` 2.13.2, `blocking` 1.7.0, `bumpalo` 3.20.3, `cc` 1.11.0, `cfg-if` 1.0.5, `concurrent-queue` 2.5.0, `core-foundation` 0.10.1, `core-foundation-sys` 0.8.7, `crossbeam-utils` 0.8.23, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `equivalent` 1.0.3, `errno` 0.3.14, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-msvc-tools` 0.1.15, `form_urlencoded` 1.2.2, `futures-lite` 2.6.1, `group` 0.13.0, `hashbrown` 0.16.1, `hashbrown` 0.17.1, `heck` 0.5.0, `hermit-abi` 0.5.3, `httparse` 1.10.1, `idna` 1.1.0, `idna_adapter` 1.2.2, `indexmap` 2.14.2, `js-sys` 0.3.107, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `lock_api` 0.4.14, `log` 0.4.35, `mime` 0.3.17, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `once_cell` 1.21.4, `openssl-src` 300.6.1+3.6.3, `ordered-stream` 0.2.0, `parking` 2.2.1, `parking_lot` 0.12.5, `parking_lot_core` 0.9.12, `percent-encoding` 2.3.2, `piper` 0.2.5, `pkg-config` 0.3.34, `polling` 3.11.0, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11, `rustc_version` 0.4.1, `rustix` 1.1.6, `rustls` 0.23.46, `scopeguard` 1.2.0, `secret-service` 5.2.0, `security-framework` 3.7.0, `security-framework-sys` 2.17.0, `signal-hook-registry` 1.4.8, `smallvec` 1.16.4, `stable_deref_trait` 1.2.1, `tempfile` 3.27.0, `toml` 0.5.11, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicase` 2.10.0, `url` 2.5.8, `uuid` 1.29.0, `version_check` 0.9.5, `wasi` 0.11.1+wasi-snapshot-preview1, `wasm-bindgen` 0.2.130, `wasm-bindgen-macro` 0.2.130, `wasm-bindgen-macro-support` 0.2.130, `wasm-bindgen-shared` 0.2.130
 
 ```
                               Apache License
@@ -1968,7 +1968,7 @@ SOFTWARE.
 
 ### 23f18e03dc — `LICENSE`, `LICENSE-MIT` (1023 bytes)
 
-Used by 58 components: `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `basic-toml` 0.1.10, `blocking` 1.7.0, `concurrent-queue` 2.5.0, `ctrlc` 3.5.2, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `endi` 1.1.1, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-crate` 0.6.3, `futures-lite` 2.6.1, `group` 0.13.0, `hermit-abi` 0.5.3, `itoa` 1.0.18, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `once_cell` 1.21.4, `ordered-stream` 0.2.0, `parking` 2.2.1, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `piper` 0.2.5, `polling` 3.11.0, `proc-macro-crate` 3.5.0, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustix` 1.1.6, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.229, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.154, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `wasi` 0.11.1+wasi-snapshot-preview1, `zmij` 1.0.23, `zvariant_utils` 4.2.0
+Used by 58 components: `async-channel` 2.5.0, `async-executor` 1.14.1, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `basic-toml` 0.1.10, `blocking` 1.7.0, `concurrent-queue` 2.5.0, `ctrlc` 3.5.2, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `endi` 1.1.1, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-crate` 0.6.3, `futures-lite` 2.6.1, `group` 0.13.0, `hermit-abi` 0.5.3, `itoa` 1.0.18, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `once_cell` 1.21.4, `ordered-stream` 0.2.0, `parking` 2.2.1, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.19, `piper` 0.2.5, `polling` 3.11.0, `proc-macro-crate` 3.5.0, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustix` 1.1.6, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `wasi` 0.11.1+wasi-snapshot-preview1, `zmij` 1.0.23, `zvariant_utils` 4.2.0
 
 ```
 Permission is hereby granted, free of charge, to any
@@ -2237,7 +2237,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 62c7a1e35f — `LICENSE-APACHE` (9723 bytes)
 
-Used by 23 components: `async-trait` 0.1.92, `basic-toml` 0.1.10, `itoa` 1.0.18, `libc` 0.2.191, `litrs` 1.0.1, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.229, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.154, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `utf8parse` 0.2.2
+Used by 23 components: `async-trait` 0.1.92, `basic-toml` 0.1.10, `itoa` 1.0.18, `libc` 0.2.191, `litrs` 1.0.1, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `utf8parse` 0.2.2
 
 ```
                               Apache License
@@ -4594,13 +4594,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ```
 
-### 403c530697 — `LICENSE` (1559 bytes)
+### 9a4eec2812 — `LICENSE` (1634 bytes)
 
-Used by 1 component: `curve25519-dalek` 5.0.0
+Used by 1 component: `curve25519-dalek` 5.1.0
 
 ```
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
@@ -6064,7 +6065,7 @@ SOFTWARE.
 
 ### 0d542e0c88 — `LICENSE-APACHE`, `LICENSE-Apache` (10174 bytes)
 
-Used by 8 components: `find-crate` 0.6.3, `num-conv` 0.2.2, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `time` 0.3.55, `time-core` 0.1.9, `time-macros` 0.2.32
+Used by 8 components: `find-crate` 0.6.3, `num-conv` 0.2.2, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.19, `time` 0.3.55, `time-core` 0.1.9, `time-macros` 0.2.32
 
 ```
 
