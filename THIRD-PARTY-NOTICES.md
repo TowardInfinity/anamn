@@ -13,8 +13,8 @@ travel with both the source tree and the release assets.
   the locked graph disagree. `scripts/validate.sh` runs that as a gate, so a
   dependency change cannot land with a stale file, and `scripts/release.sh`
   checks it before signing a manifest, so no release carries one either.
-- **Scope: 358 third-party crates.** Every package in `Cargo.lock` (361 in total) except this workspace's own 3 — `anamn`, `anamn-core`, `anamn-sync` (MIT, covered by `LICENSE`). That is the set `cargo deny check licenses` gates over, minus those own crates, and it is deliberately wider than what the shipped binaries link: build-time-only crates and crates used only on another platform are listed too. The generator fails if the set it emits and the lock's third-party set ever disagree, so this count is checked rather than asserted.
-- **The texts are reproduced, not linked to.** 231 distinct licence or notice files cover 346 of the 358 components; the table names, for each component, the texts it ships. A file shared by many crates is reproduced once, and the components it covers are listed with it. That is what these licences ask of a binary distribution: MIT's copyright and permission notice, BSD-3-Clause's notice, conditions and disclaimer, ISC's and Unicode-3.0's notices, Apache-2.0 §4(a)'s copy of the licence, and §4(d)'s attribution notices (`NOTICE`/`NOTICES` files are reproduced like any other). Nothing here summarises a licence, and no text is replaced by a link to it.
+- **Scope: 348 third-party crates.** Every package in `Cargo.lock` (351 in total) except this workspace's own 3 — `anamn`, `anamn-core`, `anamn-sync` (MIT, covered by `LICENSE`). That is the set `cargo deny check licenses` gates over, minus those own crates, and it is deliberately wider than what the shipped binaries link: build-time-only crates and crates used only on another platform are listed too. The generator fails if the set it emits and the lock's third-party set ever disagree, so this count is checked rather than asserted.
+- **The texts are reproduced, not linked to.** 214 distinct licence or notice files cover 336 of the 348 components; the table names, for each component, the texts it ships. A file shared by many crates is reproduced once, and the components it covers are listed with it. That is what these licences ask of a binary distribution: MIT's copyright and permission notice, BSD-3-Clause's notice, conditions and disclaimer, ISC's and Unicode-3.0's notices, Apache-2.0 §4(a)'s copy of the licence, and §4(d)'s attribution notices (`NOTICE`/`NOTICES` files are reproduced like any other). Nothing here summarises a licence, and no text is replaced by a link to it.
 - **What is not in here.** 12 components declare their licence in the manifest but ship no licence or notice file inside the published crate, so there is no text to reproduce; they are listed at the end with their declared licence, and nothing about them is claimed as reproduced. Only a crate's own files are collected (its root, plus any `license-file` its manifest declares) — the licence files of code *vendored inside* a crate, such as the OpenSSL sources `openssl-src` carries, are not this file's subject.
 
 ## Components
@@ -24,12 +24,10 @@ component in the section below.
 
 | Component | Version | Licence (as declared) | Texts | Source |
 | --- | --- | --- | --- | --- |
-| `aead` | 0.5.2 | MIT OR Apache-2.0 | 949ab7b3e7 b1cf9a3333 | https://crates.io/crates/aead/0.5.2 |
-| `aes` | 0.8.4 | MIT OR Apache-2.0 | a9040321c3 f7e8ab639a | https://crates.io/crates/aes/0.8.4 |
+| `aead` | 0.6.1 | MIT OR Apache-2.0 | 33b32a251d b1cf9a3333 | https://crates.io/crates/aead/0.6.1 |
 | `aes` | 0.9.4 | MIT OR Apache-2.0 | 25f77efa39 a9040321c3 | https://crates.io/crates/aes/0.9.4 |
-| `aes-gcm` | 0.10.3 | Apache-2.0 OR MIT | 3c0dfa33fd a9040321c3 | https://crates.io/crates/aes-gcm/0.10.3 |
-| `age` | 0.12.1 | MIT OR Apache-2.0 |  | https://crates.io/crates/age/0.12.1 |
-| `age-core` | 0.12.0 | MIT OR Apache-2.0 |  | https://crates.io/crates/age-core/0.12.0 |
+| `age` | 0.13.0 | MIT OR Apache-2.0 |  | https://crates.io/crates/age/0.13.0 |
+| `age-core` | 0.13.0 | MIT OR Apache-2.0 |  | https://crates.io/crates/age-core/0.13.0 |
 | `aho-corasick` | 1.1.5 | Unlicense OR MIT | 01c266bced 0f96a83840 7e12e5df4b | https://crates.io/crates/aho-corasick/1.1.5 |
 | `anstream` | 1.0.0 | MIT OR Apache-2.0 | 6efb0476a1 c6596eb7be | https://crates.io/crates/anstream/1.0.0 |
 | `anstyle` | 1.0.14 | MIT OR Apache-2.0 | 6efb0476a1 c6596eb7be | https://crates.io/crates/anstyle/1.0.14 |
@@ -40,7 +38,7 @@ component in the section below.
 | `arc-swap` | 1.9.3 | MIT OR Apache-2.0 | a60eea8175 ff3f1cd12a | https://crates.io/crates/arc-swap/1.9.3 |
 | `async-broadcast` | 0.7.2 | MIT OR Apache-2.0 | 24e5860bf5 e4705ddab8 | https://crates.io/crates/async-broadcast/0.7.2 |
 | `async-channel` | 2.5.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-channel/2.5.0 |
-| `async-executor` | 1.14.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-executor/1.14.0 |
+| `async-executor` | 1.14.1 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-executor/1.14.1 |
 | `async-io` | 2.6.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-io/2.6.0 |
 | `async-lock` | 3.4.2 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-lock/3.4.2 |
 | `async-process` | 2.5.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/async-process/2.5.0 |
@@ -50,11 +48,11 @@ component in the section below.
 | `async-trait` | 0.1.92 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/async-trait/0.1.92 |
 | `atomic-waker` | 1.1.2 | Apache-2.0 OR MIT | 23f18e03dc 6226d0632e a60eea8175 | https://crates.io/crates/atomic-waker/1.1.2 |
 | `autocfg` | 1.5.1 | Apache-2.0 OR MIT | 27995d58ad a60eea8175 | https://crates.io/crates/autocfg/1.5.1 |
-| `base16ct` | 0.2.0 | Apache-2.0 OR MIT | 0aa8963e10 a9040321c3 | https://crates.io/crates/base16ct/0.2.0 |
-| `base64` | 0.22.1 | MIT OR Apache-2.0 | 0dd882e53d a60eea8175 | https://crates.io/crates/base64/0.22.1 |
+| `base16ct` | 1.0.0 | Apache-2.0 OR MIT | 54fb6dfe99 a9040321c3 | https://crates.io/crates/base16ct/1.0.0 |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 | a60eea8175 ab499c75a0 | https://crates.io/crates/base64/0.23.1 |
+| `base64ct` | 1.8.3 | Apache-2.0 OR MIT | 2d1c57bff2 a9040321c3 | https://crates.io/crates/base64ct/1.8.3 |
 | `basic-toml` | 0.1.10 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/basic-toml/0.1.10 |
-| `bech32` | 0.11.1 | MIT | 9877c7b48c | https://crates.io/crates/bech32/0.11.1 |
+| `bech32` | 0.12.0 | MIT | 9877c7b48c | https://crates.io/crates/bech32/0.12.0 |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 | 6485b8ed31 a60eea8175 | https://crates.io/crates/bitflags/2.13.2 |
 | `block-buffer` | 0.10.4 | MIT OR Apache-2.0 | a9040321c3 d5c22aa311 | https://crates.io/crates/block-buffer/0.10.4 |
 | `block-buffer` | 0.12.1 | MIT OR Apache-2.0 | 98181e7249 a9040321c3 | https://crates.io/crates/block-buffer/0.12.1 |
@@ -69,9 +67,7 @@ component in the section below.
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/cfg-if/1.0.5 |
 | `cfg_aliases` | 0.2.2 | MIT | 1e2b7ade3f 31b9486025 | https://crates.io/crates/cfg_aliases/0.2.2 |
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 | a9040321c3 b8c6939380 | https://crates.io/crates/chacha20/0.10.2 |
-| `chacha20` | 0.9.1 | Apache-2.0 OR MIT | a9040321c3 b6f6f01b03 | https://crates.io/crates/chacha20/0.9.1 |
-| `chacha20poly1305` | 0.10.1 | Apache-2.0 OR MIT | 3c0dfa33fd a9040321c3 | https://crates.io/crates/chacha20poly1305/0.10.1 |
-| `cipher` | 0.4.4 | MIT OR Apache-2.0 | 5c7bd92d1f a9040321c3 | https://crates.io/crates/cipher/0.4.4 |
+| `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT | a9040321c3 b8c6939380 | https://crates.io/crates/chacha20poly1305/0.11.0 |
 | `cipher` | 0.5.2 | MIT OR Apache-2.0 | 950d712c51 a9040321c3 | https://crates.io/crates/cipher/0.5.2 |
 | `clap` | 4.6.7 | MIT OR Apache-2.0 | 249fdb6694 6efb0476a1 | https://crates.io/crates/clap/4.6.7 |
 | `clap_builder` | 4.6.7 | MIT OR Apache-2.0 | 249fdb6694 6efb0476a1 | https://crates.io/crates/clap_builder/4.6.7 |
@@ -82,8 +78,7 @@ component in the section below.
 | `colorchoice` | 1.0.5 | MIT OR Apache-2.0 | 6efb0476a1 c6596eb7be | https://crates.io/crates/colorchoice/1.0.5 |
 | `concurrent-queue` | 2.5.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/concurrent-queue/2.5.0 |
 | `const-oid` | 0.10.2 | Apache-2.0 OR MIT | 73b9dc2e79 a9040321c3 | https://crates.io/crates/const-oid/0.10.2 |
-| `const-oid` | 0.9.6 | Apache-2.0 OR MIT | a9040321c3 bada9e7ed8 | https://crates.io/crates/const-oid/0.9.6 |
-| `cookie` | 0.18.2 | MIT OR Apache-2.0 | 2773e20df8 f28420c190 | https://crates.io/crates/cookie/0.18.2 |
+| `cookie` | 0.18.3 | MIT OR Apache-2.0 | 2773e20df8 f28420c190 | https://crates.io/crates/cookie/0.18.3 |
 | `cookie-factory` | 0.3.3 | MIT |  | https://crates.io/crates/cookie-factory/0.3.3 |
 | `cookie_store` | 0.22.1 | MIT OR Apache-2.0 | afb11426e0 b40930bbcf | https://crates.io/crates/cookie_store/0.22.1 |
 | `core-foundation` | 0.10.1 | MIT OR Apache-2.0 | 62065228e4 a60eea8175 | https://crates.io/crates/core-foundation/0.10.1 |
@@ -92,16 +87,14 @@ component in the section below.
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 | a9040321c3 ae9baa7bee | https://crates.io/crates/cpufeatures/0.2.17 |
 | `cpufeatures` | 0.3.1 | MIT OR Apache-2.0 | 73b9dc2e79 a9040321c3 | https://crates.io/crates/cpufeatures/0.3.1 |
 | `crossbeam-utils` | 0.8.23 | MIT OR Apache-2.0 | 5734ed989d a60eea8175 | https://crates.io/crates/crossbeam-utils/0.8.23 |
-| `crypto-bigint` | 0.5.5 | Apache-2.0 OR MIT | 90c503b61d a9040321c3 | https://crates.io/crates/crypto-bigint/0.5.5 |
+| `crypto-bigint` | 0.7.12 | Apache-2.0 OR MIT | 57a4d75c1d a9040321c3 | https://crates.io/crates/crypto-bigint/0.7.12 |
 | `crypto-common` | 0.1.7 | MIT OR Apache-2.0 | 3521672491 a9040321c3 | https://crates.io/crates/crypto-common/0.1.7 |
 | `crypto-common` | 0.2.2 | MIT OR Apache-2.0 | a9040321c3 d2e7ec5355 | https://crates.io/crates/crypto-common/0.2.2 |
-| `ctr` | 0.9.2 | MIT OR Apache-2.0 | 63af4bea22 a9040321c3 | https://crates.io/crates/ctr/0.9.2 |
 | `ctrlc` | 3.5.2 | MIT/Apache-2.0 | 23f18e03dc 3481c338b8 | https://crates.io/crates/ctrlc/3.5.2 |
-| `ctutils` | 0.4.7 | Apache-2.0 OR MIT | 91585c36e4 cfc7749b96 | https://crates.io/crates/ctutils/0.4.7 |
-| `curve25519-dalek` | 4.1.3 | BSD-3-Clause | cca0bd3c4f | https://crates.io/crates/curve25519-dalek/4.1.3 |
-| `curve25519-dalek` | 5.0.0 | BSD-3-Clause | 403c530697 | https://crates.io/crates/curve25519-dalek/5.0.0 |
+| `ctutils` | 0.4.9 | Apache-2.0 OR MIT | 91585c36e4 cfc7749b96 | https://crates.io/crates/ctutils/0.4.9 |
+| `curve25519-dalek` | 5.1.0 | BSD-3-Clause | 9a4eec2812 | https://crates.io/crates/curve25519-dalek/5.1.0 |
 | `curve25519-dalek-derive` | 0.1.1 | MIT/Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/curve25519-dalek-derive/0.1.1 |
-| `der` | 0.7.10 | Apache-2.0 OR MIT | a9040321c3 ad64fcb958 | https://crates.io/crates/der/0.7.10 |
+| `der` | 0.8.3 | Apache-2.0 OR MIT | 73b9dc2e79 a9040321c3 | https://crates.io/crates/der/0.8.3 |
 | `deranged` | 0.5.9 | MIT OR Apache-2.0 | 231c837c45 edd65bdd88 | https://crates.io/crates/deranged/0.5.9 |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 | 9e0dfd2dd4 a9040321c3 | https://crates.io/crates/digest/0.10.7 |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 | a9040321c3 af59cea35d | https://crates.io/crates/digest/0.11.3 |
@@ -110,7 +103,7 @@ component in the section below.
 | `document-features` | 0.2.12 | MIT OR Apache-2.0 | 074e6e32c8 aa893340d1 | https://crates.io/crates/document-features/0.2.12 |
 | `ed25519` | 3.0.0 | Apache-2.0 OR MIT | 78779d4200 9aa4f92bfc | https://crates.io/crates/ed25519/3.0.0 |
 | `ed25519-dalek` | 3.0.0 | BSD-3-Clause | 7a313964a6 | https://crates.io/crates/ed25519-dalek/3.0.0 |
-| `elliptic-curve` | 0.13.8 | Apache-2.0 OR MIT | a9040321c3 d27687b51f | https://crates.io/crates/elliptic-curve/0.13.8 |
+| `elliptic-curve` | 0.14.3 | Apache-2.0 OR MIT | a9040321c3 d8c4ab431f | https://crates.io/crates/elliptic-curve/0.14.3 |
 | `endi` | 1.1.1 | MIT | 23f18e03dc | https://crates.io/crates/endi/1.1.1 |
 | `enumflags2` | 0.7.12 | MIT OR Apache-2.0 | 2e3edd2716 41ba8a366e | https://crates.io/crates/enumflags2/0.7.12 |
 | `enumflags2_derive` | 0.7.12 | MIT OR Apache-2.0 | 68d7c3ae5b d13669f0ea | https://crates.io/crates/enumflags2_derive/0.7.12 |
@@ -121,8 +114,7 @@ component in the section below.
 | `fallible-iterator` | 0.3.0 | MIT/Apache-2.0 | 0816e154b1 c6596eb7be | https://crates.io/crates/fallible-iterator/0.3.0 |
 | `fallible-streaming-iterator` | 0.1.9 | MIT/Apache-2.0 | 8dcec5569a c6596eb7be | https://crates.io/crates/fallible-streaming-iterator/0.1.9 |
 | `fastrand` | 2.5.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/fastrand/2.5.0 |
-| `ff` | 0.13.1 | MIT/Apache-2.0 | 3708458dee 8d0c1d1d4b | https://crates.io/crates/ff/0.13.1 |
-| `fiat-crypto` | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause | 0034712d5e 0c1240e29b 6c935d087a 9eacbcb81b | https://crates.io/crates/fiat-crypto/0.2.9 |
+| `ff` | 0.14.0 | MIT/Apache-2.0 | 3708458dee 8d0c1d1d4b | https://crates.io/crates/ff/0.14.0 |
 | `fiat-crypto` | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause | 0034712d5e 0c1240e29b 6c935d087a 9eacbcb81b | https://crates.io/crates/fiat-crypto/0.3.0 |
 | `find-crate` | 0.6.3 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/find-crate/0.6.3 |
 | `find-msvc-tools` | 0.1.15 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/find-msvc-tools/0.1.15 |
@@ -145,22 +137,19 @@ component in the section below.
 | `generic-array` | 0.14.7 | MIT | c09aae9d3c | https://crates.io/crates/generic-array/0.14.7 |
 | `getrandom` | 0.2.17 | MIT OR Apache-2.0 | 42fa16951c aaff376532 | https://crates.io/crates/getrandom/0.2.17 |
 | `getrandom` | 0.4.3 | MIT OR Apache-2.0 | 523a42c25d aaff376532 | https://crates.io/crates/getrandom/0.4.3 |
-| `ghash` | 0.5.1 | Apache-2.0 OR MIT | a9040321c3 c0fabcc308 | https://crates.io/crates/ghash/0.5.1 |
-| `group` | 0.13.0 | MIT/Apache-2.0 | 23f18e03dc 7429802d3e a60eea8175 | https://crates.io/crates/group/0.13.0 |
+| `group` | 0.14.0 | MIT/Apache-2.0 | 23f18e03dc 7429802d3e a60eea8175 | https://crates.io/crates/group/0.14.0 |
 | `hashbrown` | 0.16.1 | MIT OR Apache-2.0 | a60eea8175 ff8f68cb07 | https://crates.io/crates/hashbrown/0.16.1 |
 | `hashbrown` | 0.17.1 | MIT OR Apache-2.0 | a60eea8175 ff8f68cb07 | https://crates.io/crates/hashbrown/0.17.1 |
 | `hashlink` | 0.12.2 | MIT OR Apache-2.0 | c144680885 e915669a59 | https://crates.io/crates/hashlink/0.12.2 |
 | `heck` | 0.5.0 | MIT OR Apache-2.0 | 7b63ecd5f1 a60eea8175 | https://crates.io/crates/heck/0.5.0 |
 | `hermit-abi` | 0.5.3 | MIT OR Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/hermit-abi/0.5.3 |
 | `hex` | 0.4.3 | MIT OR Apache-2.0 | c6596eb7be f7bdb3426d | https://crates.io/crates/hex/0.4.3 |
-| `hkdf` | 0.12.4 | MIT OR Apache-2.0 | 59013a5c8d d288f9c9b4 | https://crates.io/crates/hkdf/0.12.4 |
 | `hkdf` | 0.13.0 | MIT OR Apache-2.0 | 59013a5c8d d288f9c9b4 | https://crates.io/crates/hkdf/0.13.0 |
 | `hmac` | 0.12.1 | MIT OR Apache-2.0 | 9e0dfd2dd4 a9040321c3 | https://crates.io/crates/hmac/0.12.1 |
 | `hmac` | 0.13.0 | MIT OR Apache-2.0 | 9e0dfd2dd4 a9040321c3 | https://crates.io/crates/hmac/0.13.0 |
-| `hpke` | 0.12.0 | MIT/Apache-2.0 | 0967d697f9 a84d077b0e | https://crates.io/crates/hpke/0.12.0 |
+| `hpke` | 0.15.3 | MIT/Apache-2.0 | 0967d697f9 a84d077b0e | https://crates.io/crates/hpke/0.15.3 |
 | `http` | 1.5.0 | MIT OR Apache-2.0 | 8bb1b50b0e dc91f8200e | https://crates.io/crates/http/1.5.0 |
 | `httparse` | 1.10.1 | MIT OR Apache-2.0 | 391a5396ce a60eea8175 | https://crates.io/crates/httparse/1.10.1 |
-| `hybrid-array` | 0.2.3 | MIT OR Apache-2.0 | 086ed85707 a9040321c3 | https://crates.io/crates/hybrid-array/0.2.3 |
 | `hybrid-array` | 0.4.15 | MIT OR Apache-2.0 | 70c9d40f1f a9040321c3 | https://crates.io/crates/hybrid-array/0.4.15 |
 | `i18n-config` | 0.4.8 | MIT | a1d2bd0963 | https://crates.io/crates/i18n-config/0.4.8 |
 | `i18n-embed` | 0.16.0 | MIT | a1d2bd0963 | https://crates.io/crates/i18n-embed/0.16.0 |
@@ -176,7 +165,6 @@ component in the section below.
 | `idna` | 1.1.0 | MIT OR Apache-2.0 | a60eea8175 b38f11f609 | https://crates.io/crates/idna/1.1.0 |
 | `idna_adapter` | 1.2.2 | Apache-2.0 OR MIT | 8b43ce8acc a60eea8175 | https://crates.io/crates/idna_adapter/1.2.2 |
 | `indexmap` | 2.14.2 | Apache-2.0 OR MIT | a60eea8175 ecc269ef87 | https://crates.io/crates/indexmap/2.14.2 |
-| `inout` | 0.1.4 | MIT OR Apache-2.0 | 304b898aca a9040321c3 | https://crates.io/crates/inout/0.1.4 |
 | `inout` | 0.2.5 | MIT OR Apache-2.0 | a07fcacc3c a9040321c3 | https://crates.io/crates/inout/0.2.5 |
 | `intl-memoizer` | 0.5.3 | Apache-2.0 OR MIT | 49c0b000c0 5db2b18245 | https://crates.io/crates/intl-memoizer/0.5.3 |
 | `intl_pluralrules` | 7.0.2 | Apache-2.0/MIT |  | https://crates.io/crates/intl_pluralrules/7.0.2 |
@@ -184,11 +172,10 @@ component in the section below.
 | `is_terminal_polyfill` | 1.70.2 | MIT OR Apache-2.0 | 6efb0476a1 c6596eb7be | https://crates.io/crates/is_terminal_polyfill/1.70.2 |
 | `itoa` | 1.0.18 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/itoa/1.0.18 |
 | `js-sys` | 0.3.107 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/js-sys/0.3.107 |
-| `keccak` | 0.1.6 | Apache-2.0 OR MIT | a9040321c3 bdebaf9156 | https://crates.io/crates/keccak/0.1.6 |
-| `kem` | 0.3.0-pre.0 | Apache-2.0 OR MIT | 17f0e4abca f25e815326 | https://crates.io/crates/kem/0.3.0-pre.0 |
+| `keccak` | 0.2.2 | Apache-2.0 OR MIT | 8c7516d4b2 a9040321c3 | https://crates.io/crates/keccak/0.2.2 |
+| `kem` | 0.3.0 | Apache-2.0 OR MIT | d2e7ec5355 f25e815326 | https://crates.io/crates/kem/0.3.0 |
 | `keyring` | 4.2.0 | MIT OR Apache-2.0 | 157cc60771 78ebc2ea2a | https://crates.io/crates/keyring/4.2.0 |
 | `keyring-core` | 1.0.1 | MIT OR Apache-2.0 | 157cc60771 78ebc2ea2a | https://crates.io/crates/keyring-core/1.0.1 |
-| `lazy_static` | 1.5.1 | MIT OR Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/lazy_static/1.5.1 |
 | `libc` | 0.2.191 | MIT OR Apache-2.0 | 123a331b5d 62c7a1e35f | https://crates.io/crates/libc/0.2.191 |
 | `libsqlite3-sys` | 0.38.2 | MIT | c10c1f2733 | https://crates.io/crates/libsqlite3-sys/0.38.2 |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 23f18e03dc 268872b981 3290ae0fbc a60eea8175 | https://crates.io/crates/linux-raw-sys/0.12.1 |
@@ -200,7 +187,8 @@ component in the section below.
 | `memoffset` | 0.9.1 | MIT | 3234ac5581 | https://crates.io/crates/memoffset/0.9.1 |
 | `mime` | 0.3.17 | MIT OR Apache-2.0 | a60eea8175 df9cfd06d8 | https://crates.io/crates/mime/0.3.17 |
 | `mime_guess` | 2.0.5 | MIT | 816000f9c2 | https://crates.io/crates/mime_guess/2.0.5 |
-| `ml-kem` | 0.2.3 | Apache-2.0 OR MIT | a7e3b55af7 a9040321c3 | https://crates.io/crates/ml-kem/0.2.3 |
+| `ml-kem` | 0.3.7 | Apache-2.0 OR MIT | a9040321c3 d0fb27c23e | https://crates.io/crates/ml-kem/0.3.7 |
+| `module-lattice` | 0.2.7 | Apache-2.0 OR MIT | a9040321c3 d0fb27c23e | https://crates.io/crates/module-lattice/0.2.7 |
 | `nix` | 0.31.3 | MIT | 66e3ee1fa7 | https://crates.io/crates/nix/0.31.3 |
 | `nom` | 8.0.0 | MIT | 4dbda04344 | https://crates.io/crates/nom/8.0.0 |
 | `num` | 0.4.3 | MIT OR Apache-2.0 | 6485b8ed31 a60eea8175 | https://crates.io/crates/num/0.4.3 |
@@ -215,28 +203,29 @@ component in the section below.
 | `objc2-encode` | 4.1.0 | MIT |  | https://crates.io/crates/objc2-encode/4.1.0 |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/once_cell/1.21.4 |
 | `once_cell_polyfill` | 1.70.2 | MIT OR Apache-2.0 | 6efb0476a1 c6596eb7be | https://crates.io/crates/once_cell_polyfill/1.70.2 |
-| `opaque-debug` | 0.3.1 | MIT OR Apache-2.0 | a9040321c3 f59f5a7819 | https://crates.io/crates/opaque-debug/0.3.1 |
 | `openssl-src` | 300.6.1+3.6.3 | MIT/Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/openssl-src/300.6.1+3.6.3 |
 | `openssl-sys` | 0.9.118 | MIT | 378f5840b2 | https://crates.io/crates/openssl-sys/0.9.118 |
 | `ordered-stream` | 0.2.0 | MIT OR Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/ordered-stream/0.2.0 |
-| `p256` | 0.13.2 | Apache-2.0 OR MIT | 233b95ccbf a9040321c3 | https://crates.io/crates/p256/0.13.2 |
+| `p256` | 0.14.0 | Apache-2.0 OR MIT | a9040321c3 d8c4ab431f | https://crates.io/crates/p256/0.14.0 |
+| `p384` | 0.14.0 | Apache-2.0 OR MIT | 02168781a5 a9040321c3 | https://crates.io/crates/p384/0.14.0 |
+| `p521` | 0.14.1 | Apache-2.0 OR MIT | a9040321c3 d8c4ab431f | https://crates.io/crates/p521/0.14.1 |
 | `parking` | 2.2.1 | Apache-2.0 OR MIT | 23f18e03dc 9a6d7a3c1b a60eea8175 | https://crates.io/crates/parking/2.2.1 |
 | `parking_lot` | 0.12.5 | MIT OR Apache-2.0 | a60eea8175 c9a75f18b9 | https://crates.io/crates/parking_lot/0.12.5 |
 | `parking_lot_core` | 0.9.12 | MIT OR Apache-2.0 | a60eea8175 c9a75f18b9 | https://crates.io/crates/parking_lot_core/0.9.12 |
-| `pbkdf2` | 0.12.2 | MIT OR Apache-2.0 | 8ea5cea8dd a9040321c3 | https://crates.io/crates/pbkdf2/0.12.2 |
+| `pbkdf2` | 0.13.0 | MIT OR Apache-2.0 | 8ea5cea8dd a9040321c3 | https://crates.io/crates/pbkdf2/0.13.0 |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 | a60eea8175 b38f11f609 | https://crates.io/crates/percent-encoding/2.3.2 |
 | `pin-project` | 1.1.13 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/pin-project/1.1.13 |
 | `pin-project-internal` | 1.1.13 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/pin-project-internal/1.1.13 |
-| `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/pin-project-lite/0.2.17 |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT | 0d542e0c88 23f18e03dc | https://crates.io/crates/pin-project-lite/0.2.19 |
 | `piper` | 0.2.5 | MIT OR Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/piper/0.2.5 |
+| `pkcs8` | 0.11.0 | Apache-2.0 OR MIT | 73b9dc2e79 a9040321c3 | https://crates.io/crates/pkcs8/0.11.0 |
 | `pkg-config` | 0.3.34 | MIT OR Apache-2.0 | 378f5840b2 a60eea8175 | https://crates.io/crates/pkg-config/0.3.34 |
 | `polling` | 3.11.0 | Apache-2.0 OR MIT | 23f18e03dc a60eea8175 | https://crates.io/crates/polling/3.11.0 |
-| `poly1305` | 0.8.0 | Apache-2.0 OR MIT | 6d99fffea9 a9040321c3 | https://crates.io/crates/poly1305/0.8.0 |
-| `polyval` | 0.6.2 | Apache-2.0 OR MIT | a291b69107 a9040321c3 | https://crates.io/crates/polyval/0.6.2 |
+| `poly1305` | 0.9.1 | Apache-2.0 OR MIT | a9040321c3 b67acfaaf7 | https://crates.io/crates/poly1305/0.9.1 |
 | `potential_utf` | 0.1.6 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/potential_utf/0.1.6 |
 | `powerfmt` | 0.2.1 | MIT OR Apache-2.0 | 070dbc7dda 155420c640 | https://crates.io/crates/powerfmt/0.2.1 |
-| `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 | 0218327e7a 4cada0bd02 | https://crates.io/crates/ppv-lite86/0.2.21 |
-| `primeorder` | 0.13.6 | Apache-2.0 OR MIT | 233b95ccbf a9040321c3 | https://crates.io/crates/primeorder/0.13.6 |
+| `primefield` | 0.14.0 | Apache-2.0 OR MIT | 4621bda867 a9040321c3 | https://crates.io/crates/primefield/0.14.0 |
+| `primeorder` | 0.14.0 | Apache-2.0 OR MIT | 233b95ccbf a9040321c3 | https://crates.io/crates/primeorder/0.14.0 |
 | `proc-macro-crate` | 3.5.0 | MIT OR Apache-2.0 | 23f18e03dc 8ada45cd9f | https://crates.io/crates/proc-macro-crate/3.5.0 |
 | `proc-macro-error-attr3` | 3.1.1 | MIT OR Apache-2.0 | 544b3aed1f 6fd0f35220 | https://crates.io/crates/proc-macro-error-attr3/3.1.1 |
 | `proc-macro-error3` | 3.1.1 | MIT OR Apache-2.0 | 4d6bf8cef3 8cdfc2c3fe | https://crates.io/crates/proc-macro-error3/3.1.1 |
@@ -244,10 +233,7 @@ component in the section below.
 | `quote` | 1.0.47 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/quote/1.0.47 |
 | `r-efi` | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |  | https://crates.io/crates/r-efi/6.0.0 |
 | `rand` | 0.10.3 | MIT OR Apache-2.0 | 209fbbe0ad 35242e7a83 90eb64f027 | https://crates.io/crates/rand/0.10.3 |
-| `rand` | 0.8.8 | MIT OR Apache-2.0 | 209fbbe0ad 35242e7a83 90eb64f027 | https://crates.io/crates/rand/0.8.8 |
-| `rand_chacha` | 0.3.1 | MIT OR Apache-2.0 | 209fbbe0ad 90eb64f027 aaff376532 | https://crates.io/crates/rand_chacha/0.3.1 |
 | `rand_core` | 0.10.1 | MIT OR Apache-2.0 | 6df43f6f4b 8b6e9feec0 92b81db30f | https://crates.io/crates/rand_core/0.10.1 |
-| `rand_core` | 0.6.4 | MIT OR Apache-2.0 | 209fbbe0ad 6df43f6f4b 90eb64f027 | https://crates.io/crates/rand_core/0.6.4 |
 | `redox_syscall` | 0.5.18 | MIT | efcfee7981 | https://crates.io/crates/redox_syscall/0.5.18 |
 | `regex` | 1.13.1 | MIT OR Apache-2.0 | 6485b8ed31 a60eea8175 | https://crates.io/crates/regex/1.13.1 |
 | `regex-automata` | 0.4.18 | MIT OR Apache-2.0 | 6485b8ed31 a60eea8175 | https://crates.io/crates/regex-automata/0.4.18 |
@@ -267,31 +253,34 @@ component in the section below.
 | `rustls-pki-types` | 1.15.1 | MIT OR Apache-2.0 | 45fd05c486 9117d922e6 | https://crates.io/crates/rustls-pki-types/1.15.1 |
 | `rustls-webpki` | 0.103.16 | ISC | 5b698ca138 | https://crates.io/crates/rustls-webpki/0.103.16 |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/rustversion/1.0.23 |
-| `salsa20` | 0.10.2 | MIT OR Apache-2.0 | 5f48cbaa21 a9040321c3 | https://crates.io/crates/salsa20/0.10.2 |
+| `salsa20` | 0.11.0 | MIT OR Apache-2.0 | 6bfc9e0412 a9040321c3 | https://crates.io/crates/salsa20/0.11.0 |
 | `same-file` | 1.0.6 | Unlicense/MIT | 01c266bced 7e12e5df4b cb3c929a05 | https://crates.io/crates/same-file/1.0.6 |
 | `scopeguard` | 1.2.0 | MIT OR Apache-2.0 | a60eea8175 fb77f0a9c5 | https://crates.io/crates/scopeguard/1.2.0 |
-| `scrypt` | 0.11.0 | MIT OR Apache-2.0 | a9040321c3 c995204cc6 | https://crates.io/crates/scrypt/0.11.0 |
-| `sec1` | 0.7.3 | Apache-2.0 OR MIT | 4a883ecc3b a9040321c3 | https://crates.io/crates/sec1/0.7.3 |
+| `scrypt` | 0.12.0 | MIT OR Apache-2.0 | 57a4d75c1d a9040321c3 | https://crates.io/crates/scrypt/0.12.0 |
+| `sec1` | 0.8.1 | Apache-2.0 OR MIT | 57a4d75c1d a9040321c3 | https://crates.io/crates/sec1/0.8.1 |
 | `secrecy` | 0.10.3 | Apache-2.0 OR MIT | 1264c45618 cfc7749b96 | https://crates.io/crates/secrecy/0.10.3 |
 | `secret-service` | 5.2.0 | MIT OR Apache-2.0 | 074585dbaf a60eea8175 | https://crates.io/crates/secret-service/5.2.0 |
 | `security-framework` | 3.7.0 | MIT OR Apache-2.0 | 91e934255b a60eea8175 | https://crates.io/crates/security-framework/3.7.0 |
 | `security-framework-sys` | 2.17.0 | MIT OR Apache-2.0 | 91e934255b a60eea8175 | https://crates.io/crates/security-framework-sys/2.17.0 |
 | `self_cell` | 1.3.0 | Apache-2.0 OR GPL-2.0-only | c71d239df9 f9c375a1be | https://crates.io/crates/self_cell/1.3.0 |
 | `semver` | 1.0.28 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/semver/1.0.28 |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde/1.0.229 |
-| `serde_core` | 1.0.229 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_core/1.0.229 |
-| `serde_derive` | 1.0.229 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_derive/1.0.229 |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_json/1.0.154 |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde/1.0.230 |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_core/1.0.230 |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_derive/1.0.230 |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_json/1.0.157 |
 | `serde_repr` | 0.1.21 | MIT OR Apache-2.0 | 23f18e03dc 62c7a1e35f | https://crates.io/crates/serde_repr/0.1.21 |
 | `serde_spanned` | 1.1.2 | MIT OR Apache-2.0 | 249fdb6694 6efb0476a1 | https://crates.io/crates/serde_spanned/1.1.2 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | a9040321c3 b4eb00df6e | https://crates.io/crates/sha2/0.10.9 |
 | `sha2` | 0.11.1 | MIT OR Apache-2.0 | 831e0f43ad a9040321c3 | https://crates.io/crates/sha2/0.11.1 |
-| `sha3` | 0.10.9 | MIT OR Apache-2.0 | a9040321c3 f18f622954 | https://crates.io/crates/sha3/0.10.9 |
+| `sha3` | 0.12.0 | MIT OR Apache-2.0 | 6462612d92 a9040321c3 | https://crates.io/crates/sha3/0.12.0 |
+| `shake` | 0.1.0 | MIT OR Apache-2.0 | 083cb05a34 a9040321c3 | https://crates.io/crates/shake/0.1.0 |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 | 4455bf75a9 553fffcd9b | https://crates.io/crates/shlex/2.0.1 |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 | 503558bfef a60eea8175 | https://crates.io/crates/signal-hook-registry/1.4.8 |
 | `signature` | 3.0.0 | Apache-2.0 OR MIT | 9aa4f92bfc a9040321c3 | https://crates.io/crates/signature/3.0.0 |
 | `slab` | 0.4.12 | MIT | 8ce0830173 | https://crates.io/crates/slab/0.4.12 |
 | `smallvec` | 1.16.4 | MIT OR Apache-2.0 | 0b28172679 a60eea8175 | https://crates.io/crates/smallvec/1.16.4 |
+| `spki` | 0.8.1 | Apache-2.0 OR MIT | 57a4d75c1d a9040321c3 | https://crates.io/crates/spki/0.8.1 |
+| `sponge-cursor` | 0.1.0 | MIT OR Apache-2.0 | 083cb05a34 a9040321c3 | https://crates.io/crates/sponge-cursor/0.1.0 |
 | `sqlite-wasm-rs` | 0.5.5 | MIT | e1c1975c34 | https://crates.io/crates/sqlite-wasm-rs/0.5.5 |
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | 5e05b024f6 a60eea8175 | https://crates.io/crates/stable_deref_trait/1.2.1 |
 | `strsim` | 0.11.1 | MIT | 1e697ce8d2 | https://crates.io/crates/strsim/0.11.1 |
@@ -317,6 +306,7 @@ component in the section below.
 | `tracing` | 0.1.44 | MIT | 898b1ae982 | https://crates.io/crates/tracing/0.1.44 |
 | `tracing-attributes` | 0.1.31 | MIT | 898b1ae982 | https://crates.io/crates/tracing-attributes/0.1.31 |
 | `tracing-core` | 0.1.36 | MIT | 898b1ae982 | https://crates.io/crates/tracing-core/0.1.36 |
+| `turboshake` | 0.7.1 | MIT OR Apache-2.0 | 083cb05a34 a9040321c3 | https://crates.io/crates/turboshake/0.7.1 |
 | `type-map` | 0.5.1 | MIT/Apache-2.0 | b47fb719a4 f70ebc7cdd | https://crates.io/crates/type-map/0.5.1 |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 | 516b24e051 a825bd853a db11fec994 | https://crates.io/crates/typenum/1.20.1 |
 | `uds_windows` | 1.2.1 | MIT | 27ebda9d51 | https://crates.io/crates/uds_windows/1.2.1 |
@@ -325,7 +315,7 @@ component in the section below.
 | `unic-langid-impl` | 0.9.6 | MIT OR Apache-2.0 | 23f18e03dc a60eea8175 | https://crates.io/crates/unic-langid-impl/0.9.6 |
 | `unicase` | 2.10.0 | MIT OR Apache-2.0 | 4f6bd11a0f a60eea8175 | https://crates.io/crates/unicase/2.10.0 |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | 23f18e03dc 62c7a1e35f f7db810517 | https://crates.io/crates/unicode-ident/1.0.27 |
-| `universal-hash` | 0.5.1 | MIT OR Apache-2.0 | 6b50510a04 a9040321c3 | https://crates.io/crates/universal-hash/0.5.1 |
+| `universal-hash` | 0.6.1 | MIT OR Apache-2.0 | a9040321c3 efa52eb70a | https://crates.io/crates/universal-hash/0.6.1 |
 | `untrusted` | 0.9.0 | ISC | 7abd9b6960 | https://crates.io/crates/untrusted/0.9.0 |
 | `ureq` | 3.5.0 | MIT OR Apache-2.0 | 7e5886959f c71d239df9 | https://crates.io/crates/ureq/3.5.0 |
 | `ureq-proto` | 0.6.5 | MIT OR Apache-2.0 | 5b460f37be cfc7749b96 | https://crates.io/crates/ureq-proto/0.6.5 |
@@ -360,8 +350,10 @@ component in the section below.
 | `windows_x86_64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 | c16f8dcf1a c2cfccb812 | https://crates.io/crates/windows_x86_64_gnullvm/0.52.6 |
 | `windows_x86_64_msvc` | 0.52.6 | MIT OR Apache-2.0 | c16f8dcf1a c2cfccb812 | https://crates.io/crates/windows_x86_64_msvc/0.52.6 |
 | `winnow` | 1.0.4 | MIT | cb5aedb296 | https://crates.io/crates/winnow/1.0.4 |
+| `wnaf` | 0.14.1 | Apache-2.0 OR MIT | a9040321c3 c1c9d5ca65 | https://crates.io/crates/wnaf/0.14.1 |
 | `writeable` | 0.6.4 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/writeable/0.6.4 |
-| `x25519-dalek` | 2.0.1 | BSD-3-Clause | bebc725b8c | https://crates.io/crates/x25519-dalek/2.0.1 |
+| `x-wing` | 0.1.1 | Apache-2.0 OR MIT | a9040321c3 d0fb27c23e | https://crates.io/crates/x-wing/0.1.1 |
+| `x25519-dalek` | 3.0.0 | BSD-3-Clause | bebc725b8c | https://crates.io/crates/x25519-dalek/3.0.0 |
 | `yoke` | 0.8.4 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/yoke/0.8.4 |
 | `yoke-derive` | 0.8.4 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/yoke-derive/0.8.4 |
 | `zbus` | 5.19.0 | MIT | 260e4ff3fc | https://crates.io/crates/zbus/5.19.0 |
@@ -369,8 +361,6 @@ component in the section below.
 | `zbus_macros` | 5.19.0 | MIT | 260e4ff3fc | https://crates.io/crates/zbus_macros/5.19.0 |
 | `zbus_names` | 4.3.5 | MIT | 260e4ff3fc | https://crates.io/crates/zbus_names/4.3.5 |
 | `zcheapstr` | 1.2.0 | MIT | 59871bb161 | https://crates.io/crates/zcheapstr/1.2.0 |
-| `zerocopy` | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | 1a2f5c12dd 83c1763356 9d185ac670 | https://crates.io/crates/zerocopy/0.8.63 |
-| `zerocopy-derive` | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | 1a2f5c12dd 83c1763356 9d185ac670 | https://crates.io/crates/zerocopy-derive/0.8.63 |
 | `zerofrom` | 0.1.8 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/zerofrom/0.1.8 |
 | `zerofrom-derive` | 0.1.8 | Unicode-3.0 | f367c1b8e1 | https://crates.io/crates/zerofrom-derive/0.1.8 |
 | `zeroize` | 1.9.1 | Apache-2.0 OR MIT | 8c7516d4b2 cfc7749b96 | https://crates.io/crates/zeroize/1.9.1 |
@@ -395,7 +385,7 @@ in one, and a fence long enough that the file's own backticks cannot close it.
 
 ### b1cf9a3333 — `LICENSE-APACHE` (10850 bytes)
 
-Used by 1 component: `aead` 0.5.2
+Used by 1 component: `aead` 0.6.1
 
 ```
                               Apache License
@@ -603,12 +593,12 @@ limitations under the License.
 
 ```
 
-### 949ab7b3e7 — `LICENSE-MIT` (1112 bytes)
+### 33b32a251d — `LICENSE-MIT` (1117 bytes)
 
-Used by 1 component: `aead` 0.5.2
+Used by 1 component: `aead` 0.6.1
 
 ```
-Copyright (c) 2019 The RustCrypto Project Developers
+Copyright (c) 2019-2026 The RustCrypto Project Developers
 Copyright (c) 2019 MobileCoin, LLC
 
 Permission is hereby granted, free of charge, to any
@@ -639,7 +629,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### a9040321c3 — `LICENSE-APACHE` (10849 bytes)
 
-Used by 49 components: `aes` 0.8.4, `aes` 0.9.4, `aes-gcm` 0.10.3, `base16ct` 0.2.0, `block-buffer` 0.10.4, `block-buffer` 0.12.1, `block-padding` 0.4.2, `cbc` 0.2.1, `chacha20` 0.10.2, `chacha20` 0.9.1, `chacha20poly1305` 0.10.1, `cipher` 0.4.4, `cipher` 0.5.2, `const-oid` 0.10.2, `const-oid` 0.9.6, `cpubits` 0.1.1, `cpufeatures` 0.2.17, `cpufeatures` 0.3.1, `crypto-bigint` 0.5.5, `crypto-common` 0.1.7, `crypto-common` 0.2.2, `ctr` 0.9.2, `der` 0.7.10, `digest` 0.10.7, `digest` 0.11.3, `elliptic-curve` 0.13.8, `ghash` 0.5.1, `hmac` 0.12.1, `hmac` 0.13.0, `hybrid-array` 0.2.3, `hybrid-array` 0.4.15, `inout` 0.1.4, `inout` 0.2.5, `keccak` 0.1.6, `ml-kem` 0.2.3, `opaque-debug` 0.3.1, `p256` 0.13.2, `pbkdf2` 0.12.2, `poly1305` 0.8.0, `polyval` 0.6.2, `primeorder` 0.13.6, `salsa20` 0.10.2, `scrypt` 0.11.0, `sec1` 0.7.3, `sha2` 0.10.9, `sha2` 0.11.1, `sha3` 0.10.9, `signature` 3.0.0, `universal-hash` 0.5.1
+Used by 50 components: `aes` 0.9.4, `base16ct` 1.0.0, `base64ct` 1.8.3, `block-buffer` 0.10.4, `block-buffer` 0.12.1, `block-padding` 0.4.2, `cbc` 0.2.1, `chacha20` 0.10.2, `chacha20poly1305` 0.11.0, `cipher` 0.5.2, `const-oid` 0.10.2, `cpubits` 0.1.1, `cpufeatures` 0.2.17, `cpufeatures` 0.3.1, `crypto-bigint` 0.7.12, `crypto-common` 0.1.7, `crypto-common` 0.2.2, `der` 0.8.3, `digest` 0.10.7, `digest` 0.11.3, `elliptic-curve` 0.14.3, `hmac` 0.12.1, `hmac` 0.13.0, `hybrid-array` 0.4.15, `inout` 0.2.5, `keccak` 0.2.2, `ml-kem` 0.3.7, `module-lattice` 0.2.7, `p256` 0.14.0, `p384` 0.14.0, `p521` 0.14.1, `pbkdf2` 0.13.0, `pkcs8` 0.11.0, `poly1305` 0.9.1, `primefield` 0.14.0, `primeorder` 0.14.0, `salsa20` 0.11.0, `scrypt` 0.12.0, `sec1` 0.8.1, `sha2` 0.10.9, `sha2` 0.11.1, `sha3` 0.12.0, `shake` 0.1.0, `signature` 3.0.0, `spki` 0.8.1, `sponge-cursor` 0.1.0, `turboshake` 0.7.1, `universal-hash` 0.6.1, `wnaf` 0.14.1, `x-wing` 0.1.1
 
 ```
                               Apache License
@@ -846,39 +836,6 @@ limitations under the License.
 
 ```
 
-### f7e8ab639a — `LICENSE-MIT` (1057 bytes)
-
-Used by 1 component: `aes` 0.8.4
-
-```
-Copyright (c) 2018 Artyom Pavlov
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
 ### 25f77efa39 — `LICENSE-MIT` (1115 bytes)
 
 Used by 1 component: `aes` 0.9.4
@@ -886,39 +843,6 @@ Used by 1 component: `aes` 0.9.4
 ```
 Copyright (c) 2018-2024 The RustCrypto Project Developers
 Copyright (c) 2018 Artyom Pavlov
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
-### 3c0dfa33fd — `LICENSE-MIT` (1077 bytes)
-
-Used by 2 components: `aes-gcm` 0.10.3, `chacha20poly1305` 0.10.1
-
-```
-Copyright (c) 2019 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1499,7 +1423,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### a60eea8175 — `LICENSE-APACHE` (10847 bytes)
 
-Used by 89 components: `arc-swap` 1.9.3, `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `atomic-waker` 1.1.2, `autocfg` 1.5.1, `base64` 0.22.1, `base64` 0.23.1, `bitflags` 2.13.2, `blocking` 1.7.0, `bumpalo` 3.20.3, `cc` 1.11.0, `cfg-if` 1.0.5, `concurrent-queue` 2.5.0, `core-foundation` 0.10.1, `core-foundation-sys` 0.8.7, `crossbeam-utils` 0.8.23, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `equivalent` 1.0.3, `errno` 0.3.14, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-msvc-tools` 0.1.15, `form_urlencoded` 1.2.2, `futures-lite` 2.6.1, `group` 0.13.0, `hashbrown` 0.16.1, `hashbrown` 0.17.1, `heck` 0.5.0, `hermit-abi` 0.5.3, `httparse` 1.10.1, `idna` 1.1.0, `idna_adapter` 1.2.2, `indexmap` 2.14.2, `js-sys` 0.3.107, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `lock_api` 0.4.14, `log` 0.4.35, `mime` 0.3.17, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `once_cell` 1.21.4, `openssl-src` 300.6.1+3.6.3, `ordered-stream` 0.2.0, `parking` 2.2.1, `parking_lot` 0.12.5, `parking_lot_core` 0.9.12, `percent-encoding` 2.3.2, `piper` 0.2.5, `pkg-config` 0.3.34, `polling` 3.11.0, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11, `rustc_version` 0.4.1, `rustix` 1.1.6, `rustls` 0.23.46, `scopeguard` 1.2.0, `secret-service` 5.2.0, `security-framework` 3.7.0, `security-framework-sys` 2.17.0, `signal-hook-registry` 1.4.8, `smallvec` 1.16.4, `stable_deref_trait` 1.2.1, `tempfile` 3.27.0, `toml` 0.5.11, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicase` 2.10.0, `url` 2.5.8, `uuid` 1.29.0, `version_check` 0.9.5, `wasi` 0.11.1+wasi-snapshot-preview1, `wasm-bindgen` 0.2.130, `wasm-bindgen-macro` 0.2.130, `wasm-bindgen-macro-support` 0.2.130, `wasm-bindgen-shared` 0.2.130
+Used by 87 components: `arc-swap` 1.9.3, `async-channel` 2.5.0, `async-executor` 1.14.1, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `atomic-waker` 1.1.2, `autocfg` 1.5.1, `base64` 0.23.1, `bitflags` 2.13.2, `blocking` 1.7.0, `bumpalo` 3.20.3, `cc` 1.11.0, `cfg-if` 1.0.5, `concurrent-queue` 2.5.0, `core-foundation` 0.10.1, `core-foundation-sys` 0.8.7, `crossbeam-utils` 0.8.23, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `equivalent` 1.0.3, `errno` 0.3.14, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-msvc-tools` 0.1.15, `form_urlencoded` 1.2.2, `futures-lite` 2.6.1, `group` 0.14.0, `hashbrown` 0.16.1, `hashbrown` 0.17.1, `heck` 0.5.0, `hermit-abi` 0.5.3, `httparse` 1.10.1, `idna` 1.1.0, `idna_adapter` 1.2.2, `indexmap` 2.14.2, `js-sys` 0.3.107, `linux-raw-sys` 0.12.1, `lock_api` 0.4.14, `log` 0.4.35, `mime` 0.3.17, `num` 0.4.3, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-iter` 0.1.46, `num-rational` 0.4.2, `num-traits` 0.2.19, `once_cell` 1.21.4, `openssl-src` 300.6.1+3.6.3, `ordered-stream` 0.2.0, `parking` 2.2.1, `parking_lot` 0.12.5, `parking_lot_core` 0.9.12, `percent-encoding` 2.3.2, `piper` 0.2.5, `pkg-config` 0.3.34, `polling` 3.11.0, `regex` 1.13.1, `regex-automata` 0.4.18, `regex-syntax` 0.8.11, `rustc_version` 0.4.1, `rustix` 1.1.6, `rustls` 0.23.46, `scopeguard` 1.2.0, `secret-service` 5.2.0, `security-framework` 3.7.0, `security-framework-sys` 2.17.0, `signal-hook-registry` 1.4.8, `smallvec` 1.16.4, `stable_deref_trait` 1.2.1, `tempfile` 3.27.0, `toml` 0.5.11, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicase` 2.10.0, `url` 2.5.8, `uuid` 1.29.0, `version_check` 0.9.5, `wasi` 0.11.1+wasi-snapshot-preview1, `wasm-bindgen` 0.2.130, `wasm-bindgen-macro` 0.2.130, `wasm-bindgen-macro-support` 0.2.130, `wasm-bindgen-shared` 0.2.130
 
 ```
                               Apache License
@@ -1968,7 +1892,7 @@ SOFTWARE.
 
 ### 23f18e03dc — `LICENSE`, `LICENSE-MIT` (1023 bytes)
 
-Used by 58 components: `async-channel` 2.5.0, `async-executor` 1.14.0, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `basic-toml` 0.1.10, `blocking` 1.7.0, `concurrent-queue` 2.5.0, `ctrlc` 3.5.2, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `endi` 1.1.1, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-crate` 0.6.3, `futures-lite` 2.6.1, `group` 0.13.0, `hermit-abi` 0.5.3, `itoa` 1.0.18, `lazy_static` 1.5.1, `linux-raw-sys` 0.12.1, `once_cell` 1.21.4, `ordered-stream` 0.2.0, `parking` 2.2.1, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `piper` 0.2.5, `polling` 3.11.0, `proc-macro-crate` 3.5.0, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustix` 1.1.6, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.229, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.154, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `wasi` 0.11.1+wasi-snapshot-preview1, `zmij` 1.0.23, `zvariant_utils` 4.2.0
+Used by 57 components: `async-channel` 2.5.0, `async-executor` 1.14.1, `async-io` 2.6.0, `async-lock` 3.4.2, `async-process` 2.5.0, `async-signal` 0.2.14, `async-task` 4.7.1, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `basic-toml` 0.1.10, `blocking` 1.7.0, `concurrent-queue` 2.5.0, `ctrlc` 3.5.2, `curve25519-dalek-derive` 0.1.1, `displaydoc` 0.2.7, `endi` 1.1.1, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `fastrand` 2.5.0, `find-crate` 0.6.3, `futures-lite` 2.6.1, `group` 0.14.0, `hermit-abi` 0.5.3, `itoa` 1.0.18, `linux-raw-sys` 0.12.1, `once_cell` 1.21.4, `ordered-stream` 0.2.0, `parking` 2.2.1, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.19, `piper` 0.2.5, `polling` 3.11.0, `proc-macro-crate` 3.5.0, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustix` 1.1.6, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unic-langid` 0.9.6, `unic-langid-impl` 0.9.6, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `wasi` 0.11.1+wasi-snapshot-preview1, `zmij` 1.0.23, `zvariant_utils` 4.2.0
 
 ```
 Permission is hereby granted, free of charge, to any
@@ -2237,7 +2161,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 62c7a1e35f — `LICENSE-APACHE` (9723 bytes)
 
-Used by 23 components: `async-trait` 0.1.92, `basic-toml` 0.1.10, `itoa` 1.0.18, `libc` 0.2.191, `litrs` 1.0.1, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.229, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.154, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `utf8parse` 0.2.2
+Used by 23 components: `async-trait` 0.1.92, `basic-toml` 0.1.10, `itoa` 1.0.18, `libc` 0.2.191, `litrs` 1.0.1, `proc-macro2` 1.0.107, `quote` 1.0.47, `rustversion` 1.0.23, `semver` 1.0.28, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `serde_repr` 0.1.21, `syn` 2.0.119, `syn` 3.0.9, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unicode-ident` 1.0.27, `utf8-zero` 0.8.1, `utf8parse` 0.2.2
 
 ```
                               Apache License
@@ -2505,13 +2429,13 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### 0aa8963e10 — `LICENSE-MIT` (1143 bytes)
+### 54fb6dfe99 — `LICENSE-MIT` (1148 bytes)
 
-Used by 1 component: `base16ct` 0.2.0
+Used by 1 component: `base16ct` 1.0.0
 
 ```
 Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
-Copyright (c) 2022 The RustCrypto Project Developers
+Copyright (c) 2022-2025 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2536,35 +2460,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-```
-
-### 0dd882e53d — `LICENSE-MIT` (1076 bytes)
-
-Used by 1 component: `base64` 0.22.1
-
-```
-The MIT License (MIT)
-
-Copyright (c) 2015 Alice Maz
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
 
 ```
 
@@ -2597,9 +2492,43 @@ THE SOFTWARE.
 
 ```
 
+### 2d1c57bff2 — `LICENSE-MIT` (1148 bytes)
+
+Used by 1 component: `base64ct` 1.8.3
+
+```
+Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
+Copyright (c) 2021-2025 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
 ### 9877c7b48c — `LICENSE-MIT` (1055 bytes)
 
-Used by 1 component: `bech32` 0.11.1
+Used by 1 component: `bech32` 0.12.0
 
 ```
 Copyright (c) 2017 Clark Moody
@@ -2797,7 +2726,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 63af4bea22 — `LICENSE-MIT` (1103 bytes)
 
-Used by 2 components: `cbc` 0.2.1, `ctr` 0.9.2
+Used by 1 component: `cbc` 0.2.1
 
 ```
 Copyright (c) 2018-2022 RustCrypto Developers
@@ -2915,76 +2844,10 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 
 ### b8c6939380 — `LICENSE-MIT` (1082 bytes)
 
-Used by 2 components: `chacha20` 0.10.2, `zeroize_derive` 1.5.0
+Used by 3 components: `chacha20` 0.10.2, `chacha20poly1305` 0.11.0, `zeroize_derive` 1.5.0
 
 ```
 Copyright (c) 2019-2026 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
-### b6f6f01b03 — `LICENSE-MIT` (1082 bytes)
-
-Used by 1 component: `chacha20` 0.9.1
-
-```
-Copyright (c) 2019-2023 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
-### 5c7bd92d1f — `LICENSE-MIT` (1070 bytes)
-
-Used by 1 component: `cipher` 0.4.4
-
-```
-Copyright (c) 2016-2020 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3257,7 +3120,7 @@ Used by 11 components: `clap` 4.6.7, `clap_builder` 4.6.7, `clap_complete` 4.6.1
 
 ### cfc7749b96 — `LICENSE-APACHE`, `LICENSE-APACHE.txt` (11358 bytes)
 
-Used by 8 components: `cmov` 0.5.4, `ctutils` 0.4.7, `secrecy` 0.10.3, `ureq-proto` 0.6.5, `utf8_iter` 1.1.0, `utf_types` 1.0.0, `zeroize` 1.9.1, `zeroize_derive` 1.5.0
+Used by 8 components: `cmov` 0.5.4, `ctutils` 0.4.9, `secrecy` 0.10.3, `ureq-proto` 0.6.5, `utf8_iter` 1.1.0, `utf_types` 1.0.0, `zeroize` 1.9.1, `zeroize_derive` 1.5.0
 
 ```
 
@@ -3500,7 +3363,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 73b9dc2e79 — `LICENSE-MIT` (1082 bytes)
 
-Used by 2 components: `const-oid` 0.10.2, `cpufeatures` 0.3.1
+Used by 4 components: `const-oid` 0.10.2, `cpufeatures` 0.3.1, `der` 0.8.3, `pkcs8` 0.11.0
 
 ```
 Copyright (c) 2020-2026 The RustCrypto Project Developers
@@ -3531,42 +3394,9 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### bada9e7ed8 — `LICENSE-MIT` (1082 bytes)
-
-Used by 1 component: `const-oid` 0.9.6
-
-```
-Copyright (c) 2020-2022 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
 ### 2773e20df8 — `LICENSE-APACHE` (10863 bytes)
 
-Used by 1 component: `cookie` 0.18.2
+Used by 1 component: `cookie` 0.18.3
 
 ```
                               Apache License
@@ -3776,7 +3606,7 @@ limitations under the License.
 
 ### f28420c190 — `LICENSE-MIT` (1091 bytes)
 
-Used by 1 component: `cookie` 0.18.2
+Used by 1 component: `cookie` 0.18.3
 
 ```
 Copyright (c) 2017 Sergio Benitez
@@ -4180,12 +4010,12 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### 90c503b61d — `LICENSE-MIT` (1077 bytes)
+### 57a4d75c1d — `LICENSE-MIT` (1082 bytes)
 
-Used by 1 component: `crypto-bigint` 0.5.5
+Used by 4 components: `crypto-bigint` 0.7.12, `scrypt` 0.12.0, `sec1` 0.8.1, `spki` 0.8.1
 
 ```
-Copyright (c) 2021 The RustCrypto Project Developers
+Copyright (c) 2021-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4248,7 +4078,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### d2e7ec5355 — `LICENSE-MIT` (1070 bytes)
 
-Used by 1 component: `crypto-common` 0.2.2
+Used by 2 components: `crypto-common` 0.2.2, `kem` 0.3.0
 
 ```
 Copyright (c) 2021-2026 RustCrypto Developers
@@ -4490,7 +4320,7 @@ limitations under the License.
 
 ### 91585c36e4 — `LICENSE-MIT` (1082 bytes)
 
-Used by 1 component: `ctutils` 0.4.7
+Used by 1 component: `ctutils` 0.4.9
 
 ```
 Copyright (c) 2025-2026 The RustCrypto Project Developers
@@ -4521,86 +4351,14 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### cca0bd3c4f — `LICENSE` (3362 bytes)
+### 9a4eec2812 — `LICENSE` (1634 bytes)
 
-Used by 1 component: `curve25519-dalek` 4.1.3
-
-```
-Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
-Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-1. Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright
-notice, this list of conditions and the following disclaimer in the
-documentation and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
-IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
-TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
-PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
-TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
-LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
-
-========================================================================
-
-Portions of curve25519-dalek were originally derived from Adam Langley's
-Go ed25519 implementation, found at <https://github.com/agl/ed25519/>,
-under the following licence:
-
-========================================================================
-
-Copyright (c) 2012 The Go Authors. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google Inc. nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
-IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
-TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
-PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
-OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
-LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-```
-
-### 403c530697 — `LICENSE` (1559 bytes)
-
-Used by 1 component: `curve25519-dalek` 5.0.0
+Used by 1 component: `curve25519-dalek` 5.1.0
 
 ```
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
@@ -4628,39 +4386,6 @@ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
 LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-```
-
-### ad64fcb958 — `LICENSE-MIT` (1082 bytes)
-
-Used by 1 component: `der` 0.7.10
-
-```
-Copyright (c) 2020-2023 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 
 ```
 
@@ -5354,12 +5079,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ```
 
-### d27687b51f — `LICENSE-MIT` (1070 bytes)
+### d8c4ab431f — `LICENSE-MIT` (1070 bytes)
 
-Used by 1 component: `elliptic-curve` 0.13.8
+Used by 3 components: `elliptic-curve` 0.14.3, `p256` 0.14.0, `p521` 0.14.1
 
 ```
-Copyright (c) 2020-2022 RustCrypto Developers
+Copyright (c) 2020-2026 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -5727,7 +5452,7 @@ SOFTWARE.
 
 ### 3708458dee — `LICENSE-APACHE` (10848 bytes)
 
-Used by 1 component: `ff` 0.13.1
+Used by 1 component: `ff` 0.14.0
 
 ```
                               Apache License
@@ -5937,7 +5662,7 @@ limitations under the License.
 
 ### 8d0c1d1d4b — `LICENSE-MIT` (1076 bytes)
 
-Used by 1 component: `ff` 0.13.1
+Used by 1 component: `ff` 0.14.0
 
 ```
 The MIT License (MIT)
@@ -5966,7 +5691,7 @@ THE SOFTWARE.
 
 ### 6c935d087a — `COPYRIGHT` (375 bytes)
 
-Used by 2 components: `fiat-crypto` 0.2.9, `fiat-crypto` 0.3.0
+Used by 1 component: `fiat-crypto` 0.3.0
 
 ```
 SPDX-License-Identifier: MIT OR Apache-2.0 OR BSD-1-Clause
@@ -5981,7 +5706,7 @@ the BSD 1-Clause License <LICENSE-BSD-1> or
 
 ### 9eacbcb81b — `LICENSE-APACHE` (638 bytes)
 
-Used by 2 components: `fiat-crypto` 0.2.9, `fiat-crypto` 0.3.0
+Used by 1 component: `fiat-crypto` 0.3.0
 
 ```
 The Apache License, Version 2.0 (Apache-2.0)
@@ -6004,7 +5729,7 @@ limitations under the License.
 
 ### 0c1240e29b — `LICENSE-BSD-1` (1153 bytes)
 
-Used by 2 components: `fiat-crypto` 0.2.9, `fiat-crypto` 0.3.0
+Used by 1 component: `fiat-crypto` 0.3.0
 
 ```
 The BSD 1-Clause License (BSD-1-Clause)
@@ -6035,7 +5760,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### 0034712d5e — `LICENSE-MIT` (1119 bytes)
 
-Used by 2 components: `fiat-crypto` 0.2.9, `fiat-crypto` 0.3.0
+Used by 1 component: `fiat-crypto` 0.3.0
 
 ```
 The MIT License (MIT)
@@ -6064,7 +5789,7 @@ SOFTWARE.
 
 ### 0d542e0c88 — `LICENSE-APACHE`, `LICENSE-Apache` (10174 bytes)
 
-Used by 8 components: `find-crate` 0.6.3, `num-conv` 0.2.2, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `time` 0.3.55, `time-core` 0.1.9, `time-macros` 0.2.32
+Used by 8 components: `find-crate` 0.6.3, `num-conv` 0.2.2, `pin-project` 1.1.13, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.19, `time` 0.3.55, `time-core` 0.1.9, `time-macros` 0.2.32
 
 ```
 
@@ -6816,7 +6541,7 @@ SOFTWARE.
 
 ### aaff376532 — `LICENSE-APACHE` (10849 bytes)
 
-Used by 3 components: `getrandom` 0.2.17, `getrandom` 0.4.3, `rand_chacha` 0.3.1
+Used by 2 components: `getrandom` 0.2.17, `getrandom` 0.4.3
 
 ```
                               Apache License
@@ -7091,42 +6816,9 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### c0fabcc308 — `LICENSE-MIT` (1065 bytes)
-
-Used by 1 component: `ghash` 0.5.1
-
-```
-Copyright (c) 2019 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
 ### 7429802d3e — `COPYRIGHT` (615 bytes)
 
-Used by 1 component: `group` 0.13.0
+Used by 1 component: `group` 0.14.0
 
 ```
 Copyrights in the "group" library are retained by their contributors. No
@@ -7483,7 +7175,7 @@ SOFTWARE.
 
 ### 59013a5c8d — `LICENSE-APACHE` (10848 bytes)
 
-Used by 2 components: `hkdf` 0.12.4, `hkdf` 0.13.0
+Used by 1 component: `hkdf` 0.13.0
 
 ```
                               Apache License
@@ -7691,7 +7383,7 @@ limitations under the License.
 
 ### d288f9c9b4 — `LICENSE-MIT` (1108 bytes)
 
-Used by 2 components: `hkdf` 0.12.4, `hkdf` 0.13.0
+Used by 1 component: `hkdf` 0.13.0
 
 ```
 Copyright (c) 2015-2018 Vlad Filippov
@@ -7725,7 +7417,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### a84d077b0e — `LICENSE-APACHE` (559 bytes)
 
-Used by 1 component: `hpke` 0.12.0
+Used by 1 component: `hpke` 0.15.3
 
 ```
 Copyright 2020 Michael Rosenberg
@@ -7744,7 +7436,7 @@ License.
 
 ### 0967d697f9 — `LICENSE-MIT` (1084 bytes)
 
-Used by 1 component: `hpke` 0.12.0
+Used by 1 component: `hpke` 0.15.3
 
 ```
 The MIT License (MIT)
@@ -8038,39 +7730,6 @@ THE SOFTWARE.
 
 ```
 
-### 086ed85707 — `LICENSE-MIT` (1082 bytes)
-
-Used by 1 component: `hybrid-array` 0.2.3
-
-```
-Copyright (c) 2022-2024 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
 ### a1d2bd0963 — `LICENSE.txt` (1072 bytes)
 
 Used by 4 components: `i18n-config` 0.4.8, `i18n-embed` 0.16.0, `i18n-embed-fl` 0.10.1, `i18n-embed-impl` 0.8.4
@@ -8239,40 +7898,6 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### 304b898aca — `LICENSE-MIT` (1110 bytes)
-
-Used by 1 component: `inout` 0.1.4
-
-```
-Copyright (c) 2022 The RustCrypto Project Developers
-Copyright (c) 2022 Artyom Pavlov
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
 ### a07fcacc3c — `LICENSE-MIT` (1115 bytes)
 
 Used by 1 component: `inout` 0.2.5
@@ -8307,12 +7932,12 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### bdebaf9156 — `LICENSE-MIT` (1070 bytes)
+### 8c7516d4b2 — `LICENSE-MIT` (1082 bytes)
 
-Used by 1 component: `keccak` 0.1.6
+Used by 2 components: `keccak` 0.2.2, `zeroize` 1.9.1
 
 ```
-Copyright (c) 2018-2022 RustCrypto Developers
+Copyright (c) 2018-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -8342,7 +7967,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### f25e815326 — `LICENSE-APACHE` (561 bytes)
 
-Used by 1 component: `kem` 0.3.0-pre.0
+Used by 1 component: `kem` 0.3.0
 
 ```
 Copyright 2021 RustCrypto Developers
@@ -8358,39 +7983,6 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-
-```
-
-### 17f0e4abca — `LICENSE-MIT` (1070 bytes)
-
-Used by 1 component: `kem` 0.3.0-pre.0
-
-```
-Copyright (c) 2021-2022 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 
 ```
 
@@ -8869,12 +8461,12 @@ SOFTWARE.
 
 ```
 
-### a7e3b55af7 — `LICENSE-MIT` (1065 bytes)
+### d0fb27c23e — `LICENSE-MIT` (1070 bytes)
 
-Used by 1 component: `ml-kem` 0.2.3
+Used by 3 components: `ml-kem` 0.3.7, `module-lattice` 0.2.7, `x-wing` 0.1.1
 
 ```
-Copyright (c) 2024 RustCrypto Developers
+Copyright (c) 2024-2026 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -8980,45 +8572,12 @@ SOFTWARE.
 
 ```
 
-### f59f5a7819 — `LICENSE-MIT` (1082 bytes)
+### 02168781a5 — `LICENSE-MIT` (1070 bytes)
 
-Used by 1 component: `opaque-debug` 0.3.1
-
-```
-Copyright (c) 2018-2024 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
+Used by 1 component: `p384` 0.14.0
 
 ```
-
-### 233b95ccbf — `LICENSE-MIT` (1070 bytes)
-
-Used by 2 components: `p256` 0.13.2, `primeorder` 0.13.6
-
-```
-Copyright (c) 2020-2023 RustCrypto Developers
+Copyright (c) 2020-2021 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -9065,7 +8624,7 @@ copied, modified, or distributed except according to those terms.
 
 ### 8ea5cea8dd — `LICENSE-MIT` (1115 bytes)
 
-Used by 1 component: `pbkdf2` 0.12.2
+Used by 1 component: `pbkdf2` 0.13.0
 
 ```
 Copyright (c) 2017 Artyom Pavlov
@@ -9097,45 +8656,12 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### 6d99fffea9 — `LICENSE-MIT` (1070 bytes)
+### b67acfaaf7 — `LICENSE-MIT` (1082 bytes)
 
-Used by 1 component: `poly1305` 0.8.0
-
-```
-Copyright (c) 2015-2019 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
+Used by 1 component: `poly1305` 0.9.1
 
 ```
-
-### a291b69107 — `LICENSE-MIT` (1070 bytes)
-
-Used by 1 component: `polyval` 0.6.2
-
-```
-Copyright (c) 2019-2023 RustCrypto Developers
+Copyright (c) 2015-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -9400,221 +8926,45 @@ SOFTWARE.
 
 ```
 
-### 0218327e7a — `LICENSE-APACHE` (10854 bytes)
+### 4621bda867 — `LICENSE-MIT` (1070 bytes)
 
-Used by 1 component: `ppv-lite86` 0.2.21
+Used by 1 component: `primefield` 0.14.0
 
 ```
-                              Apache License
-                        Version 2.0, January 2004
-                     http://www.apache.org/licenses/
+Copyright (c) 2024-2026 RustCrypto Developers
 
-TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
 
-1. Definitions.
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
 
-   "License" shall mean the terms and conditions for use, reproduction,
-   and distribution as defined by Sections 1 through 9 of this document.
-
-   "Licensor" shall mean the copyright owner or entity authorized by
-   the copyright owner that is granting the License.
-
-   "Legal Entity" shall mean the union of the acting entity and all
-   other entities that control, are controlled by, or are under common
-   control with that entity. For the purposes of this definition,
-   "control" means (i) the power, direct or indirect, to cause the
-   direction or management of such entity, whether by contract or
-   otherwise, or (ii) ownership of fifty percent (50%) or more of the
-   outstanding shares, or (iii) beneficial ownership of such entity.
-
-   "You" (or "Your") shall mean an individual or Legal Entity
-   exercising permissions granted by this License.
-
-   "Source" form shall mean the preferred form for making modifications,
-   including but not limited to software source code, documentation
-   source, and configuration files.
-
-   "Object" form shall mean any form resulting from mechanical
-   transformation or translation of a Source form, including but
-   not limited to compiled object code, generated documentation,
-   and conversions to other media types.
-
-   "Work" shall mean the work of authorship, whether in Source or
-   Object form, made available under the License, as indicated by a
-   copyright notice that is included in or attached to the work
-   (an example is provided in the Appendix below).
-
-   "Derivative Works" shall mean any work, whether in Source or Object
-   form, that is based on (or derived from) the Work and for which the
-   editorial revisions, annotations, elaborations, or other modifications
-   represent, as a whole, an original work of authorship. For the purposes
-   of this License, Derivative Works shall not include works that remain
-   separable from, or merely link (or bind by name) to the interfaces of,
-   the Work and Derivative Works thereof.
-
-   "Contribution" shall mean any work of authorship, including
-   the original version of the Work and any modifications or additions
-   to that Work or Derivative Works thereof, that is intentionally
-   submitted to Licensor for inclusion in the Work by the copyright owner
-   or by an individual or Legal Entity authorized to submit on behalf of
-   the copyright owner. For the purposes of this definition, "submitted"
-   means any form of electronic, verbal, or written communication sent
-   to the Licensor or its representatives, including but not limited to
-   communication on electronic mailing lists, source code control systems,
-   and issue tracking systems that are managed by, or on behalf of, the
-   Licensor for the purpose of discussing and improving the Work, but
-   excluding communication that is conspicuously marked or otherwise
-   designated in writing by the copyright owner as "Not a Contribution."
-
-   "Contributor" shall mean Licensor and any individual or Legal Entity
-   on behalf of whom a Contribution has been received by Licensor and
-   subsequently incorporated within the Work.
-
-2. Grant of Copyright License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   copyright license to reproduce, prepare Derivative Works of,
-   publicly display, publicly perform, sublicense, and distribute the
-   Work and such Derivative Works in Source or Object form.
-
-3. Grant of Patent License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   (except as stated in this section) patent license to make, have made,
-   use, offer to sell, sell, import, and otherwise transfer the Work,
-   where such license applies only to those patent claims licensable
-   by such Contributor that are necessarily infringed by their
-   Contribution(s) alone or by combination of their Contribution(s)
-   with the Work to which such Contribution(s) was submitted. If You
-   institute patent litigation against any entity (including a
-   cross-claim or counterclaim in a lawsuit) alleging that the Work
-   or a Contribution incorporated within the Work constitutes direct
-   or contributory patent infringement, then any patent licenses
-   granted to You under this License for that Work shall terminate
-   as of the date such litigation is filed.
-
-4. Redistribution. You may reproduce and distribute copies of the
-   Work or Derivative Works thereof in any medium, with or without
-   modifications, and in Source or Object form, provided that You
-   meet the following conditions:
-
-   (a) You must give any other recipients of the Work or
-       Derivative Works a copy of this License; and
-
-   (b) You must cause any modified files to carry prominent notices
-       stating that You changed the files; and
-
-   (c) You must retain, in the Source form of any Derivative Works
-       that You distribute, all copyright, patent, trademark, and
-       attribution notices from the Source form of the Work,
-       excluding those notices that do not pertain to any part of
-       the Derivative Works; and
-
-   (d) If the Work includes a "NOTICE" text file as part of its
-       distribution, then any Derivative Works that You distribute must
-       include a readable copy of the attribution notices contained
-       within such NOTICE file, excluding those notices that do not
-       pertain to any part of the Derivative Works, in at least one
-       of the following places: within a NOTICE text file distributed
-       as part of the Derivative Works; within the Source form or
-       documentation, if provided along with the Derivative Works; or,
-       within a display generated by the Derivative Works, if and
-       wherever such third-party notices normally appear. The contents
-       of the NOTICE file are for informational purposes only and
-       do not modify the License. You may add Your own attribution
-       notices within Derivative Works that You distribute, alongside
-       or as an addendum to the NOTICE text from the Work, provided
-       that such additional attribution notices cannot be construed
-       as modifying the License.
-
-   You may add Your own copyright statement to Your modifications and
-   may provide additional or different license terms and conditions
-   for use, reproduction, or distribution of Your modifications, or
-   for any such Derivative Works as a whole, provided Your use,
-   reproduction, and distribution of the Work otherwise complies with
-   the conditions stated in this License.
-
-5. Submission of Contributions. Unless You explicitly state otherwise,
-   any Contribution intentionally submitted for inclusion in the Work
-   by You to the Licensor shall be under the terms and conditions of
-   this License, without any additional terms or conditions.
-   Notwithstanding the above, nothing herein shall supersede or modify
-   the terms of any separate license agreement you may have executed
-   with Licensor regarding such Contributions.
-
-6. Trademarks. This License does not grant permission to use the trade
-   names, trademarks, service marks, or product names of the Licensor,
-   except as required for reasonable and customary use in describing the
-   origin of the Work and reproducing the content of the NOTICE file.
-
-7. Disclaimer of Warranty. Unless required by applicable law or
-   agreed to in writing, Licensor provides the Work (and each
-   Contributor provides its Contributions) on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-   implied, including, without limitation, any warranties or conditions
-   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-   PARTICULAR PURPOSE. You are solely responsible for determining the
-   appropriateness of using or redistributing the Work and assume any
-   risks associated with Your exercise of permissions under this License.
-
-8. Limitation of Liability. In no event and under no legal theory,
-   whether in tort (including negligence), contract, or otherwise,
-   unless required by applicable law (such as deliberate and grossly
-   negligent acts) or agreed to in writing, shall any Contributor be
-   liable to You for damages, including any direct, indirect, special,
-   incidental, or consequential damages of any character arising as a
-   result of this License or out of the use or inability to use the
-   Work (including but not limited to damages for loss of goodwill,
-   work stoppage, computer failure or malfunction, or any and all
-   other commercial damages or losses), even if such Contributor
-   has been advised of the possibility of such damages.
-
-9. Accepting Warranty or Additional Liability. While redistributing
-   the Work or Derivative Works thereof, You may choose to offer,
-   and charge a fee for, acceptance of support, warranty, indemnity,
-   or other liability obligations and/or rights consistent with this
-   License. However, in accepting such obligations, You may act only
-   on Your own behalf and on Your sole responsibility, not on behalf
-   of any other Contributor, and only if You agree to indemnify,
-   defend, and hold each Contributor harmless for any liability
-   incurred by, or claims asserted against, such Contributor by reason
-   of your accepting any such warranty or additional liability.
-
-END OF TERMS AND CONDITIONS
-
-APPENDIX: How to apply the Apache License to your work.
-
-   To apply the Apache License to your work, attach the following
-   boilerplate notice, with the fields enclosed by brackets "[]"
-   replaced with your own identifying information. (Don't include
-   the brackets!)  The text should be enclosed in the appropriate
-   comment syntax for the file format. We also recommend that a
-   file or class name and description of purpose be included on the
-   same "printed page" as the copyright notice for easier
-   identification within third-party archives.
-
-Copyright 2019 The CryptoCorrosion Contributors
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-   http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ```
 
-### 4cada0bd02 — `LICENSE-MIT` (1076 bytes)
+### 233b95ccbf — `LICENSE-MIT` (1070 bytes)
 
-Used by 1 component: `ppv-lite86` 0.2.21
+Used by 1 component: `primeorder` 0.14.0
 
 ```
-Copyright (c) 2019 The CryptoCorrosion Contributors
+Copyright (c) 2020-2023 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -10331,7 +9681,7 @@ SOFTWARE.
 
 ### 90eb64f027 — `COPYRIGHT` (569 bytes)
 
-Used by 4 components: `rand` 0.10.3, `rand` 0.8.8, `rand_chacha` 0.3.1, `rand_core` 0.6.4
+Used by 1 component: `rand` 0.10.3
 
 ```
 Copyrights in the Rand project are retained by their contributors. No
@@ -10351,7 +9701,7 @@ published under these same licenses.
 
 ### 35242e7a83 — `LICENSE-APACHE` (9724 bytes)
 
-Used by 2 components: `rand` 0.10.3, `rand` 0.8.8
+Used by 1 component: `rand` 0.10.3
 
 ```
                               Apache License
@@ -10535,7 +9885,7 @@ END OF TERMS AND CONDITIONS
 
 ### 209fbbe0ad — `LICENSE-MIT` (1117 bytes)
 
-Used by 4 components: `rand` 0.10.3, `rand` 0.8.8, `rand_chacha` 0.3.1, `rand_core` 0.6.4
+Used by 1 component: `rand` 0.10.3
 
 ```
 Copyright 2018 Developers of the Rand project
@@ -10586,7 +9936,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 
 ### 6df43f6f4b — `LICENSE-APACHE` (10282 bytes)
 
-Used by 2 components: `rand_core` 0.10.1, `rand_core` 0.6.4
+Used by 1 component: `rand_core` 0.10.1
 
 ```
                               Apache License
@@ -11949,11 +11299,12 @@ third-party/chromium/LICENSE.
 
 ```
 
-### 5f48cbaa21 — `LICENSE-MIT` (1057 bytes)
+### 6bfc9e0412 — `LICENSE-MIT` (1115 bytes)
 
-Used by 1 component: `salsa20` 0.10.2
+Used by 1 component: `salsa20` 0.11.0
 
 ```
+Copyright (c) 2019-2026 The RustCrypto Project Developers
 Copyright (c) 2019 Eric McCorkle
 
 Permission is hereby granted, free of charge, to any
@@ -12017,72 +11368,6 @@ Used by 1 component: `scopeguard` 1.2.0
 
 ```
 Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
-### c995204cc6 — `LICENSE-MIT` (1082 bytes)
-
-Used by 1 component: `scrypt` 0.11.0
-
-```
-Copyright (c) 2021-2023 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
-### 4a883ecc3b — `LICENSE-MIT` (1082 bytes)
-
-Used by 1 component: `sec1` 0.7.3
-
-```
-Copyright (c) 2021-2022 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -12826,15 +12111,49 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### f18f622954 — `LICENSE-MIT` (1197 bytes)
+### 6462612d92 — `LICENSE-MIT` (1255 bytes)
 
-Used by 1 component: `sha3` 0.10.9
+Used by 1 component: `sha3` 0.12.0
 
 ```
-Copyright (c) 2006-2009 Graydon Hoare
-Copyright (c) 2009-2013 Mozilla Foundation
-Copyright (c) 2014 Sébastien Martini
+Copyright (c) 2020-2026 The RustCrypto Project Developers
 Copyright (c) 2016-2023 Artyom Pavlov, Marek Kotewicz
+Copyright (c) 2014 Sébastien Martini
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
+### 083cb05a34 — `LICENSE-MIT` (1077 bytes)
+
+Used by 3 components: `shake` 0.1.0, `sponge-cursor` 0.1.0, `turboshake` 0.7.1
+
+```
+Copyright (c) 2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -14124,12 +13443,12 @@ authorization of the copyright holder.
 
 ```
 
-### 6b50510a04 — `LICENSE-MIT` (1070 bytes)
+### efa52eb70a — `LICENSE-MIT` (1070 bytes)
 
-Used by 1 component: `universal-hash` 0.5.1
+Used by 1 component: `universal-hash` 0.6.1
 
 ```
-Copyright (c) 2019-2020 RustCrypto Developers
+Copyright (c) 2019-2025 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -15484,9 +14803,43 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ```
 
+### c1c9d5ca65 — `LICENSE-MIT` (1114 bytes)
+
+Used by 1 component: `wnaf` 0.14.1
+
+```
+Copyright (c) 2026 RustCrypto Developers
+Copyright (c) 2018-2025 `group` crate developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
 ### bebc725b8c — `LICENSE` (1555 bytes)
 
-Used by 1 component: `x25519-dalek` 2.0.1
+Used by 1 component: `x25519-dalek` 3.0.0
 
 ```
 Copyright (c) 2017-2021 isis agora lovecruft. All rights reserved.
@@ -15587,315 +14940,6 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
-### 9d185ac670 — `LICENSE-APACHE` (11350 bytes)
-
-Used by 2 components: `zerocopy` 0.8.63, `zerocopy-derive` 0.8.63
-
-```
-                                 Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright 2023 The Fuchsia Authors
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-
-
-```
-
-### 83c1763356 — `LICENSE-BSD` (1275 bytes)
-
-Used by 2 components: `zerocopy` 0.8.63, `zerocopy-derive` 0.8.63
-
-```
-Copyright 2019 The Fuchsia Authors.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-```
-
-### 1a2f5c12dd — `LICENSE-MIT` (1060 bytes)
-
-Used by 2 components: `zerocopy` 0.8.63, `zerocopy-derive` 0.8.63
-
-```
-Copyright 2023 The Fuchsia Authors
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
-```
-
-### 8c7516d4b2 — `LICENSE-MIT` (1082 bytes)
-
-Used by 1 component: `zeroize` 1.9.1
-
-```
-Copyright (c) 2018-2026 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
 ## Licence identifiers
 
 Every identifier the declared licences use, with its canonical text (SPDX
@@ -15907,7 +14951,6 @@ listed anyway, because they are what the crate declares.
 | --- | --- |
 | Apache-2.0 | https://spdx.org/licenses/Apache-2.0.html |
 | BSD-1-Clause | https://spdx.org/licenses/BSD-1-Clause.html |
-| BSD-2-Clause | https://spdx.org/licenses/BSD-2-Clause.html |
 | BSD-3-Clause | https://spdx.org/licenses/BSD-3-Clause.html |
 | CDLA-Permissive-2.0 | https://spdx.org/licenses/CDLA-Permissive-2.0.html |
 | GPL-2.0-only | https://spdx.org/licenses/GPL-2.0-only.html |
@@ -15921,12 +14964,12 @@ listed anyway, because they are what the crate declares.
 
 ## Components that ship no licence file
 
-12 of the 358 components declare a licence but carry no licence or notice file in the published crate, so there is nothing to reproduce. Their terms are those of the declared licence; its canonical text is linked in the table above, and the crate's own package is the source of record for anything else it says.
+12 of the 348 components declare a licence but carry no licence or notice file in the published crate, so there is nothing to reproduce. Their terms are those of the declared licence; its canonical text is linked in the table above, and the crate's own package is the source of record for anything else it says.
 
 | Component | Version | Licence (as declared) | Package |
 | --- | --- | --- | --- |
-| `age` | 0.12.1 | MIT OR Apache-2.0 | https://crates.io/crates/age/0.12.1 |
-| `age-core` | 0.12.0 | MIT OR Apache-2.0 | https://crates.io/crates/age-core/0.12.0 |
+| `age` | 0.13.0 | MIT OR Apache-2.0 | https://crates.io/crates/age/0.13.0 |
+| `age-core` | 0.13.0 | MIT OR Apache-2.0 | https://crates.io/crates/age-core/0.13.0 |
 | `block2` | 0.6.2 | MIT | https://crates.io/crates/block2/0.6.2 |
 | `cookie-factory` | 0.3.3 | MIT | https://crates.io/crates/cookie-factory/0.3.3 |
 | `dispatch2` | 0.3.1 | Zlib OR Apache-2.0 OR MIT | https://crates.io/crates/dispatch2/0.3.1 |

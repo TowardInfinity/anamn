@@ -553,7 +553,7 @@ fn sums_refuses_a_stale_notices_file_before_it_prints_a_manifest() {
     // One version bumped in the file, which is what a dependency change that
     // landed without regenerating it leaves behind.
     let text = fs::read_to_string(&staged_notices).unwrap();
-    let touched = text.replacen("| `aead` | 0.5.2 |", "| `aead` | 0.5.1 |", 1);
+    let touched = text.replacen("| `aead` | 0.6.1 |", "| `aead` | 0.6.0 |", 1);
     assert_ne!(touched, text, "fixture: the aead row moved");
     fs::write(&staged_notices, &touched).unwrap();
 

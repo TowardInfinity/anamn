@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Updated `serde_json` to 1.0.157 and `curve25519-dalek` to 5.1.0, which fix published advisories, and `age` 0.12 to 0.13, which removes the last vulnerable `curve25519-dalek` copy. Encrypted exports keep their format, and the age 0.11 fixture still opens. The RUSTSEC-2026-0387 exception is gone, since `age` no longer pulls in the affected crate.
 - RUSTSEC-2026-0459 (bundled SQLite < 3.54.0) is ignored in `deny.toml` until a bundled-SQLCipher build ships SQLite 3.54; anamn opens only its own store (#442).
 
 ## [0.12.1] — 2026-10-25
